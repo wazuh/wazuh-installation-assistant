@@ -15,7 +15,9 @@ The flow's decisions file (migrate.sh MIGRATION_DECISIONS) holds every question 
 uses three sections of it: "settings" (the converter's option ids), "groups-pre-upgrade" and "groups-post-upgrade"
 (per group, the cleaner's option ids). `plan` writes every question it cannot answer into the file as an entry with
 "action": null, keeps every answer already there, and exits 3 while any entry is unanswered; the flow stops then.
-An answer is {"action": "keep" | "replace" | "omit", "value": "..." (replace), "reason": "..."}.
+An answer is {"action": "keep" | "replace" | "omit", "value": "..." (replace), "reason": "..." (optional)}. A question
+with one possible answer (a section 5.0 removed, an option set twice) is not asked: the stage answers it, says so in one
+line and records it as "decided_by": "tool".
 
 Targets (JSON): {"wazuh-manager.conf": "/etc/wazuh-manager/wazuh-manager.conf", ...}: candidate file -> installed path.
 """
@@ -83,18 +85,93 @@ def section(d, name, group=None):
 ANSWERS = {
     "settings": {"keep": "carry the 4.x value as it is; it must satisfy what 'asks' and 'allowed' say, else the answer is refused",
                  "replace": "write the value given in \"value\" instead; it must satisfy the same constraint",
-                 "omit": "do not carry this option: the installed 5.0 file keeps its own value or default"},
+                 "omit": "do not carry this option: the installed 5.x file keeps its own value or default"},
     "groups": {"keep": "keep the option in the group's agent.conf as it is",
                "replace": "write the value given in \"value\" instead",
                "omit": "remove the option from the group's agent.conf"},
 }
 OMIT_ONLY = ("xml.duplicate", "internal.syntax")     # the converter accepts only omit for these (convert_manager_conf.py)
+NO_REASON = "no reason given"                        # what the converter's report records for an answer given without one
+DECIDED = []                                         # one line per question with one possible answer, answered by the stage
+
+
+V4_PATHS = {"ossec.conf": "/var/ossec/etc/ossec.conf", "local_internal_options.conf": "/var/ossec/etc/local_internal_options.conf",
+            "internal_options.conf": "/var/ossec/etc/internal_options.conf", "api.yaml": "/var/ossec/api/configuration/api.yaml",
+            "cluster.json": "/var/ossec/framework/cluster.json"}
+
+
+def internal_facts(path, key):
+    """(comment, value) of an internal option in an internal_options.conf-like file: the comment lines just above it
+    (what the option does, as the 4.x package says it) and its value; (None, None) when the file does not set it."""
+    try:
+        lines = open(path, errors="replace").read().splitlines()
+    except OSError:
+        return None, None
+    for n, l in enumerate(lines):
+        if re.match(r"^\s*%s\s*=" % re.escape(key), l):
+            com, j = [], n - 1
+            while j >= 0 and lines[j].lstrip().startswith("#"):
+                com.insert(0, lines[j].lstrip("# ").strip())
+                j -= 1
+            return " ".join(com) or None, l.split("=", 1)[1].strip()
+    return None, None
+
+
+def explain(d, v4, stock):
+    """For the person reading a settings question at the prompt: where the option is on this host, what it does (the
+    4.x package's own comment), the value 4.x has when it is a number (an internal option holds no credential; any other
+    value is never copied), and the 4.x stock value as the recommended one when it fits the 5.0 range."""
+    for sec in ("settings",):
+        for i, e in (d.get(sec) or {}).items():
+            q = e.get("question") if isinstance(e, dict) else None
+            if not isinstance(q, dict) or e.get("action") in ("keep", "replace", "omit"):
+                continue
+            src = q.get("file") or (i.split(":", 1)[0] if ":" in i else "")
+            q["path_4x"] = V4_PATHS.get(src, "/var/ossec/etc/" + src if src else None)
+            key = (q.get("option") or i).rsplit("/", 1)[-1]
+            if src.endswith("internal_options.conf") and re.match(r"^[a-z_]+\.[a-z_0-9]+$", key):
+                what, std = internal_facts(os.path.join(stock or "", "internal_options.conf"), key)
+                _, mine = internal_facts(os.path.join(v4 or "", src), key)
+                if what:
+                    q["what"] = re.sub(r"\s*\[[-0-9.]+\]", "", what)
+                if mine is not None and re.match(r"^-?[0-9]+$", mine):
+                    q["value_4x"] = mine
+                m = re.search(r"from (-?[0-9]+) to (-?[0-9]+)", q.get("allowed") or "")
+                if std is not None and re.match(r"^-?[0-9]+$", std) and m and int(m.group(1)) <= int(std) <= int(m.group(2)):
+                    q["recommended"] = std
+                    q["recommended_why"] = "the 4.x default"
+
+
+def tool_decides(e, key, q, group=None):
+    """A question with one possible answer is not asked: the entry is answered with it, marked as decided by the tool,
+    and one line says what was done and what the person can do about it later."""
+    ans = list((q or {}).get("answers") or {})
+    if len(ans) != 1 or answered(e):
+        return False
+    e.update({"action": ans[0], "decided_by": "tool", "reason": e.get("reason") or "the only possible answer"})
+    opt = (q or {}).get("option") or key
+    src = (q or {}).get("file") or (key.split(":", 1)[0] if ":" in key else "ossec.conf")
+    name = re.sub(r"\[[0-9]+\]", "", opt.replace("/ossec_config/", "", 1)).strip("/")
+    where = ("group %s, " % group) if group else ""
+    if (q or {}).get("rule") == "xml.duplicate" or "accepts the option once" in ((q or {}).get("allowed") or ""):
+        DECIDED.append("%s%s in %s is set more than once; 5.x accepts it once, so 5.x keeps its own value. Set your value "
+                       "again on 5.x after the migration if you need it" % (where, name, src))
+    elif "has no such section" in ((q or {}).get("allowed") or "") and name.rsplit("/", 1)[-1] == "agent-upgrade":
+        DECIDED.append("%sagent-upgrade in %s: 5.x has no such section; its repository and on/off setting are carried to "
+                       "<task-manager> (wpk_repository, upgrade_enabled), the rest is left out" % (where, src))
+    elif "has no such section" in ((q or {}).get("allowed") or ""):
+        DECIDED.append("%s%s output in %s: 5.x has none; it is left out. Set it up again on 5.x if you need it"
+                       % (where, re.sub(r"_output$", "", name.rsplit("/", 1)[-1]), src) if name.endswith("_output") else
+                       "%s%s in %s: 5.x has no such section; it is left out. Set it up again on 5.x if you need it" % (where, name, src))
+    else:
+        DECIDED.append("%s%s in %s: 5.x cannot use it; it is left out (5.x uses its own value)" % (where, name, src))
+    return True
 
 
 def question(name, row):
     """OF1: the question an entry asks, from the converter's report row: the option, what is asked (the
     converter's own text, e.g. "Read by wazuh-manager-modulesd with range 1..600: this value would stop ..."), the
-    answers allowed and what each does, and for an internal option the 5.0 build's range. The 4.x value itself is not
+    answers allowed and what each does, and for an internal option the 5.x build's range. The 4.x value itself is not
     repeated: the converter masks every value, which may hold a credential."""
     if not row:
         return {"asks": "see the converter's report (no report row for this id)", "answers": ANSWERS["groups" if name.startswith("groups") else "settings"]}
@@ -105,16 +182,16 @@ def question(name, row):
         ans = {"omit": ans["omit"]}
         q["allowed"] = "omit only: reconcile the 4.x file by hand if the option must stay"
     import re
-    m = re.search(r"range (-?[0-9]+)\.\.(-?[0-9]+)", row.get("action") or "")   # the converter's text names the 5.0 range of the renamed key
+    m = re.search(r"range (-?[0-9]+)\.\.(-?[0-9]+)", row.get("action") or "")   # the converter's text names the 5.x range of the renamed key
     if m:
-        q["allowed"] = "an integer from %s to %s (the 5.0 build's range table)" % m.groups()
+        q["allowed"] = "an integer from %s to %s (the 5.x build's range table)" % m.groups()
     q["answers"] = ans
     return q
 
 
 def removed_section(i, row):
     """The one entry a row is asked under, or None. A removed-section row belongs to its section
-    ("ossec.conf:/ossec_config[3]/syslog_output[1]"): 5.0 removed the whole section and only "omit" is accepted for each of
+    ("ossec.conf:/ossec_config[3]/syslog_output[1]"): 5.x removed the whole section and only "omit" is accepted for each of
     its options, so the section is asked once, not once per option (syslog_output asked format, level, port and server
     separately). A duplicate-option row belongs to the option without its positions ("ossec.conf:/ossec_config/remote/
     queue_size"): every copy takes the same one answer, omit, so the duplicate is asked once, not once per copy."""
@@ -139,18 +216,18 @@ def section_question(name, key, row, n):
     src = (row or {}).get("source") or (key.split(":", 1)[0] if ":" in key else "ossec.conf")
     if (row or {}).get("rule") == "xml.duplicate":
         opt = q["option"].replace("/ossec_config/", "", 1).strip("/")
-        q["asks"] = ("The 4.x %s sets %s %d times where 5.0 accepts it once, so none of the copies is carried: the 5.0 "
+        q["asks"] = ("The 4.x %s sets %s %d times where 5.x accepts it once, so none of the copies is carried: the 5.x "
                      "file keeps its own value. Answer \"omit\" to go on that way; if you need your own value, set it again "
-                     "on 5.0 after the migration. One answer covers every copy." % (src, opt, n))
-        q["allowed"] = "omit only: 5.0 accepts the option once"
-        q["answers"] = {"omit": "do not carry the option; the 5.0 file keeps its own value"}
+                     "on 5.x after the migration. One answer covers every copy." % (src, opt, n))
+        q["allowed"] = "omit only: 5.x accepts the option once"
+        q["answers"] = {"omit": "do not carry the option; the 5.x file keeps its own value"}
         return q
     sec = re.sub(r"\[[0-9]+\]$", "", q["option"].rsplit("/", 1)[-1])
-    q["asks"] = ("5.0 has no %s section: the 4.x %s sets it (%d option(s) that differ from the 4.x defaults), and it cannot be "
-                 "carried. Answer \"omit\" to go on without it; if you need what it did, set it up again on 5.0 after the "
+    q["asks"] = ("5.x has no %s section: the 4.x %s sets it (%d option(s) that differ from the 4.x defaults), and it cannot be "
+                 "carried. Answer \"omit\" to go on without it; if you need what it did, set it up again on 5.x after the "
                  "migration. One answer covers the whole section." % (sec, src, n))
-    q["allowed"] = "omit only: 5.0 has no such section"
-    q["answers"] = {"omit": "do not carry this section; 5.0 removed it"}
+    q["allowed"] = "omit only: 5.x has no such section"
+    q["answers"] = {"omit": "do not carry this section; 5.x removed it"}
     return q
 
 
@@ -184,18 +261,20 @@ def merge_open(d, name, required, group=None, rows=None):
         e = s.get(i) if isinstance(s.get(i), dict) else {}
         e.update({"action": None, "reason": e.get("reason", ""), "asked_by": "settings stage",
                   "question": question(name, rows.get(i))})
+        tool_decides(e, i, e["question"], group)
         s[i] = e
     for k, ids in sorted(sections.items()):
         e = s.get(k) if isinstance(s.get(k), dict) else {}
         e.update({"action": e.get("action") if answered(e) else None, "reason": e.get("reason", ""), "asked_by": "settings stage",
                   "covers": sorted(set(e.get("covers") or []) | set(ids)),
                   "question": section_question(name, k, rows.get(ids[0]), len(ids))})
+        tool_decides(e, k, e["question"], group)
         s[k] = e
     # open = this run's questions not answered. An entry this run does not ask (one the
     # pre-copy's plan asked against the shipped base, perhaps reopened by an older tool) stays in the file as it is and
     # does not stop the run: counting every unanswered entry of the section stopped the cluster master on a question
     # nobody asked any more and no answer could close
-    return sorted(set(i for i in single) | set(k for k in sections if not answered(s.get(k))))
+    return sorted(set(i for i in single if not answered(s.get(i))) | set(k for k in sections if not answered(s.get(k))))
 
 
 def refuse(d, name, i, why, group=None):
@@ -223,6 +302,8 @@ def answers_for(d, name, ids, group=None):
                 if i in ids and i not in out:
                     out[i] = {k: v for k, v in e.items() if k in ("action", "reason")}
     for e in out.values():                   # "value": 10 is the number the question asks for; the converter reads text
+        if not isinstance(e.get("reason"), str) or not e["reason"].strip():
+            e["reason"] = NO_REASON          # a reason is optional for the person; the converter wants a non-empty one
         v = e.get("value")
         if isinstance(v, (int, float)) and not isinstance(v, bool):
             e["value"] = str(int(v)) if float(v).is_integer() else str(v)
@@ -295,14 +376,7 @@ def two_pass(args_wo_out, d, name, work, label, group=None):
     # the run stopped on every attempt with the master's listeners closed. The converter uses a decision only for an
     # unresolved row, which is exactly what decisions.required.json lists, so no answer it could use is held back.
     s = section(d, name, group)
-    for k, e in sorted(s.items()):          # a removed section's answer without a reason: refused once, as the section
-        if isinstance(e, dict) and e.get("covers") and answered(e) and not (isinstance(e.get("reason"), str) and e["reason"].strip()):
-            REFUSED.append(refuse(d, name, k, "every answer needs a non-empty \"reason\"", group) + ": every answer needs a non-empty \"reason\"")
-    ans = answers_for(d, name, set(required), group)
-    for i, e in sorted(ans.items()):
-        if not isinstance(e.get("reason"), str) or not e["reason"].strip():
-            REFUSED.append(refuse(d, name, i, "every answer needs a non-empty \"reason\"", group) + ": every answer needs a non-empty \"reason\"")
-            del ans[i]
+    ans = answers_for(d, name, set(required), group)     # a reason is optional (answers_for fills one for the converter)
     rc, txt, out = _converter_with(args_wo_out, ans, work, label)
     while rc not in (0, 2) and ans:
         msg = txt.strip().splitlines()[-1] if txt.strip() else "refused"
@@ -326,7 +400,12 @@ def two_pass(args_wo_out, d, name, work, label, group=None):
     if rc not in (0, 2):
         raise SystemExit("converter refused (%s): %s" % (label, txt.strip()[-600:]))
     rows, required = _report(out, rows=True)
-    return rc, out, merge_open(d, name, required, group, rows)
+    before = len(DECIDED)
+    opened = merge_open(d, name, required, group, rows)
+    if len(DECIDED) > before:                # answered by the tool: convert again with those answers in
+        shutil.rmtree(out, ignore_errors=True)
+        return two_pass(args_wo_out, d, name, work, label, group)
+    return rc, out, opened
 
 
 def shown(path):
@@ -383,12 +462,15 @@ def cmd_plan(a):
             if gopen:
                 print("settings plan: group %s, %s pass: %d question(s) open" % (g, phase, len(gopen)))
             total += gopen
+    explain(d, a.v4, a.stock)
     write_decisions(a.decisions, d)
     print_refused(a.decisions)
+    for line in DECIDED:
+        print("decided by the tool: %s." % line)
     if total:
         print("DECISIONS NEEDED: %d question(s) of the settings stage are open in %s (each "
               "entry's \"question\" says what is asked, the answers allowed and what each does). Answer each with keep, "
-              "replace (with \"value\") or omit and a reason, then run again. Nothing was staged." % (len(total), shown(a.decisions)))
+              "replace (with \"value\") or omit (a reason is optional), then run again. Nothing was staged." % (len(total), shown(a.decisions)))
         for sec, grp, i in open_entries(d):
             if i not in total:           # an entry this run does not ask is not listed as open
                 continue
@@ -400,6 +482,41 @@ def cmd_plan(a):
     return 0
 
 
+def agent_upgrade_4x(v4):
+    """{"wpk_repository": ..., "upgrade_enabled": ...} from the 4.x manager's <agent-upgrade> sections (comments ignored)."""
+    try:
+        text = re.sub(r"<!--.*?-->", "", open(os.path.join(v4, "ossec.conf"), errors="replace").read(), flags=re.S)
+    except OSError:
+        return {}
+    out = {}
+    for b in re.findall(r"<agent-upgrade>(.*?)</agent-upgrade>", text, re.S):
+        m = re.search(r"<wpk_repository>\s*([^<]*?)\s*</wpk_repository>", b)
+        if m and m.group(1) and not re.match(r"^(https?://)?packages\.wazuh\.com/", m.group(1)):
+            out["wpk_repository"] = m.group(1)   # Wazuh's own 4.x repository is not carried: 5.0 picks its own
+        m = re.search(r"<enabled>\s*(yes|no)\s*</enabled>", b)
+        if m:
+            out["upgrade_enabled"] = m.group(1)
+    return out
+
+
+def carry_agent_upgrade(v4, out):
+    """5.0 moved the manager's upgrade settings to <task-manager> and refuses a 4.x-style <agent-upgrade> section (the
+    manager does not start): the candidate never holds one, and the 4.x repository and on/off setting are carried."""
+    conf = os.path.join(out, "wazuh-manager.conf")
+    if not os.path.exists(conf):
+        return
+    text = open(conf).read()
+    if re.search(r"<agent-upgrade>", re.sub(r"<!--.*?-->", "", text, flags=re.S)):
+        raise SystemExit("the converted wazuh-manager.conf holds an <agent-upgrade> section, which 5.0 refuses: not staging")
+    vals = agent_upgrade_4x(v4)
+    if not vals:
+        return
+    sys.path.insert(0, HERE)
+    import mig_helper
+    open(conf, "w").write(mig_helper.task_manager_set(text, vals))
+    print("settings: the 4.x <agent-upgrade> carried to <task-manager>: %s" % ", ".join("%s %s" % kv for kv in sorted(vals.items())))
+
+
 def cmd_convert(a):
     d = read_decisions(a.decisions)
     if os.path.exists(a.out):
@@ -408,9 +525,12 @@ def cmd_convert(a):
     stock_note(a.stock, out)
     write_decisions(a.decisions, d)
     print_refused(a.decisions)
+    for line in DECIDED:
+        print("decided by the tool: %s." % line)
     if open_:
         print("DECISIONS NEEDED: %d settings question(s) open in %s; not staging" % (len(open_), shown(a.decisions)))
         return 3
+    carry_agent_upgrade(a.v4, out)
     os.rename(out, a.out)
     print("candidate files in %s: %s" % (a.out, ", ".join(sorted(os.listdir(a.out)))))
     return 0
@@ -603,7 +723,19 @@ def cmd_groups(a):
         print("DECISIONS NEEDED: %d group question(s) open in %s; no group changed" % (len(open_all), a.decisions))
         return 3
     result = {"applied": [], "left": [g for g, _ in left]}
+    post = getattr(a, "post_record", None) if a.phase == "pre-upgrade" else None
     for g, out in plan:
+        src = conf_digest(os.path.join(a.groups, g, "agent.conf"))
+        e = post_done(post, a.groups, g)
+        if e is not None:
+            pconf = os.path.join(os.path.dirname(os.path.abspath(post)), e["agent_conf"]) if e.get("agent_conf") else None
+            if pconf is None or same_conf(os.path.join(a.shared, g, "agent.conf"), pconf):
+                # E18-cluster-deb D1: the agent upgrade set this group for Wazuh 5.x agents, from the same 4.x file
+                print("group %s: as the agent upgrade left it for Wazuh 5.x agents: not changed" % g)
+                if pconf and not a.dry_run:
+                    record_upload(a.work, g, pconf, src, a.phase)
+                result["applied"].append({"group": g, "actions": [], "kept": "post-upgrade"})
+                continue
         conf = os.path.join(out, "agent.conf")
         carry = os.path.join(out, "carry")
         dele = os.path.join(out, "delete-from-group.txt")
@@ -619,10 +751,15 @@ def cmd_groups(a):
             continue
         for kind, v in actions:
             if kind == "upload":
+                if same_conf(os.path.join(a.shared, g, "agent.conf"), v):
+                    # E17 (S4): 5.x holds this file already: not sent again (by content); recorded as the expected one
+                    print("group %s: agent.conf already as cleaned: not sent again" % g)
+                    record_upload(a.work, g, v, src, a.phase)
+                    continue
                 code, resp = upload_group_conf(g, open(v, "rb").read())
                 if code != 200 or (isinstance(resp, dict) and resp.get("error") not in (0, None)):
                     raise SystemExit("group %s: the API refused the cleaned agent.conf: HTTP %s %s" % (g, code, json.dumps(resp)[:300]))
-                record_upload(a.work, g, v)
+                record_upload(a.work, g, v, src, a.phase)
             elif kind == "carry":
                 dst = os.path.join(a.shared, g, os.path.basename(v))
                 st = _stat(os.path.join(a.shared, g)) if os.path.isdir(os.path.join(a.shared, g)) else {"uid": os.getuid(), "gid": os.getgid()}
@@ -631,6 +768,8 @@ def cmd_groups(a):
                 p = os.path.join(a.shared, g, os.path.basename(v))
                 if os.path.exists(p):
                     os.unlink(p)
+        if a.phase == "post-upgrade" and not a.dry_run and not any(k == "upload" for k, _ in actions):
+            record_upload(a.work, g, None, src, a.phase)      # E18: done for this group, with no agent.conf to send
     print(json.dumps(result))
     return 0
 
@@ -638,7 +777,48 @@ def cmd_groups(a):
 UPLOADED = "uploaded.json"
 
 
-def record_upload(work, group, conf):
+def _norm_conf(p):
+    """An agent.conf as two are compared: without the XML declaration, comments and blank lines, each line stripped (the
+    same as identity_stage.py strip_conf); None when it cannot be read."""
+    import re as _re
+    try:
+        t = open(p, errors="replace").read()
+    except OSError:
+        return None
+    t = _re.sub(r"<!--.*?-->", "", _re.sub(r"^\ufeff?\s*<\?xml[^>]*\?>", "", t), flags=_re.S)
+    return "\n".join(x.strip() for x in t.splitlines() if x.strip())
+
+
+def same_conf(have, want):
+    """Two agent.conf files say the same (lines stripped, blank lines and comments aside)."""
+    a, b = _norm_conf(have), _norm_conf(want)
+    return a is not None and a == b
+
+
+def conf_digest(path):
+    """E18-cluster-deb D1: the digest of a 4.x group agent.conf as identity_stage.py takes it (expected_for), so the
+    stage knows which 4.x file each pass's output was made from."""
+    import hashlib
+    return hashlib.sha256((_norm_conf(path) or "").encode()).hexdigest()
+
+
+def post_done(record, groups, g):
+    """E18-cluster-deb D1: the post-upgrade pass's record of group g (its agents all run Wazuh 5.x) when it was made from
+    the same 4.x file as this one; else None. An unchanged later import leaves such a group as the agent upgrade left it:
+    before, the pre-upgrade pass carried the 4.x files back, and the identity stage sent the 4.x agent.conf back and
+    restarted the manager (pci-scope: the upgrade had taken out its labels, which Wazuh 5.x agents do not use)."""
+    if not record:
+        return None
+    try:
+        e = json.load(open(record)).get(g)
+    except (OSError, ValueError, AttributeError):
+        return None
+    if not isinstance(e, dict) or e.get("phase") != "post-upgrade" or e.get("src") != conf_digest(os.path.join(groups, g, "agent.conf")):
+        return None
+    return e
+
+
+def record_upload(work, group, conf, src=None, phase=None):
     """E2 fold (reconciled): what this pass uploaded, by exact group name, in
     <work>/uploaded.json ({group: {"agent_conf": path relative to work, "sha256": ..., "at": ...}}). Both comparisons of
     phase 8 (mig_helper.py compare and identity_stage.py --expected-conf) read it to accept a group the pass cleaned on
@@ -651,8 +831,14 @@ def record_upload(work, group, conf):
         d = json.load(open(p))
     except (OSError, ValueError):
         d = {}
-    d[group] = {"agent_conf": os.path.relpath(conf, work), "sha256": hashlib.sha256(open(conf, "rb").read()).hexdigest(),
-                "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
+    e = {"at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
+    if conf:
+        e.update({"agent_conf": os.path.relpath(conf, work), "sha256": hashlib.sha256(open(conf, "rb").read()).hexdigest()})
+    if src:
+        e["src"] = src            # E18: the digest of the 4.x file the pass started from (conf_digest)
+    if phase:
+        e["phase"] = phase
+    d[group] = e
     with open(p + ".tmp", "w") as f:
         json.dump(d, f, indent=1, sort_keys=True)
         f.flush()
@@ -690,6 +876,8 @@ def main(argv=None):
     for x in ("--groups", "--decisions", "--work", "--shared"):
         p.add_argument(x, required=True)
     p.add_argument("--versions", help='JSON {group: {agent id: version}} (post-upgrade)')
+    p.add_argument("--post-record", help="E18: the post-upgrade pass's uploaded.json (pre-upgrade): a group it set from the "
+                   "same 4.x file is left as it is")
     p.add_argument("--dry-run", action="store_true")
     p = sub.add_parser("cluster-base")
     for x in ("--base-from", "--out", "--node-name", "--master"):

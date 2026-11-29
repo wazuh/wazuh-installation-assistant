@@ -59,7 +59,9 @@ class PlanAndDecisions(_Tmp):
         sec = "ossec.conf:/ossec_config[3]/syslog_output[1]"
         self.assertEqual(sorted(d["settings"]), sorted([i for i in self.answers if not i.startswith(sec + "/")] + [sec]))
         self.assertEqual(sorted(d["settings"][sec]["covers"]), sorted(i for i in self.answers if i.startswith(sec + "/")))
-        self.assertTrue(all(e["action"] is None for e in d["settings"].values()))
+        # F9: the removed section has one possible answer, applied by the tool; every other entry is open
+        self.assertEqual((d["settings"][sec]["action"], d["settings"][sec]["decided_by"]), ("omit", "tool"))
+        self.assertTrue(all(e["action"] is None for k, e in d["settings"].items() if k != sec))
         self.assertIn("DECISIONS NEEDED", out)
 
     def test_answers_are_kept_and_the_plan_passes(self):
@@ -189,127 +191,11 @@ class GroupPasses(_Tmp):
         self.assertEqual([SS.major(v) for v in ("Wazuh v5.0.0", "v4.14.10", None, "")], [5, 4, None, None])
 
 
-class FlowWiring(unittest.TestCase):
-    """The steps, in C4's order, inside the contract; absent from the copies the merge started from."""
-
-    def test_steps_and_their_order(self):
-        txt = open(os.path.join(SRC, "migrate.sh")).read()
-        steps = re.findall(r"\bq?step +([a-z_.]+) ", txt)
-        for s in ("precopy.settings_plan", "replace.settings_plan", "import.settings", "import.groups_pre", "finish.groups_post"):
-            self.assertIn(s, steps)
-        self.assertLess(steps.index("precopy.settings"), steps.index("precopy.settings_plan"))
-        self.assertLess(steps.index("precopy.settings_plan"), steps.index("precopy.gate"))
-        self.assertLess(steps.index("replace.gate"), steps.index("replace.settings_plan"))
-        self.assertLess(steps.index("import.identity"), steps.index("import.settings"))
-        self.assertLess(steps.index("import.settings"), steps.index("import.restart"))
-        self.assertLess(steps.index("finish.groups_post"), steps.index("finish.secrets"))
-
-
-class ImSettingsInTheScript(unittest.TestCase):
-    """im_settings and im_restart of migrate.sh in a sandbox: the real converter, a stub product check."""
-
-    def setUp(self):
-        self.sh = helpers.Shell(os.path.join(SRC, "migrate.sh"))
-        for c in ("systemctl", "sleep", "ss", "iptables", "nft"):
-            self.sh.stub(c)
-        self.sh.stub("curl", "exit 7")
-        r, b = self.sh.root, self.sh.bundle
-        os.makedirs(os.path.join(r, "var/wazuh-manager/bin"))
-        os.makedirs(os.path.join(r, "var/wazuh-manager/api/configuration"))
-        os.makedirs(os.path.join(r, "etc/wazuh-manager"))
-        for exe, body in (("wazuh-manager-conf", "exit 0"), ("wazuh-manager-control", 'case "$1" in check) exit ${CHECK_RC:-0};; status) echo "x is running...";; esac; exit 0')):
-            p = os.path.join(r, "var/wazuh-manager/bin", exe)
-            open(p, "w").write("#!/bin/bash\n" + body + "\n")
-            os.chmod(p, 0o755)
-        self.targets = {"wazuh-manager.conf": os.path.join(r, "etc/wazuh-manager/wazuh-manager.conf"),
-                        "wazuh-manager-internal-options.conf": os.path.join(r, "etc/wazuh-manager/wazuh-manager-internal-options.conf"),
-                        "api.yaml": os.path.join(r, "var/wazuh-manager/api/configuration/api.yaml")}
-        for name, p in self.targets.items():
-            shutil.copy(os.path.join(BASE, name), p)
-        shutil.copytree(BASE, os.path.join(b, "settings/base-installed"))
-        open(os.path.join(b, "settings/targets.json"), "w").write(json.dumps(self.targets))
-        shutil.copytree(os.path.join(FX, "e1x-aio"), os.path.join(b, "v4/config"))
-        shutil.copytree(STOCK, os.path.join(b, "v4/config/stock"))
-        json.dump({"settings": json.load(open(os.path.join(FX, "e1x-aio", "decisions.json")))}, open(os.path.join(b, "decisions.json"), "w"))
-        os.unlink(os.path.join(b, "v4/config/decisions.json"))
-
-    def tearDown(self):
-        self.sh.close()
-
-    def test_failed_product_check_restores_and_stops(self):
-        rc, out = self.sh.run("im_settings; echo rc=$?", env={"CHECK_RC": "1"})
-        self.assertIn("rc=1", out)
-        self.assertIn("CHECK FAILED", out)
-        for name, p in self.targets.items():
-            self.assertTrue(filecmp.cmp(p, os.path.join(BASE, name), shallow=False), name)
-        self.assertFalse(os.path.exists(os.path.join(self.sh.bundle, "state/T_settings_staged")))
-
-    def test_passing_check_stages_the_converted_files(self):
-        rc, out = self.sh.run("im_settings; echo rc=$?")
-        self.assertIn("rc=0", out)
-        self.assertIn("wazuh_modules.manager_task_log_day_wait=10", open(self.targets["wazuh-manager-internal-options.conf"]).read())
-        self.assertTrue(os.path.exists(os.path.join(self.sh.bundle, "state/T_settings_staged")))
-
-    def test_a_manager_that_does_not_start_on_them_gets_the_saved_files_back(self):
-        self.sh.run("im_settings")
-        rc, out = self.sh.run("im_restart; echo rc=$?")
-        self.assertIn("rc=1", out)
-        self.assertIn("putting the saved installed files back", out)
-        self.assertTrue(filecmp.cmp(self.targets["api.yaml"], os.path.join(BASE, "api.yaml"), shallow=False))
-
-    def test_a_cluster_node_without_the_other_candidates_stages_nothing_rule_21(self):
-        conf = self.targets["wazuh-manager.conf"]
-        t = open(conf).read()
-        t = re.sub(r"<cluster>.*?</cluster>", "<cluster><name>wazuh</name><node_name>m</node_name><node_type>master</node_type><key>%s</key>"
-                   "<port>1516</port><bind_addr>0.0.0.0</bind_addr><nodes><node>10.0.0.1</node></nodes><disabled>no</disabled></cluster>" % ("a" * 32), t, flags=re.S)
-        open(conf, "w").write(t)
-        before = open(self.targets["api.yaml"]).read()
-        rc, out = self.sh.run("im_settings; echo rc=$?")
-        self.assertIn("rc=1", out)
-        self.assertIn("cross-node check needs the other nodes' candidates", out)
-        self.assertEqual(open(self.targets["api.yaml"]).read(), before)
 
 
 
-class DecisionsFileAndStock(unittest.TestCase):
-    def test_ruleset_section_put_keeps_answers_and_get_returns_them(self):
-        t = tempfile.mkdtemp(prefix="dec-")
-        try:
-            f, rm = os.path.join(t, "decisions.json"), os.path.join(t, "rmig.json")
-            json.dump({"q1": {"answer": None}}, open(rm, "w"))
-            quiet(H.decisions_section, "put", f, "ruleset", rm)
-            d = json.load(open(f))
-            d["ruleset"]["q1"]["answer"] = "keep"
-            json.dump(d, open(f, "w"))
-            quiet(H.decisions_section, "put", f, "ruleset", rm)                 # a rerun must not wipe the answer
-            self.assertEqual(json.load(open(f))["ruleset"]["q1"]["answer"], "keep")
-            out = os.path.join(t, "got.json")
-            self.assertEqual(H.decisions_section("get", f, "ruleset", out), 0)
-            self.assertEqual(json.load(open(out)), {"q1": {"answer": "keep"}})
-            self.assertEqual(H.decisions_section("get", f, "settings", out), 1)
-        finally:
-            shutil.rmtree(t, ignore_errors=True)
 
-    def test_group_versions(self):
-        v = H.group_versions_of([{"id": "000", "group": []}, {"id": "001", "version": "Wazuh v5.0.0", "group": ["default", "pci"]},
-                                 {"id": "002", "version": "Wazuh v4.14.10", "group": ["pci"]}])
-        self.assertEqual(v, {"default": {"001": "Wazuh v5.0.0"}, "pci": {"001": "Wazuh v5.0.0", "002": "Wazuh v4.14.10"}})
 
-    def test_stock_reference_generated_on_the_host_when_the_package_generator_is_there(self):
-        sh = helpers.Shell(os.path.join(SRC, "migrate.sh"))
-        try:
-            gen = os.path.join(sh.root, "var/ossec/packages_files/manager_installation_scripts/gen_ossec.sh")
-            os.makedirs(os.path.dirname(gen))
-            open(gen, "w").write('echo "<ossec_config><!-- generated for $3 $4 --></ossec_config>"\n')
-            rc, out = sh.run('PKGFAM=rpm; settings_stock "$BUNDLE_DIR/stock"; cat "$BUNDLE_DIR/stock/ossec.conf"')   # OF1: the generator is the rpm path (deb: StockReferenceOnDebG5)
-            self.assertIn("generated on this host", out)
-            self.assertIn("<!-- generated for", out)
-            os.unlink(gen)
-            rc, out = sh.run('PKGFAM=rpm; settings_stock "$BUNDLE_DIR/stock"')
-            self.assertIn("the shipped reference stock-4.14.10-", out)
-            self.assertTrue(filecmp.cmp(os.path.join(sh.bundle, "stock/ossec.conf"), os.path.join(STOCK, "ossec.conf"), shallow=False))
-        finally:
-            sh.close()
 
 class _FakeDashboard:
     """Saved objects as OpenSearch Dashboards keeps them: _find, _import (no overwrite: conflicts), GET, PUT (attributes
@@ -365,57 +251,6 @@ NDJSON = [
                                                    "kibanaSavedObjectMeta": {"searchSourceJSON": json.dumps({"query": {"query": "rule.level >= 10", "language": "kuery"}})}}},
 ]
 
-
-class Rule20(unittest.TestCase):
-    def setUp(self):
-        self.t = tempfile.mkdtemp(prefix="rule20-")
-        self.nd = os.path.join(self.t, "saved-objects.ndjson")
-        open(self.nd, "w").write("\n".join(json.dumps(o) for o in NDJSON) + "\n")
-        self.ledger = os.path.join(self.t, "saved-objects-ledger.json")
-
-    def tearDown(self):
-        shutil.rmtree(self.t, ignore_errors=True)
-
-    def run_on(self, mod, dash, fn, *a):
-        with mock.patch.object(mod, "http", dash.http), mock.patch.object(mod, "idx_password5", lambda: "x"):
-            return quiet(getattr(mod, fn), *a)
-
-    def test_rollback_resets_only_the_attributes_the_tool_changed(self):
-        dash = _FakeDashboard()
-        rc, out = self.run_on(H, dash, "import_saved_objects", self.nd)
-        self.assertEqual(rc, 0, out)
-        led = json.load(open(self.ledger))
-        self.assertEqual(sorted(led["index-pattern/wazuh-alerts-*"]["attributes"]), ["timeFieldName", "title"])
-        pat = dash.objs[("index-pattern", "wazuh-alerts-*")]["attributes"]
-        pat["fieldFormatMap"] = json.dumps({"wazuh.rule.level": {"id": "string"}})       # the administrator's later edit (S5)
-        n0 = len(dash.calls)
-        rc, out = self.run_on(H, dash, "rollback_saved_objects", self.ledger)
-        self.assertEqual(rc, 0, out)
-        self.assertEqual(pat["title"], "wazuh-alerts-*")
-        self.assertEqual(pat["timeFieldName"], "timestamp")
-        self.assertIn("fieldFormatMap", pat)                                            # survives
-        s1 = dash.objs[("search", "s1")]["attributes"]
-        self.assertEqual(s1["columns"], ["rule.level"])
-        self.assertIn('"rule.level >= 10"', s1["kibanaSavedObjectMeta"]["searchSourceJSON"])
-        self.assertEqual({m for m, _ in dash.calls[n0:]}, {"GET", "PUT"})              # never a whole copy, never a delete
-
-    def test_an_attribute_someone_changed_since_is_left(self):
-        dash = _FakeDashboard()
-        self.run_on(H, dash, "import_saved_objects", self.nd)
-        dash.objs[("index-pattern", "wazuh-alerts-*")]["attributes"]["title"] = "admin-title"
-        rc, out = self.run_on(H, dash, "rollback_saved_objects", self.ledger)
-        self.assertEqual(dash.objs[("index-pattern", "wazuh-alerts-*")]["attributes"]["title"], "admin-title")
-        self.assertIn("changed since the tool wrote it", out)
-
-    def test_a_rerun_never_overwrites_an_existing_object(self):
-        dash = _FakeDashboard()
-        self.run_on(H, dash, "import_saved_objects", self.nd)
-        pat = dash.objs[("index-pattern", "wazuh-alerts-*")]["attributes"]
-        pat["fieldFormatMap"] = "admin"
-        rc, out = self.run_on(H, dash, "import_saved_objects", self.nd)
-        self.assertEqual(pat.get("fieldFormatMap"), "admin")
-        self.assertIn("not overwritten", out)
-        self.assertFalse(any("overwrite=true" in p for _, p in dash.calls))
 
 
 

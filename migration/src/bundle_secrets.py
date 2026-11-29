@@ -2,12 +2,11 @@
 """bundle_secrets.py - delete a migration bundle's secrets, then search for them by value (rule 13). Python 3.8+,
 standard library only.
 
-    bundle_secrets.py sweep --bundle DIR [--search DIR]... [--outside FILE]... [--keep-parts]
+    bundle_secrets.py sweep --bundle DIR [--search DIR]... [--since EPOCH] [--outside FILE]... [--keep-parts]
 
-One implementation for every place a bundle's secrets are cleaned: the all-in-one finish (migrate.sh
-fi_secrets), going back (migrate.sh back.secrets, E2-deb G11: before, only a bundle that reached the finish was
-cleaned, so a bundle abandoned after going back kept every carried secret), `migrate.sh discard` (an abandoned bundle),
-and the cluster finish (cluster/node/finish-node.sh secrets, E2-cluster gap 6: the cluster flow had no finish).
+One implementation for every place a bundle's secrets are cleaned: the end of every export (the folder the file was
+made from) and of every import (the file's decrypted content), whether the run finished or failed (B1), a cluster's
+file included (each worker's settings under nodes/, B2).
 
 1. Every secret value the bundle carried is read first (nothing printed): the 4.x passwords from the bundle's copy of
    wazuh-install-files.tar, the cluster key and integration hook URLs and API keys from the 4.x ossec.conf, the
@@ -35,13 +34,18 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 import tarfile
 
 # Parts of a bundle that hold carried secrets: the all-in-one layout (migrate.sh) and the cluster node layout
-# (cluster/node/export-manager.sh, bundle generations of K5's fold). Globs are relative to the bundle.
+# (the in-place tool's bundle generations of K5's fold, kept harmless). Globs are relative to the bundle.
 PARTS = ["settings", "identity", "identity-noagents", "identity-stage", "indexer", "v4/etc", "v4/config", "v4/rollback",
          "v4/alerts", "indexer-security", "history/data", "history-registry.json", "ruleset-src", "ism-4x.json",
-         "identity.old.*", "identity.gen*", "v4.gen*"]
+         "identity.old.*", "identity.gen*", "v4.gen*",
+         "inputs/V4_INSTALL_FILES_TAR",   # the tool's private copy of the 4.x install files (an input another user owned)
+         "api-users", "archives/data", "settings/base-installed", "settings/candidate", "settings/saved", "ruleset-migration",
+         "groups4",   # B1: the export file's own parts (the Server API users' hashes, the archives, the converted settings)
+         "nodes"]     # B2: a cluster export's per-node parts (each worker's settings, its ossec.conf with the cluster key)
 PEM = re.compile(rb"BEGIN (RSA |EC |ENCRYPTED )?PRIVATE KEY")
 BCRYPT = re.compile(rb"\$2[aby]\$[0-9]{2}\$")
 CRED_MEMBERS = re.compile(r"(^|/)(wazuh-passwords\.txt|credentials\.env|[^/]*-key\.pem|admin-key\.pem)$")
@@ -78,6 +82,7 @@ def carried_values(b):
         vals["4.x password of " + u] = v
     rb = os.path.join(b, "v4/rollback/var-ossec.tar.gz")
     confs = [_read(os.path.join(b, f)) for f in ("v4/config/ossec.conf", "v4/etc/ossec.conf")] + [_tar_member(rb, "var/ossec/etc/ossec.conf")]
+    confs += [_read(f) for f in sorted(glob.glob(os.path.join(b, "nodes", "*", "v4", "config", "ossec.conf")))]   # B2: each worker's
     for c in confs:
         for k in re.findall(r"<cluster>.*?<key>([^<]+)</key>", c, re.S):
             vals["4.x cluster key"] = k
@@ -89,12 +94,39 @@ def carried_values(b):
          or _tar_member(rb, "var/ossec/etc/authd.pass").strip())
     if e:
         vals["enrollment password"] = e
+    try:   # B1: the agents' keys, as the identity tool's bundle carries them
+        for a in json.loads(_read(os.path.join(b, "identity/manifest.json")) or "{}").get("agents", []):
+            if a.get("key"):
+                vals["key of agent %s" % a.get("id")] = a["key"]
+    except (ValueError, AttributeError):
+        pass
     for keys in (_read(os.path.join(b, "v4/etc/client.keys")), _tar_member(rb, "var/ossec/etc/client.keys")):
         for line in keys.splitlines():
             f = line.split()
             if len(f) >= 4 and not line.startswith("#") and not f[1].startswith("!"):
                 vals["key of agent " + f[0]] = f[3]
     return {k: v for k, v in vals.items() if len(v) >= 8}
+
+
+V5_CREDENTIALS = ("/etc/wazuh-indexer/export/credentials.env", "/etc/wazuh-manager/export/credentials.env")
+
+
+def live_values():
+    """{label: value} of the live 5.0 credentials (the 5.0 assistant's credentials.env files): the deployment uses them,
+    so they stay where the assistant wrote them, but no copy of them may stay in the bundle (the 5.0 install's own log
+    printed the admin password before its output was masked). MIG_V5_CREDENTIALS (space separated) names other files."""
+    vals = {}
+    paths = os.environ.get("MIG_V5_CREDENTIALS", "").split() or V5_CREDENTIALS
+    for p in paths:
+        for line in _read(p).splitlines():
+            m = re.match(r"^\s*([A-Z0-9_]*(?:PASSWORD|TOKEN|SECRET)[A-Z0-9_]*)\s*=\s*(.*?)\s*$", line)
+            if m:
+                v = m.group(2)
+                if len(v) >= 2 and v[0] == v[-1] and v[0] in "'\"":
+                    v = v[1:-1]
+                if len(v) >= 8:
+                    vals["5.0 credential %s" % m.group(1)] = v
+    return vals
 
 
 DIGESTS = "state/secret-digests.json"
@@ -172,29 +204,92 @@ class Digests:
         return found
 
 
-def shred(path):
-    """Overwrite, then remove, every file under path (shred -u where it exists)."""
+# E15: the old alerts and archives are most of a file (180 MB in the lab): one pass of zeros over them, as over the rest
+# of the folder (export_file.py wipe), instead of shred's three random passes, which made every import end with 60-80 s
+BULK = ("history/data", "archives/data")
+
+
+def status(text):
+    """What the sweep is doing, for the console (WM_SWEEP_STATUS: a file migrate.sh's swept() reads)."""
+    p = os.environ.get("WM_SWEEP_STATUS")
+    if p:
+        try:     # E17: one line each, appended: a quick step (the deletion takes a second now) is still said
+            with open(p, "a") as f:
+                f.write(text + "\n")
+        except OSError:
+            pass
+
+
+def size_mb(path):
+    n = 0
+    for r, _, fs in os.walk(path):
+        for f in fs:
+            try:
+                n += os.path.getsize(os.path.join(r, f))
+            except OSError:
+                pass
+    return n // (1024 * 1024)
+
+
+def zero_all(files, what=None, every=10.0):
+    """E16 (S2, A4, D9): one pass of zeros over many files, then ONE sync and the unlinks: shred -n 0 -z -u per file
+    synced each file and renamed it several times (each rename synced too), which made the deletion of a 200 MB copy of
+    the old alerts take 60-70 s. The same overwrite, the same guarantee once the sync returns. `what`: the status line,
+    with how far it is, at most every `every` seconds."""
+    files = [f for f in files if os.path.isfile(f) and not os.path.islink(f)]
+    total = sum(os.path.getsize(f) for f in files) or 1
+    done, last, zero = 0, time.time(), b"\0" * CHUNK
+    for f in files:
+        try:
+            with open(f, "r+b") as h:
+                n = os.path.getsize(f)
+                while n > 0:
+                    w = min(n, CHUNK)
+                    h.write(zero[:w])
+                    n -= w
+                    done += w
+                    if what and time.time() - last >= every:
+                        status("%s: %d %%" % (what, done * 100 // total))
+                        last = time.time()
+        except OSError:
+            pass
+    sync_each(files)
+    for f in files:
+        try:
+            os.unlink(f)
+        except OSError:
+            pass
+
+
+def sync_each(files):
+    """E17 (S6, C7): the zeros of these files on disk before they are unlinked (the dirty pages of an unlinked file are
+    dropped, never written): one fdatasync per file, after every file is written, so the kernel writes them together.
+    os.sync() also waited for every other program's unwritten data (the indexer's, after a load)."""
+    for f in files:
+        try:
+            fd = os.open(f, os.O_WRONLY)
+        except OSError:
+            continue
+        try:
+            os.fdatasync(fd)
+        except OSError:
+            pass
+        finally:
+            os.close(fd)
+
+
+def shred(path, bulk=False, what=None):
+    """Overwrite, then remove, every file under path: one pass of zeros over every file, one fdatasync per file, then the
+    unlinks. E17 (S6, C7): before, every part but the old alerts and archives went through `shred -u` per file (three
+    passes with a sync after each, and a rename per letter of the name, each synced): about 15 syncs per file, and the
+    copy of the 4.x ruleset (hundreds of small files) made the deletion take 25-61 s on the labs' disks. `bulk` is kept
+    for the callers; every part is deleted the same way now."""
     files = [path] if os.path.isfile(path) or os.path.islink(path) else \
         [os.path.join(r, f) for r, _, fs in os.walk(path) for f in fs]
     for f in files:
         if os.path.islink(f):
             os.unlink(f)
-            continue
-        if shutil.which("shred"):
-            subprocess.run(["shred", "-u", f], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        if os.path.exists(f):
-            try:
-                with open(f, "r+b") as h:
-                    n = os.path.getsize(f)
-                    while n > 0:
-                        w = min(n, CHUNK)
-                        h.write(b"\0" * w)
-                        n -= w
-                    h.flush()
-                    os.fsync(h.fileno())
-            except OSError:
-                pass
-            os.unlink(f)
+    zero_all(files, what)
     if os.path.isdir(path):
         shutil.rmtree(path, ignore_errors=True)
 
@@ -280,10 +375,16 @@ def other_bundles(b, roots=("/root", "/home", "/srv", "/opt", "/var/backups")):
 SAMPLE = "v4/alerts-sample"
 
 
-def sweep(bundle, search=(), outside=(), keep_parts=False, roots=None, keep_sample=False):
+def sweep(bundle, search=(), outside=(), keep_parts=False, roots=None, keep_sample=False, fail_in=(), since=None):
     """keep_sample (the way back): the 4.x alerts copied at the freeze are moved to v4/alerts-sample instead of deleted,
     so a new attempt's ruleset verification has 4.x samples (a reinstalled 4.x has few alerts of its own). They are
-    searched like the rest; a sample file that holds a carried value is deleted, never kept."""
+    searched like the rest; a sample file that holds a carried value is deleted, never kept.
+    fail_in (the finish): directories where the installers' working copies were deleted just before; anything found
+    there (a live 5.0 credential, a private key, an installer's credentials archive) fails the sweep instead of being
+    named, so "the secrets are deleted" is never said over a copy left behind.
+    since (E15): files of the --search directories last written before this time (the run's start) were checked by the
+    run that wrote them and are not searched again; the bundle itself always is."""
+    fails = [os.path.abspath(d) + os.sep for d in fail_in if d]
     b = os.path.abspath(bundle)
     if keep_sample and not keep_parts and os.path.isdir(os.path.join(b, "v4", "alerts")):
         shutil.rmtree(os.path.join(b, SAMPLE), ignore_errors=True)
@@ -303,19 +404,50 @@ def sweep(bundle, search=(), outside=(), keep_parts=False, roots=None, keep_samp
         print("  not searched again: %s (shorter than %d characters: no digest is kept of a value that could be guessed from it)"
               % (", ".join(sorted(short)), DIGEST_MIN))
     if not keep_parts:
+        mb = sum(size_mb(p) for pat in PARTS for p in glob.glob(os.path.join(b, pat)))
+        what = "Deleting the unencrypted copy of the file%s" % (" (%d MB)" % mb if mb else "")
+        status(what + ".")
         for pat in PARTS:
             for p in sorted(glob.glob(os.path.join(b, pat))):
-                shred(p)
+                shred(p, bulk=pat in BULK, what=what)
                 print("deleted %s" % os.path.relpath(p, b))
         if os.path.exists(os.path.join(b, "MANIFEST.sha256")):
             os.unlink(os.path.join(b, "MANIFEST.sha256"))
-    needles = {k: v.encode() for k, v in vals.items()}
+    live = {k: v for k, v in live_values().items() if v not in vals.values()}
+    if live:
+        print("live 5.0 credentials searched for in the bundle too: %d" % len(live))
+    needles = {k: v.encode() for k, v in list(vals.items()) + list(live.items())}
     left, named = [], []
+    files, old = [], 0
     for f in walk(b, *[s for s in search if s and os.path.exists(s)]):
+        if since is not None and not f.startswith(b + os.sep):
+            try:
+                if os.path.getmtime(f) < since:
+                    old += 1
+                    continue
+            except OSError:
+                continue
+        files.append(f)
+    seen = set()
+    files = [f for f in files if not (f in seen or seen.add(f))]   # the bundle lies inside the work folder: once
+    status("Checking the %d file(s) this run wrote for a copy of a secret." % len(files))
+    if since is not None:
+        print("searched: %d file(s) this run wrote; %d older file(s) of the work folder were checked by the runs that wrote them" % (len(files), old))
+    # E15-cluster-deb: the tool's own private copies (the indexer's admin certificate), wiped by the tool at the end of the
+    # run, were named "yours to delete" with a reason about another installer: not named (WM_TOOL_COPIES, colon separated)
+    own = [os.path.abspath(d) + os.sep for d in os.environ.get("WM_TOOL_COPIES", "").split(":") if d]
+    for f in files:
         inside = f.startswith(b + os.sep)
+        if not inside and any(f.startswith(d) for d in own):
+            continue
         if os.path.realpath(f) in (os.path.realpath(os.path.join(b, DIGESTS)), os.path.realpath(os.path.join(b, DIGESTS + ".tmp"))):
             continue        # the record itself: digests, not values
         for label, where, archived in scan_file(f, needles, digests):
+            if not inside and any(f.startswith(d) for d in fails):
+                left.append("%s in %s (a working copy the finish deletes: delete it and run the same command again)" % (label, where))
+                continue
+            if not inside and label in live:
+                continue        # the 5.0 deployment's own credentials outside the bundle (its install files): expected
             if not inside and archived and label not in vals:
                 # an installer's credentials archive in the work directory (the 5.0 install's own, which the live
                 # deployment uses, or a 4.x reinstall's): not this bundle's secret, named for the user
@@ -327,9 +459,8 @@ def sweep(bundle, search=(), outside=(), keep_parts=False, roots=None, keep_samp
                 # (scan_file gives them their own label, so the same file still lands in `left`).
                 # E4-deb wording: the message no longer claims what the key signed (not
                 # checked here, and not true of every key found)
-                named.append("%s (a private key, not a value this bundle carried: the 5.0 installer's -g leaves its CA "
-                             "key in its work directory, and whoever holds a CA key can issue certificates its clients "
-                             "trust; keep it offline or delete it)" % f)
+                named.append("%s (a private key, not a value this file carried: whoever holds a private key can act as "
+                             "what it belongs to; keep it offline or delete it)" % f)
             elif inside and keep_sample and f.startswith(os.path.join(b, SAMPLE) + os.sep):
                 shred(f)
                 print("deleted %s from the kept samples: it holds %s" % (os.path.relpath(f, b), label))
@@ -368,11 +499,14 @@ def main(argv=None):
     p.add_argument("--outside", action="append", default=[], help="a credentials file outside the bundle to name if present")
     p.add_argument("--keep-parts", action="store_true", help="search only, delete nothing")
     p.add_argument("--keep-sample", action="store_true", help="the way back: keep the 4.x alerts as v4/alerts-sample")
+    p.add_argument("--fail-in", action="append", default=[], help="a directory where any credential or key found fails the sweep (the finish)")
     p.add_argument("--roots", action="append", help="where other bundles are looked for (default /root /home /srv /opt "
                                                        "/var/backups, or MIG_BUNDLE_ROOTS, colon separated: tests)")
+    p.add_argument("--since", type=float, help="search only the files of --search written at or after this time (epoch "
+                                                "seconds: the run's start); the bundle is always searched")
     a = ap.parse_args(argv)
     roots = a.roots or [r for r in os.environ.get("MIG_BUNDLE_ROOTS", "").split(":") if r] or None
-    return sweep(a.bundle, a.search, a.outside, a.keep_parts, roots, a.keep_sample)
+    return sweep(a.bundle, a.search, a.outside, a.keep_parts, roots, a.keep_sample, a.fail_in, a.since)
 
 
 if __name__ == "__main__":

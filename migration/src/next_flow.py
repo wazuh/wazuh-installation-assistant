@@ -1,44 +1,51 @@
 #!/usr/bin/env python3
-"""next_flow.py - the one-command flow's helpers (migrate.sh with no command, or `migrate.sh next`). Python 3.8+,
-standard library only.
+"""next_flow.py - the questions of wazuh-migrate export and import. Python 3.8+, standard library only.
 
-Every question the migration asks a person lives in a decisions file (JSON). This module finds the next open one and
-prints it, asks the flow's own questions (the inputs it cannot find, the point of no return, the role loss, SSH access
-for a cluster) and reads their answers, and builds a cluster inventory from the 4.x master.
+Every question the tool asks a person lives in a decisions file (JSON). This module finds the open ones and prints them,
+asks the flow's own questions (the inputs it cannot find, the role loss of the old alerts, whether to activate rules
+that did not verify cleanly) and reads their answers, and for a cluster (B2) the node lists, the SSH access question and
+the matching of the export's managers to this 5.x's.
 
   next_flow.py question FILE...                   print the first open question (exit 0), or nothing (exit 1)
   next_flow.py open FILE...                       exit 0 when any question is open, else 1 (prints nothing)
   next_flow.py answer FILE SECTION ID             print the answer ("action") of a flow question; exit 1 when open
   next_flow.py ask FILE SECTION ID JSON           write a flow question (kept as is when it is already answered)
-  next_flow.py no-return FILE COMMAND KIND        the point-of-no-return question (KIND: all-in-one or cluster)
   next_flow.py role-loss FILE AUDIT-JSON          the role-loss question of the history (rule 9)
-  next_flow.py carry-answers OLD NEW              a new attempt after going back keeps the earlier answers
-  next_flow.py attempt-answers FILE STAMP|-       set aside the point-of-no-return and finish answers of another attempt
   next_flow.py inputs FILE NAME=PATH|-...         for each input: the given or found path, else the answered one, else
                                                   a question; prints NAME=value lines (shell-quoted); exit 3 if one is open
+  next_flow.py finish-notes FILE                  the last lines of an import (rules left out, items not needed, where
+                                                  the migrated rules' alerts are)
   next_flow.py last-failure RESULTS-DIR           "<description>\\t<log>" of the newest failed step result
-  next_flow.py cluster-role OSSEC-CONF            single, master, or "worker <master address>"
-  next_flow.py v5-config-check CONFIG.YML INVENTORY  the 5.0 config.yml against the inventory, before anything is removed
-  next_flow.py cluster-inventory OUT --install-files TAR [--inputs JSON] [--api URL]
-                                                  write the inventory (managers from the cluster API, indexer and
-                                                  dashboard nodes from the install files' config.yml) and the 5.0
-                                                  config.yml beside it; SSH access is left for the ssh question
-  next_flow.py ssh INVENTORY FILE                 fill the inventory's SSH user and key from the answer (exit 0), or
-                                                  ask for them (exit 3)
+  next_flow.py cluster-role OSSEC-CONF            single, master, or "worker <master address>" (4.x ossec.conf or 5.x
+                                                  wazuh-manager.conf)
+  next_flow.py nodes4 OUT TAR MANAGERS FILEBEAT   the 4.x cluster's node list (B2), kept with its answered SSH access
+  next_flow.py nodes5 OUT MANAGERS CONF [DASH]    the 5.x cluster's node list (B2)
+  next_flow.py nodes LIST [ROLE...]               "name role address" lines of a node list
+  next_flow.py ssh LIST FILE                      fill the node list's SSH user and key from the answer (exit 0; a
+                                                  corrected answer replaces the earlier one), or ask (exit 3)
+  next_flow.py ssh-args LIST                      "user key port" of the SSH access in a node list
+  next_flow.py ssh-refused FILE WHY               the answered SSH access did not work: asked again at once, saying why
+  next_flow.py ssh-worked FILE                    it worked on every node: the earlier "did not work" note goes
+  next_flow.py match OUT FILE M4 W4 M5 W5 SAME    the 4.x manager whose settings each 5.x manager gets; exit 3 when asked
+  next_flow.py node-dec get|put FILE NODE F [1]   a node's own questions as a file of their own, and back
+  next_flow.py prompt COMMAND FILE...             ask every open question at the terminal, in plain words; write the
+                                                  answers (0), nothing open (1), stopped by the person (130), stop
+                                                  here on purpose (3)
+  next_flow.py ruleset-pending FILE               exit 0 when a ruleset question is open (a rule left out is not)
+  next_flow.py left-out FILE                      the custom rules left out of the migration, for after it
 """
 import glob
 import json
 import os
 import re
 import shlex
-import ssl
+import shutil
 import sys
 import tarfile
+import tempfile
 import time
-import urllib.request
-import base64
 
-FLOW_SECTIONS = ("inputs", "ssh-access", "point-of-no-return", "history-roles", "unclassified-finish")
+FLOW_SECTIONS = ("inputs", "ssh-access", "agent-packages", "node-match", "ruleset-activate", "history-roles")
 SETTINGS_ANSWERS = ("keep", "replace", "omit")
 
 
@@ -81,10 +88,28 @@ def flow_open(e):
     return e.get("action") in (None, "")
 
 
+def not_built(rs):
+    """The custom rules ("rule:<id>") the ruleset tool will not build: covered by 5.0 and not answered "migrate", or left
+    out of the migration by an answer. A question about a field or a finding only they use is no question."""
+    out = set()
+    for rid, e in (rs.get("covered") or {}).items():
+        if isinstance(e, dict) and e.get("action") != "migrate":
+            out.add("rule:%s" % rid)
+    for e in (rs.get("stock") or {}).values():
+        if isinstance(e, dict) and e.get("leave_out"):
+            out.update(e.get("used_by") or [])
+    return out
+
+
+def only_unbuilt(e, skip):
+    used = set((e or {}).get("used_by") or [])
+    return bool(used) and used <= skip
+
+
 def open_questions(d):
     """(section, id, text, how to answer) of every open question of one decisions file, in the order the flow asks."""
     out = []
-    for sec in ("inputs", "ssh-access"):
+    for sec in ("inputs", "ssh-access", "agent-packages"):
         for e in flow_entries(d, sec):
             if flow_open(e):
                 out.append((sec, e.get("id"), e.get("question", ""), e.get("answer", "")))
@@ -107,17 +132,18 @@ def open_questions(d):
                     how += " (%s)" % allowed
                 if ans and "replace" in ans:
                     how += "; \"replace\" takes the new value in \"value\" (a number can be written 10 or \"10\")"
-                how += ", and a few words in \"reason\" (every answer needs one; it is kept in the settings report)"
+                how += "; a few words in \"reason\" are optional (kept in the settings report)"
                 out.append((sec, (g + "/" if g else "") + i, "%s%s: %s" % (where, opt or i, text or "see the converter's report"), how))
     rs = d.get("ruleset")
     if isinstance(rs, dict) and rs:
+        skip = not_built(rs)
         for name, e in sorted((rs.get("fields") or {}).items()):
-            if isinstance(e, dict) and e.get("action") is None and e.get("required", True) is not False:
+            if isinstance(e, dict) and e.get("action") is None and e.get("required", True) is not False and not only_unbuilt(e, skip):
                 out.append(("ruleset", "fields/" + name, "the 4.x field %s (used by %s) has no 5.0 field" % (name, ", ".join(e.get("used_by") or [])),
                             "set \"action\" to \"map\" with the 5.0 field in \"wcs\", or to \"drop\""))
         hints = d.get("ruleset-hints") if isinstance(d.get("ruleset-hints"), dict) else {}
         for key, e in sorted((rs.get("stock") or {}).items()):
-            if isinstance(e, dict) and (not e.get("integration") or (not key.startswith("decoder:") and not e.get("selection"))):
+            if isinstance(e, dict) and not e.get("leave_out") and (not e.get("integration") or (not key.startswith("decoder:") and not e.get("selection"))):
                 h = hints.get("stock/" + key) or {}
                 text = "the stock 4.x %s is used by custom content (%s): name the 5.0 integration that receives its events" % (key, ", ".join(e.get("used_by") or []))
                 if h.get("decoders_4x") or h.get("groups_4x"):
@@ -130,20 +156,24 @@ def open_questions(d):
                             "(for example {\"process.name\": \"sshd\", \"event.outcome\": \"failure\"})")
                     if h.get("fields_file"):
                         how += "; the 5.0 field names are listed in %s" % h["fields_file"]
+                if h.get("proposal"):
+                    how += "; the tool proposes \"integration\": %s, \"selection\": %s (%s)" % (
+                        json.dumps(h["proposal"]["integration"]), json.dumps(h["proposal"]["selection"]), h["proposal"]["why"])
+                how += "; or set \"leave_out\" to true to leave %s out of the migration (listed for after it)" % ", ".join(e.get("used_by") or ["the custom rule"])
                 out.append(("ruleset", "stock/" + key, text, how))
         for rid, e in sorted((rs.get("feeds") or {}).items()):
             if isinstance(e, dict) and e.get("selector_needed") and not e.get("selector"):
                 out.append(("ruleset", "feeds/" + rid, "the root rule %s needs a decoder check that selects its events" % rid,
                             "write the check in \"selector\""))
         for rid, e in sorted((rs.get("findings") or {}).items()):
-            if isinstance(e, dict) and e.get("action") is None and not e.get("mitre"):
+            if isinstance(e, dict) and e.get("action") is None and not e.get("mitre") and "rule:%s" % rid not in skip:
                 out.append(("ruleset", "findings/" + rid, "the 4.x rule %s has no MITRE technique but looks like a security finding (%s)" % (rid, e.get("why", "")),
                             "add techniques in \"mitre\", or set \"action\" to \"finding\" or \"telemetry\""))
         if rs.get("review") != "accepted":
             out.append(("ruleset", "review", "read the ruleset tool's review (the block \"Review before activate\" of its report.md, "
-                        "printed above in the run's output and kept in the bundle's ruleset-migration/report.md)",
+                        "printed above in the run's output and kept in ruleset-migration/report.md)",
                         "set \"review\" to \"accepted\""))
-    for sec in ("unclassified-decision", "history-roles", "point-of-no-return", "unclassified-finish"):
+    for sec in ("node-match", "ruleset-activate", "history-roles"):
         for e in flow_entries(d, sec):
             if flow_open(e):
                 ch = e.get("choices") or []
@@ -155,6 +185,50 @@ def open_questions(d):
             for sec, ident, text, how in open_questions(nd):
                 out.append(("nodes\", \"%s\", \"%s" % (node, sec), ident, "node %s: %s" % (node, text), how))
     return out
+
+
+def left_out(d):
+    """[(stock key, custom rules)] of the stock questions answered "leave out"."""
+    rs = d.get("ruleset") if isinstance(d.get("ruleset"), dict) else {}
+    return [(k, e.get("used_by") or []) for k, e in sorted((rs.get("stock") or {}).items()) if isinstance(e, dict) and e.get("leave_out")]
+
+
+def cmd_ruleset_pending(path):
+    """ruleset-pending FILE: exit 0 when a ruleset question is open (one left out of the migration is not), else 1."""
+    return 0 if any(sec == "ruleset" for sec, *_ in open_questions(load(path))) else 1
+
+
+def cmd_left_out(path):
+    """left-out FILE: one line per custom rule left out of the migration, to set up again on 5.0 after it."""
+    d = load(path)
+    rows = left_out(d)
+    for (key, used), _ in zip(rows, range(50)):
+        print("left for after the migration: %s (it builds on the 4.x stock %s); it is not migrated. Set it up again on "
+              "5.0 once the migration is finished" % (", ".join(u.replace(":", " ") for u in used) or "a custom rule", key.replace(":", " ")))
+    return 0 if rows else 1
+
+
+def cmd_finish_notes(path):
+    """finish-notes FILE: the last lines of a finished migration, in plain words: the custom rules left out (to set up
+    again on 5.0), the custom items the ruleset tool found nothing to migrate in, and where the alerts of the migrated
+    rules are."""
+    d = load(path)
+    for (key, used), _ in zip(left_out(d), range(50)):
+        rules = ", ".join(u.replace(":", " ") for u in used) or "a custom rule"
+        print("Not migrated: %s, because it builds on the 4.x %s, which Wazuh 5.x does not have. Set it up again on "
+              "Wazuh 5.x if you need it." % (rules, key.replace(":", " ")))
+    h = d.get("ruleset-hints") if isinstance(d.get("ruleset-hints"), dict) else {}
+    r = h.get("review") if isinstance(h.get("review"), dict) else {}
+    # E16-aio-same A6: a review an earlier tool wrote may still name a list the 4.x package ships, and say "5.0"
+    items = [re.sub(r"\b5\.0\b", "5.x", x) for x in r.get("not_applicable_items") or []
+             if not re.search(r"etc/lists/(audit-keys|security-eventchannel|amazon/aws-(eventnames|sources)|"
+                              r"malicious-ioc/(malicious-ip|malicious-domains|malware-hashes))\b", str(x))]
+    if items:
+        print("Not needed on Wazuh 5.x: %s." % "; ".join(items))
+    if r.get("migrate"):
+        print("The alerts of your migrated rules are stored in the index wazuh-findings-v5-other: search it in the "
+              "dashboard's Discover page (the Security Analytics detector view does not count them).")
+    return 0
 
 
 def files_of(args):
@@ -219,71 +293,6 @@ def cmd_ask(path, section, ident, js):
     return 0
 
 
-AFTER_OUTAGE = ("point-of-no-return", "unclassified-finish", "unclassified-decision")
-
-
-def cmd_attempt_answers(path, stamp):
-    """attempt-answers FILE STAMP: the answers that belong to one attempt's outage are never read by another attempt.
-    STAMP "-" (this attempt has not frozen 4.x yet): every point-of-no-return and finish answer in the file is from an
-    earlier attempt; set aside under "earlier-attempts" (kept, never read). Otherwise STAMP names this attempt (its state
-    directory and the mark written there once): a point-of-no-return entry written for another one is set aside, so a
-    "confirm" given to an earlier attempt can never skip this attempt's stop."""
-    d = load(path)
-    if not d:
-        return 0
-    moved = []
-
-    def take(holder, sec, where):
-        v = holder.pop(sec, None)
-        if v:
-            moved.append({"section": sec, "where": where, "entries": v,
-                          "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())})
-
-    if stamp == "-":
-        for sec in AFTER_OUTAGE:
-            take(d, sec, "")
-            for node, nd in (d.get("nodes") or {}).items():
-                if isinstance(nd, dict):
-                    take(nd, sec, node)
-    else:
-        e = flow_entry(d, "point-of-no-return", "confirm-no-return")
-        if e is not None and e.get("attempt") != stamp:
-            take(d, "point-of-no-return", "")
-    if not moved:
-        return 0
-    d.setdefault("earlier-attempts", []).extend(moved)
-    save(path, d)
-    print("answers of an earlier attempt set aside in %s (section \"earlier-attempts\"; never read): %s. The point of no "
-          "return is asked again after this attempt's outage." % (path, ", ".join(sorted({m["section"] for m in moved}))))
-    return 0
-
-
-def cmd_no_return(path, command, kind, stamp=""):
-    back = "%s back" % command
-    ask(path, "point-of-no-return", {
-        "id": "confirm-no-return", "action": None, "choices": ["confirm"], "attempt": stamp or None,
-        "question": "POINT OF NO RETURN. 5.0 now serves the agents of this %s as 4.x agents, and the old alerts are loaded. "
-                    "Until you confirm, '%s' returns to 4.14.x from the bundle. After the confirmation the agents are upgraded "
-                    "to 5.0 and going back is refused: an upgraded agent cannot return to a 4.x manager. Answer \"confirm\" "
-                    "to upgrade the agents and finish." % ("cluster" if kind == "cluster" else "host", back)})
-    return 0
-
-
-def cmd_carry_answers(old, new):
-    """carry-answers OLD NEW: a new attempt after going back keeps the person's answers (inputs, SSH access, settings,
-    groups, ruleset, role loss) from the attempt that went back; only the point of no return and the finish's raw
-    question are asked again. An answer already in NEW is kept."""
-    o, n = load(old), load(new)
-    for k, v in o.items():
-        if k in AFTER_OUTAGE or k in ("earlier-attempts",) or k in n:
-            continue
-        n[k] = v
-    if n:
-        save(new, n)
-    print("answers carried from %s: %s" % (old, ", ".join(sorted(k for k in n if k in o)) or "none"))
-    return 0
-
-
 def cmd_role_loss(path, audit):
     roles = []
     try:
@@ -319,11 +328,121 @@ def found(kind, p):
     return os.path.isfile(p)
 
 
+def unsafe(p):
+    """Why a file or folder this tool runs as root could be changed by another user, or None: it (any file in it, for a
+    folder) or a folder above it is not owned by root (or by the user running the tool), or group or others may write
+    to it (a folder with the sticky bit, such as /tmp, only above it)."""
+    import stat
+    me = os.geteuid()
+    mask = 0o022 if me == 0 else 0o002      # as root (every real run) group-writable is refused too; tests run as a user
+
+    def bad(q, top):
+        try:
+            s = os.lstat(q)
+        except OSError:
+            return None
+        if s.st_uid not in (0, me):
+            return "%s is owned by another user (uid %d)" % (q, s.st_uid)
+        if s.st_mode & mask and not stat.S_ISLNK(s.st_mode) and not (not top and stat.S_ISDIR(s.st_mode) and s.st_mode & stat.S_ISVTX):
+            return "%s can be written by %s" % (q, "group and others" if s.st_mode & 0o022 == 0o022 else ("others" if s.st_mode & 0o002 else "its group"))
+        return None
+    p = os.path.realpath(p)
+    todo = [p]
+    if os.path.isdir(p):
+        for r, ds, fs in os.walk(p):
+            todo += [os.path.join(r, x) for x in ds + fs if "__pycache__" not in r]
+    for q in todo:
+        w = bad(q, True)
+        if w:
+            return w
+    q = os.path.dirname(p)
+    while True:
+        w = bad(q, False)
+        if w:
+            return w
+        if q == os.path.dirname(q):
+            return None
+        q = os.path.dirname(q)
+
+
+PLAIN = {"V4_INSTALL_FILES_TAR": "The 4.x installation files", "IDENTITY_TOOL": "The identity tool",
+         "RMIG_DIR": "The ruleset tool folder"}
+
+
+def private_copy(name, kind, src, copies):
+    """A copy of an input another user could change, that only this tool can change: <copies>/<name>/<its name>, in
+    folders of mode 700, files 600 (700 for a file its owner could run), owned by the user running the tool (root on a
+    real run); symbolic links are followed and copied as files. The copy is what runs, so nobody else can change it
+    during the run (M6). It is made once: a later round of the same run uses it again when it came from the same place
+    (<copies>/<name>.source). Returns (path of the copy, True when made now), or (None, why) when no safe copy can be
+    made (a folder above <copies> can be changed by another user)."""
+    if not copies:
+        return None, "no private folder for a copy"
+    import stat
+    src = os.path.realpath(src)
+    dest_dir = os.path.join(copies, name)
+    dest = os.path.join(dest_dir, os.path.basename(src.rstrip("/")) or name)
+    side = os.path.join(copies, name + ".source")
+    try:
+        old = open(side).read().strip()
+    except OSError:
+        old = None
+    if old == src and found(kind, dest) and not unsafe(dest):
+        return dest, False
+    old_umask = os.umask(0o077)
+    try:
+        os.makedirs(copies, exist_ok=True)
+        os.chmod(copies, 0o700)
+        tmp = tempfile.mkdtemp(prefix=".%s." % name, dir=copies)
+        os.chmod(tmp, 0o700)
+        t_dest = os.path.join(tmp, os.path.basename(dest))
+        if kind == "dir":
+            shutil.copytree(src, t_dest, symlinks=False, ignore=shutil.ignore_patterns("__pycache__", "*.pyc", ".git"))
+        else:
+            shutil.copyfile(src, t_dest)
+        for r, ds, fs in os.walk(tmp):
+            for x in ds:
+                os.chmod(os.path.join(r, x), 0o700)
+            for x in fs:
+                q = os.path.join(r, x)
+                os.chmod(q, 0o700 if os.stat(q).st_mode & stat.S_IXUSR else 0o600)
+        if os.path.lexists(dest_dir):
+            shutil.rmtree(dest_dir)
+        os.rename(tmp, dest_dir)
+        with open(side + ".tmp", "w") as f:
+            f.write(src + "\n")
+        os.replace(side + ".tmp", side)
+    except OSError as e:
+        return None, "the copy failed: %s" % e
+    finally:
+        os.umask(old_umask)
+    w = unsafe(dest)
+    if w:
+        return None, w
+    return dest, True
+
+
+def reask(path, section, entry):
+    """Write a flow question even when an answer is there: the answer was refused (kept under "refused")."""
+    d = load(path)
+    old = flow_entry(d, section, entry["id"])
+    if old is not None and not flow_open(old):
+        entry["refused"] = {"answer": {k: old.get(k) for k in (old.get("fill") or ["action"])},
+                            "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
+    entry.setdefault("asked", time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()))
+    d[section] = [e for e in flow_entries(d, section) if not (isinstance(e, dict) and e.get("id") == entry["id"])] + [entry]
+    save(path, d)
+
+
 def cmd_inputs(path, *pairs):
     """NAME=given (the environment's value or the default) per input; a NAME given as NAME! was set explicitly and is
     used as it is. Search order: the given path, the answer in the decisions file, the usual places (the current
-    directory, /root, the directory the one-file tool was started from)."""
+    directory, /root, the directory the one-file tool was started from). A copy another user could change (unsafe) is
+    replaced by a private copy (private_copy, in WM_INPUT_COPIES) that the run uses, and one plain line (NOTE<tab>...)
+    says so; only when no safe copy can be made is it passed over, and the question says why."""
     d = load(path)
+    copies = os.environ.get("WM_INPUT_COPIES", "")
+    notes = []
     roots = [os.getcwd(), "/root", os.environ.get("WM_ORIGIN_DIR", "")]
     out, rc = [], 0
     for p in pairs:
@@ -331,33 +450,47 @@ def cmd_inputs(path, *pairs):
         explicit = name.endswith("!")
         name = name.rstrip("!")
         kind, what, names = INPUTS[name]
-        if explicit:
-            out.append((name, given))
+        if explicit and not os.path.exists(given):
+            out.append((name, given))       # set by the person: used as it is (assess says it is missing)
             continue
         e = flow_entry(d, "inputs", name)
-        val = None
-        if found(kind, given):
-            val = given
-        elif e is not None and not flow_open(e) and found(kind, e.get("path")):
-            val = e["path"]
-        else:
-            for r in roots:
-                for n in names:
-                    c = os.path.join(r, n) if r else ""
-                    if found(kind, c):
-                        val = c
-                        break
-                if val:
-                    break
+        answered = e.get("path") if e is not None and not flow_open(e) else None
+        cands = [given] if explicit else [given, answered] + [os.path.join(r, n) for r in roots if r for n in names]
+        if explicit and answered:
+            cands.append(answered)           # an explicit copy refused as unsafe: the answer given since
+        val, refused = None, None
+        for c in cands:
+            if not c or not (os.path.exists(c) if explicit and c == given else found(kind, c)):
+                continue
+            w = unsafe(c)
+            if w:
+                cp, made = private_copy(name, kind, c, copies)
+                if not cp:
+                    refused = refused or (c, made)
+                    continue
+                if made:
+                    notes.append("%s at %s could be changed by users other than root, so the tool uses a copy of it that only root can change." % (PLAIN[name], c))
+                c = cp
+            val = c
+            break
         if val:
             out.append((name, val))
             continue
-        bad = e.get("path") if e and e.get("path") else None
-        ask(path, "inputs", {"id": name, "fill": ["path"], "path": None,
-                             "question": "Where is %s? It was not found at %s nor in the current directory or /root%s." % (
-                                 what, given or "its default place", (" (the path answered, %s, does not hold it)" % bad) if bad else ""),
-                             "answer": "write the absolute path in \"path\""})
+        if refused:
+            reask(path, "inputs", {"id": name, "fill": ["path"], "path": None,
+                                   "question": "Where is %s? The copy at %s can be changed by another user and the tool "
+                                               "could not make a safe copy of it. Give a copy kept by root, for example "
+                                               "in /root." % (what, refused[0]),
+                                   "answer": "write the absolute path in \"path\""})
+        else:
+            bad = e.get("path") if e and e.get("path") else None
+            ask(path, "inputs", {"id": name, "fill": ["path"], "path": None,
+                                 "question": "Where is %s? It was not found at %s nor in the current directory or /root%s." % (
+                                     what, given or "its default place", (" (the path answered, %s, does not hold it)" % bad) if bad else ""),
+                                 "answer": "write the absolute path in \"path\""})
         rc = 3
+    for n in notes:
+        print("NOTE\t%s" % n)
     for name, val in out:
         print("%s=%s" % (name, shlex.quote(val)))
     return rc
@@ -397,13 +530,21 @@ def cluster_conf(text):
     return (get("disabled") or "yes") != "no", get("node_type"), (nodes[0] if nodes else None)
 
 
-def cmd_cluster_role(path):
+def cmd_cluster_role(path, version="4"):
+    """cluster-role CONF [4|5]: single, master or "worker <master address>". 4.x: the <cluster> section's <disabled>; 5.x
+    has no <disabled> (the cluster is always on): a master whose <nodes> are loopback only is a single manager."""
     try:
         text = open(path, errors="replace").read()
     except OSError:
         print("single")
         return 0
     disabled, kind, master = cluster_conf(text)
+    if version == "5":
+        m = re.search(r"<cluster>(.*?)</cluster>", re.sub(r"<!--.*?-->", "", text, flags=re.S), re.S)
+        nodes = re.findall(r"<node>\s*([^<]*?)\s*</node>", m.group(1)) if m else []
+        disabled = not m or bool(re.search(r"<disabled>\s*yes\s*</disabled>", m.group(1)))
+        if not disabled and kind != "worker" and all(n in ("127.0.0.1", "localhost", "::1", "NODE_IP", "") for n in nodes):
+            disabled = True
     if disabled:
         print("single")
     elif kind == "worker":
@@ -463,153 +604,328 @@ def install_files(tar):
     return conf, pw
 
 
-def api_nodes(url, user, password):
-    ctx = ssl.create_default_context()
-    ctx.check_hostname = False
-    ctx.verify_mode = ssl.CERT_NONE   # the 4.x API's own certificate on this host, as every other call of the tool
-    req = urllib.request.Request(url + "/security/user/authenticate?raw=true", method="POST",
-                                 headers={"Authorization": "Basic " + base64.b64encode(("%s:%s" % (user, password)).encode()).decode()})
-    tok = urllib.request.urlopen(req, context=ctx, timeout=30).read().decode().strip()
-    req = urllib.request.Request(url + "/cluster/nodes?limit=1000", headers={"Authorization": "Bearer " + tok})
-    d = json.loads(urllib.request.urlopen(req, context=ctx, timeout=30).read().decode())
-    return [{"name": x["name"], "role": "master" if x.get("type") == "master" else "worker", "address": x.get("ip")}
-            for x in d["data"]["affected_items"]]
-
-
-def build_inventory(conf_text, managers, inputs):
-    nodes = parse_config_yml(conf_text or "")
-    if not managers:
-        managers = [{"name": n["name"], "role": "master" if n.get("node_type") == "master" else "worker", "address": n.get("ip")}
-                    for n in nodes.get("server") or nodes.get("manager") or []]
-    managers = sorted(managers, key=lambda n: (n["role"] != "master", n["name"]))
-    inv = {"ssh": {"user": None, "key": None},
-           "inputs": inputs,
-           "nodes": [{"name": n["name"], "role": "indexer", "address": n.get("ip")} for n in nodes.get("indexer") or []]
-                    + managers
-                    + [{"name": n["name"], "role": "dashboard", "address": n.get("ip")} for n in (nodes.get("dashboard") or [])[:1]],
-           "settings": {},
-           "built_by": "wazuh-migrate on the 4.x master (managers from the cluster API, indexer and dashboard nodes from the install files' config.yml)"}
-    return inv
-
-
-def config5(inv):
-    """The 5.0 assistant's config.yml: the same nodes, the managers under "manager" (4.x calls them "server")."""
-    out = ["nodes:"]
-    for role, key in (("indexer", "indexer"), (None, "manager"), ("dashboard", "dashboard")):
-        ns = [n for n in inv["nodes"] if (n["role"] == role if role else n["role"] in ("master", "worker"))]
-        if not ns:
-            continue
-        out.append("  %s:" % key)
-        for n in ns:
-            out.append("    - name: %s" % n["name"])
-            out.append('      ip: "%s"' % n["address"])
-            if not role:
-                out.append("      node_type: %s" % n["role"])
-    return "\n".join(out) + "\n"
-
-
-def cmd_cluster_inventory(out, *args):
-    a = dict(zip(args[0::2], args[1::2]))
-    tar = a.get("--install-files")
-    inputs = json.loads(a.get("--inputs") or "{}")
-    conf, pw = install_files(tar)
-    if not conf:
-        print("the install files %s hold no config.yml: write the inventory yourself (cluster/inventory.py says its format) "
-              "and run again with --inventory FILE" % tar)
-        return 1
-    managers, note = [], ""
+def filebeat_hosts(path):
+    """The indexer addresses a 4.x manager's Filebeat sends to (output.elasticsearch.hosts), without the port."""
     try:
-        managers = api_nodes(a.get("--api", "https://localhost:55000"), "wazuh", pw.get(("api", "wazuh"), ""))
-        note = "managers from the cluster API"
-    except Exception as e:   # the API is down: the config.yml's own list
-        note = "managers from config.yml (the cluster API did not answer: %s)" % type(e).__name__
-    inputs.setdefault("v4_install_files", tar)
-    os.makedirs(os.path.dirname(os.path.abspath(out)), exist_ok=True)
-    inv = build_inventory(conf, managers, inputs)
-    v5 = os.path.join(os.path.dirname(os.path.abspath(out)), "config-5.0.yml")
-    with open(v5, "w") as f:
-        f.write(config5(inv))
-    inv["inputs"].setdefault("v5_config", v5)
+        text = open(path, errors="replace").read()
+    except OSError:
+        return []
+    m = re.search(r"^\s*hosts:\s*\[([^\]]*)\]", text, re.M)
+    vals = re.findall(r"[\"']?([^\"',\s]+)[\"']?", m.group(1)) if m else re.findall(r"^\s*-\s*[\"']?([^\"'\s]+)", text.split("hosts:", 1)[1], re.M) if "hosts:" in text else []
+    out = []
+    for v in vals:
+        v = re.sub(r"^https?://", "", v)
+        h = v.rsplit(":", 1)[0] if re.search(r":\d+$", v) else v
+        if h and h not in out:
+            out.append(h)
+    return out
+
+
+def node_list(managers, indexers, dashboards, how):
+    return {"nodes": sorted(managers, key=lambda n: (n["role"] != "master", n["name"]))
+                     + [dict(n, role="indexer") for n in indexers] + [dict(n, role="dashboard") for n in dashboards[:1]],
+            "built_by": how}
+
+
+def keep_ssh(out, inv):
+    """A node list written again keeps the SSH access already answered for it."""
+    try:
+        old = load(out)
+        if isinstance(old.get("ssh"), dict):
+            inv["ssh"] = old["ssh"]
+    except (OSError, ValueError):
+        pass
+    inv.setdefault("ssh", {"user": None, "key": None})
     save(out, inv)
-    print("inventory written to %s: %s; indexer and dashboard nodes from the install files' config.yml" % (out, note))
-    for n in inv["nodes"]:
-        print("  %-10s %-24s %s" % (n["role"], n["name"], n["address"]))
-    print("the 5.0 config.yml for the assistant: %s" % v5)
+    os.chmod(out, 0o600)
+
+
+def cmd_nodes4(out, tar, managers_json, filebeat="/etc/filebeat/filebeat.yml"):
+    """nodes4 OUT TAR MANAGERS FILEBEAT: the 4.x cluster's nodes. The managers from the cluster API on this master
+    (MANAGERS: [{"name","role","address"}], from mig_helper.py cluster-nodes); the indexer and dashboard nodes from the
+    install files' config.yml when it has them, else the indexers this master's Filebeat sends to (no dashboard then)."""
+    managers = json.loads(open(managers_json).read())
+    conf = None
+    try:
+        conf, _ = install_files(tar)
+    except (OSError, tarfile.TarError):
+        pass
+    nodes = parse_config_yml(conf or "")
+    idx = [{"name": n.get("name"), "address": n.get("ip")} for n in nodes.get("indexer") or [] if n.get("ip")]
+    dash = [{"name": n.get("name"), "address": n.get("ip")} for n in nodes.get("dashboard") or [] if n.get("ip")]
+    how = "managers from the cluster API; indexer and dashboard nodes from the install files' config.yml"
+    if not idx:
+        idx = [{"name": h, "address": h} for h in filebeat_hosts(filebeat)]
+        how = "managers from the cluster API; indexers from Filebeat's hosts (the install files hold no config.yml)"
+    if not idx:
+        print("REFUSED: the indexer's address is not known: the install files hold no config.yml and %s names no indexer" % filebeat)
+        return 2
+    keep_ssh(out, node_list(managers, idx, dash, how))
     return 0
 
 
-def cmd_ssh(inventory, path):
+def indexer_hosts5(conf):
+    """The indexer addresses of a 5.x manager's <indexer><hosts> (https://ADDRESS:PORT), without scheme and port."""
+    try:
+        text = re.sub(r"<!--.*?-->", "", open(conf, errors="replace").read(), flags=re.S)
+    except OSError:
+        return []
+    m = re.search(r"<indexer>.*?<hosts>(.*?)</hosts>", text, re.S)
+    out = []
+    for h in re.findall(r"<host>\s*([^<]+?)\s*</host>", m.group(1) if m else ""):
+        h = re.sub(r"^https?://", "", h)
+        h = h.rsplit(":", 1)[0] if re.search(r":\d+$", h) else h
+        if h and h not in out:
+            out.append(h)
+    return out
+
+
+def cmd_nodes5(out, managers_json, conf, dashboard=""):
+    """nodes5 OUT MANAGERS CONF [DASHBOARD-ADDRESS]: the 5.x cluster's nodes: the managers from its cluster API, the
+    indexers this master's <indexer><hosts> names, the dashboard when its address is known."""
+    managers = json.loads(open(managers_json).read())
+    idx = [{"name": h, "address": h} for h in indexer_hosts5(conf)]
+    if not idx:
+        print("REFUSED: %s names no indexer in <indexer><hosts>" % conf)
+        return 2
+    dash = [{"name": dashboard, "address": dashboard}] if dashboard else []
+    keep_ssh(out, node_list(managers, idx, dash, "managers from the cluster API; indexers from <indexer><hosts>"))
+    return 0
+
+
+def cmd_nodes(inv, *roles):
+    """nodes INVENTORY [ROLE...]: "name role address" lines."""
+    for n in load(inv).get("nodes") or []:
+        if not roles or n.get("role") in roles:
+            print("%s %s %s" % (n.get("name"), n.get("role"), n.get("address")))
+    return 0
+
+
+def cmd_ssh_args(inv):
+    """ssh-args INVENTORY: "user key port" of the answered SSH access."""
+    s = load(inv).get("ssh") or {}
+    if not s.get("user") or not s.get("key"):
+        return 1
+    print("%s %s %s" % (s["user"], s["key"], int(s.get("port") or 22)))
+    return 0
+
+
+def cmd_ssh_refused(path, why):
+    """ssh-refused FILE WHY: the SSH access answered did not work on a node: asked again at once, saying why."""
+    d = load(path)
+    e = flow_entry(d, "ssh-access", "ssh")
+    if e is None or flow_open(e):
+        return 1
+    ssh_reopen(path, d, e, why)
+    return 0
+
+
+def cmd_ssh_worked(path):
+    """ssh-worked FILE: the answered SSH access worked on every node: the earlier refused answer and its "did not work"
+    note are taken out of the entry (E15-cluster-deb: they stayed after the right key worked)."""
+    d = load(path)
+    e = flow_entry(d, "ssh-access", "ssh")
+    if e is not None and e.pop("refused", None) is not None:
+        e["question"] = re.sub(r" The last answer did not work: .*$", "", e.get("question") or "")
+        save(path, d)
+    return 0
+
+
+# ---- managers of the export matched to the managers of this 5.x (B2)
+def match_plan(m4, w4, m5, w5, same, answers):
+    """(pairs {5.x manager: 4.x manager or "" (keep its installed settings)}, decided lines, questions). m4/m5: the
+    masters; w4/w5: the workers in order; same: True when every 4.x worker's settings are the same; answers: the
+    person's answers {5.x worker: 4.x manager or ""}. Master to master; workers in order; asked only when the counts
+    differ and the 4.x workers' settings differ."""
+    pairs, said, asks = {m5: m4}, [], []
+    if not w5:
+        if w4:
+            said.append("decided by the tool: the settings of the Wazuh 4.x worker%s %s are not loaded: this Wazuh 5.x has no worker" % ("" if len(w4) == 1 else "s", ", ".join(w4)))
+        return pairs, said, asks
+    if not w4:
+        for w in w5:
+            pairs[w] = m4
+        said.append("decided by the tool: the Wazuh 5.x worker%s %s get%s the settings of the Wazuh 4.x manager %s, the only one in the file"
+                    % ("" if len(w5) == 1 else "s", ", ".join(w5), "s" if len(w5) == 1 else "", m4))
+        return pairs, said, asks
+    if len(w4) == len(w5):
+        for a, b in zip(w5, w4):
+            pairs[a] = b
+        said.append("decided by the tool: the workers are paired in order: %s" % ", ".join("%s gets the settings of %s" % (a, b) for a, b in zip(w5, w4)))
+        return pairs, said, asks
+    if same:
+        for w in w5:
+            pairs[w] = w4[0]
+        said.append("decided by the tool: every Wazuh 4.x worker had the same settings: the Wazuh 5.x worker%s %s get%s them"
+                    % ("" if len(w5) == 1 else "s", ", ".join(w5), "s" if len(w5) == 1 else ""))
+        return pairs, said, asks
+    for k, w in enumerate(w5):
+        if w in answers:
+            pairs[w] = answers[w]
+            continue
+        rec = w4[k] if k < len(w4) else m4
+        asks.append({"id": w, "action": None, "choices": w4 + [m4, "keep"], "recommended": rec, "workers4": w4, "master4": m4,
+                     "question": "Wazuh 4.x had %d worker(s) (%s) and this Wazuh 5.x has %d (%s): which settings go to the Wazuh 5.x "
+                                 "worker %s? Answer with a 4.x manager's name in \"action\", or \"keep\" to keep the settings Wazuh 5.x "
+                                 "installed on it" % (len(w4), ", ".join(w4), len(w5), ", ".join(w5), w),
+                     "answer": "set \"action\" to one of %s, or \"keep\" to keep its installed settings" % ", ".join(w4 + [m4])})
+    if not asks:
+        left = [w for w in w4 if w not in pairs.values()]
+        if left:
+            said.append("the settings of the Wazuh 4.x worker%s %s are not loaded (as you chose)" % ("" if len(left) == 1 else "s", ", ".join(left)))
+    return pairs, said, asks
+
+
+def cmd_match(out, dec, m4, w4, m5, w5, same):
+    """match OUT FILE M4 W4 M5 W5 SAME: the 4.x managers whose settings go to each 5.x manager (W4, W5: comma lists in
+    order; SAME: 1 when every 4.x worker's settings are the same) into OUT; exit 3 when the person must choose (the
+    questions are in FILE, section "node-match")."""
+    w4 = [x for x in w4.split(",") if x]
+    w5 = [x for x in w5.split(",") if x]
+    d = load(dec)
+    answers = {}
+    for e in flow_entries(d, "node-match"):
+        if isinstance(e, dict) and e.get("id") in w5 and not flow_open(e):
+            a = e.get("action")
+            if a == "keep":
+                answers[e["id"]] = ""
+            elif a in w4 + [m4]:
+                answers[e["id"]] = a
+    pairs, said, asks = match_plan(m4, w4, m5, w5, same == "1", answers)
+    if asks:
+        for q in asks:
+            ask(dec, "node-match", q)
+        print("a question is open: which Wazuh 4.x settings go to %s" % ", ".join(q["id"] for q in asks))
+        return 3
+    json.dump({"pairs": pairs, "said": said}, open(out, "w"), indent=1)
+    for l in said:
+        print(l)
+    for a, b in pairs.items():
+        print("settings for the Wazuh 5.x manager %s: %s" % (a, ("from the Wazuh 4.x manager %s" % b) if b else "its installed settings are kept (as you chose)"))
+    return 0
+
+
+def cmd_node_dec(verb, path, node, other, seed=""):
+    """node-dec get FILE NODE OUT [MASTER-ANSWERS-TOO]: the node's own questions (FILE's "nodes" -> NODE) as a decisions
+    file of their own, for the settings stage; with 1, the master's answered settings fill what the node has not
+    answered (its 4.x settings are the master's). node-dec put FILE NODE IN: the node's file back into FILE."""
+    d = load(path)
+    nodes = d.setdefault("nodes", {})
+    if verb == "get":
+        nd = nodes.get(node) if isinstance(nodes.get(node), dict) else {}
+        if seed == "1":
+            s = nd.setdefault("settings", {})
+            for i, e in (d.get("settings") or {}).items():
+                if isinstance(e, dict) and e.get("action") in SETTINGS_ANSWERS and not (isinstance(s.get(i), dict) and s[i].get("action") in SETTINGS_ANSWERS):
+                    s[i] = dict(e, carried_from="the master's answer (the same 4.x settings)")
+        fd = os.open(other, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w") as f:
+            json.dump(nd, f, indent=1, sort_keys=True)
+        return 0
+    nodes[node] = load(other)
+    save(path, d)
+    return 0
+
+
+SSH_QUESTION = ("Which SSH user and private key does this host use to reach the other nodes of the cluster? "
+                "Nodes: %s. The user is root, or has sudo without a password.")
+
+
+def ssh_problem(e):
+    """What is wrong with an SSH answer that can be seen on this host (the key file), or None."""
+    if not re.match(r"^[a-z_][a-z0-9_-]*$", str(e.get("user") or "")):
+        return "the user %r is not a login name (lower-case letters, digits, _ and -)" % e.get("user")
+    try:
+        if not 1 <= int(e.get("port") or 22) <= 65535:
+            raise ValueError
+    except (TypeError, ValueError):
+        return "the port %r is not a number from 1 to 65535" % e.get("port")
+    key = os.path.expanduser(str(e.get("key") or ""))
+    if not os.path.isfile(key):
+        return "the key %s does not exist on this host" % e.get("key")
+    try:
+        head = open(key, "rb").read(4096)
+    except OSError as x:
+        return "the key %s cannot be read (%s)" % (e.get("key"), x.strerror)
+    if head.startswith((b"ssh-", b"ecdsa-")) or key.endswith(".pub"):
+        return "the key %s is a public key: give the private key (the same name without .pub)" % e.get("key")
+    if b"PRIVATE KEY" not in head:
+        return "the file %s is not an SSH private key" % e.get("key")
+    return None
+
+
+def ssh_reopen(path, d, e, why):
+    """The SSH answer did not work: the entry is asked again, the refused answer kept beside it with why."""
+    e["refused"] = {"answer": {k: e.get(k) for k in ("user", "key", "port")}, "why": why,
+                    "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
+    e["key"] = None
+    save(path, d)
+
+
+def cmd_ssh(inventory, path, *only):
+    """The answer in the decisions file is the one used: it is written into the inventory whenever it differs from what
+    the inventory holds (a corrected answer replaces the first one). An answer whose key does not exist on this host is
+    asked again. An inventory of the person's own with SSH access and no answer in the decisions file is used as it is."""
     inv = load(inventory)
     ssh = inv.get("ssh") or {}
-    if ssh.get("user") and ssh.get("key"):
-        return 0
-    e = flow_entry(load(path), "ssh-access", "ssh")
+    d = load(path)
+    e = flow_entry(d, "ssh-access", "ssh")
     if e is not None and not flow_open(e):
-        inv["ssh"] = dict(ssh, user=e["user"], key=e["key"], port=int(e.get("port") or 22))
-        save(inventory, inv)
-        print("SSH access from the answer in %s: user %s, key %s (written into %s)" % (path, e["user"], e["key"], inventory))
+        bad = ssh_problem(e)
+        if bad:
+            ssh_reopen(path, d, e, bad)
+            print("SSH ACCESS ASKED AGAIN: %s." % bad)
+            return 3
+        want = {"user": e["user"], "key": e["key"], "port": int(e.get("port") or 22)}
+        if any(ssh.get(k) != v for k, v in want.items()):
+            inv["ssh"] = dict(ssh, **want)
+            save(inventory, inv)
+            print("SSH access from the answer in %s: user %s, key %s, port %s (written into %s)" % (path, want["user"], want["key"], want["port"], inventory))
         return 0
-    names = ", ".join("%s (%s)" % (n["name"], n["address"]) for n in inv.get("nodes") or [])
-    ask(path, "ssh-access", {"id": "ssh", "fill": ["user", "key"], "user": None, "key": None, "port": 22,
-                             "question": "Which SSH user and private key does this host use to reach every node of the cluster, "
-                                         "itself included? Nodes: %s. The user is root, or has sudo without a password." % names,
-                             "answer": "write the user in \"user\" and the private key's absolute path on this host in \"key\" (\"port\" if not 22)"})
+    if e is None and ssh.get("user") and ssh.get("key"):
+        return 0
+    names = ", ".join(n["name"] if n["name"] == n["address"] else "%s (%s)" % (n["name"], n["address"])
+                      for n in inv.get("nodes") or [] if not only or n["name"] in only)
+    q = {"id": "ssh", "fill": ["user", "key"], "user": None, "key": None, "port": 22, "question": SSH_QUESTION % names,
+         "answer": "write the user in \"user\" and the private key's absolute path on this host in \"key\" (\"port\" if not 22)"}
+    if e is not None:                       # asked again: what was answered and why it did not work stay beside it
+        for k in ("user", "port", "refused"):
+            if e.get(k) not in (None, ""):
+                q[k] = e[k]
+        if e.get("refused"):
+            q["question"] += " The last answer did not work: %s." % e["refused"].get("why")
+        d["ssh-access"] = [x for x in flow_entries(d, "ssh-access") if not (isinstance(x, dict) and x.get("id") == "ssh")] + [q]
+        save(path, d)
+    else:
+        ask(path, "ssh-access", q)
     return 3
 
 
-def v5_config_problems(conf_text, inv_nodes):
-    """(refusals, warnings) of the 5.0 config.yml against the inventory's nodes. The 5.0 assistant's -g reads it after
-    the 4.x indexers and the dashboard are removed: a typo it refuses there leaves the cluster with no indexer, so what
-    can be checked without the assistant is checked before anything is removed."""
-    import ipaddress
-    nodes, bad, warn = parse_config_yml(conf_text), [], []
-    if not any(nodes.get(r) for r in ("indexer", "manager", "server", "dashboard")):
-        return ["the 5.0 config.yml has no nodes (it needs nodes: indexer, manager, dashboard)"], []
-    seen = {}
-    for role in ("indexer", "manager", "server", "dashboard"):
-        for n in nodes.get(role) or []:
-            name, ip = str(n.get("name") or ""), str(n.get("ip") or "")
-            if not name:
-                bad.append("a %s node of the 5.0 config.yml has no name" % role)
-                continue
-            if (role, name) in seen:
-                bad.append("%s node %s is named twice in the 5.0 config.yml" % (role, name))
-            seen[(role, name)] = ip
-            try:
-                ipaddress.ip_address(ip)
-            except ValueError:
-                if not ip or re.match(r"^[0-9.]+$", ip) or ":" in ip:
-                    bad.append("%s node %s: %r is not a valid IP address (the 5.0 assistant's -g refuses it)" % (role, name, ip))
-    want = {"indexer": ("indexer",), "master": ("manager", "server"), "worker": ("manager", "server"), "dashboard": ("dashboard",)}
-    for n in inv_nodes:
-        roles = want.get(n.get("role"))
-        if not roles:
-            continue
-        hit = [seen[(r, n["name"])] for r in roles if (r, n["name"]) in seen]
-        if not hit:
-            bad.append("node %s (%s in the inventory) is not in the 5.0 config.yml under %s" % (n["name"], n["role"], " or ".join(roles)))
-        elif n.get("address") and hit[0] != n["address"]:
-            warn.append("node %s: the 5.0 config.yml says %s, the inventory %s (the certificates are made for the config.yml's)" % (n["name"], hit[0], n["address"]))
-    return bad, warn
+PACKAGES_QUESTION = ("The Wazuh 5.x agent upgrade packages for this Wazuh 5.x could not be downloaded from the published "
+                     "place (packages.wazuh.com): this Wazuh 5.x is not a published release. Where are they?")
 
 
-def cmd_v5_config_check(conf, inventory):
-    """v5-config-check CONFIG.YML INVENTORY: exit 1 with a line per refusal; warnings are printed and pass."""
-    inv = json.load(open(inventory))
-    bad, warn = v5_config_problems(open(conf, errors="replace").read(), inv.get("nodes") or [])
-    for w in warn:
-        print("WARNING: %s" % w)
-    for b in bad:
-        print("REFUSED: %s" % b)
-    return 1 if bad else 0
+def cmd_packages_ask(path):
+    """packages-ask FILE: the question of where the agent upgrade packages are (E14-new I), asked once."""
+    ask(path, "agent-packages", {"id": "packages", "fill": ["location"], "location": None, "question": PACKAGES_QUESTION,
+                                 "answer": "write in \"location\" the packages' web address (https://...), or the path of the "
+                                           "artifact_urls.yaml Wazuh 5.x was installed with"})
+    return 3
+
+
+def cmd_prompt(command, *files):
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import ask_terminal
+    return ask_terminal.run(command, files_of(files))
 
 
 def main(argv):
     if len(argv) < 2:
         sys.exit(__doc__)
-    fn = {"question": cmd_question, "open": cmd_open, "answer": cmd_answer, "ask": cmd_ask, "no-return": cmd_no_return,
-          "role-loss": cmd_role_loss, "inputs": cmd_inputs, "carry-answers": cmd_carry_answers, "attempt-answers": cmd_attempt_answers, "last-failure": cmd_last_failure, "cluster-role": cmd_cluster_role,
-          "cluster-inventory": cmd_cluster_inventory, "ssh": cmd_ssh, "v5-config-check": cmd_v5_config_check}.get(argv[1])
+    fn = {"question": cmd_question, "open": cmd_open, "answer": cmd_answer, "ask": cmd_ask, "role-loss": cmd_role_loss, "inputs": cmd_inputs, "finish-notes": cmd_finish_notes, "last-failure": cmd_last_failure, "cluster-role": cmd_cluster_role,
+          "nodes4": cmd_nodes4, "nodes5": cmd_nodes5, "nodes": cmd_nodes, "ssh": cmd_ssh, "ssh-args": cmd_ssh_args,
+          "ssh-refused": cmd_ssh_refused, "ssh-worked": cmd_ssh_worked, "match": cmd_match, "node-dec": cmd_node_dec, "packages-ask": cmd_packages_ask,
+          "ruleset-pending": cmd_ruleset_pending, "left-out": cmd_left_out, "prompt": cmd_prompt, }.get(argv[1])
     if not fn:
         sys.exit(__doc__)
     return fn(*argv[2:]) or 0

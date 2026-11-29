@@ -22,12 +22,14 @@ import argparse
 import base64
 import datetime as dt
 import fcntl
+import ipaddress
 import json
 import os
 import re
 import socket
 import sqlite3
 import ssl
+import subprocess
 import shutil
 import sys
 import tempfile
@@ -195,6 +197,12 @@ def manager_facts(api):
             for m in r["data"]["affected_items"][0].get("wmodules", []):
                 if "task-manager" in m:
                     node["task_manager"] = m["task-manager"]
+        tmn = node["task_manager"]   # 5.0 reports upgrade_enabled and wpk_repository in <task-manager> itself
+        if isinstance(tmn, dict) and ("wpk_repository" in tmn or "upgrade_enabled" in tmn):
+            au = tmn.setdefault("agent_upgrade", {})
+            au.setdefault("wpk_repository", tmn.get("wpk_repository"))
+            if "upgrade_enabled" in tmn:
+                au.setdefault("enabled", tmn.get("upgrade_enabled"))
         c, r = api.call("GET", f"/cluster/{name}/daemons/remoted/tls")
         node["tls"] = r["data"]["affected_items"][0] if c == 200 and r.get("data", {}).get("affected_items") else {"available": False, "reason": str(r)[:200]}
         c, r = api.call("GET", f"/cluster/{name}/daemons/stats", {"daemons_list": "wazuh-manager-remoted"})
@@ -475,6 +483,14 @@ def wpk_location(repo, platform, arch, family, version):
 _versions_cache = {}
 
 
+def no_arch(platform):
+    """E14-old B: (skip reason or None, architecture to use) for an agent that reported no architecture."""
+    if platform == "windows":
+        return None, "x86_64"        # one Windows package (wazuh_agent_<v>_windows.wpk) whatever the architecture
+    return ("the agent never reported its architecture, so no package can be chosen for it: upgrade it by hand (install "
+            "the Wazuh 5.x agent package on that machine)"), ""
+
+
 def repo_has(repo, platform, arch, family, version, timeout=20):
     """(True|False|None, detail): does <path>/versions list the version? None = could not ask."""
     path, fname = wpk_location(repo, platform, arch, family, version)
@@ -568,6 +584,86 @@ def cert_missing(addr, sans_by_node, nodes, node_addresses=None, resolve=True):
     return [n for n in nodes_reached(addr, nodes, node_addresses, resolve) if n in sans_by_node and not san_covers(sans_by_node[n], addr)]
 
 
+def local_addresses():
+    """E15: the addresses of this host (`ip -o addr`; FLEET_LOCAL_ADDRESSES for tests), loopback included."""
+    if os.environ.get("FLEET_LOCAL_ADDRESSES") is not None:
+        return {x.lower() for x in os.environ["FLEET_LOCAL_ADDRESSES"].split()}
+    out = {"127.0.0.1", "::1", "localhost"}
+    try:
+        r = subprocess.run(["ip", "-o", "addr", "show"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=10)
+        out |= {m.split("/")[0].lower() for m in re.findall(r"\binet6? (\S+)", r.stdout.decode(errors="replace"))}
+    except (OSError, subprocess.SubprocessError):
+        pass
+    try:
+        out.add(socket.gethostname().lower())
+    except (OSError, AttributeError):
+        pass
+    return out
+
+
+def is_ip(addr):
+    try:
+        ipaddress.ip_address(addr.strip("[]"))
+        return True
+    except ValueError:
+        return False
+
+
+def moved_or_named(addr, active, here, sans):
+    """E15-cluster: what a 4.x address the 5.x certificate does not carry means for an agent now.
+    "moved": an IP address that is not this host's, of an agent connected here: it dials another address now (the
+    connection proves it reaches 5.x), so its upgrade is requested without any option.
+    "name": a name: the agent still dials it when the name was pointed to this host (DNS), so the certificate must carry
+    it (the installer refuses otherwise, error 2); said with what to do.
+    "here": an address of this host the certificate does not carry. None: not connected (the earlier words)."""
+    if is_ip(addr):
+        if addr.lower().strip("[]") in here:
+            return "here"
+        return "moved" if active else None
+    return "name"
+
+
+def dials_now(api, aid):
+    """E16-cluster-rpm: the manager address(es) a connected agent dials now, read from the agent itself through the
+    manager (GET /agents/{id}/config/agent/client, the agent's own <client> answer). None when it cannot be read (the
+    agent does not answer, an older API): the 4.x address is then the only one known."""
+    if api is None:
+        return None
+    try:
+        code, r = api.call("GET", "/agents/%s/config/agent/client" % aid, timeout=30)
+    except Exception:  # noqa: BLE001
+        return None
+    if code != 200 or not isinstance(r, dict):
+        return None
+    d = r.get("data") or {}
+    if isinstance(d.get("affected_items"), list) and d["affected_items"]:
+        d = d["affected_items"][0]
+    srv = ((d.get("client") or {}).get("server")) if isinstance(d, dict) else None
+    if isinstance(srv, dict):
+        srv = [srv]
+    out = [str(s.get("address")).strip() for s in srv or [] if isinstance(s, dict) and s.get("address")]
+    return out or None
+
+
+def plain_names(names, nodes=None):
+    """R6: the addresses of the certificate a person can give an agent: no loopback, no localhost; the managers' own
+    IP addresses first; at most two."""
+    loop = lambda x: x.lower() in ("localhost", "::1", "[::1]") or x.startswith("127.")
+    own = [str(n.get("ip")) for n in (nodes or {}).values() if n.get("ip")]
+    cand = [x for x in own if x in names and not loop(x)] + [x for x in names if is_ip(x) and not loop(x)] + \
+        [x for x in names if not is_ip(x) and not loop(x)]
+    seen = []
+    for x in cand:
+        if x not in seen:
+            seen.append(x)
+    return seen[:2]
+
+
+# E18-cluster-rpm R3: the action first, shorter (was 279 characters with the agent's name)
+# E19-cluster-rpm R3: 214 characters with the "003 (acme-w-01): " prefix and the "until then" end: shorter, action first
+NAME_WORDS = "change its manager address to %s and run again with --agents-moved %s (it uses %s, not in the certificate)"
+
+
 def parse_node_addresses(items):
     out = {}
     for it in items or []:
@@ -636,6 +732,9 @@ def preflight(api, a, facts_4x):
         (notes if ok else problems).append(f"node {name}: port {https.get('port', 1517)} liveness from this host: {'ok' if ok else 'FAILED'} ({detail}{', ' + tlsv if tlsv else ''})")
     poll = a.poll_interval or (max(polls) if polls else 900)
     ttl = min(ttls) if ttls else 3600
+    # E15-cluster: this host's and the 5.x managers' own addresses (an IP that is one of them is not "moved")
+    here = local_addresses() | {str(n.get("ip") or "").lower() for n in mf["nodes"].values()} | \
+        {x.lower() for v in parse_node_addresses(getattr(a, "node_address", None)).values() for x in v}
     if poll * 2 > ttl:
         warnings.append(f"legacy_task_polling_interval ({poll}s) is more than half of task_ttl ({ttl}s): a task can expire before it is offered")
 
@@ -662,7 +761,11 @@ def preflight(api, a, facts_4x):
             e["skip"] = "agent below v3.0.0: not upgradable remotely (error 1820)"
         fam, why = package_family(platform, osd.get("major"))
         if not e["skip"] and not arch:
-            e["skip"] = "the manager has no architecture for this agent; it cannot choose a package"
+            e["skip"], arch = no_arch(platform)
+            e["arch"] = arch
+            if not e["skip"]:
+                e["warn"].append("the agent never reported its architecture (a 4.14.0 Windows agent does not): Windows has one "
+                                 "package for every architecture, so it is used")
         if not e["skip"] and fam is None:
             if a.package_type and platform not in NO_WPK_PLATFORMS:
                 fam = a.package_type
@@ -673,7 +776,10 @@ def preflight(api, a, facts_4x):
             e["family"] = fam
             has, detail = repo_has(repo5, platform, arch, fam, target)
             if has is False:
-                e["skip"] = f"no {target} agent package for {platform}/{arch} ({detail})"
+                # E14-new I: plain words on screen; the address and the answer stay in the log
+                e["skip"] = f"could not download the Wazuh {target} agent package for {platform}/{arch}"
+                e["skip_detail"] = detail
+                log(f"  {aid}: no {target} agent package for {platform}/{arch} ({detail})")
             elif has is None:
                 e["warn"].append(f"could not confirm the {target} package from here ({detail})")
             if v < MIN_DIRECT and not e["skip"]:
@@ -711,10 +817,53 @@ def preflight(api, a, facts_4x):
                               if platform == "windows" else
                               "macOS aborts" if platform == "darwin" else
                               "the Linux installer aborts and the agent stays on 4.x (upgrade_result 2)"))
-                    if a.allow_cert_mismatch:
+                    names = sorted({x for n in missing for x in sans_by_node.get(n, [])})
+                    why = moved_or_named(addr, ag.get("status") == "active", here, names)
+                    give = (plain_names(names, mf["nodes"]) or ["an address in the certificate"])[0]   # P6: one address
+                    if names:
+                        e["give"] = give        # E19-cluster-rpm R3: a failed agent's last line says what to change it to
+                    now_ = dials_now(api, aid) if why == "name" and ag.get("status") == "active" else None
+                    if now_ is not None:
+                        # E16-cluster-rpm: what the agent dials now, from the agent: --agents-moved no longer requests an
+                        # agent still on the name (a 14-minute "error 2"), and one already moved needs no option
+                        still = [x for x in now_ if cert_missing(x, sans_by_node, mf["nodes"], parse_node_addresses(getattr(a, "node_address", None)))]
+                        if still:
+                            e["skip"] = NAME_WORDS % (give, aid, still[0])
+                            e["skip_detail"] = msg + "; the agent's <client> now: %s" % ", ".join(now_)
+                            continue
+                        e["warn"].append(msg + " [requested: the agent dials %s now, which the certificate carries]" % ", ".join(now_))
+                        continue
+                    moved_ids = {x.strip().lstrip("0") or "0" for x in (getattr(a, "moved", None) or "").split(",") if x.strip()}
+                    if why == "name" and ag.get("status") == "active":
+                        # E17-cluster-rpm P1: Wazuh 5.x cannot read what a 4.x agent dials now (GET /agents/{id}/config/...
+                        # answers 404, as fleet-facts-4x.py already said), so an agent that used a name is "unknown",
+                        # never "moved": requested only when the person names it as changed (--agents-moved ID), never by
+                        # --allow-cert-mismatch or a bare --agents-moved (a Windows agent upgraded and was cut off)
+                        if aid.lstrip("0") in moved_ids:
+                            e["warn"].append(msg + " [requested: you said its manager address was changed (--agents-moved %s)]" % aid)
+                        else:
+                            e["skip"] = NAME_WORDS % (give, aid, addr)
+                            e["skip_detail"] = msg + "; what it dials now cannot be read on Wazuh 5.x"
+                        continue
+                    if a.allow_cert_mismatch and why != "here":
                         e["warn"].append(msg + " [requested anyway: --allow-cert-mismatch]")
+                    elif why == "moved":
+                        # E15-cluster: connected to 5.x from another address than 4.x knew: it was moved, no option needed
+                        e["warn"].append(msg + " [requested: the agent is connected to Wazuh 5.x, so it dials another address now]")
+                    elif why == "name":
+                        # E15-cluster: a name pointed to 5.x (DNS) stays the agent's address: the certificate must carry it
+                        e["skip"] = NAME_WORDS % (give, aid, addr)
+                        e["skip_detail"] = msg
+                    elif why == "here":
+                        e["skip"] = ("it reaches this manager at %s, which the Wazuh 5.x certificate does not carry, so its upgrade "
+                                     "would fail: add that address to the Wazuh 5.x certificate (README, \"Agents that reach the "
+                                     "manager by a name\"), then run again" % addr)
+                        e["skip_detail"] = msg
                     else:
-                        e["skip"] = msg
+                        # E14-old A: in plain words, with what to do (the address is the one the agent used on 4.x)
+                        e["skip"] = ("not connected to Wazuh 5.x; on Wazuh 4.x it reached the manager at %s, which the Wazuh 5.x "
+                                     "certificate does not carry: point the agent to %s, then run again" % (addr, give))
+                        e["skip_detail"] = msg
             if len(e["dialed"]) > 1 and not e["skip"]:
                 # (a5) a 5.0 agent keeps only the last <server> address and never fails over (rpm and deb: AG1, F3;
                 # Windows: this arm). The installers check that this last address answers before they install,
@@ -845,6 +994,8 @@ def merge_plan(st, p):
         done_steps = s.get("step", 0)
         s.update(name=e["name"], platform=e["platform"], arch=e["arch"], os=e["os"], dialed=e["dialed"], warn=e["warn"],
                  no_openssl=bool(e.get("no_openssl")))
+        if e.get("give"):
+            s["give"] = e["give"]
         if s["state"] in TERMINAL_OK or s["state"] in OPEN:
             continue                       # finished or in flight: the new plan does not touch it
         if s["state"] == "upgraded-not-connecting":
@@ -938,6 +1089,16 @@ def guard(st, aid, a, db_pending):
     return None
 
 
+def refusal_words(err, repo):
+    """A per-agent refusal of PUT /agents/upgrade in plain words (the manager's code and message kept after them)."""
+    code, msg = err.get("code"), err.get("message") or ""
+    if code == 1829 or "WPK repository of the request" in msg:
+        return ("the manager refused the upgrade: the package repository the request names (%s) is not the one this "
+                "manager is set to use (<task-manager><wpk_repository> in wazuh-manager.conf); the agents step sets it "
+                "and restarts the manager [%s: %s]" % (repo or "its default", code, msg))
+    return f"{code}: {msg}"
+
+
 def request_upgrade(api, st, ids, version, repo, a):
     """One PUT /agents/upgrade for agents that share a target and repository."""
     params = {"agents_list": ",".join(ids), "upgrade_version": version, "wait_for_complete": "true"}
@@ -960,7 +1121,9 @@ def request_upgrade(api, st, ids, version, repo, a):
     failed = {}
     for f in data.get("failed_items") or []:
         for i in f.get("id", []):
-            failed[i] = f"{f['error'].get('code')}: {f['error'].get('message')}"
+            failed[i] = refusal_words(f.get("error") or {}, params.get("wpk_repo"))
+    if not ok and not failed and "no upgrade task was created" in str(r.get("message") or "").lower():
+        failed = {i: "the manager created no upgrade task (%s)" % (r.get("message") or "") for i in ids}
     for i in ids:
         s = st["agents"][i]
         if i in ok:
@@ -1253,13 +1416,71 @@ def verify(api, st, a, only=None):
             s["state"] = "requested"
 
 
+# ---- one run at a time, also after a kill -9 ------------------------------------------------------------------------
+# A kill -9 of the tool leaves this script running (it is not the tool's process). A rerun then failed on the lock with
+# no pid and no advice, or (with no lock) started a second copy beside it. Now the rerun names the earlier run's pid,
+# waits for it and goes on from what it left. A run of an older version that holds no lock is found by its command line.
+LOCK_POLL_S = 5.0      # tests replace these three
+LOCK_SAY_S = 120.0
+LOCK_CLOCK = time.monotonic
+
+
+def same_runs(script, path, cmd=None):
+    """Live processes other than this one running `script` (its `cmd`, when given) on `path` (their command line names
+    them)."""
+    found, me, paths = [], os.getpid(), {path, os.path.abspath(path)}
+    for d in os.listdir("/proc"):
+        if not d.isdigit() or int(d) == me:
+            continue
+        try:
+            args = [x.decode(errors="replace") for x in open("/proc/%s/cmdline" % d, "rb").read().split(b"\0") if x]
+        except OSError:
+            continue
+        if any(x.endswith(script) for x in args) and any(x in paths for x in args) and (cmd is None or cmd in args):
+            found.append(int(d))
+    return sorted(found)
+
+
+def run_lock(lockpath, script, path, doing, say, cmd=None, _sleep=time.sleep):
+    """Hold `lockpath` for this run; first wait for an earlier run of `script` on `path` (holding the lock or found by
+    its command line). `doing`: what the earlier run does ("upgrading agents"); `say`: a function printing one line."""
+    f = open(lockpath, "a+")             # not "w": the holder's pid is read before it is replaced
+    t0 = LOCK_CLOCK()
+    waited, last = False, t0
+    while True:
+        try:
+            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            others = same_runs(script, path, cmd)
+            if not others:
+                break
+            fcntl.flock(f, fcntl.LOCK_UN)
+        except OSError:
+            f.seek(0)
+            try:
+                pid = int((f.read().split() or ["0"])[0])
+            except ValueError:
+                pid = 0
+            others = [pid] if pid and os.path.exists("/proc/%d" % pid) else same_runs(script, path, cmd)
+        who = "pid %s" % ", ".join(map(str, others)) if others else "its pid is unknown"
+        if not waited:
+            say("an earlier run is still %s (%s): waiting for it" % (doing, who))
+            waited = True
+        elif LOCK_CLOCK() - last >= LOCK_SAY_S:
+            say("still waiting for the earlier run (%s), %d s so far" % (who, LOCK_CLOCK() - t0))
+            last = LOCK_CLOCK()
+        _sleep(LOCK_POLL_S)
+    if waited:
+        say("the earlier run ended after %d s: going on from what it left" % (LOCK_CLOCK() - t0))
+    f.seek(0)
+    f.truncate()
+    f.write("%d\n" % os.getpid())
+    f.flush()
+    return f
+
+
 # ---- run ---------------------------------------------------------------------------------------
 def run(api, a, facts_4x):
-    lock = open(a.state + ".lock", "w")
-    try:
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except OSError:
-        sys.exit(f"another fleet-upgrade run holds {a.state}.lock")
+    lock = run_lock(a.state + ".lock", "fleet-upgrade.py", a.state, "upgrading agents", log, cmd="run")   # noqa: F841 (held)
     st = load_state(a.state)
     p = preflight(api, a, facts_4x)
     print_preflight(p)
@@ -1270,7 +1491,17 @@ def run(api, a, facts_4x):
     merge_plan(st, p)
     save_state(a.state, st)
     t_start, deadline = now(), now() + a.max_wait
+    # E15-cluster-deb: the real limit of this run (--max-wait), said once; a task's own expiry is not the end of the wait
+    # E17: in UTC, as the screen's times, with the moment itself (the console says "tomorrow" when it is)
+    print(f"wait limit: {time.strftime('%H:%M', time.gmtime(deadline))} at {int(deadline)} (--max-wait {a.max_wait}s)", flush=True)
     agents = st["agents"]
+    # E16 (D10, A7): one count for the whole run, said once. E17-cluster-rpm P5: the count of every agent (as the last
+    # line counts them), those already on 5.x included; agents that never connected are left out and counted apart
+    never = sum(1 for s in agents.values() if s.get("state") == "skipped" and "never reported to this manager" in (s.get("reason") or ""))
+    already = sum(1 for s in agents.values() if s.get("state") in ("upgraded", "already-target"))
+    print("upgrade plan: %d agent(s) to upgrade in this run; %d in all, %d already on 5.x, %d never connected" % (sum(
+        1 for s in agents.values() if "wave" in s and s["state"] not in ("skipped", "already-target", "upgraded")),
+        len(agents) - never, already, never), flush=True)
 
     def in_play():
         return {i: s for i, s in agents.items() if "wave" in s and s["state"] not in ("skipped", "already-target")}
@@ -1689,6 +1920,7 @@ def main():
     t.add_argument("--pending-wait", type=int, default=PENDING_WAIT, help="seconds to wait for agents listed as 'pending'")
     t.add_argument("--include-stale", action="store_true", help="(ag1) request 'active' agents whose last keepalive is old")
     t.add_argument("--allow-cert-mismatch", action="store_true", help="request agents whose dialed address is not in the listener certificate")
+    t.add_argument("--moved", help="E17: agent IDs (003,005) whose manager address the person changed to one the certificate carries")
     t.add_argument("--node-address", action="append", metavar="NODE=ADDR",
                    help="an address that reaches only NODE (a per-node DNS name or NAT address the tool cannot resolve); an agent "
                         "dialling it is checked against that node's certificate only")

@@ -9,6 +9,10 @@
     can hold alert content, keep what a rerun and the proof need, and say what is left;
   * --procs N: the Python shaping in N processes instead of threads (the GIL caps threads at one core);
   * rollback archives the load state and the journal, so a new apply starts clean.
+B1 (export and import, 2026-11-27): --add, for the import of a newer export of the same 4.x. History indices made by an
+earlier import (the same field map, any bundle) are taken as they are; a 4.x daily index whose documents are all there
+already is not sent again; the rest goes with "create" and its own id (src:id), so a document already loaded answers 409
+and is never duplicated; the counts and the proof look at this file's own 4.x indices.
 
 M2 copy of H1's loader, using history-loader-map.json.
 
@@ -191,7 +195,7 @@ class Bundle:
             if only is not None and name not in only:      # files of months that will not be loaded are not read
                 continue
             if not ent["complete"] and not allow_incomplete:
-                bad.append("%s: dumped while still being written (take the final delta after the write stop)" % name)
+                bad.append("%s: copied while Wazuh 4.x was still writing it (the export settles this; this file was not settled)" % name)
             for f in ent["files"]:
                 p = os.path.join(self.path, f["file"])
                 n += 1
@@ -388,8 +392,17 @@ def precheck(api, b, a):
     """Refuse before writing anything. Returns the cluster name to stamp."""
     fails = []
     h = must(api("GET", "/_cluster/health"), "cluster health")
+    wait = int(getattr(a, "red_wait", 300) or 0)
+    if h["status"] == "red" and wait > 0:
+        # right after a start the cluster is red until its shards are assigned: a rerun refused once on it, and a
+        # minute later it was green. Wait for yellow or green before refusing.
+        out("the indexer's cluster is red (its shards are still starting): waiting up to %d s for yellow or green" % wait)
+        s, o = api("GET", "/_cluster/health?wait_for_status=yellow&timeout=%ds" % wait, timeout=wait + 30)
+        if s in (200, 408) and isinstance(o, dict) and o.get("status"):
+            h = o
+        out("the indexer's cluster is %s" % h["status"])
     if h["status"] == "red":
-        fails.append("cluster status is red")
+        fails.append("cluster status is red" + (" after waiting %d s" % wait if wait > 0 else ""))
     # a gate that cannot read its input refuses; with a restricted user H1/M3 silently used defaults here
     cs = must(api("GET", "/_cluster/settings?include_defaults=true&flat_settings=true&filter_path=**.cluster.max_shards_per_node"), "read the shard limit")
     merged = {}
@@ -409,7 +422,10 @@ def precheck(api, b, a):
         fails.append("less than three times the uncompressed size of the alerts is free on the indexer data path")
     for t in existing_targets(api):
         cur = must(api("GET", "/%s/_mapping?filter_path=*.mappings._meta" % t["index"]), "read the mapping of %s" % t["index"])   # strict
-        if (cur or {}).get(t["index"], {}).get("mappings", {}).get("_meta", {}).get("wazuh_migration_bundle") != b.man["bundle_id"]:
+        meta = (cur or {}).get(t["index"], {}).get("mappings", {}).get("_meta", {})
+        if getattr(a, "add", False) and meta.get("managed_by") == MARK["managed_by"]:
+            pass        # B1: made by an earlier import of this tool: this file adds to it
+        elif meta.get("wazuh_migration_bundle") != b.man["bundle_id"]:
             fails.append("index %s exists and was not created from this bundle" % t["index"])
         if (cur or {}).get(t["index"], {}).get("mappings", {}).get("_meta", {}).get("field_map_sha256") != MAP_SHA256:
             fails.append("index %s uses another field map; reload into clean M2 targets" % t["index"])
@@ -573,10 +589,58 @@ class _Box:
 DOWN = Down()
 
 
+# A stopped indexer (TD01b U4a: systemctl stop during the load) refused every connection and the load waited the whole
+# --breaker-wait-max (30 min) before it stopped. When the indexer is this host's and its service is stopped (not
+# starting), the load stops after --stopped-after seconds of refused connections, in plain words. A restarting service
+# (activating, or active and not listening yet) is still waited for. INDEXER_UNIT is set by main() when the URL is
+# an address of this host; tests replace it.
+STOPPED_AFTER_S = 60.0
+INDEXER_UNIT = None
+
+
+def local_unit_state(unit="wazuh-indexer"):
+    """'stopped' when the unit is installed on this host and inactive or failed; None otherwise (starting, running,
+    not installed, or no systemd)."""
+    import subprocess
+    try:
+        p = subprocess.run(["systemctl", "show", "-p", "LoadState", "-p", "ActiveState", unit], stdout=subprocess.PIPE,
+                           stderr=subprocess.DEVNULL, universal_newlines=True, timeout=20)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    kv = dict(l.split("=", 1) for l in p.stdout.splitlines() if "=" in l)
+    return "stopped" if kv.get("LoadState") == "loaded" and kv.get("ActiveState") in ("inactive", "failed") else None
+
+
+def url_is_local(url):
+    """True when the URL's host is an address of this host (a socket binds to it)."""
+    host = urllib.parse.urlsplit(url).hostname
+    if not host:
+        return False
+    try:
+        infos = socket.getaddrinfo(host, None, proto=socket.IPPROTO_TCP)
+    except OSError:
+        return False
+    for fam, _, _, _, sa in infos:
+        try:
+            with socket.socket(fam, socket.SOCK_STREAM) as s:
+                s.bind((sa[0], 0))
+                return True
+        except OSError:
+            continue
+    return False
+
+
+STOPPED_WORDS = ("the indexer on this host is stopped (the wazuh-indexer service is not running): the history load stops "
+                 "here; nothing is lost. Run the same command: it starts the indexer and goes on where the load stopped")
+
+
 def not_ready(e, t0, delay, wait_max_s, stats):
     """E3-deb N6: the indexer did not answer (restarting): pause, or stop resumable once wait_max_s has passed since the
-    indexer stopped answering for the whole load (DOWN; t0 kept for the callers' own first failure)."""
+    indexer stopped answering for the whole load (DOWN; t0 kept for the callers' own first failure). A stopped service
+    of this host stops it after STOPPED_AFTER_S."""
     start = DOWN.since(CLOCK())
+    if isinstance(e, ConnectionRefusedError) and INDEXER_UNIT and CLOCK() - start >= STOPPED_AFTER_S and INDEXER_UNIT() == "stopped":
+        raise RuntimeError(STOPPED_WORDS)
     if CLOCK() - start > wait_max_s:
         raise RuntimeError("the indexer did not answer for %d s (%s: %s): the load stops here and resumes with the same "
                            "command" % (wait_max_s, type(e).__name__, e))
@@ -795,9 +859,9 @@ def cmd_plan(api, a, b, write_journal=False):
     report_sources(b, a)
     ret = retention_ms(a.retention)
     if expired:
-        out("retention %s: %d month(s) already past it are NOT loaded (expired before the migration): %s (%d documents). "
-            "To keep them, rerun with a longer --retention (or --load-expired, and the retention deletes them at its next runs)" % (
-                a.retention, len(expired), ", ".join(expired), sum(b.months[k]["docs"] for k in expired)))
+        # E14 (gap 6): one line migrate.sh reads and says on screen in its own words (its option --alerts-retention)
+        out("NOT LOADED (retention %s): %d alert(s) of %s, older than the retention" % (
+            a.retention, sum(b.months[k]["docs"] for k in expired), ", ".join(expired)))
     soon = [k for k in load if b.months[k]["cd"] + ret < now + 86400000]
     if soon:
         out("retention %s: %s expire(s) within a day: loaded, then deleted by the retention at its first runs after that" % (
@@ -823,6 +887,7 @@ def load_registry(a):
 
 def cmd_apply(api, a, b):
     T0 = time.time()
+    ATTACHED_NOW.clear(); FOREIGN.clear(); DONE_NOW.clear(); LATER.clear()
     sdir = state_dir(a, b)
     os.makedirs(sdir, mode=0o700, exist_ok=True)
     cluster, j, load, expired, loaded = cmd_plan(api, a, b, write_journal=True)
@@ -846,8 +911,11 @@ def cmd_apply(api, a, b):
     q = "?if_seq_no=%s&if_primary_term=%s" % (o["_seq_no"], o["_primary_term"]) if s == 200 else ""
     pol = policy_body(a)
     pol["policy"]["description"] = "migrated 4.x alerts are deleted %s after the newest day they hold." % a.retention
-    must(api("PUT", "/_plugins/_ism/policies/%s%s" % (POLICY, q), pol), "PUT policy")
-    out("pipeline %s, retention policy %s (%s from the data date, no ism_template)" % (PIPELINE, POLICY, a.retention))
+    before = policy_age(o) if s == 200 else None
+    put = must(api("PUT", "/_plugins/_ism/policies/%s%s" % (POLICY, q), pol), "PUT policy")
+    a.policy_seq = put.get("_seq_no") if isinstance(put, dict) else None
+    out("pipeline %s, retention policy %s (%s from the data date, no ism_template)%s" % (
+        PIPELINE, POLICY, a.retention, "; it was %s: every old-alerts index moves to %s" % (before, a.retention) if before and before != a.retention else ""))
     present = target_present(api)
     for month in expired:     # partial targets of a month that expired before its load completed: never kept
         for dst in (MAIN_PREFIX + month, CLOUD_PREFIX + month):
@@ -868,8 +936,22 @@ def cmd_apply(api, a, b):
     j.save()
     todo, skip = [], 0
     srcs = {s for k in load for s in b.months[k]["srcs"]}
+    complete = set()
+    if getattr(a, "add", False) and present:
+        # B1: a 4.x daily index whose documents an earlier import already loaded (all of them) is not sent again
+        s_, o_ = api("POST", "/%s/_search?ignore_unavailable=true&allow_no_indices=true" % ALL,
+                     {"size": 0, "aggs": {"i": {"terms": {"field": "legacy.index", "size": 20000}}}})
+        if s_ != 200:   # strict
+            raise SystemExit("ERROR counting the history per 4.x index: HTTP %s %s" % (s_, json.dumps(o_)[:300]))
+        have_ = {x["key"]: x["doc_count"] for x in o_.get("aggregations", {}).get("i", {}).get("buckets", [])}
+        complete = {n_ for n_ in srcs if have_.get(n_, -1) == b.man["indices"][n_]["docs_expected"]}
+        out("add: %d of %d 4.x daily index(es) of this file are already loaded whole by an earlier import: not sent again" % (
+            len(complete), len(srcs)))
     for n_, ent in sorted(b.man["indices"].items()):
         if n_ in b.skipped or n_ not in srcs:
+            continue
+        if n_ in complete:
+            skip += len(ent["files"])
             continue
         for f in ent["files"]:
             if f["file"] in state.d["files"]:
@@ -894,6 +976,8 @@ def cmd_apply(api, a, b):
     else:
         ex = concurrent.futures.ThreadPoolExecutor(a.workers)
         futs = [ex.submit(load_file, a, b, f, state, rejected) for f in todo]
+    global EXEC
+    EXEC = ex
     with ex:
         try:
             for fu in concurrent.futures.as_completed(futs):
@@ -908,6 +992,8 @@ def cmd_apply(api, a, b):
                 for k in tot:
                     tot[k] += s_.get(k, 0)
                 nd += 1
+                # one line per file loaded: the quiet console turns them into "Loading your old alerts: N %"
+                out("history: loaded %d of %d file(s)" % (nd, len(todo)))
         except Exception:
             for fu in futs:
                 fu.cancel()
@@ -931,10 +1017,12 @@ def cmd_apply(api, a, b):
     for month in load:
         x = b.months[month]
         main, cloud = MAIN_PREFIX + month, CLOUD_PREFIX + month
-        have = count(api, "%s,%s" % (main, cloud))
+        mine_ = {"terms": {"legacy.index": x["srcs"]}} if getattr(a, "add", False) else None
+        have = count(api, "%s,%s" % (main, cloud), mine_)
         out("  %s: %d of %d" % (month, have, x["docs"]))
         if have != x["docs"]:
-            raise SystemExit("ERROR %s: %d documents in the target, the bundle has %d. Rerun apply: it resumes." % (month, have, x["docs"]))
+            raise SystemExit("ERROR %s: %d of the %d old alerts of this month are in Wazuh 5.x. Run the same command again: what "
+                             "is loaded is not loaded twice." % (month, have, x["docs"]))
         targets = {}
         present = target_present(api)   # strict listing; a refused HEAD used to skip the index silently
         for dst in (main, cloud):
@@ -944,6 +1032,12 @@ def cmd_apply(api, a, b):
                 must(api("DELETE", "/%s" % dst), "delete the empty %s" % dst)
                 continue
             targets[dst] = per_source_counts(api, dst)
+            if getattr(a, "add", False):   # B1: an earlier import's other 4.x indices in the same month are not this file's
+                targets[dst] = {k_: v_ for k_, v_ in targets[dst].items() if k_ in x["srcs"]}
+                if not targets[dst]:
+                    del targets[dst]
+                    finish_target(api, a, dst)
+                    continue
         if sum(n for per in targets.values() for n in per.values()) != x["docs"]:
             raise SystemExit("ERROR %s: the per-index counts of %s do not add up to %d" % (month, sorted(targets), x["docs"]))
         # recorded BEFORE the policy goes on, so a kill between the two cannot leave a month the retention may
@@ -952,16 +1046,32 @@ def cmd_apply(api, a, b):
         j.save()
         for dst in targets:
             finish_target(api, a, dst)
-    # loaded months of earlier runs: make sure their retention is on (a kill may have come between journal and policy)
-    present = target_present(api)
-    for month in loaded:
-        for dst in j.month(month).get("targets", {}):
-            if dst in present:
-                finish_target(api, a, dst, merge=False)
+    retention_everywhere(api, a, b, j, loaded, ret)
     out("apply finished in %.1fs (%.0f docs/s end to end); not loaded: %s" % (
         time.time() - T0, sum(b.months[k]["docs"] for k in load) / max(time.time() - T0, 0.001),
         ", ".join("%s (expired before the load)" % k for k in expired) or "nothing"))
     return 0
+
+
+def retention_everywhere(api, a, b, j, loaded, ret):
+    """The end of apply: the loaded months of earlier runs keep their retention on (a kill may have come between journal
+    and policy), and every old-alerts index follows the retention of this run."""
+    present = target_present(api)
+    done_ = set()
+    for month in loaded:
+        j.month(month)["expires_ms"] = b.months[month]["cd"] + ret      # E16: the retention of this run, for every month
+        j.month(month)["retention"] = a.retention
+        for dst in j.month(month).get("targets", {}):
+            if dst in present:
+                finish_target(api, a, dst, merge=False)
+                done_.add(dst)
+    j.save()
+    # E16-aio-same: every old-alerts index on this indexer follows the retention this run sets, also those an earlier
+    # file loaded (each index otherwise keeps the policy version it got at its first load: a later --alerts-retention
+    # changed the screen's words, not what the older months do)
+    for dst in sorted(set(present) - done_):
+        policy_on(api, a, dst)
+    oldest(api, a)
 
 
 def finish_target(api, a, dst, merge=True):
@@ -974,13 +1084,190 @@ def finish_target(api, a, dst, merge=True):
     s, ex_ = api("GET", "/_plugins/_ism/explain/%s" % dst)
     if s != 200:   # strict
         raise SystemExit("ERROR explain the retention of %s: HTTP %s %s" % (dst, s, json.dumps(ex_)[:600]))
-    cur = (ex_.get(dst) or {}).get("index.plugins.index_state_management.policy_id")
+    on_policy(api, a, dst, ex_)
+
+
+def policy_age(o):
+    """The delete age (min_index_age) of a policy as GET _plugins/_ism/policies/<id> returns it; None when unknown."""
+    try:
+        for st in o["policy"]["states"]:
+            for t in st.get("transitions") or []:
+                v = (t.get("conditions") or {}).get("min_index_age")
+                if v:
+                    return v
+    except (KeyError, TypeError):
+        pass
+    return None
+
+
+def policy_on(api, a, dst):
+    s, ex_ = api("GET", "/_plugins/_ism/explain/%s" % dst)
+    if s != 200:   # strict
+        raise SystemExit("ERROR explain the retention of %s: HTTP %s %s" % (dst, s, json.dumps(ex_)[:600]))
+    on_policy(api, a, dst, ex_)
+
+
+# E17: ISM shows a policy attached a moment ago only after a delay, and refuses to attach one to an index that has one.
+# Attaching is therefore made safe to repeat: an index this run attached is not attached again, and a refusal "already has
+# a policy" means the index has one: whose it is, is read again until ISM shows it.
+ISM_POLL_S = 1.0          # between two reads while ISM catches up
+ISM_SHOW_TRIES = 20       # reads before going on without seeing it
+ATTACHED_NOW = set()      # indices this run attached (their explain may still show none)
+
+
+def ism_pid(e):
+    return (e or {}).get("index.plugins.index_state_management.policy_id") or (e or {}).get("policy_id")
+
+
+def _failed(s, r):
+    """The ISM answer's failure reasons, or None when the call worked."""
+    if s not in (200, 201) or not isinstance(r, dict):
+        return ["HTTP %s" % s]
+    if not r.get("failures"):
+        return None
+    return [str(x.get("reason") or x) for x in r.get("failed_indices") or [{}]]
+
+
+def _detail(what, s, r):
+    """The indexer's own answer, for the log only (the screen shows ERROR lines; no raw JSON there)."""
+    out("  indexer answer (%s): HTTP %s %s" % (what, s, json.dumps(r)[:600]))
+
+
+def _shown_policy(api, dst):
+    """The policy ISM shows for dst, read again while it catches up; None when it never shows one."""
+    for i in range(ISM_SHOW_TRIES):
+        s, ex_ = api("GET", "/_plugins/_ism/explain/%s" % dst)
+        e = (ex_ or {}).get(dst) if s == 200 and isinstance(ex_, dict) else None
+        if ism_pid(e):
+            return e
+        if i + 1 < ISM_SHOW_TRIES:
+            time.sleep(ISM_POLL_S)
+    return None
+
+
+FOREIGN = {}              # index -> the other policy it follows (said once at the end)
+
+
+def foreign(a, dst, pid):
+    FOREIGN[dst] = pid
+    out("FOREIGN %s %s" % (dst, pid))     # migrate.sh says it in one plain line
+    out("  %s follows a retention rule set on Wazuh 5.x by someone else (%s): left as it is" % (dst, pid))
+    return "foreign"
+
+
+def held_age(api, dst):
+    """E18: the delete age of the policy ISM runs on dst (explain show_policy), None when it does not show one. A policy
+    written again with the same retention gets a new version number: the age says whether moving the index changes
+    anything."""
+    s, ex_ = api("GET", "/_plugins/_ism/explain/%s?show_policy=true" % dst)
+    e = (ex_ or {}).get(dst) if s == 200 and isinstance(ex_, dict) else None
+    pol = (e or {}).get("policy")
+    return policy_age({"policy": pol}) if isinstance(pol, dict) else None
+
+
+DONE_NOW = {}             # index -> what this run did with its retention (each index is handled once per run)
+LATER = set()             # indices ISM moves to this run's retention at its next check (within a few minutes)
+
+
+def change_to_ours(api, a, dst, have=None):
+    """The index on this run's retention with change_policy. ISM applies it at its next check of the index (about every 5
+    minutes), also on an index it has not started yet: it then starts on the policy as it is at that moment. When ISM
+    refuses it on an index it has not started, the tool's policy is taken off and attached again at this run's version."""
+    s, r = api("POST", "/_plugins/_ism/change_policy/%s" % dst, {"policy_id": POLICY, "state": "keep"})
+    if _failed(s, r) is None:
+        LATER.add(dst)
+        out("LATER %s" % dst)       # migrate.sh says how many months get it within a few minutes
+        if have is None:        # E19-aio-same A6: "moved from ... version (not started yet) to 123" read oddly
+            out("  %s: moved to the retention policy version %s (%s); the indexer had not started it yet and applies it at "
+                "its next check" % (dst, getattr(a, "policy_seq", None), a.retention))
+        else:
+            out("  %s: moved from the retention policy version %s to %s (%s); the indexer applies it at its next check" % (
+                dst, have, getattr(a, "policy_seq", None), a.retention))
+        return "changed"
+    _detail("move %s to the retention set now" % dst, s, r)
+    if have is None:
+        s2, r2 = api("POST", "/_plugins/_ism/remove/%s" % dst)
+        if _failed(s2, r2) is None:
+            for i in range(ISM_SHOW_TRIES):
+                s3, r3 = api("POST", "/_plugins/_ism/add/%s" % dst, {"policy_id": POLICY})
+                why = _failed(s3, r3)
+                if why is None:
+                    ATTACHED_NOW.add(dst)
+                    out("  %s: its retention attached again at version %s (%s)" % (dst, getattr(a, "policy_seq", None), a.retention))
+                    return "attached"
+                if not any("already has a policy" in w for w in why) or i + 1 == ISM_SHOW_TRIES:
+                    _detail("attach the retention policy to %s again" % dst, s3, r3)
+                    break
+                time.sleep(ISM_POLL_S)
+    out("UNCHECKED %s" % dst)
+    out("  %s: its retention could not be checked now; the next import checks it again" % dst)
+    return "unchecked"
+
+
+def on_policy(api, a, dst, ex_):
+    """The index on the retention policy, at the version this run wrote (E16-aio-same: ISM keeps the version an index
+    was attached with until it is moved with change_policy; an index the policy deletes now is left to it). E17: safe to
+    repeat; an index under someone else's policy is named and left as it is. E18-aio-same: an index of the tool's policy
+    that ISM has not started yet (no version shown) starts on the version it was attached with, not on this run's: it is
+    moved too. Each index is handled once per run (a move shows in ISM only after its next check)."""
+    if dst not in DONE_NOW:
+        DONE_NOW[dst] = _on_policy(api, a, dst, ex_)
+    return DONE_NOW[dst]
+
+
+def _on_policy(api, a, dst, ex_):
+    e = ex_.get(dst) or {}
+    cur = ism_pid(e)
+    if cur is None and dst in ATTACHED_NOW:
+        return "attached"          # attached by this run a moment ago: ISM does not show it yet
     if cur and cur != POLICY:
-        api("POST", "/_plugins/_ism/remove/%s" % dst)
-    if cur != POLICY:
-        r = must(api("POST", "/_plugins/_ism/add/%s" % dst, {"policy_id": POLICY}), "attach the retention policy to %s" % dst)
-        if r.get("failures"):
-            raise SystemExit("ERROR attaching the retention policy to %s: %s" % (dst, json.dumps(r)[:400]))
+        return foreign(a, dst, cur)
+    if cur is None:
+        s, r = api("POST", "/_plugins/_ism/add/%s" % dst, {"policy_id": POLICY})
+        why = _failed(s, r)
+        if why is None:
+            ATTACHED_NOW.add(dst)
+            return "attached"
+        if not any("already has a policy" in w for w in why):
+            _detail("attach the retention policy to %s" % dst, s, r)
+            raise SystemExit("ERROR the retention could not be set on %s (%s). Run the same command again: what is loaded "
+                             "is not loaded twice." % (dst, "the indexer refused it" if s in (200, 201) else "HTTP %s" % s))
+        # it has a policy that ISM did not show yet (attached a moment ago, by this tool or by someone)
+        e = _shown_policy(api, dst) or {}
+        cur = ism_pid(e)
+        if cur and cur != POLICY:
+            return foreign(a, dst, cur)
+        if cur is None:
+            return change_to_ours(api, a, dst)        # ours, at a version not known: make sure it is this run's
+    have = e.get("policy_seq_no")
+    if have is None:
+        # attached by an earlier run and not started yet: ISM starts it on the version it was attached with
+        return "attached" if dst in ATTACHED_NOW else change_to_ours(api, a, dst)
+    seq = getattr(a, "policy_seq", None)
+    if (e.get("state") or {}).get("name") == "delete" or (seq is not None and int(have) == int(seq)):
+        return "current"
+    age = held_age(api, dst)
+    if age == a.retention or (age is None and seq is None):
+        return "current"           # the same retention at another version (or nothing to compare with)
+    return change_to_ours(api, a, dst, have)
+
+
+def oldest(api, a):
+    """E16: one line migrate.sh says on screen: the old-alerts month the retention deletes first, and when."""
+    s, o = api("GET", "/%s/_settings/index.creation_date?expand_wildcards=all" % ALL)
+    if s != 200 or not isinstance(o, dict) or not o:
+        return
+    cds = {}
+    for k, v in o.items():
+        try:
+            cds[k] = int(((v.get("settings") or {}).get("index") or {}).get("creation_date"))
+        except (TypeError, ValueError, AttributeError):
+            continue
+    if not cds:
+        return
+    k = min(cds, key=lambda x: (cds[x], x))
+    month = k.rsplit("-", 1)[-1]
+    out("OLDEST %s %s" % (time.strftime("%Y-%m-%d", time.gmtime((cds[k] + retention_ms(a.retention)) / 1000.0)), month))
 
 
 def cmd_prove(api, a, b):
@@ -1031,7 +1318,7 @@ def cmd_prove(api, a, b):
     if gone:
         out("  info deleted by the retention since the load, as planned: %s (%d documents)" % (", ".join(sorted(gone)), gone_docs))
     check(tot == exp_total, "documents: %d = expected %d (bundle %d)" % (tot, exp_total, b.total()),
-          "documents: %d, expected %d (bundle %d)" % (tot, exp_total, b.total()))
+          "%d of the %d old alerts expected are in Wazuh 5.x (the file holds %d)" % (tot, exp_total, b.total()))
     diff = sorted(k for k in set(got) | set(want) if got.get(k) != want.get(k))
     check(not diff, "per 4.x index: all %d expected source indices have their exact count" % len(want),
           "per 4.x index: %d differ, e.g. %s" % (len(diff), [(k, want.get(k), got.get(k)) for k in diff[:4]]))
@@ -1050,15 +1337,20 @@ def cmd_prove(api, a, b):
     check(all(v["settings"].get("index.blocks.write") == "true" for v in st.values()), "index.blocks.write on all %d indices" % len(st),
           "an index is not write-blocked")
     pol = {}
-    for _ in range(30 if target_present(api) else 0):     # _ism/add is asynchronous; no index, nothing to explain
+    for _ in range(int(90 / ISM_POLL_S) if target_present(api) else 0):   # _ism/add is asynchronous; no index, nothing to explain
         s, ex_ = api("GET", "/_plugins/_ism/explain/%s" % ALL)
         if s != 200:   # strict; an empty (refused) answer passed the check
             raise SystemExit("ERROR explain the retention of the history: HTTP %s %s" % (s, json.dumps(ex_)[:600]))
-        pol = {k: v.get("index.plugins.index_state_management.policy_id") for k, v in ex_.items() if isinstance(v, dict)}
-        if all(p == POLICY for p in pol.values()):     # no index left (all expired) is fine too
+        pol = {k: ism_pid(v) for k, v in ex_.items() if isinstance(v, dict)}
+        if all(pol.values()):     # no index left (all expired) is fine too
             break
-        time.sleep(3)
-    check(all(p == POLICY for p in pol.values()), "retention: all %d indices on %s" % (len(pol), POLICY), "ISM policies: %s" % pol)
+        time.sleep(ISM_POLL_S)
+    # E17: an index someone put under another retention rule on Wazuh 5.x is left as it is (apply said so)
+    other = sorted(k for k, p in pol.items() if p and p != POLICY)
+    if other:
+        out("  info under a retention rule someone set on Wazuh 5.x, left as it is: %s" % ", ".join(other))
+    check(all(pol.values()), "retention: all %d indices on %s%s" % (len(pol), POLICY, " or their own rule" if other else ""),
+          "ISM policies: %s" % pol)
     rej = os.path.join(state_dir(a, b), "rejected.ndjson")
     nrej = sum(1 for _ in open(rej)) if os.path.exists(rej) else 0
     check(nrej == 0, "no document was rejected at load", "%d rejected document(s) recorded in %s" % (nrej, rej))
@@ -1250,6 +1542,28 @@ def cmd_rollback(api, a, b):
     return 0
 
 
+EXEC = None    # the load's pool, stopped at once on Ctrl-C
+
+
+def stop_now(signum, frame):
+    """E17-aio-same S2: Ctrl-C stops the load at once. Before, the pool went on with every file it had queued (76 s on the
+    lab, the next run found 80 % loaded). What is loaded stays: each file is recorded when it is in, and documents carry
+    their ids, so the same command goes on without loading anything twice."""
+    import signal
+    try:
+        out("STOPPED (Ctrl-C): the load stops now; what is loaded stays")
+    except Exception:
+        pass
+    for p in list((getattr(EXEC, "_processes", None) or {}).values()):
+        try:
+            p.kill()
+        except Exception:
+            pass
+    signal.signal(signal.SIGINT, signal.SIG_DFL)
+    os.kill(os.getpid(), signal.SIGINT)     # dies of SIGINT, so the shell that runs it stops as well
+    os._exit(130)
+
+
 def _die_with_parent():
     """E2-deb fix 3: a shaping worker must not outlive the loader. A SIGKILL of the loader (the OOM killer, a crash) left its --procs workers as orphans of PID 1 holding the step's output pipe, and
     migrate.sh waited on them forever. Linux prctl(PR_SET_PDEATHSIG, SIGKILL); a
@@ -1263,6 +1577,7 @@ def _die_with_parent():
         pass
     if os.getppid() != parent:      # the parent died before the call above took effect
         os._exit(1)
+    signal.signal(signal.SIGINT, signal.SIG_IGN)   # E17: Ctrl-C is the loader's to handle; it kills the workers
 
 
 def main():
@@ -1298,7 +1613,18 @@ def main():
     ap.add_argument("--breaker-wait-max", type=float, default=1800,
                     help="seconds of continuous breaker pressure or refusals before the load stops (it resumes with the same command)")
     ap.add_argument("--procs", type=int, default=0, help="H5: shape and send in N processes instead of --workers threads")
+    ap.add_argument("--stopped-after", type=float, default=60,
+                    help="seconds of refused connections after which a stopped indexer service of this host stops the load")
+    ap.add_argument("--red-wait", type=int, default=300, help="seconds to wait for yellow or green before refusing a red cluster")
+    ap.add_argument("--add", action="store_true", help="B1: add to the history an earlier import of this tool made (a newer "
+                    "export of the same 4.x): never duplicates, sends only the 4.x indices not loaded whole")
     a = ap.parse_args()
+    if a.cmd == "apply":
+        import signal
+        signal.signal(signal.SIGINT, stop_now)
+    global STOPPED_AFTER_S, INDEXER_UNIT
+    STOPPED_AFTER_S = a.stopped_after
+    INDEXER_UNIT = local_unit_state if url_is_local(a.url) else None
     b = Bundle(a.bundle)
     api = Api(a)
     fn = {"plan": cmd_plan, "apply": cmd_apply, "prove": cmd_prove, "audit-roles": cmd_audit_roles, "on": cmd_on, "off": cmd_off,

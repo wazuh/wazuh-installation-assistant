@@ -1,0 +1,777 @@
+"""B1: a fake 4.x all-in-one and a fake 5.x all-in-one for the export and import tests (standard library only).
+
+What is real: migrate.sh itself (export, import, --upgrade-agents), the encrypted file (export_file.py with the host's
+gpg), the identity tool's export (the pinned wazuh-migrate-identity.py from refs/, reading a live copy of a fake
+/var/ossec with a real SQLite registry), the settings stage and its converter (on the E1 fixture), the questions at the
+prompt (ask_terminal.py, through a pseudo-terminal), the console, the secret sweep (bundle_secrets.py).
+
+What stands in: the programs that talk to a server (the 4.x and 5.x indexers, dashboards and Server APIs) and the
+ruleset tool. Each stand-in keeps the server's state in a JSON "world" file and behaves the way the real program does
+where the tests look: documents created with their own id answer "already there" the second time (dump.py,
+history_load.py, load_unchanged.py), agents are refused when another agent holds their id (identity_stage.py), saved
+objects that exist are not overwritten (mig_helper.py import-saved-objects). System commands (systemctl, dpkg-query,
+curl) are stubs on PATH.
+"""
+import gzip
+import hashlib
+import json
+import os
+import pty
+import re
+import select
+import shutil
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import time
+
+import helpers
+
+SRC = helpers.SRC
+TOOL = helpers.TOOL
+REFS = os.path.join(os.path.dirname(TOOL), "refs")
+IDENTITY = os.environ.get("MIG_TEST_IDENTITY_TOOL") or os.path.join(REFS, "wazuh-docs-5.0.0", "wazuh-migrate-identity.py")
+FX = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures", "settings")
+PASS = "correct horse battery staple"
+
+# ------------------------------------------------------------------------------------------------ system stubs
+STUBS = {
+    "dpkg-query": r'''#!/usr/bin/env bash
+pkg="${@: -1}"
+v=$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1])).get(sys.argv[2], ""))' "$WM_ROOT/fake/packages.json" "$pkg" 2>/dev/null)
+[ -n "$v" ] && echo "installed $v"; exit 0
+''',
+    "apt-get": "#!/usr/bin/env bash\nexit 0\n",
+    "systemctl": r'''#!/usr/bin/env bash
+echo "systemctl $*" >> "$WM_ROOT/fake/calls.log"
+case "$1" in is-active) echo active;; show) echo "LoadState=loaded"; echo "ActiveState=active";; esac
+exit 0
+''',
+    "curl": r'''#!/usr/bin/env bash
+echo "curl $*" >> "$WM_ROOT/fake/calls.log"
+url=""; quiet=""; prev=""; for a in "$@"; do case "$a" in http*) url="$a";; esac; [ "$prev" = -o ] && quiet=1; prev="$a"; done
+[ -z "$quiet" ] || exit 0
+case "$url" in
+  *_cluster/health*) echo '{"status":"green"}';;
+  *"_cat/indices/wazuh-alerts-4.x-*,wazuh-archives-4.x-*"*) echo 1048576;;
+  *"_cat/indices/wazuh-archives-4.x-*"*) python3 -I -c 'import json,sys; w=json.load(open(sys.argv[1])); [print(i) for i in sorted(w["v4"]["indices"]) if i.startswith("wazuh-archives-")]' "$WM_WORLD";;
+  *security/user/authenticate*) echo eyFAKETOKEN;;
+  *) echo '{}';;
+esac
+exit 0
+''',
+}
+
+V5BIN = {
+    "wazuh-manager-control": r'''#!/usr/bin/env bash
+case "$1" in
+  status) echo "wazuh-manager-apid is running..."; echo "wazuh-manager-analysisd is running...";;
+  info) echo 'WAZUH_VERSION="v5.0.0"'; echo 'WAZUH_REVISION="rc3"';;
+esac
+exit 0
+''',
+    "wazuh-manager-conf": "#!/usr/bin/env bash\nexit 0\n",
+    "rbac_control": "#!/usr/bin/env bash\ncat > /dev/null\nexit 0\n",
+}
+# the 5.x manager's own Python: asked for the Server API's option schema (the settings stage's base), it answers with the
+# shipped copy of the 5.0 schema; anything else runs the host's python3
+V5PY = r'''#!/usr/bin/env bash
+case "$*" in *api_config_schema*) cat "$WM_SCHEMA";; *wazuh.core.cluster*) exit 1;; *) exec python3 "$@";; esac
+'''
+
+
+# ------------------------------------------------------------------------------------------------ stage stand-ins
+COMMON = r'''
+import gzip, hashlib, json, os, re, sys, time, fnmatch
+W = os.environ["WM_WORLD"]
+def world():
+    return json.load(open(W))
+def save(w):
+    tmp = W + ".tmp"; json.dump(w, open(tmp, "w"), indent=1); os.replace(tmp, W)
+def arg(name, default=None):
+    a = sys.argv
+    return a[a.index(name) + 1] if name in a else default
+def flag(name):
+    return name in sys.argv
+'''
+
+FAKES = {
+    "dump.py": COMMON + r'''
+out, pats = arg("--out"), arg("--indices", "wazuh-alerts-4.x-*").split(",")
+if os.environ.get("FAKE_DUMP_FAIL") and "alerts" in pats[0]:
+    sys.exit("dump: HTTP 500 from the indexer (a test's failure)")
+w = world()
+idx = {n: d for n, d in w["v4"]["indices"].items() if any(fnmatch.fnmatchcase(n, p) for p in pats)}
+os.makedirs(os.path.join(out, "data"), exist_ok=True); os.makedirs(os.path.join(out, "indices"), exist_ok=True)
+man = {"format": 1, "bundle_id": "dump-" + os.urandom(6).hex(), "indices": {}}
+sys.stderr.write("00:00:00 dump: run 1: %d files to write, 0 already finished\n" % len(idx))
+live = os.environ.get("FAKE_LIVE") and sorted(idx)[-1]
+os.makedirs(os.path.join(out, "runs"), exist_ok=True)
+json.dump({"run": 1, "started": 1764236400, "done": True}, open(os.path.join(out, "runs", "run-001.json"), "w"))
+for n, docs in sorted(idx.items()):
+    f = "data/%s/r001-0.ndjson.gz" % n
+    os.makedirs(os.path.join(out, "data", n), exist_ok=True)
+    rows = list(docs) + ([docs[0]] if n == live else [])           # E14 gap 2: a document read twice while written
+    with gzip.open(os.path.join(out, f), "wb") as g:
+        for d in rows:
+            g.write(json.dumps({"_id": d}).encode() + b"\n" + json.dumps({"rule": {"id": "5501"}, "id": d}).encode() + b"\n")
+    raw = open(os.path.join(out, f), "rb").read()
+    # E14 gap 1; E15-cluster: FAKE_LIVE=late, the late alerts reach the indexer after the dump's last count
+    man["indices"][n] = {"docs_expected": len(docs) + (2 if n == live and os.environ.get("FAKE_LIVE") != "late" else 0), "complete": n != live,
+
+                         "files": [{"file": f, "docs": len(rows), "bytes": len(raw), "sha256": hashlib.sha256(raw).hexdigest()}]}
+    json.dump({"settings": {"index": {}}, "mappings": {}}, open(os.path.join(out, "indices", n + ".json"), "w"))
+    sys.stderr.write("00:00:00 dump: wrote %s docs=%d bytes=%d\n" % (f, len(docs), len(raw)))
+json.dump(man, open(os.path.join(out, "manifest.json"), "w"), indent=1)
+print("dump finished: %d indices" % len(idx))
+''',
+    "history_load.py": COMMON + r'''
+cmd = sys.argv[1]
+b = arg("--bundle"); man = json.load(open(os.path.join(b, "manifest.json")))
+w = world(); v5 = w["v5"]
+tg = v5.setdefault("history", {})            # target index -> {"bundle": id, "docs": [ids]}
+def month(n): return "wazuh-legacy-4x-alerts-" + re.search(r"(\d{4})\.(\d{2})\.\d{2}$", n).expand(r"\1.\2")
+if cmd == "apply":
+    bad = [n for n, e in man["indices"].items() if not e.get("complete", True)]
+    if bad:
+        print("REFUSED: %s: copied while Wazuh 4.x was still writing it" % bad[0]); sys.exit(2)
+    exp = os.environ.get("FAKE_EXPIRED_MONTH")
+    if exp and arg("--retention") in ("90d", None):
+        drop = [n for n in man["indices"] if n.startswith("wazuh-alerts-4.x-" + exp)]
+        print("NOT LOADED (retention 90d): %d alert(s) of %s, older than the retention" % (sum(man["indices"][n]["docs_expected"] for n in drop), exp))
+        for n in drop:
+            man["indices"].pop(n)
+if cmd == "apply" and os.environ.get("FAKE_HISTORY_SLOW_STOP"):  # E17: a load that takes its time to stop after Ctrl-C
+    import signal
+    def _slow(*_):
+        time.sleep(float(os.environ["FAKE_HISTORY_SLOW_STOP"])); raise KeyboardInterrupt
+    signal.signal(signal.SIGINT, _slow)
+    print("100 file(s) to load, 0 already recorded as loaded", flush=True)      # what the console shows as a load under way
+    print("history: loaded 1 of 100 file(s)", flush=True)
+if cmd == "apply" and os.environ.get("FAKE_HISTORY_SLEEP"):      # E16: a long load, for Ctrl-C
+    time.sleep(float(os.environ["FAKE_HISTORY_SLEEP"]))
+if cmd == "apply" and os.environ.get("FAKE_HISTORY_FAIL") == "json":     # E17 C1: an answer of the indexer in the line
+    print('ERROR attaching the retention policy to wazuh-legacy-4x-alerts-2026.08: {"updated_indices": 0, "failures": true, '
+          '"failed_indices": [{"index_name": "wazuh-legacy-4x-alerts-2026.08", "reason": "This index already has a policy"}]}'); sys.exit(1)
+if cmd == "apply" and os.environ.get("FAKE_HISTORY_FAIL"):
+    print("ERROR bulk: HTTP 503 (a test's failure)"); sys.exit(1)
+if cmd == "apply":
+    for n in man["indices"]:
+        t = tg.get(month(n))
+        if t and t["bundle"] != man["bundle_id"] and not flag("--add"):
+            print("  REFUSE index %s exists and was not created from this bundle" % month(n)); sys.exit(2)
+    files = [f for e in man["indices"].values() for f in e["files"]]
+    before = set(tg)
+    print("%d file(s) to load, 0 already recorded as loaded" % len(files))
+    created = existing = 0
+    for k, (n, e) in enumerate(sorted(man["indices"].items()), 1):
+        t = tg.setdefault(month(n), {"bundle": man["bundle_id"], "docs": []})
+        have = set(t["docs"])
+        for f in e["files"]:
+            with gzip.open(os.path.join(b, f["file"])) as g:
+                lines = g.read().splitlines()
+            for meta in lines[0::2]:
+                i = n + ":" + json.loads(meta)["_id"]
+                if i in have:
+                    existing += 1
+                else:
+                    have.add(i); t["docs"].append(i); created += 1
+        print("history: loaded %d of %d file(s)" % (k, len(files)))
+    # E16: the retention every old-alerts index follows (the real loader moves them all to this run's) and its oldest month
+    # E18-aio-same: a month an earlier run loaded gets a changed retention at the indexer's next check (the real loader
+    # prints LATER for each index it moved)
+    if v5.get("alerts_retention") not in (None, arg("--retention")):
+        for t in sorted(before):
+            print("LATER %s" % t)
+            print("LATER %s" % t.replace("-alerts-", "-cloud-"))
+    v5["alerts_retention"] = arg("--retention")
+    save(w)
+    print("loaded %d docs (%d created, %d already there, 0 retried after 429, 0 rejected; 0 went to the cloud family)" % (created + existing, created, existing))
+    import calendar
+    m0 = min(tg)[-7:]; y, mo = int(m0[:4]), int(m0[5:])
+    last = calendar.timegm((y, mo, calendar.monthrange(y, mo)[1], 0, 0, 0))
+    print("OLDEST %s %s" % (time.strftime("%Y-%m-%d", time.gmtime(last + int(arg("--retention")[:-1]) * 86400)), m0))
+elif cmd == "prove":
+    exp = os.environ.get("FAKE_EXPIRED_MONTH")
+    if exp and arg("--retention") in ("90d", None):
+        for n in [n for n in man["indices"] if n.startswith("wazuh-alerts-4.x-" + exp)]:
+            man["indices"].pop(n)
+    want = sum(e["docs_expected"] for e in man["indices"].values())
+    got = sum(1 for t in tg.values() for d in t["docs"] if d.split(":", 1)[0] in man["indices"])
+    print("  %s documents: %d = expected %d" % ("ok  " if got == want else "FAIL", got, want)); print("PROOF: " + ("OK" if got == want else "1 check(s) failed"))
+    sys.exit(0 if got == want else 1)
+elif cmd == "audit-roles":
+    if v5.get("role_loss") and not flag("--accept-role-loss"):
+        json.dump({"roles": v5["role_loss"]}, open(arg("--json"), "w")); print("ROLE LOSS: %s" % v5["role_loss"]); sys.exit(3)
+    print("role audit: no role loses access")
+elif cmd == "on":
+    v5["alias"] = True; save(w); print("aliases on")
+''',
+    "load_unchanged.py": COMMON + r'''
+b = arg("--bundle"); man = json.load(open(os.path.join(b, "manifest.json")))
+old, new = arg("--rename").split("=")
+w = world(); arc = w["v5"].setdefault("archives", {})
+print("load: %d files to load, 0 already loaded" % len(man["indices"]))
+if w["v5"].get("archives_retention") not in (None, arg("--retention")):     # E18: as the real loader, see history_load.py
+    for t in sorted(arc):
+        print("LATER %s" % t)
+created = existing = 0
+for n in sorted(man["indices"]):
+    t = new + n[len(old):][:-3]
+    cur = arc.get(t)
+    if cur and cur["bundle"] != man["bundle_id"] and not flag("--add"):
+        sys.exit("refusing: index %s exists and was not created by this bundle" % t)
+    cur = arc.setdefault(t, {"bundle": man["bundle_id"], "docs": [], "retention": arg("--retention")})
+    for f in man["indices"][n]["files"]:
+        with gzip.open(os.path.join(b, f["file"])) as g:
+            for meta in g.read().splitlines()[0::2]:
+                i = json.loads(meta)["_id"]
+                if i in cur["docs"]:
+                    existing += 1
+                else:
+                    cur["docs"].append(i); created += 1
+    print("load: loaded %s" % n)
+w["v5"]["archives_retention"] = arg("--retention")
+save(w)
+print("loaded %d docs (%d created, %d already there)" % (created + existing, created, existing))
+''',
+    "indexer_stage.py": COMMON + r'''
+cmd = sys.argv[1]; b = arg("--bundle"); w = world()
+if cmd == "export":
+    os.makedirs(os.path.join(b, "indexer"), exist_ok=True)
+    json.dump(w["v4"]["indexer_users"], open(os.path.join(b, "indexer", "internal_users.json"), "w"))
+    print("indexer stage export: %d custom user(s)" % len(w["v4"]["indexer_users"]))
+elif cmd == "import":   # as the real stage: an object of the same name it did not write (by its record) is refused
+    u = json.load(open(os.path.join(b, "indexer", "internal_users.json")))
+    sp = arg("--state") or os.path.join(b, "indexer", "import-state.json")
+    st = json.load(open(sp)) if os.path.exists(sp) else {}
+    have = w["v5"].setdefault("indexer_users", {})
+    dg = lambda v: hashlib.sha256(json.dumps(v, sort_keys=True).encode()).hexdigest()    # a digest, as the real record
+    refused = [n for n in u if n in have and st.get("internalusers/" + n) != dg(have[n])]
+    for n in refused:
+        print("  refused          internalusers/%s: 5.0 already has an object of this name that this tool did not create" % n)
+    for n, v in u.items():
+        if n not in refused:
+            # as the real stage: a report line per object, "carried" when written, "already there" when it was the same
+            print("  %-16s internalusers/%s: %s" % (("already there", n, "written by an earlier run, unchanged") if have.get(n) == v
+                                                   and st.get("internalusers/" + n) == dg(v) else ("carried", n, "written")))
+            have[n] = v; st["internalusers/" + n] = dg(v)
+    json.dump(st, open(sp, "w")); save(w); print("indexer stage import: %d user(s), %d refused" % (len(u), len(refused)))
+    sys.exit(2 if refused else 0)
+else:
+    print("indexer stage verify: ok")
+''',
+    "identity_stage.py": COMMON + r'''
+cmd = sys.argv[1]; b = sys.argv[2]; w = world(); reg = w["v5"].setdefault("agents", {})
+m = json.load(open(os.path.join(b, "manifest.json")))
+want = {"%03d" % int(a["id"]): (a["name"], a["key"]) for a in m["agents"]}
+wrong = sorted(i for i in reg if i in want and tuple(reg[i][:2]) != want[i])
+foreign = sorted(i for i in reg if i not in want)
+if cmd == "run":
+    if wrong or (foreign and not flag("--keep-others")):
+        print("REFUSE: the 5.0 registry holds agents that are not this bundle's: name or key differs for %s; not in the bundle: %s" % (wrong, foreign)); sys.exit(3)
+    if foreign:
+        print("agents on 5.x that this bundle does not carry, left as they are: %s" % foreign)
+    new = [i for i in want if i not in reg]
+    if set(want) & set(reg):
+        print("cut import: %d agent(s) already on 5.0, every one equal to the bundle by id, name and key; resuming" % len(set(want) & set(reg)))
+    for i in new:
+        reg[i] = [want[i][0], want[i][1], "4.14.11"]
+    w["v5"]["groups"] = sorted(set(w["v5"].get("groups", [])) | {g["name"] for g in m["groups"]})
+    save(w); print("inserts: %d agents inserted" % len(new))
+    # as the real stage: a restart only after a write (E16: none when every agent was already there)
+    print("manager restart (apply agents): exit 0, API answering after 3s" if new else
+          "manager restart skipped: this run wrote nothing since the last restart (no secret, group, file, agent, membership or API limit), so the connected agents are not dropped")
+    print("GATE PASS: target equals the bundle True")
+else:
+    ok = not wrong and all(i in reg for i in want) and (not foreign or flag("--keep-others"))
+    print(json.dumps({"summary": {"agents_missing": len([i for i in want if i not in reg])}})); sys.exit(0 if ok else 1)
+''',
+    "fleet-facts-4x.py": COMMON + r'''
+w = world(); out = arg("--out")
+agents = {i: {"name": a[0], "version": "Wazuh v4.14.11", "os": {"platform": "ubuntu"},
+              "status": "never_connected" if a[0].startswith("never") else "active",   # E17: as 4.x lists them (the lab's never-01)
+              "dialed": list((w["v4"].get("dials") or {}).get(i, []))} for i, a in w["v4"]["agents"].items()}   # E17: what each agent dials
+json.dump({"agents": agents}, open(out, "w"), indent=1); print("fleet facts: %d agent(s)" % len(agents))
+''',
+    "fleet-upgrade.py": COMMON + r'''
+cmd = sys.argv[1]; w = world(); reg = w["v5"].get("agents", {})
+st_p = arg("--state")
+st = json.load(open(st_p)) if os.path.exists(st_p) else {"agents": {}}
+if cmd == "preflight":
+    print("preflight: %d agent(s), %d connected" % (len(reg), sum(1 for a in w["v5"].get("connected", []))))
+    # E19-cluster-rpm R1: as the real one, the plan names the agents Wazuh 5.x already lists on 5.x (read before any request)
+    print("  skipped: none; already on target: %s" % (", ".join(i for i in sorted(reg) if reg[i][2] == "5.0.0") or "none"))
+elif cmd == "run":
+    if os.environ.get("FAKE_UPGRADE_SLEEP"):
+        import time; time.sleep(float(os.environ["FAKE_UPGRADE_SLEEP"]))
+    conn = w["v5"].get("connected", [])
+    todo = [i for i in sorted(reg) if st["agents"].get(i, {}).get("state") != "upgraded"]
+    up = [i for i in todo if i in conn]
+    nv = [i for i in reg if i in os.environ.get("FAKE_NEVER", "").split()]
+    print("upgrade plan: %d agent(s) to upgrade in this run; %d in all, %d already on 5.x, %d never connected" % (   # as the real one (E17)
+        len(up), len(reg) - len(nv), sum(1 for i in reg if st["agents"].get(i, {}).get("state") == "upgraded"), len(nv)))
+    print("wave 1 (canary): %s" % ", ".join(up or ["none"]))
+    if os.environ.get("FAKE_NO_PACKAGES") and not arg("--wpk-repo"):   # a 5.x that is no published release: no package
+        for i in todo:
+            st["agents"][i] = {"name": reg[i][0], "state": "skipped", "reason": "could not download the Wazuh v5.0.0 agent package for ubuntu/x86_64"}
+        up, todo = [], []
+    for i in todo:
+        if i in os.environ.get("FAKE_NEVER", "").split():     # E15: registered on 4.x, never connected
+            st["agents"][i] = {"name": reg[i][0], "state": "skipped", "reason": "no version on record (the agent never reported to this manager); nothing to upgrade from"}
+        elif i in os.environ.get("FAKE_UPGRADE_FAIL", "").split():   # E15-cluster: the agent's installer refused (error 2)
+            # E17: the real reason, and the event line the real one logs when it happens
+            st["agents"][i] = {"name": reg[i][0], "state": "failed", "reason": "the agent reported upgrade result error 2: Upgrade failed; still on Wazuh v4.14.11"}
+            print("[%s] failed: the agent reported upgrade result error 2: Upgrade failed; still on Wazuh v4.14.11" % i)
+        elif i in up:
+            reg[i][2] = "5.0.0"; st["agents"][i] = {"name": reg[i][0], "state": "upgraded"}
+            print("[%s] upgraded: 4.14.11 -> 5.0.0" % i)
+        else:
+            st["agents"][i] = {"name": reg[i][0], "state": "waiting-for-agent", "reason": "agent is disconnected"}
+    json.dump(st, open(st_p, "w")); save(w)
+elif cmd == "trust-audit":
+    for i, a in sorted(st["agents"].items()):
+        if a["state"] == "upgraded":
+            print("%s %s 5.0.0 trust verification_mode=full" % (i, a["name"]))
+''',
+}
+
+# the group pass of the settings stage talks to the 5.x Server API: it stands in; plan, convert and apply are the real ones
+FAKES["settings_stage.py"] = COMMON + r'''
+import subprocess
+if sys.argv[1] == "groups":
+    w = world(); w["v5"].setdefault("group_passes", []).append(arg("--phase")); save(w)
+    print("groups %s: %d group folder(s) checked; nothing a 4.x agent or the 5.x API refuses" % (arg("--phase"), len(os.listdir(arg("--groups")))))
+    sys.exit(0)
+sys.exit(subprocess.run([sys.executable, os.path.join(os.environ["WM_REAL_SRC"], "settings_stage.py")] + sys.argv[1:]).returncode)
+'''
+
+MIG_HELPER = COMMON + r'''
+import subprocess
+REAL = os.environ["WM_REAL_HELPER"]
+cmd, rest = sys.argv[1], sys.argv[2:]
+w = world()
+if cmd == "export-saved-objects":
+    objs = w["v4"]["saved_objects"]
+    open(rest[0], "w").write("".join(json.dumps(o) + "\n" for o in objs) + json.dumps({"exportedCount": len(objs)}) + "\n")
+    print("export-saved-objects: %d object(s)" % len(objs))
+elif cmd == "import-saved-objects":
+    if not w["v5"].get("alias"):   # as the real helper since E14: imported; they read the old alerts once those are on
+        print("import-saved-objects: the old alerts are not on yet (no alias matches wazuh-findings-v5*legacy-4x, HTTP 200): the dashboards are imported and show them once they are loaded")
+    have = w["v5"].setdefault("saved_objects", [])
+    n = 0
+    for l in open(rest[0]):
+        o = json.loads(l)
+        if "type" in o and o["id"] not in have:
+            have.append(o["id"]); n += 1
+            if o["type"] == "index-pattern":      # as the real helper: the 4.x alerts pattern retitled
+                w["v5"].setdefault("index_patterns", {})["wazuh-findings-v5*-legacy-4x"] = {"time": "@timestamp", "id": o["id"]}
+                print("import-saved-objects: index pattern %s: title '%s' -> 'wazuh-findings-v5*-legacy-4x', time field @timestamp" % (o["id"], o["attributes"]["title"]))
+    save(w); print("import-saved-objects: %d imported, %d already there" % (n, len(have) - n))
+elif cmd == "index-pattern":          # E15: the dashboard keeps the patterns by title
+    pats = w["v5"].setdefault("index_patterns", {})
+    if os.environ.get("FAKE_NO_DASHBOARD"):
+        print("index-pattern %s: the dashboard did not answer the saved objects list (HTTP 0)" % rest[0]); sys.exit(1)
+    # E16-cluster-deb: the real helper reads the indexer password from this host's indexer files unless it is given
+    if not os.environ.get("MIG_IDX5_PASSWORD") and not os.path.exists(os.path.join(os.environ.get("WM_ROOT", "/"), "etc", "wazuh-indexer", "export", "credentials.env")):
+        print("index-pattern %s: the dashboard did not answer the saved objects list (HTTP 401)" % rest[0]); sys.exit(1)
+    if rest[0] not in pats:
+        pats[rest[0]] = {"time": rest[1], "id": rest[2]}; save(w)
+    print("index-pattern %s: HTTP 200" % rest[0])
+elif cmd == "agents-state":           # E16: the agents as the 5.x Server API lists them now
+    reg, conn = w["v5"].get("agents", {}), w["v5"].get("connected", [])
+    s = {"on5": [], "on4": [], "disconnected": [], "never": [], "off5": [], "back": []}
+    for i, a in sorted(reg.items()):     # E17: on 5.x and not connected is apart, as the real helper says it
+        # E18-cluster-rpm R1: FAKE_BACK, 4.x agents this 5.x heard from a moment ago (a restart of the run cut them off)
+        s[("on5" if str(a[2]).startswith("5") else "on4") if i in conn else ("never" if i in os.environ.get("FAKE_NEVER", "").split()
+          else "off5" if str(a[2]).startswith("5") else "back" if i in os.environ.get("FAKE_BACK", "").split() else "disconnected")].append(i)
+    if rest:
+        json.dump(s, open(rest[0], "w"))
+    print(json.dumps(s))
+elif cmd == "retention-4x":
+    kind = rest[1] if len(rest) > 1 else "alerts"
+    json.dump({"policies": [], "retention_days": w["v4"]["retention"][kind]}, open(rest[0], "w"))
+    json.dump({"policies": [], "attached": {}}, open(os.path.join(os.path.dirname(rest[0]), "ism-4x.json"), "w"))
+    print("4.x retention of the %s indices: %s days" % (kind, w["v4"]["retention"][kind]))
+elif cmd == "group-versions":
+    print(json.dumps({}))
+elif cmd == "cluster-nodes":         # B2: the managers of the cluster, as the master's Server API lists them
+    side = "v4" if rest[0] == "4" else "v5"
+    rows = w[side].get("cluster_nodes")
+    if not rows:
+        print("cluster-nodes: the Server API refused /cluster/nodes (a test's failure)"); sys.exit(1)
+    json.dump(rows, open(rest[1], "w")); print("cluster-nodes: %d manager(s)" % len(rows))
+elif cmd == "dash-probe":            # B2: a dashboard answers only at the 5.x dashboard's address
+    a = w["v5"].get("dashboard_addr")
+    print("dash-probe: %s answers HTTP %s" % (rest[0], 401 if a and "//%s:" % a in rest[0] else "nothing"))
+    sys.exit(0 if a and "//%s:" % a in rest[0] else 1)
+else:
+    sys.exit(subprocess.run([sys.executable, REAL, cmd] + rest).returncode)
+'''
+
+RMIG_MAIN = r'''
+import json, os, sys
+a = sys.argv[1:]
+cmd = a[0]
+def arg(n):
+    return a[a.index(n) + 1] if n in a else None
+w = arg("--workdir")
+REPORT = """# Ruleset migration report
+
+## Review before activate
+
+| Kind | Rules |
+| --- | --- |
+| migrate | 2 |
+| covered by 5.0 stock | 0 |
+| needs your decision | 0 |
+| manual recipe | 0 |
+| not applicable | 0 |
+
+Two custom rules are migrated: 100100 and 100101.
+
+## Details
+"""
+if cmd == "migrate":
+    os.makedirs(os.path.join(w, "out"), exist_ok=True)
+    json.dump({"version": 1, "review": None}, open(os.path.join(w, "decisions.json"), "w"))
+    open(os.path.join(w, "report.md"), "w").write(REPORT.replace("| migrate | 2 |", "| migrate | 0 |") if os.environ.get("FAKE_RMIG_NONE") else REPORT)
+    json.dump({"items": []}, open(os.path.join(w, "report.json"), "w"))
+    import glob, re
+    ids = sorted({"rule-" + x for f in glob.glob(os.path.join(arg("--source") or "", "rules", "*.xml")) for x in re.findall(r'rule id="(\d+)"', open(f).read())})
+    json.dump(ids or ["rule-100100", "rule-100101"], open(os.path.join(w, "out", "local-ids.json"), "w"))
+    print("migrate: 2 rules, 1 decoder, 1 list"); sys.exit(0)
+if cmd in ("plan", "build"):
+    print("%s: done" % cmd); sys.exit(0)
+# E15: the 5.x content manager's spaces as the real one keeps them (draft -> test -> custom, each a copy), the tool's
+# detector over its rules of custom, and a workdir's state (local id -> server id). A promotion test -> custom that
+# would leave a detector with no enabled rule is refused with the real message (E15-aio-same, the second import).
+SERVER = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "server.json")
+def server():
+    try:
+        return json.load(open(SERVER))
+    except (OSError, ValueError):
+        return {"next": 1, "draft": {}, "test": {}, "custom": {}, "detectors": {}}
+def save_server(v):
+    json.dump(v, open(SERVER, "w"), indent=1)
+def local_ids():
+    """The rules of this build, by local id (deterministic: the same 4.x rule gives the same local id)."""
+    p = os.path.join(w, "out", "local-ids.json")
+    return json.load(open(p)) if os.path.isfile(p) else ["rule-100100", "rule-100101"]
+def state():
+    p = os.path.join(w, "work", "state.json")
+    d = json.load(open(p)) if os.path.isfile(p) else {}
+    d.setdefault("resources", {}); d.setdefault("detectors", {})
+    return d
+def save_state(d):
+    os.makedirs(os.path.join(w, "work"), exist_ok=True); json.dump(d, open(os.path.join(w, "work", "state.json"), "w"))
+DET = "wazuh4-local-1"
+if cmd == "apply":
+    v, st, lids = server(), state(), local_ids()
+    for lid in lids:   # create or update in draft: a local id the state knows, still in draft, is updated in place
+        sid = st["resources"].get(lid)
+        if sid and sid in v["draft"]:
+            print("PUT /_plugins/_content_manager/rules/%s  (update rule %s)" % (sid, lid))
+            continue
+        sid = "sid-%04d" % v["next"]; v["next"] += 1
+        v["draft"][sid] = lid; st["resources"][lid] = sid
+        print("POST /_plugins/_content_manager/rules  (create rule %s)" % lid)
+    for lid in [x for x in st["resources"] if x not in lids]:   # retired: removed from draft
+        v["draft"].pop(st["resources"].pop(lid), None)
+    own = set(st["resources"].values())
+    for sid in [x for x in v["test"] if v["test"][x] in lids and x not in own]:
+        v["test"].pop(sid)
+    for sid in own:
+        v["test"][sid] = v["draft"][sid]
+    print("POST /_plugins/_content_manager/promote  (promote draft -> test: %d rules)" % len(own))
+    save_server(v); save_state(st); print("apply: ok"); sys.exit(0)
+if cmd == "verify":
+    print("verify: REPRODUCED %s, NOT_REPRODUCED 0, NOT_SILENCED 0, NO_SAMPLE %s" % (os.environ.get("FAKE_RMIG_REPRODUCED", "2"), os.environ.get("FAKE_RMIG_NO_SAMPLE", "0"))); sys.exit(0)
+if cmd == "activate":
+    d = json.load(open(os.path.join(w, "decisions.json")))
+    if d.get("review") != "accepted":
+        print("RM-P-REVIEW-PENDING"); sys.exit(2)
+    if os.environ.get("FAKE_RMIG_REFUSE"):   # a refusal of the content manager that a rerun meets again
+        print("POST /_plugins/_content_manager/promote  (promote test -> custom: 1 rules)")
+        print("activate: stopped: The promotion test -> custom failed.")
+        print("  - Rule [sid-0001] is refused: the field rule.level is not mapped in the custom space.")
+        print("activate: stopped"); sys.exit(1)
+    v, st, lids = server(), state(), local_ids()
+    known = set(lids) | set(st["resources"])
+    own = lambda sid, lid: lid in known      # the tool's mark: a local id this workdir knows
+    new = {sid: lid for sid, lid in v["custom"].items() if not own(sid, lid) or sid in v["test"]}
+    new.update({sid: lid for sid, lid in v["test"].items() if own(sid, lid)})
+    for name, rules in sorted(v["detectors"].items()):
+        if rules and not any(r in new for r in rules):
+            print("POST /_plugins/_content_manager/promote  (promote test -> custom: %d rules)" % len(set(new) ^ set(v["custom"])))
+            print("activate: stopped: The promotion test -> custom failed.")
+            print("  - Rule [%s] cannot be promoted because it would leave detector [%s] without enabled rules. Disable or "
+                  "delete the detector, or keep one of its rules enabled." % (rules[0], name))
+            print("activate: stopped"); sys.exit(1)
+    if new == v["custom"]:
+        print("activate: test and custom already match for the tool's content")
+    else:
+        print("POST /_plugins/_content_manager/promote  (promote test -> custom: %d rules)" % len(set(new) ^ set(v["custom"])))
+    v["custom"] = new
+    ids = sorted(st["resources"][l] for l in lids if st["resources"].get(l) in v["custom"])
+    if ids:
+        print("%s detector %s (%d rules)" % ("update" if DET in v["detectors"] else "create", DET, len(ids)))
+        v["detectors"][DET] = ids; st["detectors"][DET] = ids
+    save_server(v); save_state(st); print("activate: ok"); sys.exit(0)
+if cmd == "rollback":
+    v, st, lids = server(), state(), local_ids()
+    known = set(lids) | set(st["resources"])
+    for sp in ("draft", "test"):
+        for sid in [x for x, l in v[sp].items() if l in known]:
+            v[sp].pop(sid)
+            if sp == "draft":
+                print("DELETE /_plugins/_content_manager/rules/%s" % sid)
+    if "--yes" in a:     # the tool's detectors go first, then its content leaves custom too
+        for name in sorted(set(st["detectors"]) | {DET}):
+            if name in v["detectors"]:
+                v["detectors"].pop(name); print("DELETE detector %s" % name)
+        for sid in [x for x, l in v["custom"].items() if l in known]:
+            v["custom"].pop(sid)
+        st["detectors"] = {}
+    else:
+        left = [x for x, l in v["custom"].items() if l in known]
+        if left:
+            print("rollback: These resources of the tool stay in custom, where the manager runs them, and its detectors stay too.")
+    st["resources"] = {}
+    save_server(v); save_state(st); print("rollback: ok"); sys.exit(0)
+sys.exit(2)
+'''
+
+
+def write(path, text, mode=0o644):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w") as f:
+        f.write(text)
+    os.chmod(path, mode)
+    return path
+
+
+class Lab:
+    """A fake 4.x all-in-one (v4root) and a fake 5.x all-in-one (v5root) sharing one world file (their servers)."""
+
+    def __init__(self, archives=True, agents=(("001", "web-01"), ("002", "db-01"), ("003", "never-01"))):
+        self.tmp = tempfile.mkdtemp(prefix="b1lab-")
+        self.v4root = os.path.join(self.tmp, "v4")
+        self.v5root = os.path.join(self.tmp, "v5")
+        self.bin = os.path.join(self.tmp, "bin")
+        self.fakes = os.path.join(self.tmp, "stages")
+        self.world = os.path.join(self.tmp, "world.json")
+        for name, body in STUBS.items():
+            write(os.path.join(self.bin, name), body, 0o755)
+        for name, body in FAKES.items():
+            write(os.path.join(self.fakes, name), body, 0o755)
+        write(os.path.join(self.fakes, "mig_helper.py"), MIG_HELPER, 0o755)
+        self.rmig = os.path.join(self.tmp, "ruleset-migration")
+        write(os.path.join(self.rmig, "rmig", "__main__.py"), RMIG_MAIN)
+        write(os.path.join(self.rmig, "rmig", "__init__.py"), "")
+        write(os.path.join(self.rmig, "rmig", "reasons.py"), "RM_P = 'RM-P-REVIEW-PENDING'\n")
+        write(os.path.join(self.rmig, "rmig", "cli.py"), "FLAGS = ['--findings']\n")
+        write(os.path.join(self.rmig, "rmig", "api", "commands.py"), "FLAGS = ['--engine-limit']\n")
+        self.keys = {i: hashlib.sha256(("key-of-" + i).encode()).hexdigest()[:64] for i, _ in agents}
+        self.agents = dict(agents)
+        self.authd = "enrollment-password-0123456789"
+        self.alerts = {"wazuh-alerts-4.x-2026.10.01": ["a1", "a2", "a3"], "wazuh-alerts-4.x-2026.11.26": ["b1", "b2"]}
+        idx = dict(self.alerts)
+        if archives:
+            idx["wazuh-archives-4.x-2026.11.26"] = ["x1", "x2", "x3", "x4"]
+        json.dump({"v4": {"indices": idx, "agents": {i: [n, self.keys[i]] for i, n in agents},
+                          "indexer_users": {"analyst": {"hash": "$2y$12$abcdefghijklmnopqrstuuMyHashOfTheAnalystUserX1234567"}},
+                          "saved_objects": [{"type": "dashboard", "id": "d-1", "attributes": {"title": "SOC"}},
+                                            {"type": "visualization", "id": "v-1", "attributes": {"title": "Top"}}],
+                          "retention": {"alerts": 90, "archives": 30}},
+                   "v5": {}}, open(self.world, "w"), indent=1)
+        self.build_v4()
+        self.build_v5()
+
+    # -------------------------------------------------------------------------------------------- the hosts
+    def build_v4(self):
+        r = self.v4root
+        os.makedirs(os.path.join(r, "fake"), exist_ok=True)
+        open(os.path.join(r, "fake", "calls.log"), "w").close()
+        json.dump({"wazuh-manager": "4.14.11-1", "wazuh-indexer": "4.14.11-1", "wazuh-dashboard": "4.14.11-1"},
+                  open(os.path.join(r, "fake", "packages.json"), "w"))
+        o = os.path.join(r, "var", "ossec")
+        write(os.path.join(o, "VERSION.json"), json.dumps({"version": "v4.14.11"}))
+        write(os.path.join(o, "etc", "client.keys"), "".join("%s %s any %s\n" % (i, n, self.keys[i]) for i, n in sorted(self.agents.items())))
+        write(os.path.join(o, "etc", "authd.pass"), self.authd + "\n")
+        for f in ("ossec.conf", "local_internal_options.conf", "internal_options.conf"):
+            shutil.copy(os.path.join(FX, "e1x-aio", f), os.path.join(o, "etc", f))
+        write(os.path.join(o, "api", "configuration", "api.yaml"), open(os.path.join(FX, "e1x-aio", "api.yaml")).read())
+        shutil.copytree(os.path.join(FX, "groups"), os.path.join(o, "etc", "shared"))
+        os.makedirs(os.path.join(o, "etc", "shared", "default"), exist_ok=True)
+        write(os.path.join(o, "etc", "shared", "default", "agent.conf"), "<agent_config>\n</agent_config>\n")
+        groups = sorted(x for x in os.listdir(os.path.join(o, "etc", "shared")) if x != "default")
+        os.makedirs(os.path.join(o, "queue", "db"), exist_ok=True)
+        c = sqlite3.connect(os.path.join(o, "queue", "db", "global.db"))
+        c.executescript("CREATE TABLE metadata(key TEXT PRIMARY KEY, value TEXT); INSERT INTO metadata VALUES ('db_version', '12');"
+                        "CREATE TABLE `group`(id INTEGER PRIMARY KEY, name TEXT); CREATE TABLE belongs(id_agent INTEGER, id_group INTEGER, priority INTEGER);")
+        for k, g in enumerate(["default"] + groups, 1):
+            c.execute("INSERT INTO `group` VALUES (?, ?)", (k, g))
+        c.execute("INSERT INTO belongs VALUES (1, 1, 0)")
+        if groups:
+            c.execute("INSERT INTO belongs VALUES (1, 2, 1)")
+        c.execute("INSERT INTO belongs VALUES (2, 1, 0)")
+        c.commit(); c.close()
+        os.makedirs(os.path.join(o, "api", "configuration", "security"), exist_ok=True)
+        c = sqlite3.connect(os.path.join(o, "api", "configuration", "security", "rbac.db"))
+        c.executescript("CREATE TABLE users(id INTEGER PRIMARY KEY, username TEXT, password TEXT);"
+                        "INSERT INTO users VALUES (1, 'wazuh', 'pbkdf2:sha256:600000$aaaa$bbbb'), (100, 'auditor', 'pbkdf2:sha256:600000$cccc$dddd');")
+        c.commit(); c.close()
+        write(os.path.join(o, "etc", "rules", "local_rules.xml"), '<group name="local,"><rule id="100100" level="5"><if_sid>5716</if_sid><description>x</description></rule></group>\n')
+        write(os.path.join(o, "etc", "decoders", "local_decoder.xml"), "<decoder name=\"local\"><prematch>x</prematch></decoder>\n")
+        write(os.path.join(o, "etc", "lists", "my-list"), "a:b\n")
+        write(os.path.join(o, "ruleset", "rules", "0095-sshd_rules.xml"), "<group name=\"sshd,\"></group>\n")
+        write(os.path.join(o, "ruleset", "decoders", "0310-ssh_decoders.xml"), "<decoder name=\"sshd\"></decoder>\n")
+        write(os.path.join(o, "logs", "alerts", "alerts.json"), json.dumps({"rule": {"id": "100100"}}) + "\n")
+        # the 4.x assistant's install files: the passwords
+        pw = os.path.join(self.tmp, "wif", "wazuh-install-files")
+        write(os.path.join(pw, "wazuh-passwords.txt"), "# Admin user for the web user interface and Wazuh indexer.\n  indexer_username: 'admin'\n  indexer_password: 'fake-v4-admin-password'\n\n# Password for wazuh API user\n  api_username: 'wazuh'\n  api_password: 'fake-v4-api-password'\n")
+        os.makedirs(os.path.join(r, "root"), exist_ok=True)
+        subprocess.run(["tar", "-cf", os.path.join(r, "root", "wazuh-install-files.tar"), "-C", os.path.join(self.tmp, "wif"), "wazuh-install-files"], check=True)
+        os.chmod(os.path.join(r, "root", "wazuh-install-files.tar"), 0o600)
+        write(os.path.join(r, "etc", "os-release"), 'ID=ubuntu\nVERSION_ID="24.04"\n')
+
+    def build_v5(self):
+        r = self.v5root
+        os.makedirs(os.path.join(r, "fake"), exist_ok=True)
+        open(os.path.join(r, "fake", "calls.log"), "w").close()
+        json.dump({"wazuh-manager": "5.0.0-1", "wazuh-indexer": "5.0.0-1", "wazuh-dashboard": "5.0.0-1"},
+                  open(os.path.join(r, "fake", "packages.json"), "w"))
+        base = os.path.join(SRC, "converter", "refs", "base-5.0.0-aio")
+        e = os.path.join(r, "etc", "wazuh-manager")
+        shutil.copy(os.path.join(base, "wazuh-manager.conf"), os.path.join(e, "wazuh-manager.conf")) if os.makedirs(e, exist_ok=True) is None else None
+        for f in ("wazuh-manager-internal-options.conf", "wazuh-manager.schema.json"):
+            if os.path.exists(os.path.join(base, f)):
+                shutil.copy(os.path.join(base, f), os.path.join(e, f))
+        if not os.path.exists(os.path.join(e, "wazuh-manager-internal-options.conf")):
+            write(os.path.join(e, "wazuh-manager-internal-options.conf"), "# 5.x internal options\n")
+        write(os.path.join(e, "export", "credentials.env"), "WAZUH_MANAGER_API_PASSWORD='fake-v5-api-password'\nWAZUH_MANAGER_WUI_PASSWORD='fake-v5-wui-password'\n", 0o600)
+        os.makedirs(os.path.join(e, "shared", "default"), exist_ok=True)
+        h = os.path.join(r, "var", "wazuh-manager")
+        write(os.path.join(h, "api", "configuration", "api.yaml"), open(os.path.join(base, "api.yaml")).read())
+        os.makedirs(os.path.join(h, "api", "configuration", "security"), exist_ok=True)
+        sqlite3.connect(os.path.join(h, "api", "configuration", "security", "rbac.db")).close()
+        os.makedirs(os.path.join(h, "logs"), exist_ok=True)
+        open(os.path.join(h, "logs", "wazuh-manager.log"), "w").close()
+        for name, body in V5BIN.items():
+            write(os.path.join(h, "bin", name), body, 0o755)
+        write(os.path.join(h, "framework", "python", "bin", "python3"), V5PY, 0o755)
+        write(os.path.join(r, "etc", "wazuh-indexer", "export", "credentials.env"), "WAZUH_INDEXER_ADMIN_PASSWORD='fake-v5-indexer-password'\n", 0o600)
+        write(os.path.join(r, "etc", "wazuh-indexer", "opensearch.yml"), "network.host: 127.0.0.1\n")
+        os.makedirs(os.path.join(r, "root"), exist_ok=True)
+
+    # -------------------------------------------------------------------------------------------- running
+    def home(self, root):
+        return os.path.join(root, "root", "wazuh-migrate")
+
+    def env(self, root, **extra):
+        e = dict(os.environ)
+        e.update({"PATH": self.bin + ":" + os.environ["PATH"], "WM_ROOT": root, "WM_WORLD": self.world, "WM_FAKE": self.fakes,
+                  "WM_REAL_HELPER": os.path.join(SRC, "mig_helper.py"), "WM_REAL_SRC": SRC, "WAZUH_MIGRATE_HOME": self.home(root),
+                  "WAZUH_EXPORT_DIR": os.path.join(root, "root"), "IDENTITY_TOOL": IDENTITY, "RMIG_DIR": self.rmig,
+                  "V4_INSTALL_FILES_TAR": os.path.join(root, "root", "wazuh-install-files.tar"), "PYTHONDONTWRITEBYTECODE": "1",
+                  "MIG_OS_RELEASE": os.path.join(self.v4root, "etc", "os-release"), "API5_WAIT_STEP": "0", "PASSWORD_WAIT": "0",
+                  "TRUST_TRIES": "1", "IDX_WAIT_STEP": "0", "MIG_V5_CREDENTIALS": os.path.join(root, "etc", "wazuh-manager", "export", "credentials.env"),
+                  "HOME": os.path.join(root, "root"), "LC_ALL": "C.UTF-8",
+                  "WM_SCHEMA": os.path.join(SRC, "converter", "refs", "base-5.0.0-aio", "api.schema.json")})
+        for k in ("V4_INDEXER_ADMIN_PASSWORD", "V4_API_PASSWORD", "MIGRATION_DECISIONS", "NX_PROMPT", "NX_QUIET"):
+            e.pop(k, None)
+        e.update(extra)
+        return e
+
+    def passfile(self, text=PASS, mode=0o600):
+        p = os.path.join(self.tmp, "pass-%d" % len(os.listdir(self.tmp)))
+        write(p, text + "\n", mode)
+        return p
+
+    def run(self, root, *args, **extra):
+        """migrate.sh without a terminal: (exit code, output)."""
+        p = subprocess.run(["bash", os.path.join(SRC, "migrate.sh")] + list(args), env=self.env(root, **extra),
+                           stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=300, cwd=self.tmp)
+        return p.returncode, p.stdout.decode(errors="replace")
+
+    def export(self, *args, **extra):
+        return self.run(self.v4root, "export", *args, **extra)
+
+    def import_(self, *args, **extra):
+        return self.run(self.v5root, "import", *args, **extra)
+
+    def tty(self, root, args, answers, timeout=300, **extra):
+        """migrate.sh in a pseudo-terminal, as a person runs it: each (prompt pattern, typed text) is answered when the
+        prompt shows. Returns (exit code, the screen as the person saw it)."""
+        pid, fd = pty.fork()
+        if pid == 0:
+            os.chdir(self.tmp)
+            os.execve("/bin/bash", ["bash", os.path.join(SRC, "migrate.sh")] + list(args), self.env(root, **extra))
+        screen, todo, t0 = b"", list(answers), time.time()
+        while True:
+            if time.time() - t0 > timeout:
+                os.kill(pid, 9)
+                break
+            r, _, _ = select.select([fd], [], [], 0.5)
+            if r:
+                try:
+                    chunk = os.read(fd, 65536)
+                except OSError:
+                    break
+                if not chunk:
+                    break
+                screen += chunk
+            if todo:
+                pat, text = todo[0]
+                tail = screen.decode(errors="replace")
+                if re.search(pat, tail[getattr(self, "_mark", 0):]):
+                    self._mark = len(tail)
+                    todo.pop(0)
+                    time.sleep(0.2)
+                    os.write(fd, (text + "\r").encode())
+        _, st = os.waitpid(pid, 0)
+        self._mark = 0
+        return os.waitstatus_to_exitcode(st), screen.decode(errors="replace").replace("\r\n", "\n")
+
+    def world_(self):
+        return json.load(open(self.world))
+
+    def set_world(self, f):
+        w = self.world_()
+        f(w)
+        json.dump(w, open(self.world, "w"), indent=1)
+
+    def export_file(self, out):
+        m = re.search(r"Export finished\. The file: (\S+) \(", out)
+        return m.group(1) if m else None
+
+    def secrets(self):
+        """The secret values a carried part holds, to search for after the runs."""
+        return [self.authd] + list(self.keys.values()) + ["MyHashOfTheAnalystUser", "pbkdf2:sha256:600000$cccc$dddd"]
+
+    def find_secrets(self, *dirs):
+        """Every file under dirs that holds a secret value in clear (gzip members opened): [(file, value)]."""
+        hits = []
+        vals = [v.encode() for v in self.secrets()]
+        for d in dirs:
+            for r, _, fs in os.walk(d):
+                for f in fs:
+                    p = os.path.join(r, f)
+                    try:
+                        data = open(p, "rb").read()
+                    except OSError:
+                        continue
+                    if data[:2] == b"\x1f\x8b":
+                        try:
+                            data += gzip.decompress(data)
+                        except (OSError, EOFError):
+                            pass
+                    for v in vals:
+                        if v in data:
+                            hits.append((p, v.decode()))
+        return hits
+
+    def close(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)

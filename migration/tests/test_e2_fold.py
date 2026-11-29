@@ -83,171 +83,14 @@ class PythonFloorRpm01(unittest.TestCase):
 
 
 # ------------------------------------------------------------------------------------------------ E2-rpm fix 02, gap 7
-class GuardDropInRpm02(unittest.TestCase):
-    def setUp(self):
-        self.t = tempfile.mkdtemp()
-        b = os.path.join(self.t, "bin")
-        os.makedirs(b)
-        write(os.path.join(b, "iptables"), '#!/bin/bash\nf=%s/ipt_${@: -1}\ncase "$1" in -C) [ -e "$f" ];; -I) touch "$f";; -D) rm -f "$f";; esac\n' % self.t)
-        for c in ("systemctl", "restorecon"):
-            write(os.path.join(b, c), "#!/bin/sh\nexit 0\n")
-        for c in os.listdir(b):
-            os.chmod(os.path.join(b, c), 0o755)
-        self.copy = os.path.join(self.t, "copy.sh")
-        self.env = dict(os.environ, PATH=b + ":" + os.environ["PATH"], MIG_GUARD_DROPIN_DIR=os.path.join(self.t, "dropin"), MIG_GUARD_COPY=self.copy)
-
-    def tearDown(self):
-        shutil.rmtree(self.t, ignore_errors=True)
-
-    def g(self, tree, *args):
-        return subprocess.run(["bash", os.path.join(tree, "guard.sh")] + list(args), env=self.env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT).stdout.decode()
-
-    def dropin(self):
-        return open(os.path.join(self.t, "dropin", "zz-wazuh-migration-guard.conf")).read()
-
-    def test_the_reapply_runs_outside_the_unit_sandbox(self):
-        self.g(SRC, "on", "agent", os.path.join(self.t, "st"))
-        self.assertIn("ExecStartPre=+/bin/bash ", self.dropin())
-
-
-    def test_the_copy_goes_with_the_last_guard(self):
-        st = os.path.join(self.t, "st")
-        self.g(SRC, "on", "agent", st)
-        self.assertTrue(os.path.exists(self.copy))
-        self.g(SRC, "off", "agent", st)
-        self.assertFalse(os.path.exists(self.copy))
-
 
 
 # ------------------------------------------------------------------------------------------------ E2-rpm fix 03
-class MarkerAfterSyncRpm03(unittest.TestCase):
-    SYNC = 'if [ -e "$BUNDLE_DIR/state/m1" ]; then echo "marker existed before sync" >> "$BUNDLE_DIR/../sync.log"; else echo synced >> "$BUNDLE_DIR/../sync.log"; fi'
-
-    def _migrate(self, script):
-        sh = helpers.Shell(script)
-        try:
-            sh.stub("sync", self.SYNC)
-            rc, out = sh.run("mark m1")
-            log = os.path.join(sh.tmp, "sync.log")
-            return open(log).read() if os.path.exists(log) else "", os.path.exists(os.path.join(sh.bundle, "state", "m1"))
-        finally:
-            sh.close()
-
-    def test_migrate_sh_syncs_before_the_marker(self):
-        # E3 fold: the marker is now also written beside and renamed, with syncs after it (whole or absent); the first sync
-        # still comes before the marker exists
-        log, exists = self._migrate(MIGRATE)
-        self.assertTrue(log.startswith("synced\n"), log)
-        self.assertTrue(exists)
-
-
-    def _node(self, tree):
-        t = tempfile.mkdtemp()
-        try:
-            b = os.path.join(t, "bin")
-            write(os.path.join(b, "sync"), "#!/bin/bash\n" + self.SYNC + "\n")
-            os.chmod(os.path.join(b, "sync"), 0o755)
-            env = dict(os.environ, PATH=b + ":" + os.environ["PATH"], BUNDLE_DIR=os.path.join(t, "bundle"))
-            subprocess.run(["bash", "-c", "source %s; mark m1" % os.path.join(tree, "cluster", "node", "common.sh")], env=env, check=True)
-            log = os.path.join(t, "sync.log")
-            return open(log).read() if os.path.exists(log) else ""
-        finally:
-            shutil.rmtree(t, ignore_errors=True)
-
-    def test_cluster_node_steps_sync_before_the_marker(self):
-        self.assertTrue(self._node(SRC).startswith("synced\n"))       # E3 fold: more syncs after it, the first before it
 
 
 # ------------------------------------------------------------------------------------------------ rpm 04-06 + deb 1-2
-class _Compare(unittest.TestCase):
-    def setUp(self):
-        self.d = tempfile.mkdtemp()
-        self.fp, self.t4, self.t5 = (os.path.join(self.d, x) for x in ("fingerprint", "truth4", "truth5"))
-        self.c4 = write(os.path.join(self.d, "c4.conf"), CONF4)
-
-    def tearDown(self):
-        shutil.rmtree(self.d, ignore_errors=True)
-
-    def bundle(self, live5, saved_objects5=(), ledger=None, dirs=None):
-        """fingerprint/truth4/truth5 for a compare; live5: {group: path of 5.0's agent.conf}; ledger: {group: file} the
-        pass uploaded (settings/groups-pre/uploaded.json); dirs: {group: [file, ...]} E2-rpm's pre-upgrade-<g>-* layout."""
-        for x in (self.fp, self.t4, self.t5):
-            os.makedirs(x, exist_ok=True)
-        dash = [{"type": "dashboard", "id": "acme-dashboard-payments"}]
-        fp = {"agents.json": [], "client_keys.json": {}, "enrollment.json": {"authd_pass_sha256": "a", "authd_pass_bytes": 32},
-              "indexer_security.json": {"internalusers": [], "roles": [], "rolesmapping": []}, "saved_objects.json": dash,
-              "manager_settings.json": {"ossec_conf_blocks": ["syslog_output"], "local_internal_options": []}, "indices.json": {},
-              "group_files.json": {g: {"agent.conf": H.norm_sha(self.c4)} for g in live5}}
-        for k, v in fp.items():
-            write(os.path.join(self.fp, k), json.dumps(v))
-        write(os.path.join(self.t4, "api_security.json"), json.dumps({"users": [], "roles": [], "policies": [], "rules": []}))
-        write(os.path.join(self.t5, "group_files.json"), json.dumps({g: {"agent.conf": H.norm_sha(p)} for g, p in live5.items()}))
-        write(os.path.join(self.t5, "saved_objects.json"), json.dumps(list(saved_objects5)))
-        write(os.path.join(self.t5, "enrollment.json"), json.dumps({"authd_pass_sha256": "a"}))
-        gp = os.path.join(self.d, "settings", "groups-pre")
-        if ledger:
-            rec = {}
-            for g, f in ledger.items():
-                d = os.path.join(gp, "pre-upgrade-%s-abcd1234" % g)
-                write(os.path.join(d, "agent.conf"), open(f).read())
-                rec[g] = {"agent_conf": os.path.relpath(os.path.join(d, "agent.conf"), gp)}
-            write(os.path.join(gp, "uploaded.json"), json.dumps(rec))
-        for i, (g, files) in enumerate(sorted((dirs or {}).items())):
-            for j, f in enumerate(files):
-                d = os.path.join(gp, "pre-upgrade-%s-x%d%d" % (g, i, j))
-                write(os.path.join(d, "agent.conf"), open(f).read())
-                os.utime(os.path.join(d, "agent.conf"), (1000 + 10 * i + j, 1000 + 10 * i + j))
-
-    def compare(self, mod=H, env=None):
-        with mock.patch.dict(os.environ, env or {"HISTORY_PENDING": "0"}):
-            return quiet(mod.compare, self.t4, self.fp, self.t5)
-
-    def line(self, out, start):
-        return next(l for l in out.splitlines() if l.startswith(start))
 
 
-class ComparePhase8Rpm04to06Deb1to2(_Compare):
-    def test_a_group_the_pre_upgrade_pass_cleaned_is_CLEANED_not_LOST(self):
-        cleaned = write(os.path.join(self.d, "cleaned.conf"), CLEANED)
-        self.bundle({"acme-audit": cleaned}, ledger={"acme-audit": cleaned})
-        r, out = self.compare()
-        self.assertIn("CLEANED", self.line(out, "group acme-audit: agent.conf"))
-
-
-    def test_a_cleaned_group_changed_since_is_still_LOST(self):
-        cleaned = write(os.path.join(self.d, "cleaned.conf"), CLEANED)
-        other = write(os.path.join(self.d, "other.conf"), "<agent_config><labels/></agent_config>\n")
-        self.bundle({"acme-audit": other}, ledger={"acme-audit": cleaned})
-        r, out = self.compare()
-        self.assertIn("LOST", self.line(out, "group acme-audit: agent.conf"))
-
-    def test_exact_group_names_where_one_name_starts_another(self):
-        """Reconciliation: the record has exact names. E2-rpm's glob pre-upgrade-<group>-* also matches the directory of
-        a group named '<group>-...', took the newest one and reported the group LOST although 5.0 held its own output."""
-        a = write(os.path.join(self.d, "acme.conf"), "<agent_config><localfile/></agent_config>\n")
-        b = write(os.path.join(self.d, "acme-audit.conf"), CLEANED)
-        self.bundle({"acme": a, "acme-audit": b}, ledger={"acme": a, "acme-audit": b}, dirs={"acme": [a], "acme-audit": [b]})
-        r, out = self.compare()
-        self.assertIn("CLEANED", self.line(out, "group acme: agent.conf"))
-        self.assertIn("CLEANED", self.line(out, "group acme-audit: agent.conf"))
-
-    def test_dashboards_are_PENDING_until_the_history_phase(self):
-        self.bundle({})
-        r, out = self.compare(env={"HISTORY_PENDING": "1"})
-        self.assertIn("PENDING", self.line(out, "custom dashboards"))
-        r, out = self.compare(env={"HISTORY_PENDING": "0"})
-        self.assertIn("LOST", self.line(out, "custom dashboards"))
-
-
-    def test_manager_settings_line_says_converted_when_the_settings_stage_ran(self):
-        """E2-rpm gap 8, E2-deb G7: the line said NOT CARRIED although the settings stage carried them."""
-        self.bundle({})
-        r, out = self.compare(env={"HISTORY_PENDING": "0", "SETTINGS_CARRIED": "1"})
-        self.assertIn("CONVERTED", self.line(out, "manager settings"))
-
-    def test_the_flow_tells_compare_whether_settings_were_carried(self):
-        txt = open(MIGRATE).read()
-        self.assertEqual(txt.count("SETTINGS_CARRIED=$(settings_carried) python3 \"$HELPER\" compare"), 2)
 
 
 class SettingsStageRecordsUploads(unittest.TestCase):
@@ -273,56 +116,6 @@ class SettingsStageRecordsUploads(unittest.TestCase):
             shutil.rmtree(t, ignore_errors=True)
 
 
-class IdentityStageExpectedConfRpm06Deb1(unittest.TestCase):
-    def setUp(self):
-        self.t = tempfile.mkdtemp()
-        self.shared = os.path.join(self.t, "shared")
-        self.m = {"groups": [{"name": "acme-audit", "agent_conf": CONF4}]}
-        gp = os.path.join(self.t, "settings", "groups-pre")
-        write(os.path.join(gp, "pre-upgrade-acme-audit-abcd1234", "agent.conf"), CLEANED)
-        self.ledger = write(os.path.join(gp, "uploaded.json"), json.dumps({"acme-audit": {"agent_conf": "pre-upgrade-acme-audit-abcd1234/agent.conf"}}))
-
-    def tearDown(self):
-        shutil.rmtree(self.t, ignore_errors=True)
-
-    def live(self, text):
-        write(os.path.join(self.shared, "acme-audit", "agent.conf"), text)
-
-    def compare(self, mod, **kw):
-        with mock.patch.object(mod, "SHARED", self.shared), mock.patch.object(mod, "read_registry", lambda api: ({}, {"acme-audit"})), \
-                mock.patch.object(mod, "registry_keys", lambda path=None: {}):
-            return mod.compare(None, self.t, self.m, {}, {}, set(), **kw)[0]
-
-    def test_verify_accepts_the_pass_output_and_names_it(self):
-        self.live(CLEANED)
-        d = self.compare(IS, expected=IS.load_expected(self.ledger))
-        self.assertEqual((d["conf_differs"], d["conf_cleaned"]), ([], ["acme-audit"]))
-        self.assertFalse(IS.repairable(d))
-
-    def test_without_the_record_it_is_a_difference(self):
-        self.live(CLEANED)
-        self.assertEqual(self.compare(IS)["conf_differs"], ["acme-audit"])
-
-    def _groups(self, mod, **kw):
-        sent = []
-        api = types.SimpleNamespace(call=lambda m, p, body=None, ctype=None, timeout=None: sent.append((m, p, body)) or (200, {"error": 0}))
-        st = types.SimpleNamespace(journal=lambda **k: None)
-        import collections
-        with mock.patch.object(mod, "SHARED", self.shared):
-            mod.do_groups(api, st, self.t, self.m, {"acme-audit"}, set(), collections.Counter(), **kw)
-        return [b for m, p, b in sent if m == "PUT"]
-
-    def test_a_repair_writes_the_pass_output_never_the_refused_option(self):
-        self.live(CLEANED)
-        self.assertEqual(self._groups(IS, expected=IS.load_expected(self.ledger)), [])      # already as expected: nothing
-        self.live(CONF4)                                                                      # someone put the 4.x file back
-        self.assertEqual(self._groups(IS, expected=IS.load_expected(self.ledger)), [CLEANED])
-
-
-    def test_the_flow_passes_the_record_to_every_identity_call_after_the_pass(self):
-        txt = open(MIGRATE).read()
-        self.assertEqual(txt.count('--state "$BUNDLE_DIR/identity-stage" "${EXP[@]}"'), 3)
-        self.assertIn('$(pwflag) --with-rbac "${EXP[@]}"', txt)     # E4-breaker fix 02: --with-password only with a source password
 
 
 # ------------------------------------------------------------------------------------------------ E2-deb fix 3
@@ -370,21 +163,6 @@ os.kill(os.getpid(), 9)                  # the loader's parent dies hard (the OO
 
 
 # ------------------------------------------------------------------------------------------------ E2-deb fix 4
-class AgentsRerunDeb04(unittest.TestCase):
-    def run_agents(self, script):
-        sh = helpers.Shell(script)
-        try:
-            for m in ("confirm.no_return", "agents.preflight", "agents.run", "agents.trust", "agents.feed", "agents.gate"):
-                sh.write("state/" + m, "x\n")
-            rc, out = sh.run('step() { if done_ "$1"; then echo "SKIP $1"; else echo "RUN $1"; fi; }; noagents() { return 1; }; cmd_agents')
-            return out
-        finally:
-            sh.close()
-
-    def test_a_rerun_for_a_late_agent_runs_every_step(self):
-        out = self.run_agents(MIGRATE)
-        self.assertEqual(out.count("RUN agents."), 5, out)
-
 
 
 # ------------------------------------------------------------------------------------------------ identity stage power cut
@@ -459,104 +237,9 @@ class IdentityStagePowerCut(unittest.TestCase):
         write(os.path.join(pre, "state.json"), "")
 
 
-class ImportGateComparesTheBytes(unittest.TestCase):
-    def gate(self, script):
-        sh = helpers.Shell(script)
-        try:
-            sh.write("identity-noagents/MANIFEST", "x")
-            sh.write("identity-stage/state.json", "")            # emptied by a power cut
-            sh.write("identity-stage/api.yaml.orig", "host: 0.0.0.0\n")
-            sh.write("var/wazuh-manager/api/configuration/api.yaml", IS.RAISED_MARK + "\naccess:\n  max_request_per_minute: 0\n", base=sh.root)
-            return sh.run("im_gate")
-        finally:
-            sh.close()
-
-    def test_a_raised_api_yaml_is_refused_even_without_a_readable_state(self):
-        rc, out = self.gate(MIGRATE)
-        self.assertNotEqual(rc, 0, out)
-        self.assertIn("is not the original", out)
-
 
 
 # ------------------------------------------------------------------------------------------------ E2-deb G11
-class GoingBackKeepsNoSecretG11(unittest.TestCase):
-    PW = "S3cr3t.Pw+AdminReinstall"
-
-    def shell(self, script):
-        sh = helpers.Shell(script)
-        for c in ("systemctl", "sleep", "curl"):
-            sh.stub(c)
-        sh.stub("dpkg-query", "exit 1")
-        sh.stub("rpm", "exit 1")
-        return sh
-
-    def install4(self, script):
-        sh = self.shell(script)
-        try:
-            sh.write("v4/wazuh-install.sh", "readonly wazuh_version=\"4.14.11\"\necho 'INFO: The filebeat.yml file has been updated to use the Filebeat Keystore username and password.'\n"
-                                             "echo 'INFO: You can access the web interface https://<wazuh-dashboard-ip>:443'\n"
-                                             "echo '    User: admin'\necho '    Password: %s'\ntouch wazuh-install-files.tar\n" % self.PW)
-            rc, out = sh.run('pkglist > "$BUNDLE_DIR/v4/packages.txt"; bk_install4')
-            return rc, out, open(os.path.join(sh.bundle, "logs", "back-install-4x.log")).read()
-        finally:
-            sh.close()
-
-    def test_the_reinstall_log_is_masked_as_written(self):
-        rc, out, log = self.install4(MIGRATE)
-        self.assertEqual(rc, 0, out)
-        self.assertNotIn(self.PW, log)
-        self.assertIn("Password: MASKED", log)
-        self.assertIn("Keystore username and password.", log)         # prose about passwords is kept
-
-
-    def test_going_back_ends_with_the_secret_cleanup(self):
-        txt = open(MIGRATE).read()
-        i, j, k = txt.index('step back.verify '), txt.index('step back.secrets '), txt.index('mark back.done')
-        self.assertLess(i, j)
-        self.assertLess(j, k)
-
-    def test_bk_secrets_deletes_the_reinstall_output_and_the_bundle_secrets(self):
-        sh = self.shell(MIGRATE)
-        try:
-            key = "0123456789abcdef0123456789abcdef"
-            sh.write("v4/etc/client.keys", "001 ag1 any %s\n" % key)
-            sh.write("v4/rollback/x", "y")
-            work = os.path.join(sh.tmp, "work")
-            write(os.path.join(work, "v4-install", "wazuh-install-files.tar"), "reinstall credentials")
-            rc, out = sh.run("bk_secrets", env={"MIG_BUNDLE_ROOTS": sh.tmp})
-            self.assertEqual(rc, 0, out)
-            self.assertFalse(os.path.exists(os.path.join(work, "v4-install")))
-            self.assertFalse(os.path.exists(os.path.join(sh.bundle, "v4", "etc")))
-            self.assertIn("secret values this bundle carried: 1", out)
-        finally:
-            sh.close()
-
-    def discard(self, markers):
-        sh = self.shell(MIGRATE)
-        try:
-            for m in markers:
-                sh.write("state/" + m, "x\n")
-            sh.write("v4/etc/client.keys", "001 ag1 any 0123456789abcdef0123456789abcdef\n")
-            sh.stub("pgrep", "exit 1")
-            rc, out = sh.run('step() { "$3"; }; cmd_discard', env={"MIG_BUNDLE_ROOTS": sh.tmp})
-            return rc, out, os.path.exists(os.path.join(sh.bundle, "state", "discarded")), os.path.exists(os.path.join(sh.bundle, "v4", "etc"))
-        finally:
-            sh.close()
-
-    def test_discard_refuses_a_bundle_that_is_the_way_back(self):
-        rc, out, discarded, kept = self.discard(["replace.remove4x"])
-        self.assertNotEqual(rc, 0)
-        self.assertIn("this bundle is the way back", out)
-        self.assertEqual((discarded, kept), (False, True))
-
-    def test_discard_cleans_a_bundle_abandoned_before_the_removal(self):
-        rc, out, discarded, kept = self.discard(["phase.freeze"])
-        self.assertEqual(rc, 0, out)
-        self.assertEqual((discarded, kept), (True, False))
-
-    def test_a_discarded_bundle_is_never_run_again(self):
-        txt = open(MIGRATE).read()
-        self.assertIn('[ ! -e "$STATE/discarded" ] || die "this bundle was discarded', txt)
 
 
 class BundleSecretsSweep(unittest.TestCase):
@@ -636,84 +319,16 @@ class FeedCompletionLineDebG8(unittest.TestCase):
 
 
 # ------------------------------------------------------------------------------------------------ rule 14: wait for the feed
-class FeedWaitRule14(unittest.TestCase):
-    START = "2026/11/24 11:06:01 wazuh-manager-modulesd:content-updater: INFO: IndexerDownloader: Consumer 'x' is ready. Starting feed download.\n"
-    DONE = "2026/11/24 11:13:55 wazuh-manager-modulesd:vulnerability-scanner: INFO: CVE feed fully loaded — per-agent scans unblocked.\n"
-
-    def setUp(self):
-        self.d = tempfile.mkdtemp(); self.log = os.path.join(self.d, "wazuh-manager.log")
-        self.conf = os.path.join(self.d, "wazuh-manager.conf")
-        open(self.conf, "w").write("<ossec_config><vulnerability-detection>\n  <enabled>yes</enabled>\n</vulnerability-detection></ossec_config>")
-        self.clock = [time.mktime(time.strptime("2026/11/24 11:07:00", "%Y/%m/%d %H:%M:%S"))]
-
-    def _run(self, max_s, on_sleep=None):
-        def sleep(s):
-            self.clock[0] += s
-            if on_sleep: on_sleep(self.clock[0])
-        out = io.StringIO()
-        with contextlib.redirect_stdout(out):
-            r = H.feed_wait(self.log, str(max_s), self.conf, "30", _now=lambda: self.clock[0], _sleep=sleep)
-        return r, out.getvalue()
-
-    def test_waits_until_the_completion_line(self):
-        open(self.log, "w").write(self.START)
-        t_done = self.clock[0] + 400
-        def grow(now):
-            if now >= t_done and self.DONE not in open(self.log).read():
-                open(self.log, "a").write(self.DONE)
-        r, out = self._run(3600, grow)
-        self.assertEqual(r, 0, out)
-        self.assertIn("complete", out)
-        self.assertGreaterEqual(self.clock[0], t_done)
-
-    def test_silence_is_not_completion(self):
-        open(self.log, "w").write(self.START)          # progress stopped, no completion line: keeps waiting, then fails
-        r, out = self._run(600)
-        self.assertEqual(r, 1)
-        self.assertIn("NOT LOADED after 600 s", out)
-        self.assertIn("FEED_WAIT_MAX=0", out)
-
-    def test_already_complete_returns_at_once(self):
-        open(self.log, "w").write(self.START + self.DONE)
-        t0 = self.clock[0]
-        self.assertEqual(self._run(3600)[0], 0)
-        self.assertEqual(self.clock[0], t0)
-
-    def test_a_new_load_after_a_completion_is_waited_for(self):
-        open(self.log, "w").write(self.START + self.DONE + self.START.replace("11:06:01", "11:20:00"))
-        self.assertEqual(self._run(120)[0], 1)
-
-    def test_vulnerability_detection_off_needs_no_feed(self):
-        open(self.conf, "w").write("<ossec_config><vulnerability-detection>\n  <enabled>no</enabled>\n</vulnerability-detection></ossec_config>")
-        r, out = self._run(60)
-        self.assertEqual(r, 0)
-        self.assertIn("vulnerability detection is off", out)
-
-    def test_another_section_off_is_not_vulnerability_detection_off(self):
-        open(self.conf, "w").write("<ossec_config><vulnerability-detection><enabled>yes</enabled></vulnerability-detection>"
-                                   "<sca><enabled>no</enabled></sca></ossec_config>")
-        open(self.log, "w").write(self.START)
-        self.assertEqual(self._run(60)[0], 1)
-
-    def test_the_flow_waits_in_phase_10_and_before_the_finish_restart(self):
-        src = open(os.path.join(helpers.SRC, "migrate.sh")).read()
-        self.assertIn('ag_feed() { feed_wait; }', src)
-        fi = src[src.index("fi_legacy() {"):src.index("fi_agents_after()")]
-        self.assertLess(fi.index("feed_wait || return 1"), fi.index("sed -i '/<legacy>/"))   # before the configuration is touched
-        self.assertLess(fi.index("feed_wait || return 1"), fi.index("systemctl restart wazuh-manager"))
-        node = open(os.path.join(helpers.SRC, "cluster", "node", "finish-node.sh")).read()
-        lc = node[node.index("legacy-close)"):]
-        self.assertLess(lc.index("feed-wait"), lc.index("systemctl restart wazuh-manager"))
 
 
 # ------------------------------------------------------------------------------------------------ E2-cluster gap 5
 class CertificatePreflightPerNodeClusterGap5(unittest.TestCase):
-    NODES = {"wazuh-1": {"ip": "198.51.100.14"}, "wazuh-2": {"ip": "198.51.100.13"}}
-    SANS = {"wazuh-1": ["198.51.100.14", "wazuh-1"], "wazuh-2": ["198.51.100.13", "wazuh-2"]}
+    NODES = {"wazuh-1": {"ip": "198.51.100.13"}, "wazuh-2": {"ip": "198.51.100.12"}}
+    SANS = {"wazuh-1": ["198.51.100.13", "wazuh-1"], "wazuh-2": ["198.51.100.12", "wazuh-2"]}
 
     def test_a_node_address_reaches_only_that_node(self):
-        self.assertEqual(FU.nodes_reached("198.51.100.14", self.NODES, resolve=False), ["wazuh-1"])
-        self.assertEqual(FU.cert_missing("198.51.100.14", self.SANS, self.NODES, resolve=False), [])
+        self.assertEqual(FU.nodes_reached("198.51.100.13", self.NODES, resolve=False), ["wazuh-1"])
+        self.assertEqual(FU.cert_missing("198.51.100.13", self.SANS, self.NODES, resolve=False), [])
 
     def test_a_balancer_name_reaches_every_node(self):
         self.assertEqual(FU.nodes_reached("lb.example", self.NODES, resolve=False), ["wazuh-1", "wazuh-2"])
@@ -732,7 +347,7 @@ class CertificatePreflightPerNodeClusterGap5(unittest.TestCase):
         ka = time.strftime("%Y-%m-%dT%H:%M:%S+00:00", time.gmtime())
         agents = [{"id": "002", "name": "ag1", "version": "Wazuh v4.14.10", "status": "active", "lastKeepAlive": ka,
                    "os": {"platform": "ubuntu", "arch": "x86_64", "major": "24", "name": "Ubuntu", "version": "24.04"}}]
-        facts = {"002": {"dialed": ["198.51.100.14"], "openssl": "3.0.13", "curl": "8.5"}}
+        facts = {"002": {"dialed": ["198.51.100.13"], "openssl": "3.0.13", "curl": "8.5"}}
         a = types.SimpleNamespace(target="v5.0.0", poll_interval=None, wpk_repo="repo", step_wpk_repo=None, agents=None, groups=None,
                                   package_type=None, step_version=None, include_stale=False, include_disconnected=False,
                                   allow_cert_mismatch=False, listener_host="h", api="https://localhost:55000", canary_key="platform",

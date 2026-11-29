@@ -1,39 +1,74 @@
 #!/usr/bin/env python3
-"""Helper for migrate.sh. Built on arm F1/f1a's mig_helper.py. Python standard library only.
+"""Helper for migrate.sh (export and import). Built on arm F1/f1a's mig_helper.py. Python standard library only.
 
-4.x side
-  truth4 <outdir>               state of the RUNNING 4.x all-in-one, through its API (taken in pre-copy)
-  fingerprint <outdir>          state of the FROZEN 4.x host (manager stopped): registry read from global.db, files,
-                                 indexer counts. What phase 8 compares 5.0 against.
+4.x side (export)
   export-saved-objects <out>    saved objects of the 4.x dashboard as ndjson
-  export-security-rest <dir>    4.x indexer users, roles and mappings through the REST API, plus the shipped YAML
-  bundle-ids <history-bundle>   count distinct document ids per 4.x index in the dump files against the manifest
-  source-version <node> <component> <version> ...   only the latest 4.14.x is a source; exit 1 otherwise
-  source-version-cluster [NODE,...]   the same for every manager node of the 4.x cluster, from /cluster/nodes; a node the
-                                 inventory (CLUSTER_NODES) or the agent registry names that is not connected is refused
-  retention-4x <out.json>       ISM policies covering the alert indices and their delete age; every
-                                 policy's body and each alert index's policy into ism-4x.json beside it
-  ism-restore4 <ism-4x.json>    going back: the 4.x ISM policies and their attachments put back
-5.0 side
-  setup-status                  the indexer setup status and the manager's content synchronisation
-  handshake <addresses-file> <port>   one TLS handshake per dialled address against the agent listener certificate
-  reconcile-membership <bundle> [--apply]   compare real agents, groups and memberships with the fingerprint; repair
-  import-security <bundle>      custom indexer users, roles, mappings; additions to stock mappings; 4.x alert roles
-                                 translated to the findings name space (document-level security rewritten)
+  source-version <node> <component> <version> ...   every 4.14.x is a source; exit 1 otherwise
+  retention-4x <out.json> [alerts|archives]   ISM policies covering the alert (or archive) indices and their delete age;
+                                 every policy's body and each index's policy into ism-4x.json beside it
+5.x side (import)
   import-saved-objects <ndjson> custom dashboards as a view of the migrated history
-  policy-unclassified get|on|off      index_unclassified_events of the standard space
-  truth5 <outdir>               the same state on the running 5.0 all-in-one
-  compare <truth4> <fingerprint> <truth5>   table of carried, lost, changed; exit 1 on a loss
-  wait-agents <truth4> <secs> <opened-iso>        wait for a keepalive NEWER than the opening from every agent that was active
+  group-versions, feed-status, feed-wait, task-manager-repo, wpk-repo, wpk-guess   the agent upgrade (import --upgrade-agents)
+  agents-state [OUT]            where the agents are now: connected on 5.x or 4.x, disconnected, never connected
+  decisions-section, ruleset-review, ruleset-answers-differ, ruleset-open, ruleset-merge, ruleset-hints, rmig-check,
+  rmig-outcome                  the ruleset tool's questions and outcomes
+Clusters (B2)
+  cluster-nodes 4|5 <out>       the managers of the cluster this master runs, from its Server API
+  dash-probe <url>              exit 0 when a dashboard answers there
+Both
+  bundle-settle <dump dir>      a dump of a running 4.x made consistent: the files' own documents counted, the cut said
 
 Credentials come from the environment, never from the command line:
-  V4_API_PASSWORD, V4_INDEXER_ADMIN_PASSWORD (4.x);  the 5.0 ones are read from the export/credentials.env files.
+  V4_API_PASSWORD, V4_INDEXER_ADMIN_PASSWORD (4.x);  the 5.x ones are read from the export/credentials.env files.
 """
-import base64, glob, gzip, hashlib, json, os, re, socket, sqlite3, ssl, subprocess, sys, time, urllib.error, urllib.parse, urllib.request
+import base64, glob, gzip, shutil, hashlib, json, os, re, socket, sqlite3, ssl, subprocess, sys, time, urllib.error, urllib.parse, urllib.request
 
 CTX = ssl.create_default_context()
 CTX.check_hostname = False
-CTX.verify_mode = ssl.CERT_NONE  # loopback only
+CTX.verify_mode = ssl.CERT_NONE  # this host only (see ctx_for): the 4.x certificates are self-signed
+# a call to another host (a cluster's dashboard or indexer node) carries an admin password: its certificate is checked
+# against the deployment's CA, the first of these present (the 5.0 one first; the 4.x one while 4.x runs)
+REMOTE_CAS = ("/etc/wazuh-manager/certs/indexer-ca.pem", "/etc/wazuh-indexer/certs/root-ca.pem",
+              "/etc/filebeat/certs/root-ca.pem", "/etc/wazuh-dashboard/certs/root-ca.pem")
+_CTX_CACHE = {}
+
+
+def is_local(host):
+    """True for an address of this host (loopback, or one a socket can bind to)."""
+    if not host or host in ("localhost", "::1") or host.startswith("127."):
+        return True
+    try:
+        infos = socket.getaddrinfo(host, None)
+    except OSError:
+        return False
+    for fam, _, _, _, sa in infos:
+        try:
+            with socket.socket(fam, socket.SOCK_DGRAM) as s:
+                s.bind((sa[0], 0))
+            return True
+        except OSError:
+            continue
+    return False
+
+
+def ctx_for(url):
+    """The TLS context of a call: this host's unverified one, or for another host one that checks the certificate
+    against the deployment's CA (MIG_REMOTE_CA, MIG_IDX_CAFILE, IDX5_CA, then REMOTE_CAS). No CA: refused."""
+    host = urllib.parse.urlsplit(url).hostname or ""
+    if host in _CTX_CACHE:
+        return _CTX_CACHE[host]
+    if is_local(host):
+        c = CTX
+    else:
+        cas = [os.environ.get(k) for k in ("MIG_REMOTE_CA", "MIG_IDX_CAFILE", "IDX5_CA")] + list(REMOTE_CAS)
+        ca = next((x for x in cas if x and os.path.isfile(x)), None)
+        if not ca:
+            raise SystemExit("no CA certificate on this host to check %s with (looked for %s): an admin password is not "
+                             "sent to another host unchecked" % (host, ", ".join(REMOTE_CAS)))
+        c = ssl.create_default_context(cafile=ca)
+        c.check_hostname = False     # the chain is checked; the deployment's certificates name addresses, not always this one
+    _CTX_CACHE[host] = c
+    return c
 
 
 def http(method, url, user=None, password=None, token=None, body=None, headers=None, timeout=120, ctx=None):
@@ -47,7 +82,7 @@ def http(method, url, user=None, password=None, token=None, body=None, headers=N
     data = body if isinstance(body, (bytes, type(None))) else json.dumps(body).encode()
     req = urllib.request.Request(url, data=data, method=method, headers=h)
     try:
-        with urllib.request.urlopen(req, context=ctx or CTX, timeout=timeout) as r:
+        with urllib.request.urlopen(req, context=ctx or ctx_for(url), timeout=timeout) as r:
             return r.status, r.read()
     except urllib.error.HTTPError as e:
         return e.code, e.read()
@@ -75,21 +110,6 @@ def envfile(path, key):
 
 def sha(b):
     return hashlib.sha256(b if isinstance(b, bytes) else b.encode()).hexdigest()
-
-
-def fsha(path):
-    try:
-        return sha(open(path, "rb").read())
-    except OSError:
-        return None
-
-
-def norm_sha(path):
-    """agent.conf: the 5.0 API re-indents the file it is given, so compare it without leading and trailing blanks."""
-    try:
-        return sha("\n".join(l.strip() for l in open(path, errors="replace").read().splitlines() if l.strip()))
-    except OSError:
-        return None
 
 
 def now_iso():
@@ -124,15 +144,6 @@ def idx_password5():
     return envfile("/etc/wazuh-indexer/export/credentials.env", "WAZUH_INDEXER_ADMIN_PASSWORD")
 
 
-def _short_digest(m):
-    """R2: a 10-byte digest to count distinct ids. Python's blake2b is OpenSSL's on a FIPS host (the 4.14 OVA boots
-    with fips_enabled=1) and refuses digest_size there; SHA-256 cut to 10 bytes serves the same count."""
-    try:
-        return hashlib.blake2b(m, digest_size=10).digest()
-    except (TypeError, ValueError):
-        return hashlib.sha256(m).digest()[:10]
-
-
 def idx_host():
     """R2: the address the indexer listens on: loopback for the assistant's all-in-one, the private address for the
     5.0 Ansible role (network.host set to it alone)."""
@@ -156,165 +167,6 @@ def idx(method, path, password, body=None, user="admin", timeout=120):
     ctx = ssl.create_default_context(cafile=os.environ["MIG_IDX_CAFILE"]) if os.environ.get("MIG_IDX_CAFILE") and base.startswith("https:") else None
     kw = {"ctx": ctx} if ctx else {}
     return jget(method, base + path, user=user, password=password, body=body, timeout=timeout, **kw)
-
-
-def client_keys(path):
-    out = {}
-    try:
-        for line in open(path):
-            p = line.split()
-            if len(p) >= 4 and not p[1].startswith("!") and not line.startswith("#"):
-                out[p[0]] = {"name": p[1], "ip": p[2], "key_sha256": sha(p[3])}
-    except OSError:
-        pass
-    return out
-
-
-def group_dirs(shared):
-    out = {}
-    if os.path.isdir(shared):
-        for g in sorted(os.listdir(shared)):
-            d = os.path.join(shared, g)
-            if os.path.isdir(d):
-                out[g] = {f: (norm_sha(os.path.join(d, f)) if f == "agent.conf" else fsha(os.path.join(d, f)))
-                          for f in sorted(os.listdir(d)) if f not in ("merged.mg", "ar.conf")}
-    return out
-
-
-def security_objects(pw):
-    sec = {}
-    for kind in ("internalusers", "roles", "rolesmapping", "actiongroups", "tenants"):
-        code, d = idx("GET", "/_plugins/_security/api/" + kind, pw)
-        sec[kind] = d if code == 200 else {"_error": code}
-    return sec
-
-
-SHIPPED_FILES = {"internalusers": "internal_users.yml", "roles": "roles.yml", "rolesmapping": "roles_mapping.yml",
-                 "actiongroups": "action_groups.yml", "tenants": "tenants.yml"}
-
-
-# Names of the security objects a 4.14.x package ships that the API does NOT flag reserved, static or hidden, and the
-# users its stock mappings hold (read from the pristine YAML of a fresh 4.14.10 install). A fixed list, because the YAML
-# on a host is not a reference: a site may manage users by editing it, and a return to 4.x rewrites it.
-STOCK_4_14 = {
- "internalusers": [
-  "admin",
-  "anomalyadmin",
-  "kibanaro",
-  "kibanaserver",
-  "logstash",
-  "readall",
-  "snapshotrestore"
- ],
- "roles": [
-  "alerting_ack_alerts",
-  "alerting_full_access",
-  "alerting_read_access",
-  "anomaly_full_access",
-  "anomaly_read_access",
-  "asynchronous_search_full_access",
-  "asynchronous_search_read_access",
-  "cross_cluster_replication_follower_full_access",
-  "cross_cluster_replication_leader_full_access",
-  "cross_cluster_search_remote_full_access",
-  "index_management_full_access",
-  "ip2geo_datasource_full_access",
-  "ip2geo_datasource_read_access",
-  "kibana_read_only",
-  "knn_full_access",
-  "knn_read_access",
-  "manage_wazuh_index",
-  "ml_full_access",
-  "ml_read_access",
-  "notebooks_full_access",
-  "notebooks_read_access",
-  "notifications_full_access",
-  "notifications_read_access",
-  "observability_full_access",
-  "observability_read_access",
-  "point_in_time_full_access",
-  "ppl_full_access",
-  "reports_full_access",
-  "reports_instances_read_access",
-  "reports_read_access",
-  "security_analytics_ack_alerts",
-  "security_analytics_full_access",
-  "security_analytics_read_access",
-  "security_rest_api_access",
-  "security_rest_api_full_access",
-  "snapshot_management_full_access",
-  "snapshot_management_read_access"
- ],
- "rolesmapping": [
-  "all_access",
-  "kibana_server",
-  "kibana_user",
-  "logstash",
-  "manage_snapshots",
-  "manage_wazuh_index",
-  "own_index",
-  "readall"
- ],
- "actiongroups": [],
- "tenants": [
-  "admin_tenant"
- ],
- "mapping_users": {
-  "own_index": [
-   "*"
-  ],
-  "kibana_server": [
-   "kibanaserver"
-  ],
-  "manage_wazuh_index": [
-   "kibanaserver"
-  ]
- }
-}
-
-
-def shipped_names(directory, kind):
-    """Stock object names of a 4.14.x install (fixed list); `directory` is only read for a kind the list does not have."""
-    if kind in STOCK_4_14:
-        return set(STOCK_4_14[kind])
-    try:
-        text = open(os.path.join(directory, SHIPPED_FILES[kind])).read()
-    except (OSError, KeyError):
-        return set()
-    return {m.group(1).strip("'\"") for m in re.finditer(r"^([^\s#][^:\n]*):\s*$", text, re.M)} - {"_meta"}
-
-
-def shipped_mapping_users(directory):
-    """{role: [users...]} of the roles_mapping.yml the 4.x package installed (to find users a site ADDED to a stock mapping)."""
-    if "mapping_users" in STOCK_4_14:
-        return {r: list(STOCK_4_14["mapping_users"].get(r, [])) for r in STOCK_4_14["rolesmapping"]}
-    out, cur, inusers = {}, None, False
-    try:
-        lines = open(os.path.join(directory, "roles_mapping.yml")).read().splitlines()
-    except OSError:
-        return out
-    for l in lines:
-        m = re.match(r"^([^\s#][^:\n]*):\s*$", l)
-        if m:
-            cur, inusers = m.group(1).strip("'\""), False
-            out.setdefault(cur, [])
-            continue
-        if cur is None:
-            continue
-        if re.match(r"^\s+users:\s*$", l):
-            inusers = True
-            continue
-        m = re.match(r"^\s+-\s*\"?([^\"\n]+?)\"?\s*$", l)
-        if inusers and m:
-            out[cur].append(m.group(1))
-        elif not re.match(r"^\s+-", l):
-            inusers = False
-    return out
-
-
-def custom(d, shipped=()):
-    return {k: v for k, v in d.items() if isinstance(v, dict) and k not in shipped
-            and not (v.get("reserved") or v.get("static") or v.get("hidden"))}
 
 
 def saved_objects(base, user, pw):
@@ -359,93 +211,6 @@ def load(d, name):
         return None
 
 
-# ------------------------------------------------------------------ 4.x
-O = "/var/ossec"
-
-
-def files_state(outdir):
-    """Everything that can be read from files and from the indexer, with or without a running manager."""
-    write(outdir, "client_keys.json", client_keys(O + "/etc/client.keys"))
-    write(outdir, "group_files.json", group_dirs(O + "/etc/shared"))
-    write(outdir, "enrollment.json", {"authd_pass_sha256": fsha(O + "/etc/authd.pass"),
-                                       "authd_pass_bytes": len(open(O + "/etc/authd.pass", "rb").read().strip()) if os.path.exists(O + "/etc/authd.pass") else None})
-    custom_files = {}
-    for sub in ("rules", "decoders", "lists"):
-        for root, _, files in os.walk(os.path.join(O, "etc", sub)):
-            for f in files:
-                p = os.path.join(root, f)
-                custom_files[os.path.relpath(p, O)] = fsha(p)
-    write(outdir, "ruleset_files.json", custom_files)
-    conf = open(O + "/etc/ossec.conf").read()
-    blocks = {t: len(re.findall(r"<%s>" % t, conf)) for t in
-              ("email_alerts", "integration", "syslog_output", "active-response", "command", "localfile", "agentless", "cluster", "wodle")}
-    blocks["email_notification"] = (re.findall(r"<email_notification>(\w+)<", conf) or [None])[0]
-    lio = [l.strip() for l in open(O + "/etc/local_internal_options.conf") if l.strip() and not l.startswith("#")]
-    write(outdir, "manager_settings.json", {"ossec_conf_blocks": blocks, "local_internal_options": lio, "ossec_conf_sha256": sha(conf)})
-    ipw = os.environ["V4_INDEXER_ADMIN_PASSWORD"]
-    sec = security_objects(ipw)
-    # which names are stock: the YAML the 4.x package installed. After going back those files hold the restored
-    # configuration, so the copy kept in the bundle is the reference then (SHIPPED_DIR).
-    shipped = os.environ.get("SHIPPED_DIR") or "/etc/wazuh-indexer/opensearch-security"
-    isec = {k: sorted(custom(v, shipped_names(shipped, k))) if "_error" not in v else v for k, v in sec.items()}
-    sm = shipped_mapping_users(shipped)
-    isec["stock_mapping_additions"] = {r: sorted(set(v.get("users", [])) - set(sm.get(r, [])))
-                                       for r, v in (sec.get("rolesmapping") or {}).items()
-                                       if isinstance(v, dict) and r in sm and set(v.get("users", [])) - set(sm.get(r, []))}
-    write(outdir, "indexer_security.json", isec)
-    write(outdir, "saved_objects.json", saved_objects("https://127.0.0.1:443", "admin", ipw))
-    write(outdir, "indices.json", indices(ipw, "wazuh-*"))
-    code, d = idx("POST", "/wazuh-alerts-*/_search?size=0", ipw, body={
-        "track_total_hits": True,
-        "aggs": {"agents": {"terms": {"field": "agent.id", "size": 1000},
-                            "aggs": {"last": {"max": {"field": "timestamp"}}, "first": {"min": {"field": "timestamp"}}}},
-                 "rules": {"terms": {"field": "rule.id", "size": 5000}}}})
-    if code == 200:
-        write(outdir, "alerts.json", {
-            "total": d["hits"]["total"]["value"],
-            "per_agent": {b["key"]: {"count": b["doc_count"], "first": b["first"].get("value_as_string"), "last": b["last"].get("value_as_string")}
-                          for b in d["aggregations"]["agents"]["buckets"]},
-            "per_rule": {b["key"]: b["doc_count"] for b in d["aggregations"]["rules"]["buckets"]}})
-        return d["hits"]["total"]["value"]
-    return None
-
-
-def truth4(outdir):
-    api = Api(os.environ["V4_API_PASSWORD"])
-    agents = api.get("/agents?select=id,name,status,version,group,ip,registerIP,os.name,os.platform,dateAdd,lastKeepAlive&limit=100000")
-    write(outdir, "agents.json", agents)
-    write(outdir, "groups_api.json", api.get("/groups?limit=100000"))
-    write(outdir, "api_security.json", {k: api.get(f"/security/{k}?limit=500") for k in ("users", "roles", "policies", "rules")})
-    n = files_state(outdir)
-    write(outdir, "taken.json", {"at": now_iso(), "manager": "running"})
-    print(f"truth4: {len(agents)} agent(s) (with 000), {len(group_dirs(O + '/etc/shared'))} group folder(s), {n} alert(s) indexed; written to {outdir}")
-
-
-def fingerprint(outdir):
-    """The frozen source. The API is down, so the registry is read from global.db (read-only)."""
-    c = sqlite3.connect("file:%s/queue/db/global.db?mode=ro" % O, uri=True)
-    agents = []
-    member = {}
-    for aid, g, _ in c.execute("select b.id_agent, g.name, b.priority from belongs b join `group` g on g.id=b.id_group order by b.id_agent, b.priority"):
-        member.setdefault("%03d" % aid, []).append(g)
-    for aid, name, ip, rip, ver, st, ka in c.execute("select id,name,ip,register_ip,version,connection_status,last_keepalive from agent order by id"):
-        i = "%03d" % aid
-        agents.append({"id": i, "name": name, "ip": ip, "registerIP": rip, "version": ver, "status": st, "group": member.get(i, []), "lastKeepAlive": ka})
-    groups = [r[0] for r in c.execute("select name from `group` order by name")]
-    c.close()
-    write(outdir, "agents.json", agents)
-    write(outdir, "groups.json", groups)
-    write(outdir, "rbac_db.json", {"sha256": fsha(O + "/api/configuration/security/rbac.db")})
-    n = files_state(outdir)
-    write(outdir, "taken.json", {"at": now_iso(), "manager": "stopped"})
-    h = hashlib.sha256()
-    for f in sorted(os.listdir(outdir)):
-        if f not in ("taken.json", "FINGERPRINT", "saved_objects.json"):
-            h.update(f.encode() + b"\0" + open(os.path.join(outdir, f), "rb").read())
-    open(os.path.join(outdir, "FINGERPRINT"), "w").write(h.hexdigest() + "\n")
-    print(f"fingerprint {h.hexdigest()[:16]}…: {len(agents) - 1} agent(s), {len(groups)} group(s), {n} alert(s) indexed, taken with the manager stopped at {now_iso()}")
-
-
 def export_saved_objects(out):
     pw = os.environ["V4_INDEXER_ADMIN_PASSWORD"]
     body = {"type": ["dashboard", "visualization", "search", "index-pattern", "query"], "includeReferencesDeep": True}
@@ -458,50 +223,6 @@ def export_saved_objects(out):
     print(f"export-saved-objects: {len(objs)} object(s): " + ", ".join(sorted(f"{o['type']}:{o['id']}" for o in objs)))
 
 
-def export_security_rest(outdir):
-    sec = security_objects(os.environ["V4_INDEXER_ADMIN_PASSWORD"])
-    for k, v in sec.items():
-        write(outdir, k + ".json", v)
-    shipped = "/etc/wazuh-indexer/opensearch-security"
-    os.makedirs(os.path.join(outdir, "..", "shipped"), exist_ok=True)
-    for f in SHIPPED_FILES.values():
-        try:
-            open(os.path.join(outdir, "..", "shipped", f), "w").write(open(os.path.join(shipped, f)).read())
-        except OSError:
-            pass
-    print("export-security-rest: " + ", ".join(f"{k}: {len(custom(v, shipped_names(shipped, k)))} custom of {len(v)}" for k, v in sec.items()))
-
-
-def bundle_ids(bundle):
-    """Phase 4: the dump files hold, per 4.x index, exactly as many DISTINCT ids as the index had at the freeze.
-    (A pre-copy plus a delta can hold a document twice; the loader's `create` drops the second.)"""
-    man = json.load(open(os.path.join(bundle, "manifest.json")))
-    bad, tot, dup = [], 0, 0
-    for name, ent in sorted(man["indices"].items()):
-        ids, lines = set(), 0
-        for f in ent["files"]:
-            with gzip.open(os.path.join(bundle, f["file"]), "rb") as fh:
-                while True:
-                    m = fh.readline()
-                    if not m:
-                        break
-                    fh.readline()
-                    ids.add(_short_digest(m))
-                    lines += 1
-        tot += len(ids)
-        dup += lines - len(ids)
-        if len(ids) != ent["docs_expected"] or not ent["complete"]:
-            bad.append((name, len(ids), ent["docs_expected"], ent["complete"]))
-    print(f"bundle-ids: {len(man['indices'])} indices, {tot} distinct documents, {dup} present twice (pre-copy and delta); {len(bad)} index(es) differ from the source count")
-    for b in bad[:10]:
-        print("  DIFFERENT %s: %d distinct in the files, the source had %d, complete=%s" % b)
-    return 1 if bad else 0
-
-
-# ------------------------------------------------------------------ 5.0
-M5ETC = "/etc/wazuh-manager"
-
-
 def build_manifest():
     """Rule 4 and "Supported builds": the builds, tool, map and template versions this tool was validated on, and the
     build vocabulary its gates read (manifest/builds.json beside this file)."""
@@ -510,266 +231,6 @@ def build_manifest():
         return json.load(open(p))
     except (OSError, ValueError):
         return {}
-
-
-def setup_ready(statuses, vocab=None):
-    """Pure decision of the setup-status gate (rule 4). statuses: the status of every .wazuh-setup-status document.
-    Ready when at least one document reads a word of `required_one_of` and every document reads a word of `accepted`.
-    An empty list (nothing read, or the read refused) is never ready."""
-    vocab = vocab or {}
-    req = [w.lower() for w in vocab.get("required_one_of", ["ready"])]
-    acc = [w.lower() for w in vocab.get("accepted", ["ready", "up_to_date"])]
-    st = [str(x).lower() for x in statuses]
-    return bool(st) and any(x in req for x in st) and all(x in acc for x in st)
-
-
-def setup_status():
-    """'Installed' means the setup status is ready and the manager has synchronised its content, not that services are active."""
-    pw = idx_password5()
-    code, d = idx("GET", "/.wazuh-setup-status/_search?size=20", pw)
-    docs = [h["_source"] for h in d.get("hits", {}).get("hits", [])] if code == 200 else []
-    print("setup-status: HTTP %s %s" % (code, json.dumps(docs)[:600] if docs else json.dumps(d)[:300]))
-    # F6/F7/F10 merged: the nightly of 2026-11-24 writes one document per index template (status "up_to_date", with
-    # installed, shipped and compat versions) beside the one "ready" document (F6: 53 documents). F7 and F10 read only the
-    # first 20 (size=20), saw only "up_to_date" and accepted it alone; reading all of them, the "ready" one is there too.
-    # The words are build vocabulary, so they come from the build manifest (rule 4), not from this code.
-    code2, d2 = idx("GET", "/.wazuh-setup-status/_search?size=1000", pw)
-    docs = [h["_source"] for h in d2.get("hits", {}).get("hits", [])] if code2 == 200 else docs
-    st = [str(x.get("status", "")).lower() for x in docs]
-    print("setup-status: %d document(s), statuses %s" % (len(st), {k: st.count(k) for k in sorted(set(st))}))
-    ready = setup_ready(st, build_manifest().get("setup_status", {}))
-    code, d = idx("POST", "/wazuh-threatintel-policies/_search?size=10", pw, body={"_source": ["space", "document.enabled", "document.index_unclassified_events"]})
-    spaces = {h["_source"].get("space", {}).get("name"): h["_source"].get("document", {}) for h in d.get("hits", {}).get("hits", [])} if code == 200 else {}
-    print("content: policies per space: %s" % json.dumps(spaces))
-    log = "/var/wazuh-manager/logs/wazuh-manager.log"
-    sync_ok, sync_bad = 0, 0
-    try:
-        for l in open(log, errors="replace"):
-            if "CM::Sync" in l or "cmsync" in l.lower():
-                if "Failed" in l or "ERROR" in l:
-                    sync_bad += 1
-                else:
-                    sync_ok += 1
-    except OSError:
-        pass
-    print("manager content synchronisation: %d line(s), %d failure line(s) in %s" % (sync_ok + sync_bad, sync_bad, log))
-    ok = ready and "standard" in spaces
-    print("setup-status: %s" % ("READY" if ok else "NOT READY"))
-    return 0 if ok else 1
-
-
-def handshake(addr_file, port):
-    """One TLS handshake per dialled address: the listener certificate must verify under the manager CA FOR THAT NAME."""
-    ca = M5ETC + "/certs/root-ca.pem"
-    addrs = [l.strip() for l in open(addr_file) if l.strip()]
-    bad = 0
-    for a in addrs:
-        ctx = ssl.create_default_context(cafile=ca)
-        try:
-            with socket.create_connection(("127.0.0.1", int(port)), timeout=10) as s:
-                with ctx.wrap_socket(s, server_hostname=a) as t:
-                    cert = t.getpeercert()
-                    sans = [v for k, v in cert.get("subjectAltName", ())]
-                    print(f"handshake: {a}: OK on 127.0.0.1:{port} (TLS {t.version()}, certificate names {sans})")
-        except (ssl.SSLError, OSError) as e:
-            bad += 1
-            print(f"handshake: {a}: FAILED: {e}")
-    print(f"handshake: {len(addrs)} dialled address(es), {bad} failed")
-    return 1 if bad else 0
-
-
-def reconcile_membership(bundle, apply=""):
-    """Compare the real 5.0 registry with the fingerprint and repair through the API. Never a second import, never --force."""
-    fp = os.path.join(bundle, "fingerprint")
-    want_agents = {a["id"]: a for a in load(fp, "agents.json") if a["id"] != "000"}
-    want_groups = [g for g in load(fp, "groups.json")]
-    keys = {}
-    for line in open(os.path.join(bundle, "v4", "etc", "client.keys")):
-        p = line.split()
-        if len(p) >= 4 and not p[1].startswith("!"):
-            keys[p[0]] = p
-    api = Api(api_password5())
-    have_groups = {g["name"] for g in api.get("/groups?limit=100000")}
-    have = {a["id"]: a for a in api.get("/agents?select=id,name,group,status&limit=100000")}
-    problems, fixed = [], 0
-    do = apply == "--apply"
-    on5 = {}
-    try:
-        for line in open("/etc/wazuh-manager/client.keys", errors="replace"):
-            p_ = line.split()
-            if len(p_) >= 4 and not p_[1].startswith(("!", "#")):
-                on5[p_[0]] = p_[3]
-    except OSError:
-        pass
-    for g in want_groups:
-        if g not in have_groups:
-            problems.append(f"group {g} is missing")
-            if do:
-                c, d = api.call("POST", "/groups", body={"group_id": g})
-                conf = os.path.join(bundle, "v4", "etc", "shared", g, "agent.conf")
-                if os.path.exists(conf):
-                    c2, d2 = api.call("PUT", f"/groups/{g}/configuration", body=open(conf, "rb").read(), headers={"Content-Type": "application/xml"})
-                else:
-                    c2 = "-"
-                print(f"reconcile: created group {g}: HTTP {c}; its agent.conf: HTTP {c2}")
-                fixed += 1
-    for i, a in sorted(want_agents.items()):
-        if i not in have:
-            problems.append(f"agent {i} {a['name']} is missing")
-            if do and i in keys:
-                c, d = api.call("POST", "/agents/insert", body={"id": i, "name": keys[i][1], "ip": keys[i][2], "key": keys[i][3]})
-                print(f"reconcile: inserted agent {i}: HTTP {c} {json.dumps(d)[:160]}")
-                have[i] = {"id": i, "name": keys[i][1], "group": ["default"]}
-                fixed += 1
-            else:
-                continue
-        if have[i].get("name") != a["name"]:
-            problems.append(f"agent {i} is named {have[i].get('name')}, the bundle says {a['name']}")
-        wg, hg = a.get("group") or ["default"], have[i].get("group") or []
-        if wg != hg:
-            problems.append(f"agent {i} {a['name']} is in {hg}, the bundle says {wg}")
-            if do and not (i in on5 and i in keys and on5[i] != keys[i][3]):   # never an impostor
-                c, d = api.call("PUT", f"/agents/{i}/group/{wg[0]}?force_single_group=true")
-                codes = [c]
-                for g in wg[1:]:
-                    c, d = api.call("PUT", f"/agents/{i}/group/{g}")
-                    codes.append(c)
-                print(f"reconcile: agent {i}: membership set to {wg}: HTTP {codes}")
-                fixed += 1
-    # F7 (rule 5): an agent whose key on 5.0 differs from the bundle's enrolled by itself under that id; it is named and
-    # never repaired (with --apply the earlier version gave such an impostor the groups of the real agent)
-    impostors = sorted(i for i in want_agents if i in have and i in on5 and i in keys and on5[i] != keys[i][3])
-    if impostors:
-        problems.append(f"agents whose key on 5.0 differs from the bundle's (enrolled by themselves; never repaired): {impostors}")
-    extra = sorted(set(have) - set(want_agents) - {"000"})
-    if extra:
-        problems.append(f"agents on 5.0 that the bundle does not carry: {extra} (not removed: an agent that enrolled by itself needs a decision)")
-    for p in problems:
-        print("reconcile: DIFFERENT " + p)
-    if do and problems:
-        time.sleep(3)
-        have = {a["id"]: a for a in Api(api_password5()).get("/agents?select=id,name,group&limit=100000")}
-        left = [i for i, a in want_agents.items() if (have.get(i, {}).get("group") or []) != (a.get("group") or ["default"])]
-        print(f"reconcile: {fixed} repair(s) made; agents still different: {left}")
-        return 1 if left or extra else 0
-    print(f"reconcile: {len(want_agents)} agent(s), {len(want_groups)} group(s) compared with the fingerprint; {len(problems)} difference(s)")
-    return 1 if problems else 0
-
-
-# 4.x alert field -> 5.0 findings field, for document-level security filters only. Anything else is flagged, not guessed.
-DLS_FIELDS = {"agent.id": "wazuh.agent.id", "agent.name": "wazuh.agent.name", "rule.id": "wazuh.rule.id", "rule.groups": "wazuh.rule.tags",
-              "manager.name": "wazuh.cluster.node", "cluster.name": "wazuh.cluster.name", "location": "wazuh.protocol.location"}
-
-
-def translate_dls(dls):
-    """Rewrite field names in a 4.x DLS query. Returns (new, unknown-fields)."""
-    try:
-        q = json.loads(dls)
-    except ValueError:
-        return None, ["(not JSON)"]
-    unknown = []
-    leafq = {"term", "terms", "match", "match_phrase", "prefix", "wildcard", "range", "regexp", "fuzzy"}
-
-    def walk(o, parent=None):
-        if isinstance(o, dict):
-            out = {}
-            for k, v in o.items():
-                if parent in leafq:
-                    if k in DLS_FIELDS:
-                        out[DLS_FIELDS[k]] = v
-                    else:
-                        unknown.append(k)
-                        out[k] = v
-                elif k == "exists" and isinstance(v, dict) and "field" in v:
-                    f = v["field"]
-                    if f not in DLS_FIELDS:
-                        unknown.append(f)
-                    out[k] = {"field": DLS_FIELDS.get(f, f)}
-                else:
-                    out[k] = walk(v, k)
-            return out
-        if isinstance(o, list):
-            return [walk(x, parent) for x in o]
-        return o
-    return json.dumps(walk(q), separators=(",", ":")), unknown
-
-
-def import_security(bundle):
-    """Custom indexer objects (hashes from the securityadmin backup), additions to stock mappings, and for every custom
-    role that read wazuh-alerts-*: an added entry on the findings name space with its DLS rewritten, or a flag."""
-    pw = idx_password5()
-    rest = os.path.join(bundle, "indexer-security", "rest")
-    shipped = os.path.join(bundle, "indexer-security", "shipped")
-    users_yml = open(os.path.join(bundle, "indexer-security", "backup", "internal_users.yml")).read()
-    failed, report = 0, {"translated": [], "flagged": [], "stock_mapping_additions": []}
-    code, roles5 = idx("GET", "/_plugins/_security/api/roles", pw)
-    order = [("actiongroups", ("allowed_actions", "type", "description")),
-             ("tenants", ("description",)),
-             ("roles", ("cluster_permissions", "index_permissions", "tenant_permissions", "description")),
-             ("internalusers", ("backend_roles", "attributes", "description", "opendistro_security_roles")),
-             ("rolesmapping", ("backend_roles", "hosts", "users", "and_backend_roles", "description"))]
-    for kind, fields in order:
-        objs = custom(json.load(open(os.path.join(rest, kind + ".json"))), shipped_names(shipped, kind))
-        for name, o in sorted(objs.items()):
-            body = {f: o[f] for f in fields if f in o and o[f] not in (None, "")}
-            if kind == "roles":
-                extra = []
-                for ip in body.get("index_permissions", []):
-                    if not any(re.match(r"^wazuh-alerts", p) or p in ("wazuh-*", "*") for p in ip.get("index_patterns", [])):
-                        continue
-                    new = {"index_patterns": ["wazuh-findings-v5*"], "allowed_actions": ip.get("allowed_actions", ["read"]),
-                           "fls": ip.get("fls", []), "masked_fields": ip.get("masked_fields", [])}
-                    if ip.get("dls"):
-                        ndls, unknown = translate_dls(ip["dls"])
-                        if unknown:
-                            report["flagged"].append({"role": name, "reason": "document-level security uses 4.x fields with no 5.0 equivalent in the tool's table",
-                                                      "fields": unknown, "dls": ip["dls"], "action": "NOT granted on the findings name space"})
-                            continue
-                        new["dls"] = ndls
-                    if ip.get("fls"):
-                        report["flagged"].append({"role": name, "reason": "field-level security is written for 4.x field names; the original alert is also kept under legacy.alert.*",
-                                                  "fls": ip["fls"], "action": "NOT granted on the findings name space"})
-                        continue
-                    extra.append(new)
-                    report["translated"].append({"role": name, "from": ip.get("index_patterns"), "to": new["index_patterns"],
-                                                 "dls_4x": ip.get("dls"), "dls_5x": new.get("dls")})
-                body["index_permissions"] = body.get("index_permissions", []) + extra
-            if kind == "internalusers":
-                m = re.search(r"^%s:\n(?:[ \t]+.*\n)*?[ \t]+hash:[ \t]*\"?([^\"\n]+)\"?" % re.escape(name), users_yml, re.M)
-                if not m:
-                    print(f"import-security: {kind}/{name}: no hash in the backup, skipped")
-                    failed += 1
-                    continue
-                body["hash"] = m.group(1)
-            code, d = idx("PUT", f"/_plugins/_security/api/{kind}/{urllib.parse.quote(name)}", pw, body=body)
-            print(f"import-security: PUT {kind}/{name}: HTTP {code} {json.dumps(d)[:200]}")
-            failed += code not in (200, 201)
-    # users a site added to a stock role mapping (for example a dashboard user in kibana_user)
-    sm = shipped_mapping_users(shipped)
-    maps4 = json.load(open(os.path.join(rest, "rolesmapping.json")))
-    code, maps5 = idx("GET", "/_plugins/_security/api/rolesmapping", pw)
-    for role, v in sorted(maps4.items()):
-        if not isinstance(v, dict) or role not in sm:
-            continue
-        added = sorted(set(v.get("users", [])) - set(sm.get(role, [])))
-        if not added:
-            continue
-        if not isinstance(roles5, dict) or role not in roles5:
-            report["flagged"].append({"role": role, "reason": "users were added to this stock 4.x mapping, and 5.0 has no role of that name", "users": added})
-            continue
-        cur = (maps5 or {}).get(role, {}) if isinstance(maps5, dict) else {}
-        body = {"users": sorted(set(cur.get("users", [])) | set(added)), "backend_roles": cur.get("backend_roles", []),
-                "hosts": cur.get("hosts", []), "and_backend_roles": cur.get("and_backend_roles", [])}
-        code, d = idx("PUT", f"/_plugins/_security/api/rolesmapping/{urllib.parse.quote(role)}", pw, body=body)
-        print(f"import-security: stock mapping {role}: added users {added}: HTTP {code} {json.dumps(d)[:160]}")
-        report["stock_mapping_additions"].append({"role": role, "users": added, "http": code})
-        failed += code not in (200, 201)
-    write(os.path.join(bundle, "indexer-security"), "import-report.json", report)
-    for t in report["translated"]:
-        print(f"import-security: role {t['role']}: {t['from']} also granted as {t['to']}; DLS {t['dls_4x']} -> {t['dls_5x']}")
-    for f in report["flagged"]:
-        print(f"import-security: FLAGGED {json.dumps(f)}")
-    return 1 if failed else 0
 
 
 # the custom 4.x dashboards read the history through its two aliases, with ONE wildcard. The former title named
@@ -787,9 +248,10 @@ def import_saved_objects(ndjson):
     dash = os.environ.get("MIG_DASH5_URL", "https://127.0.0.1:443")
     # refuse before writing when the title would resolve to nothing (history not switched on yet, or no history)
     code, al = idx("GET", "/_cat/aliases/" + HISTORY_PATTERN + "?format=json&h=alias,index", pw)
-    if code != 200 or not al:
-        print(f"import-saved-objects: no history alias matches {HISTORY_PATTERN} (HTTP {code}): switch the history on first; nothing imported")
-        return 1
+    history_on = code == 200 and bool(al)
+    if not history_on:   # E14 gap 4: imported anyway; the pattern reads the old alerts once they are switched on
+        print(f"import-saved-objects: the old alerts are not on yet (no alias matches {HISTORY_PATTERN}, HTTP {code}): the "
+              "dashboards are imported and show them once they are loaded")
     out = []
     stock = {o["id"] for o in (saved_objects(os.environ.get("MIG_DASH5_URL", "https://127.0.0.1:443"), "admin", pw) or []) if isinstance(o, dict)}
     # Rule 20: the tool records, per object it writes, each attribute it changed with the
@@ -875,6 +337,8 @@ def import_saved_objects(ndjson):
         return 1
     if not (code == 200 and d.get("success")):
         return 1
+    if not history_on:
+        return 0
     # an import that succeeds is not a dashboard that works (F6 reported success over a pattern that answered 404):
     # ask the dashboard for the field list of the retitled pattern, as the browser will.
     q = urllib.parse.urlencode([("pattern", HISTORY_PATTERN), ("meta_fields", "_source"), ("meta_fields", "_id")])
@@ -885,6 +349,61 @@ def import_saved_objects(ndjson):
         nf = 0
     print(f"import-saved-objects: field list of {HISTORY_PATTERN}: HTTP {fcode}, {nf} field(s)")
     return 0 if fcode == 200 and nf else 1
+
+
+def stock_examples(etc, stock_dir, apply="1"):
+    """strip-stock-examples ETC STOCKDIR [0]: the examples every 4.14.x package ships in local_rules.xml (rule 100001)
+    and local_decoder.xml (local_decoder_example) are not the site's rules (V1-matrix: asked at import and listed "Not
+    migrated"). A file equal to the package's is left out; the example block left as the package wrote it, inside a
+    file with the site's own rules, is cut out of it, unless another rule builds on it. Prints what it left out; 0 =
+    count only (the export's "your own rules")."""
+    out = []
+    for sub, name, block_re, used in (("rules", "local_rules.xml", r'<!-- Example -->\s*<group name="local,syslog,sshd,">.*?</group>\s*', "100001"),
+                                       ("decoders", "local_decoder.xml", r'<decoder name="local_decoder_example">.*?</decoder>\s*', "local_decoder_example")):
+        p, ref = os.path.join(etc, sub, name), os.path.join(stock_dir, name)
+        try:
+            mine, stock = open(p, "rb").read(), open(ref, "rb").read()
+        except OSError:
+            continue
+        if mine == stock:
+            out.append("%s/%s (as the package wrote it)" % (sub, name))
+            if apply == "1":
+                os.unlink(p)
+            continue
+        m = re.search(block_re, stock.decode(errors="replace"), re.S)
+        text = mine.decode(errors="replace")
+        if not m or m.group(0).strip() not in text:
+            continue
+        rest = text.replace(m.group(0).strip(), "", 1)
+        others = "".join(open(os.path.join(r, f), errors="replace").read() for r, _, fs in os.walk(etc) for f in fs
+                         if f.endswith(".xml") and os.path.join(r, f) != p)
+        if used in rest or used in others:
+            continue
+        out.append("the package's example in %s/%s" % (sub, name))
+        if apply == "1":
+            open(p, "w").write(rest)
+    for o in out:
+        print("stock example left out: %s" % o)
+    return 0
+
+
+def index_pattern(title, time_field, pid):
+    """E15: the index pattern a person opens in Discover, made by the tool (the archives needed one made by hand). Left
+    as it is when a pattern with that title exists (the 4.x one the dashboards part rewrote, or an earlier run's).
+    Exit 0 created or there, 1 the dashboard did not take it (the import goes on; the summary says to add it)."""
+    pw = idx_password5()
+    dash = os.environ.get("MIG_DASH5_URL", "https://127.0.0.1:443")
+    have = saved_objects(dash, "admin", pw)
+    if isinstance(have, dict):
+        print(f"index-pattern {title}: the dashboard did not answer the saved objects list (HTTP {have.get('_error')})")
+        return 1
+    if any(o["type"] == "index-pattern" and o.get("title") == title for o in have):
+        print(f"index-pattern {title}: already there")
+        return 0
+    code, raw = http("POST", f"{dash}/api/saved_objects/index-pattern/{pid}", user="admin", password=pw,
+                     body={"attributes": {"title": title, "timeFieldName": time_field}}, headers={"osd-xsrf": "true"})
+    print(f"index-pattern {title} (time field {time_field}, id {pid}): HTTP {code} {raw.decode(errors='replace')[:300]}")
+    return 0 if code in (200, 409) else 1
 
 
 # the attributes the dashboard step rewrites, per type (rule 20: these and only these are ever reset)
@@ -902,400 +421,6 @@ def _attr(attrs, dotted):
             return _ABSENT
         cur = cur[part]
     return cur
-
-
-def _partial(dotted, value):
-    """{"a": {"b": value}} for "a.b": a saved-object update merges attributes, so siblings are left as they are."""
-    parts = dotted.split(".")
-    out = value
-    for part in reversed(parts):
-        out = {part: out}
-    return out
-
-
-def rollback_saved_objects(ledger_path, dry_run=""):
-    """Rule 20: reset only the attributes the tool changed, each to its value before the tool, and only where the object
-    still holds what the tool wrote (S5: a whole-object restore discarded an administrator's later edit; a title-only reset
-    kept it). Never a whole saved copy, never overwrite=true, never a delete."""
-    pw = idx_password5()
-    dash = os.environ.get("MIG_DASH5_URL", "https://127.0.0.1:443")
-    ledger = load(os.path.dirname(os.path.abspath(ledger_path)), os.path.basename(ledger_path)) or {}
-    reset, kept, gone = [], [], []
-    for key, e in sorted(ledger.items()):
-        code, cur = jget("GET", "%s/api/saved_objects/%s/%s" % (dash, e["type"], urllib.parse.quote(e["id"], safe="")),
-                         user="admin", password=pw, headers={"osd-xsrf": "true"})
-        if code == 404:
-            gone.append(key)
-            continue
-        if code != 200:
-            print("rollback-saved-objects: %s: HTTP %s: cannot read it, nothing changed" % (key, code))
-            return 1
-        attrs = (cur or {}).get("attributes", {})
-        patch = {}
-        for k, ch in sorted(e.get("attributes", {}).items()):
-            if _attr(attrs, k) != ch["written"]:
-                kept.append("%s %s (changed since the tool wrote it)" % (key, k))
-                continue
-            if ch.get("before_absent"):
-                kept.append("%s %s (it had no value before the tool; left)" % (key, k))
-                continue
-            p = _partial(k, ch["before"])
-            for top, v in p.items():
-                if isinstance(v, dict) and isinstance(patch.get(top), dict):
-                    patch[top].update(v)
-                else:
-                    patch[top] = v
-            reset.append("%s %s" % (key, k))
-        if patch and not dry_run:
-            code, r = jget("PUT", "%s/api/saved_objects/%s/%s" % (dash, e["type"], urllib.parse.quote(e["id"], safe="")),
-                           user="admin", password=pw, body={"attributes": patch}, headers={"osd-xsrf": "true"})
-            if code != 200:
-                print("rollback-saved-objects: %s: reset refused: HTTP %s %s" % (key, code, json.dumps(r)[:300]))
-                return 1
-    print("rollback-saved-objects: reset %d attribute(s): %s" % (len(reset), reset))
-    print("rollback-saved-objects: left as they are: %s; objects gone: %s" % (kept or "none", gone or "none"))
-    return 0
-
-
-def policy_unclassified(action=""):
-    """policy-unclassified get|on|off|keep: raw indexing of unclassified events in the standard policy. keep: read it and
-    switch it on when it is off (the finish's keep-raw answer). Any other word is refused: an unknown action switched raw
-    indexing off."""
-    if action not in ("get", "on", "off", "keep"):
-        print("policy-unclassified: unknown action %r (get, on, off or keep): nothing changed" % action)
-        return 2
-    pw = idx_password5()
-    code, d = idx("POST", "/wazuh-threatintel-policies/_search?size=10", pw, body={"query": {"term": {"space.name": "standard"}}})
-    hits = d.get("hits", {}).get("hits", []) if code == 200 else []
-    if not hits:
-        print(f"policy-unclassified: no standard policy found (HTTP {code})")
-        return 1
-    doc = hits[0]["_source"]["document"]
-    print(f"policy-unclassified: standard space: index_unclassified_events={doc.get('index_unclassified_events')} index_discarded_events={doc.get('index_discarded_events')} enabled={doc.get('enabled')}")
-    if action == "get":
-        return 0
-    if action == "keep":
-        if doc.get("index_unclassified_events") is True:
-            print("policy-unclassified: raw indexing is on (read back): kept")
-            return 0
-        print("policy-unclassified: raw indexing was OFF although the answer keeps it on: switched on again")
-        action = "on"
-    body = {"resource": {"enabled": doc.get("enabled", True), "index_unclassified_events": action == "on",
-                         "index_discarded_events": doc.get("index_discarded_events", False)}}
-    code, d = idx("PUT", "/_plugins/_content_manager/policy/standard", pw, body=body)
-    print(f"policy-unclassified: PUT policy/standard index_unclassified_events={action == 'on'}: HTTP {code} {json.dumps(d)[:300]}")
-    return 0 if code == 200 else 1
-
-
-def use_password(conf):
-    """E5 fold: <auth><use_password> of a manager configuration ("yes", "no"), None when not readable."""
-    try:
-        t = open(conf, errors="replace").read()
-    except OSError:
-        return None
-    m = re.search(r"<auth>.*?<use_password>\s*([^<\s]+)\s*</use_password>.*?</auth>", t, re.S)
-    return m.group(1) if m else None
-
-
-def enrollment_off_row(e5):
-    """The phase 8 row for a 4.x source that enrolled without a password: what 5.0 does, and how to turn a password on."""
-    if e5.get("use_password") == "no":
-        return ("4.x enrolled without a password; 5.0 too (use_password no, carried by the settings stage). To require one: "
-                "use_password yes in <auth> of /etc/wazuh-manager/wazuh-manager.conf, the password in "
-                "/etc/wazuh-manager/authd.pass (the one the 5.0 install generated, %s, or your own of 16 or more characters), "
-                "restart wazuh-manager; 5.0 agents enroll with tokens: mint them with a credential (wazuh-manager-authd "
-                "--create-enrollment-token, without --no-credential), as tokens made with --no-credential stop working"
-                % ("present" if e5.get("authd_pass_sha256") else "none found"))
-    if e5.get("use_password") == "yes":
-        return ("4.x enrolled without a password; 5.0 requires the one in /etc/wazuh-manager/authd.pass (%s): 5.0 agents that "
-                "enroll from now on need an enrollment token minted with a credential (wazuh-manager-authd --create-enrollment-token, "
-                "without --no-credential), 4.x agents on 1515 the password" % ("present" if e5.get("authd_pass_sha256") else "NONE FOUND: no agent can enroll"))
-    return "4.x enrolled without a password; 5.0's use_password could not be read (authd.pass %s)" % (
-        "present" if e5.get("authd_pass_sha256") else "none found")
-
-
-def truth5(outdir):
-    api = Api(api_password5())
-    ipw = idx_password5()
-    agents = api.get("/agents?select=id,name,status,version,group,ip,registerIP,os.name,os.platform,dateAdd,lastKeepAlive&limit=100000")
-    write(outdir, "agents.json", agents)
-    write(outdir, "client_keys.json", client_keys(M5ETC + "/client.keys"))
-    write(outdir, "group_files.json", group_dirs(M5ETC + "/shared"))
-    write(outdir, "groups_api.json", api.get("/groups?limit=100000"))
-    write(outdir, "api_security.json", {k: api.get(f"/security/{k}?limit=500") for k in ("users", "roles", "policies", "rules")})
-    p = M5ETC + "/authd.pass"
-    write(outdir, "enrollment.json", {"authd_pass_sha256": fsha(p),
-                                       "authd_pass_bytes": len(open(p, "rb").read().strip()) if os.path.exists(p) else None,
-                                       "use_password": use_password(M5ETC + "/wazuh-manager.conf")})
-    sec = security_objects(ipw)
-    isec = {k: sorted(custom(v)) if "_error" not in v else v for k, v in sec.items()}
-    isec["mapping_users"] = {r: v.get("users", []) for r, v in (sec.get("rolesmapping") or {}).items() if isinstance(v, dict) and v.get("users")}
-    write(outdir, "indexer_security.json", isec)
-    write(outdir, "saved_objects.json", saved_objects("https://127.0.0.1:443", "admin", ipw))
-    write(outdir, "indices.json", indices(ipw, "*"))
-    code, d = idx("POST", "/wazuh-legacy-4x-*/_search?size=0&ignore_unavailable=true", ipw, body={
-        "track_total_hits": True, "aggs": {"i": {"terms": {"field": "legacy.index", "size": 20000}}}})
-    write(outdir, "history.json", {"total": d["hits"]["total"]["value"], "per_source_index": {b["key"]: b["doc_count"] for b in d["aggregations"]["i"]["buckets"]}}
-          if code == 200 and "aggregations" in d else {"_error": code, "total": 0, "per_source_index": {}})
-    code, d = idx("POST", "/wazuh-findings-v5*/_search?size=0&ignore_unavailable=true", ipw, body={
-        "track_total_hits": True, "query": {"term": {"tags": "v4-legacy"}}})
-    write(outdir, "history_visible.json", {"through_findings_pattern": d.get("hits", {}).get("total", {}).get("value") if code == 200 else None})
-    code, d = idx("GET", "/_cat/aliases/wazuh-findings-v5*legacy*?format=json&h=alias,index", ipw)
-    write(outdir, "history_aliases.json", d if code == 200 else {"_error": code})
-    code, d = idx("POST", "/wazuh-events-v5-*/_search?size=0&ignore_unavailable=true", ipw, body={
-        "track_total_hits": True,
-        "aggs": {"agents": {"terms": {"field": "wazuh.agent.id", "size": 1000},
-                            "aggs": {"last": {"max": {"field": "@timestamp"}}, "first": {"min": {"field": "@timestamp"}}}}}})
-    write(outdir, "events.json", {"total": d["hits"]["total"]["value"],
-                                  "per_agent": {b["key"]: {"count": b["doc_count"], "first": b["first"].get("value_as_string"), "last": b["last"].get("value_as_string")}
-                                                for b in d.get("aggregations", {}).get("agents", {}).get("buckets", [])}}
-          if code == 200 else {"_error": code})
-    write(outdir, "taken.json", {"at": now_iso()})
-    print(f"truth5: {len(agents) if isinstance(agents, list) else agents} agent(s), written to {outdir}")
-
-
-def pre_upgrade_confs(bundle):
-    """E2 fold (reconciled): {group: agent.conf the settings stage's pre-upgrade pass
-    uploaded}, from its record settings/groups-pre/uploaded.json (settings_stage.py record_upload): exact group names,
-    only files that were uploaded."""
-    p = os.path.join(bundle, "settings", "groups-pre", "uploaded.json")
-    try:
-        d = json.load(open(p))
-    except (OSError, ValueError):
-        return {}
-    return {g: os.path.join(os.path.dirname(p), v["agent_conf"]) for g, v in d.items() if isinstance(v, dict) and v.get("agent_conf")}
-
-
-def expired_months(fp):
-    """E4-deb N-H1: the months the history load left out on purpose (the retention had already expired them when the
-    load decided, or deleted them after it), from the load's journal (history_load.py Journal: HIST/load-state/
-    journal.json beside the fingerprint, or HISTORY_JOURNAL). {month "YYYY.MM": reason}."""
-    jp = os.environ.get("HISTORY_JOURNAL") or os.path.join(os.path.dirname(os.path.abspath(fp)), "history", "load-state", "journal.json")
-    try:
-        months = json.load(open(jp)).get("months", {})
-    except (OSError, ValueError):
-        return {}
-    out = {}
-    for k, e in months.items():
-        if e.get("status") == "expired-before-load":
-            out[k] = "expired by the retention before the load"
-        elif e.get("deleted_by_retention"):
-            out[k] = "deleted by the retention after the load"
-    return out
-
-
-def history_rows(fp, t5, pending, x4=None):
-    """The history lines of compare: documents per 4.x index against legacy.index on 5.0, and visible through the
-    findings pattern. E4-deb N-H1: the months the retention left out are their own line, NOT LOADED (retention), not
-    counted as LOST (before, the history phase's last step failed on every source holding months past its retention)."""
-    rows = []
-    row = lambda item, ok, detail: rows.append((item, "CARRIED" if ok is True else "LOST" if ok is False else str(ok), detail))
-    x4 = x4 if x4 is not None else load(fp, "indices.json")
-    hist4 = {k: v for k, v in x4.items() if re.match(r"wazuh-alerts-4\.x-", k) and v}
-    exp = expired_months(fp)
-    mon = lambda k: (lambda m: "%s.%s" % (m.group(1), m.group(2)) if m else None)(re.search(r"(\d{4})\.(\d{2})\.\d{2}$", k))
-    left = {k: v for k, v in hist4.items() if mon(k) in exp}
-    hist4 = {k: v for k, v in hist4.items() if k not in left}
-    h5 = load(t5, "history.json") or {}
-    hist5 = {k: v for k, v in h5.get("per_source_index", {}).items() if k not in left}
-    # with the history loaded after the opening, the verify phase runs before the load: these lines are PENDING
-    # there (HISTORY_PENDING=1) and the history phase compares again with them counted.
-    row("alert history: documents per 4.x index (fingerprint against legacy.index on 5.0)", "PENDING" if pending and hist4 != hist5 else hist4 == hist5,
-        f"{sum(hist4.values())} alert(s) in {len(hist4)} index(es) at the freeze, {sum(hist5.values())} in {len(hist5)} on 5.0"
-        + ("" if hist4 == hist5 else f"; differing: {sorted(k for k in set(hist4) | set(hist5) if hist4.get(k) != hist5.get(k))[:6]}")
-        + ("; loaded after the opening (history phase)" if pending else ""))
-    if left:
-        ms = sorted({mon(k) for k in left})
-        row("alert history: months the 4.x retention left out", "NOT LOADED (retention)",
-            f"{sum(left.values())} alert(s) in {len(left)} index(es) of {', '.join(ms)}: " + "; ".join(sorted({exp[m] for m in ms})))
-    vis = (load(t5, "history_visible.json") or {}).get("through_findings_pattern")
-    row("alert history: visible through wazuh-findings-v5* (aliases on)", "PENDING" if pending and vis != sum(hist4.values()) else vis == sum(hist4.values()),
-        f"{vis} of {sum(hist4.values())}" + (" (the months the retention left out not counted)" if left else "")
-        + ("; switched on after its proof (history phase)" if pending else ""))
-    return rows
-
-
-def compare(t4, fp, t5):
-    rows = []
-    cleaned = {g: norm_sha(f) for g, f in pre_upgrade_confs(os.path.dirname(os.path.abspath(fp))).items()}   # E2 fold
-
-    def row(item, ok, detail):
-        rows.append((item, "CARRIED" if ok is True else "LOST" if ok is False else str(ok), detail))
-
-    a4 = {a["id"]: a for a in load(fp, "agents.json") if a["id"] != "000"}
-    live4 = {a["id"]: a for a in (load(t4, "agents.json") or []) if a["id"] != "000"}
-    a5 = {a["id"]: a for a in (load(t5, "agents.json") or []) if isinstance(a, dict)}
-    same_src = {i: (a["name"], a.get("group")) for i, a in a4.items()} == {i: (a["name"], a.get("group")) for i, a in live4.items()}
-    row("source: registry at the freeze equals the registry while live", True if same_src else "CHANGED",
-        "fingerprint and pre-copy truth agree" if same_src else "the registry changed between the pre-copy and the freeze; the fingerprint is what counts")
-    row("agents: ids and names", {i: a["name"] for i, a in a4.items()} == {i: a["name"] for i, a in a5.items()},
-        f"4.x {sorted((i, a['name']) for i, a in a4.items())} / 5.0 {sorted((i, a['name']) for i, a in a5.items())}")
-    row("agent 000 (the manager's own host)", "REMOVED" if "000" not in a5 else True, "5.0 has no agent 000")
-    k4, k5 = load(fp, "client_keys.json"), load(t5, "client_keys.json") or {}
-    row("agent keys (sha256 of each key)", k4 == k5, f"{len(k4)} key(s) on 4.x, {len(k5)} on 5.0, identical={k4 == k5}")
-    g4 = {i: a.get("group", []) or ["default"] for i, a in a4.items()}
-    g5 = {i: a.get("group", []) for i, a in a5.items()}
-    row("group membership, in order", g4 == g5, f"4.x {g4} / 5.0 {g5}")
-    f4, f5 = load(fp, "group_files.json"), load(t5, "group_files.json") or {}
-    for g in sorted(f4):
-        if g == "default":
-            only4 = sorted(set(f4[g]) - set(f5.get(g, {})))
-            row("group default: agent.conf", "CHANGED" if f4[g].get("agent.conf") != f5.get(g, {}).get("agent.conf") else True,
-                "5.0 keeps its own; the import appends the 4.x one when it sets anything")
-            row("group default: rootcheck and audit files", True if not only4 else "NOT CARRIED",
-                f"{len(only4)} 4.x file(s) not in 5.0 (4.x agents lose rootcheck signatures): {only4[:3]}{'...' if len(only4) > 3 else ''}")
-            continue
-        conf_same = f4[g].get("agent.conf") == f5.get(g, {}).get("agent.conf")
-        if not conf_same and cleaned.get(g) and cleaned[g] == f5.get(g, {}).get("agent.conf"):
-            # the pre-upgrade pass removed what a 4.x agent or the 5.0 API refuses
-            # (prefilter_cmd) on purpose; 5.0 holds exactly what it uploaded. Any other content stays LOST.
-            row(f"group {g}: agent.conf (compared without indentation)", "CLEANED",
-                "as the pre-upgrade group pass uploaded it (options a 4.x agent or the 5.0 API refuses removed; see settings/groups-pre/)")
-        else:
-            row(f"group {g}: agent.conf (compared without indentation)", conf_same, "same content" if conf_same else "content differs or missing")
-        others4 = {k: v for k, v in f4[g].items() if k != "agent.conf"}
-        for k, v in sorted(others4.items()):
-            there = f5.get(g, {}).get(k) == v
-            sca = k.endswith((".yml", ".yaml"))
-            row(f"group {g}: file {k}", there if sca else (True if there else "NOT CARRIED"),
-                ("SCA policy loaded by agent.conf" if sca else "extra file in the group folder: the identity tool reports it and leaves it behind") + (", present" if there else ", absent on 5.0"))
-    s4, s5 = load(t4, "api_security.json"), load(t5, "api_security.json") or {}
-    for kind, key in (("users", "username"), ("roles", "name"), ("policies", "name"), ("rules", "name")):
-        c4 = sorted(o[key] for o in s4[kind] if o["id"] >= 100)
-        c5 = sorted(o[key] for o in s5.get(kind, []) if isinstance(o, dict) and o["id"] >= 100) if isinstance(s5.get(kind), list) else s5.get(kind)
-        row(f"Server API custom {kind}", c4 == c5, f"4.x {c4} / 5.0 {c5}")
-    u4 = {o["username"]: sorted(o.get("roles", [])) for o in s4["users"]}
-    u5 = {o["username"]: sorted(o.get("roles", [])) for o in s5.get("users", []) if isinstance(o, dict)} if isinstance(s5.get("users"), list) else {}
-    row("Server API default users", "RENAMED" if "wazuh-wui" in u4 and "wazuh-internal-client" in u5 else sorted(u4) == sorted(u5),
-        f"4.x {sorted(u4)} / 5.0 {sorted(u5)}")
-    e4, e5 = load(fp, "enrollment.json"), load(t5, "enrollment.json") or {}
-    if e4.get("authd_pass_sha256") is None:
-        # a 4.x source that enrolls without a password has nothing to carry; 5.0 generates its own
-        # (assess says so). Reporting it LOST failed phase 8 on every such source.
-        row("enrollment password", "NOT USED ON 4.x", enrollment_off_row(e5))
-    else:
-        row("enrollment password", e4["authd_pass_sha256"] == e5.get("authd_pass_sha256"), f"{e4['authd_pass_bytes']} bytes on 4.x; same file on 5.0: {e4['authd_pass_sha256'] == e5.get('authd_pass_sha256')}")
-    i4, i5 = load(fp, "indexer_security.json"), load(t5, "indexer_security.json") or {}
-    for kind in ("internalusers", "roles", "rolesmapping"):
-        want = i4[kind]
-        have = [n for n in want if n in (i5.get(kind) or [])]
-        row(f"indexer custom {kind}", want == have, f"4.x {want} / present on 5.0 {have}")
-    add4 = i4.get("stock_mapping_additions", {})
-    mu5 = i5.get("mapping_users", {})
-    okadd = all(set(u) <= set(mu5.get(r, [])) for r, u in add4.items())
-    row("indexer: users added to stock role mappings", okadd if add4 else True, f"4.x {add4} / 5.0 users of those mappings { {r: mu5.get(r) for r in add4} }")
-    o4, o5 = load(fp, "saved_objects.json"), load(t5, "saved_objects.json") or []
-    want = [(o["type"], o["id"]) for o in o4 if o["type"] in ("dashboard", "visualization", "search")]
-    have5 = {(o["type"], o["id"]) for o in o5} if isinstance(o5, list) else set()
-    # E2 fold (E2-rpm fix 04 = E2-deb fix 2): with HISTORY_LOAD=after-open the custom dashboards are imported in the
-    # history phase, after the aliases are on (merge conflict C6): PENDING in phase 8, as the two history lines, or phase 8
-    # fails for every site with a custom dashboard and the run never reaches the history phase.
-    dash_ok = all(w in have5 for w in want)
-    dash_pending = os.environ.get("HISTORY_PENDING") == "1" and not dash_ok
-    row("custom dashboards, visualizations, searches", "PENDING" if dash_pending else dash_ok,
-        f"4.x {want} / present on 5.0 {[w for w in want if w in have5]}" + ("; imported after the history is on (history phase)" if dash_pending else ""))
-    x4 = load(fp, "indices.json")
-    for r in history_rows(fp, t5, os.environ.get("HISTORY_PENDING") == "1", x4):
-        rows.append(r)
-    other = sorted(k for k, v in x4.items() if not re.match(r"wazuh-alerts-4\.x-", k) and v)
-    row("other 4.x indices (vulnerability state, monitoring, statistics)", "NOT CARRIED", f"{other}: rebuilt by 5.0 from the agents, not migrated")
-    ms = load(fp, "manager_settings.json")
-    if os.environ.get("SETTINGS_CARRIED") == "1":   # the settings stage carried them (phase 6)
-        row("manager settings (ossec.conf, internal options)", "CONVERTED",
-            f"4.x blocks {ms['ossec_conf_blocks']}, internal options {ms['local_internal_options']}: converted and merged into the installed 5.0 files "
-            "by the settings stage (what was kept, replaced or dropped: settings/candidate/ report, results/import.settings.log)")
-    else:
-        row("manager settings (ossec.conf, internal options)", "NOT CARRIED",
-            f"4.x blocks {ms['ossec_conf_blocks']}, internal options {ms['local_internal_options']}: see the settings converter")
-    ev = load(t5, "events.json") or {}
-    st = {i: a.get("status") for i, a in a5.items()}
-    away = sorted(i for i, a in live4.items() if a["status"] == "active" and st.get(i) != "active")
-    if away and os.environ.get("VERIFY_AGAIN") == "1":
-        # E7-aio U9: the first verification saw these agents active on 5.0 (it passed); one stopped since is not a lost
-        # migration: it keeps its key and group, and the agents phase upgrades it once it connects again
-        row("agents active on 5.0", "AWAY", "active at the first verification, not connected now: %s (they keep their keys and groups; "
-            "each is upgraded once it connects again); status %s" % (", ".join("%s %s" % (i, a5.get(i, {}).get("name", "")) for i in away), st))
-    else:
-        row("agents active on 5.0", not away, f"status {st}; events per agent {ev.get('per_agent')}")
-    w = max(len(r[0]) for r in rows)
-    bad = 0
-    for item, verdict, detail in rows:
-        print(f"{item.ljust(w)}  {verdict.ljust(11)}  {detail}")
-        bad += verdict == "LOST"
-    print(f"compare: {len(rows)} line(s), {bad} LOST")
-    return 1 if bad else 0
-
-
-def wait_agents(t4, secs, opened):
-    """'active' alone is not enough: the status of an agent that left stays active for minutes. Count a keepalive newer than the opening.
-    Which agents to wait for comes from the truth taken while 4.x was live (the frozen registry no longer says who was connected)."""
-    want = sorted(a["id"] for a in load(t4, "agents.json") if a["id"] != "000" and a["status"] == "active")
-    end = time.time() + int(secs)
-    seen = {}
-    while time.time() < end:
-        try:
-            api = Api(api_password5())
-            st = {a["id"]: a for a in api.get("/agents?select=id,status,lastKeepAlive,version&limit=100000")}
-        except SystemExit as e:
-            st = {}
-            print(f"wait-agents: {e}", flush=True)
-        for i in want:
-            a = st.get(i, {})
-            ka = (a.get("lastKeepAlive") or "").replace("+00:00", "Z")
-            if a.get("status") == "active" and ka >= opened and i not in seen:
-                seen[i] = ka
-                print(f"wait-agents: agent {i} active, keepalive {ka} (listeners opened {opened}), version {a.get('version')}", flush=True)
-        if len(seen) == len(want):
-            print(f"wait-agents: all {len(want)} agent(s) that were active on 4.x sent a keepalive after the opening")
-            return 0
-        time.sleep(5)
-    print(f"wait-agents: timeout after {secs}s; seen {sorted(seen)} of {want}")
-    return 1
-
-
-
-
-def settle_agents(t4, secs="120", _sleep=time.sleep, _now=time.time):
-    """E4-rpm gap 3: phase 8 read the Windows agent's status 1 s before it was back from "Agent is reloading due to shared
-    configuration changes" (16 s after it connected) and failed, 2 of 2 runs; a rerun passed. Before the comparison
-    reads the agents, wait (bounded, default 120 s) while an agent that was active on 4.x is not active on 5.0, naming
-    it; then the comparison judges as before. Always exit 0: the verdict is the comparison's."""
-    want = sorted(a["id"] for a in load(t4, "agents.json") or [] if a["id"] != "000" and a.get("status") == "active")
-    end, said = _now() + int(secs), set()
-    while True:
-        try:
-            st = {a["id"]: a.get("status") for a in Api(api_password5()).get("/agents?select=id,status&limit=100000")}
-        except SystemExit as e:
-            print("settle-agents: %s" % e, flush=True)
-            st = {}
-        late = [i for i in want if st.get(i) != "active"]
-        if not late:
-            print("settle-agents: every agent that was active on 4.x is active on 5.0%s" % (
-                " (waited for %s)" % " ".join(sorted(said)) if said else ""), flush=True)
-            return 0
-        if _now() >= end:
-            print("settle-agents: after %ss still not active: %s (the comparison judges them)" % (secs, " ".join(
-                "%s (%s)" % (i, st.get(i) or "absent") for i in late)), flush=True)
-            return 0
-        for i in late:
-            if i not in said:
-                print("settle-agents: agent %s is %s (reconnecting, or reloading its new group files): waiting up to %ss" % (
-                    i, st.get(i) or "absent", secs), flush=True)
-                said.add(i)
-        _sleep(5)
-
-
-def agent_registry(bundle, out):
-    """H1/C23: the 4.x registry for the history's group stamp, {"agents": {id: {"name", "groups"}}}, from the frozen
-    fingerprint (global.db at the freeze). The loader stamps an alert only where the agent id AND name match (C23: 7,995
-    alerts of sample or reused ids would otherwise get the wrong groups); membership is the migration day's."""
-    agents = load(os.path.join(bundle, "fingerprint"), "agents.json") or []
-    reg = {"source": "4.x global.db at the freeze (fingerprint/agents.json)",
-           "agents": {a["id"]: {"name": a["name"], "groups": list(a.get("group") or [])} for a in agents}}
-    write(os.path.dirname(out) or ".", os.path.basename(out), reg)
-    print(f"agent-registry: {len(reg['agents'])} agent(s) written to {out}")
-    return 0
-
 
 
 # ------------------------------------------------------------------------------- OF1: the 4.x retention (decision 5b)
@@ -1365,7 +490,7 @@ def retention_4x_of(policies, explain):
                       "attached_indices": len(attached.get(pid, [])), "delete_after_days": age, "how": how})
     ages = [f["delete_after_days"] for f in found if f["delete_after_days"] is not None]
     return {"policies": found, "retention_days": max(ages) if ages else None,
-            "alert_indices": len([k for k in (explain or {}) if k.startswith("wazuh-alerts-")]),
+            "alert_indices": len([k for k in (explain or {}) if k.startswith(("wazuh-alerts-", "wazuh-archives-"))]),
             "alert_indices_with_policy": sum(len(v) for v in attached.values())}
 
 
@@ -1420,171 +545,14 @@ def durable_json(path, obj):
         pass
 
 
-def ism_restore4(record, chunk=50):
-    """E3 fold, going back: put the 4.x ISM policies back on the reinstalled 4.x indexer, then attach each
-    restored alert index to the policy it had at the pre-copy. The policies go in after the alerts are reloaded, so an
-    ism_template does not catch indices that had no policy before. A policy already there is kept, not replaced; an
-    index now under another policy is named, not changed. Exit 1 when a policy or an attachment could not be made."""
-    pw = os.environ["V4_INDEXER_ADMIN_PASSWORD"]
-    try:
-        rec = json.load(open(record))
-    except (OSError, ValueError) as e:
-        print("ism-restore4: no record of the 4.x ISM policies (%s): a bundle frozen before the E3 fold; if the 4.x site had "
-              "ISM policies, create them again by hand (retention-4x.json names the ones on the alert indices)" % e)
-        return 0
-    bad = 0
-    for p in rec.get("policies") or []:
-        pid = p["policy_id"]
-        c, _ = idx("GET", "/_plugins/_ism/policies/%s" % urllib.parse.quote(pid, safe=""), pw)
-        if c == 200:
-            print("ism-restore4: policy %s is already on the 4.x indexer: kept as it is" % pid)
-            continue
-        c, r = idx("PUT", "/_plugins/_ism/policies/%s" % urllib.parse.quote(pid, safe=""), pw, body={"policy": p["policy"]})
-        if c in (200, 201):
-            print("ism-restore4: policy %s put back" % pid)
-        else:
-            print("ism-restore4: policy %s could not be put back: HTTP %s %s" % (pid, c, json.dumps(r)[:300]))
-            bad += 1
-    by_pol = {}
-    for i, pid in (rec.get("attached") or {}).items():
-        by_pol.setdefault(pid, []).append(i)
-    if not by_pol:
-        print("ism-restore4: no alert index had a policy attached at the pre-copy")
-        print("ism-restore4: %s" % ("the 4.x ISM policies are back" if not bad else "%d failure(s): see above" % bad))
-        return 1 if bad else 0
-    c, ex = idx("GET", "/_plugins/_ism/explain/wazuh-alerts-4.x-*", pw)
-    if c != 200:
-        print("ism-restore4: explaining the restored alert indices was refused: HTTP %s %s" % (c, json.dumps(ex)[:300]))
-        return 1
-    now = {k: (v.get("index.plugins.index_state_management.policy_id") or v.get("policy_id") or v.get("index.opendistro.index_state_management.policy_id"))
-           for k, v in (ex or {}).items() if isinstance(v, dict)}
-    for pid, idxs in sorted(by_pol.items()):
-        todo, other, missing = [], [], []
-        for i in idxs:
-            if i not in now:
-                missing.append(i)
-            elif now.get(i) == pid:
-                continue
-            elif now.get(i):
-                other.append("%s (%s)" % (i, now[i]))
-            else:
-                todo.append(i)
-        if missing:
-            print("ism-restore4: policy %s: %d index(es) it was attached to are not on the 4.x indexer: %s" % (pid, len(missing), " ".join(missing[:10])))
-        if other:
-            print("ism-restore4: policy %s: left as they are, now under another policy: %s" % (pid, " ".join(other[:10])))
-        done = 0
-        for n in range(0, len(todo), chunk):
-            part = todo[n:n + chunk]
-            c2, r = idx("POST", "/_plugins/_ism/add/%s" % ",".join(part), pw, body={"policy_id": pid})
-            if c2 != 200 or (isinstance(r, dict) and r.get("failures")):
-                print("ism-restore4: attaching %s to %d index(es) failed: HTTP %s %s" % (pid, len(part), c2, json.dumps(r)[:300]))
-                bad += 1
-            else:
-                done += int((r or {}).get("updated_indices", len(part)))
-        print("ism-restore4: policy %s attached to %d restored alert index(es) (%d already)" % (pid, done, len(idxs) - len(todo) - len(other) - len(missing)))
-    restored_age_report(rec, pw, source_creation_dates(os.path.join(os.path.dirname(os.path.abspath(record)), "history")))
-    print("ism-restore4: %s" % ("the 4.x ISM policies and their attachments are back" if not bad else "%d failure(s): see above" % bad))
-    return 1 if bad else 0
-
-
-def _day_end_ms(index):
-    """End of the UTC day in a daily index's name (wazuh-alerts-4.x-YYYY.MM.DD), in epoch ms; None without a date."""
-    m = re.search(r"(\d{4})\.(\d{2})\.(\d{2})$", index)
-    if not m:
-        return None
-    import calendar
-    try:
-        return calendar.timegm((int(m.group(1)), int(m.group(2)), int(m.group(3)), 23, 59, 59)) * 1000 + 999
-    except ValueError:
-        return None
-
-
-def _span(ms):
-    """A length of time in the largest whole unit that fits (days, hours, minutes)."""
-    for unit, size in (("day", 86400000), ("hour", 3600000), ("minute", 60000)):
-        if ms >= size:
-            return "%d %s(s)" % (ms // size, unit)
-    return "less than a minute"
-
-
-def source_creation_dates(history):
-    """E5 fold: each source index's own creation date on 4.x, as the dump recorded it
-    (<history>/indices/<index>.json "creation_date", ms); {} when the dump did not record one."""
-    out = {}
-    for f in glob.glob(os.path.join(history, "indices", "*.json")):
-        try:
-            cd = json.load(open(f)).get("creation_date")
-        except (OSError, ValueError):
-            continue
-        if isinstance(cd, int):
-            out[os.path.basename(f)[:-len(".json")]] = cd
-    return out
-
-
-def restored_age_report_of(rec, created, now_ms, source_created=None):
-    """F4 item 2: what the ISM age of the restored alert indices means. ISM's min_index_age counts from the index's
-    creation date; load_unchanged.py creates each restored index with the creation date the dump recorded (or the end of
-    the day in its name). rec: ism-4x.json; created: index -> creation date (ms) on the reinstalled 4.x. Returns lines:
-    indices already past their policy's delete age (ISM deletes them at its next run, as 4.x would have), and indices whose
-    age counts from a date more than a day after their own (kept longer than on 4.x), with how much longer.
-    E5 fold: where the dump recorded the index's own creation date on 4.x (source_created), the extra time
-    is measured from it, not from the day in the index's name: a source whose indices were created after their day (a
-    reload, a generator) was told "up to 146 day(s) longer" for 41 minutes. The day in the name stays the measure where
-    4.x's date is not recorded."""
-    ages = {p["policy_id"]: ism_delete_age(p.get("policy") or {})[0] for p in rec.get("policies") or []}
-    source_created = source_created or {}
-    due, late, by_source = [], [], 0
-    for i, pid in sorted((rec.get("attached") or {}).items()):
-        cd = created.get(i)
-        if cd is None:
-            continue
-        sc, end = source_created.get(i), _day_end_ms(i)
-        if sc is not None:
-            if cd > sc + 60000:
-                late.append((i, cd - sc))
-                by_source += 1
-        elif end is not None and cd > end + 86400000:
-            late.append((i, cd - end))
-        d = ages.get(pid)
-        if d is not None and now_ms - cd >= d * 86400000:
-            due.append(i)
-    lines = []
-    if due:
-        lines.append("ism-restore4: %d restored alert index(es) are already past their policy's delete age; ISM deletes them at its "
-                     "next run, as 4.x would have: %s" % (len(due), " ".join(due[:10]) + (" ..." if len(due) > 10 else "")))
-    if late:
-        measure = ("measured from each index's own creation date on 4.x" if by_source == len(late) else
-                   "measured from each index's creation date on 4.x where the dump recorded it, else from the end of the day in its name"
-                   if by_source else "measured from the end of the day in each index's name")
-        lines.append("ism-restore4: WARNING %d restored alert index(es) count their ISM age from a date after their own %s (the "
-                     "original creation date could not be carried): ISM keeps them up to %s longer than 4.x would have (%s); "
-                     "delete them by hand when they are past the retention: %s" % (
-                         len(late), "creation on 4.x" if by_source == len(late) else "day", _span(max(n for _, n in late)), measure,
-                         " ".join(i for i, _ in late[:10]) + (" ..." if len(late) > 10 else "")))
-    if not lines and created:
-        lines.append("ism-restore4: every restored alert index counts its ISM age from its original creation date")
-    return lines
-
-
-def restored_age_report(rec, pw, source_created=None):
-    c, st = idx("GET", "/wazuh-alerts-4.x-*/_settings/index.creation_date", pw)
-    if c != 200 or not isinstance(st, dict):
-        print("ism-restore4: the restored alert indices' creation dates could not be read (HTTP %s): their ISM age not checked" % c)
-        return
-    created = {}
-    for i, v in st.items():
-        try:
-            created[i] = int(v["settings"]["index"]["creation_date"])
-        except (KeyError, TypeError, ValueError):
-            pass
-    for line in restored_age_report_of(rec, created, int(time.time() * 1000), source_created):
-        print(line)
-
-
-def retention_4x(out):
-    """Decision 5b: read the 4.x retention into the bundle (pre-copy). Rule 19: a refused read stops. the
-    policies' bodies and the alert indices' attachments go to ism-4x.json beside it, for going back."""
+def retention_4x(out, kind="alerts"):
+    """Decision 5b: read the 4.x retention into the bundle (export). Rule 19: a refused read stops. The policies'
+    bodies and the indices' attachments go to ism-4x.json beside it. kind: alerts (wazuh-alerts-4.x-*) or archives
+    (wazuh-archives-4.x-*, B1)."""
+    global ALERT_SAMPLES
+    if kind not in ("alerts", "archives"):
+        raise SystemExit("retention-4x: kind is alerts or archives, not %r" % kind)
+    ALERT_SAMPLES = ("wazuh-%s-4.x-2025.01.01" % kind, "wazuh-%s-4.x-2026.12.31" % kind)
     pw = os.environ["V4_INDEXER_ADMIN_PASSWORD"]
     c1, pols = idx("GET", "/_plugins/_ism/policies?size=1000", pw)
     if c1 == 404:
@@ -1592,7 +560,7 @@ def retention_4x(out):
     elif c1 != 200:
         print("retention-4x: reading the ISM policies was refused: HTTP %s %s (needs cluster:admin/opendistro/ism/policy/search)" % (c1, json.dumps(pols)[:300]))
         return 1
-    c2, ex = idx("GET", "/_plugins/_ism/explain/wazuh-alerts-4.x-*", pw)
+    c2, ex = idx("GET", "/_plugins/_ism/explain/wazuh-%s-4.x-*" % kind, pw)
     if c2 != 200:
         print("retention-4x: explaining the alert indices was refused: HTTP %s %s (needs cluster:admin/opendistro/ism/managedindex/explain)" % (c2, json.dumps(ex)[:300]))
         return 1
@@ -1605,12 +573,8 @@ def retention_4x(out):
     for p in r["policies"]:
         print("4.x ISM policy %s covers the alert indices (%s): deletes after %s (%s)" % (
             p["policy_id"], "+".join(p["covers_by"]), "%d days" % p["delete_after_days"] if p["delete_after_days"] is not None else "no age", p["how"]))
-    print("4.x retention of the alert indices: %s" % ("%d days" % r["retention_days"] if r["retention_days"] is not None else "none (no ISM policy deletes them)"))
+    print("4.x retention of the %s indices: %s" % (kind[:-1] if kind == "alerts" else "archive", "%d days" % r["retention_days"] if r["retention_days"] is not None else "none (no ISM policy deletes them)"))
     return 0
-
-
-# ------------------------------------------------------------------------------- OF1 item 12: the source version
-SOURCE_COMPONENTS = ("wazuh-manager", "wazuh-indexer", "wazuh-dashboard")
 
 
 def _vtuple(v):
@@ -1623,13 +587,16 @@ def source_policy(manifest=None):
     p = manifest or os.path.join(os.path.dirname(os.path.abspath(__file__)), "manifest", "builds.json")
     with open(p) as f:
         d = json.load(f)
-    return d.get("source_series", "4.14"), d.get("source_min_version") or (d.get("source_4x") or ["4.14.11"])[-1]
+    return d.get("source_series", "4.14"), d.get("source_min_version") or (d.get("source_4x") or ["4.14.11"])[-1], \
+        d.get("source_max_version") or (d.get("source_4x") or ["4.14.11"])[-1]
 
 
-def source_versions_check(rows, series, minimum):
-    """decision of 2026-11-24: only the latest 4.14.x is a source. rows: (node, component, version); an empty version is a
-    component not installed on that node (skipped). Returns (refusals, accepted lines)."""
+def source_versions_check(rows, series, minimum, maximum=None):
+    """The supported sources: every 4.14.x from `minimum` to `maximum` (V1-matrix: 4.14.0 to 4.14.11, each tested).
+    rows: (node, component, version); an empty version is a component not installed on that node (skipped). Returns
+    (refusals, accepted lines)."""
     want, low = tuple(int(x) for x in series.split(".")), _vtuple(minimum)
+    high = _vtuple(maximum) if maximum else None
     bad, good = [], []
     for node, comp, ver in rows:
         if not ver:
@@ -1640,121 +607,26 @@ def source_versions_check(rows, series, minimum):
         elif t[:2] != want:
             bad.append("%s %s on %s is not a %s source: this tool migrates only %s.x (from %s) to 5.0" % (comp, ver, node, series, series, minimum))
         elif t < low:
-            bad.append("%s %s on %s is older than %s, the newest %s.x this tool was released against: upgrade every node to the "
-                       "latest %s.x first, then run the migration again" % (comp, ver, node, minimum, series, series))
+            bad.append("%s %s on %s is older than %s, the oldest release this tool supports: upgrade every node to %s first, "
+                       "then run the export again" % (comp, ver, node, minimum, maximum or minimum))
+        elif high and t[:3] > high:
+            bad.append("%s %s on %s is newer than %s, the newest release this tool supports: use a newer version of this "
+                       "tool" % (comp, ver, node, maximum))
         else:
-            good.append("%s %s on %s%s" % (comp, ver, node, "" if t == low else " (WARNING: a %s.x newer than %s, the latest "
-                                                                                  "this tool was validated on: accepted)" % (series, minimum)))
+            good.append("%s %s on %s (supported: %s to %s, each tested)" % (comp, ver, node, minimum, maximum or minimum))
     return bad, good
-
-
-_ASSISTANT_VERSION = re.compile(r'^[ \t]*(?:readonly[ \t]+)?wazuh_version=["\']?([0-9]+\.[0-9]+\.[0-9]+)["\']?[ \t]*(?:#.*)?$', re.M)
-
-
-def assistant_version(path):
-    """The version a 4.x installation assistant installs: its wazuh_version line ("4.14.11"), None when it has none."""
-    try:
-        m = _ASSISTANT_VERSION.search(open(path, errors="replace").read())
-    except OSError:
-        return None
-    return m.group(1) if m else None
-
-
-def v4_assistant_check(path, source="", how=""):
-    """v4-assistant-check <assistant> <source version> [<how to give another file>]: the 4.x assistant removes 4.x and,
-    when going back, reinstalls it, so it must install the source's own version. packages.wazuh.com/4.14/wazuh-install.sh
-    serves only the latest 4.14.x: once a newer 4.14.x is published, the default URL would reinstall that newer version
-    over a restore of the older one. Exit 1 on a mismatch or a file that names no version; 0 when they agree, or when the
-    source's version is not known here (a bundle made before this check, its 4.x already removed)."""
-    how = how or "V4_ASSISTANT=<path to that file>"
-    a = assistant_version(path)
-    if a is None:
-        print("V4 ASSISTANT REFUSED: %s does not say which version it installs (no wazuh_version line): it is not a 4.x "
-              "installation assistant this tool can check. Give the wazuh-install.sh of the source's own 4.14.x as %s" % (path, how))
-        return 1
-    s = _vtuple(source)
-    if s is None:
-        print("4.x assistant: %s installs %s; the source's version is not on record here, so it was not compared" % (path, a))
-        return 0
-    sv = "%d.%d.%d" % s
-    if _vtuple(a) != s:
-        print("V4 ASSISTANT REFUSED: the 4.x assistant %s installs %s, but this deployment runs %s. The tool removes 4.x "
-              "with this file and, when going back, reinstalls 4.x with it, so it must install the source's own version "
-              "(going back would otherwise put %s under a restore of %s). Give the %s installation assistant as %s: the "
-              "wazuh-install.sh that installed this deployment, or a copy kept from then (https://packages.wazuh.com/4.14/"
-              "wazuh-install.sh serves only the latest 4.14.x)%s. Nothing was changed by this step."
-              % (path, a, sv, a, sv, sv, how, ", or upgrade the source to %s first" % a if _vtuple(a) > s else ""))
-        return 1
-    print("4.x assistant: %s installs %s, the source's own version" % (path, a))
-    return 0
 
 
 def source_version(node, *pairs):
     """source-version <node> <component> <version> [...]: the check for one node's installed packages."""
-    series, minimum = source_policy()
+    series, minimum, maximum = source_policy()
     rows = [(node, pairs[i], pairs[i + 1] if i + 1 < len(pairs) else "") for i in range(0, len(pairs), 2)]
-    bad, good = source_versions_check(rows, series, minimum)
+    bad, good = source_versions_check(rows, series, minimum, maximum)
     for g in good:
         print("source version: %s" % g)
     for b_ in bad:
         print("SOURCE VERSION REFUSED: %s" % b_)
     return 1 if bad else 0
-
-
-def cluster_nodes_missing(connected, expected, registry):
-    """E3 fold: /cluster/nodes lists only the nodes connected to the master, and a 4.x worker of
-    another version cannot connect (Error 3031), so a mixed-version cluster passed the master's check. Every node the
-    inventory names (expected) or the agent registry names as an agent's node (registry: {node: agents}) must be
-    connected. Returns the refusals."""
-    out = []
-    for n in sorted(set(expected) | set(registry)):
-        if n in connected:
-            continue
-        where = []
-        if n in expected:
-            where.append("the inventory (CLUSTER_NODES)")
-        if n in registry:
-            where.append("the agent registry (%d agent(s) last served by it)" % registry[n])
-        out.append("manager node %s is not connected to the master, so its version cannot be read: named in %s. A 4.x worker "
-                   "of another version cannot join (cluster error 3031): upgrade it to the latest 4.14.x, check that it joins "
-                   "(cluster_control -l on the master), then run again (a node that no longer exists: remove it from the "
-                   "inventory and move or remove its agents)" % (n, " and ".join(where)))
-    return out
-
-
-def source_version_cluster(*expect):
-    """source-version-cluster [NODE,...]: every manager node of the 4.x cluster, from the 4.x Server API (/cluster/nodes) on
-    the master (V4_API_PASSWORD), so a node that is not the one running the step is checked too; a node
-    named by the inventory (arguments or CLUSTER_NODES) or by the agent registry that is not connected is refused by
-    name. Rule 19: unreadable stops."""
-    series, minimum = source_policy()
-    api = Api(os.environ["V4_API_PASSWORD"])
-    nodes = api.get("/cluster/nodes?limit=500")
-    if isinstance(nodes, dict):
-        print("source-version-cluster: the 4.x API refused /cluster/nodes: %s" % nodes)
-        return 1
-    agents = api.get("/agents?select=node_name&limit=100000")
-    if isinstance(agents, dict):
-        print("source-version-cluster: the 4.x API refused the agent list (each agent's node): %s" % agents)
-        return 1
-    registry = {}
-    for a in agents:
-        n = (a or {}).get("node_name") if isinstance(a, dict) else None
-        if n and n != "unknown" and a.get("id") != "000":
-            registry[n] = registry.get(n, 0) + 1
-    expected = [x for e in list(expect) + [os.environ.get("CLUSTER_NODES", "")] for x in re.split(r"[,\s]+", e) if x]
-    connected = {n.get("name") for n in nodes}
-    missing = cluster_nodes_missing(connected, expected, registry)
-    if not expected:
-        print("source-version-cluster: no inventory given (CLUSTER_NODES): only the connected nodes and the nodes the agent "
-              "registry names are checked")
-    bad, good = source_versions_check([(n.get("name"), "wazuh-manager", n.get("version")) for n in nodes], series, minimum)
-    bad += missing
-    for g in good:
-        print("source version: %s" % g)
-    for b_ in bad:
-        print("SOURCE VERSION REFUSED: %s" % b_)
-    return 1 if bad or not nodes else 0
 
 
 NEVER_CONNECTED = "never_connected"
@@ -1781,206 +653,6 @@ def group_versions():
         return 1
     print(json.dumps(group_versions_of(agents)))
     return 0
-
-
-RAW_CHOICES = ("activate-force", "keep-raw", "accept-loss", "activated")
-RAW_FACTS = "raw-at-finish-facts.json"
-_RULE_ROW = re.compile(r"^\|?\s*\d+\s*\|")          # a per-rule row of verification.md: its first cell is a 4.x rule id
-_NOT_ACTIVE = re.compile(r"NOT_REPRODUCED|NOT_SILENCED|NO_SAMPLE")
-
-
-def raw_facts(state, rwork="", ruleset_src=""):
-    """E5 fold: what the raw-at-finish refusal names, the rules not active (from
-    rmig's verification.md) and the custom decoders (from the bundle's ruleset-src), recorded in <state>/raw-at-finish-
-    facts.json while their sources exist, and read from there once they are gone. The first finish's secret sweep deletes
-    ruleset-src, so a later refusal said "(no custom decoder found)" for the acmeshop decoders. Each part is taken from its
-    source when the source is there, else from the record. only the per-rule rows
-    of verification.md are rules; the summary table's count rows ("`NOT_REPRODUCED` | 1") were listed as rules too."""
-    path = os.path.join(state, RAW_FACTS)
-    try:
-        rec = json.load(open(path))
-    except (OSError, ValueError):
-        rec = {}
-    out = dict(rec)
-    vf = os.path.join(rwork, "verification.md") if rwork else ""
-    if vf and os.path.isfile(vf):
-        rules = []
-        for line in open(vf, errors="replace"):
-            if _RULE_ROW.match(line.strip()) and _NOT_ACTIVE.search(line):
-                rules.append(re.sub(r"\s+", " ", line.strip(" |-*\n"))[:160])
-        out["rules_not_active"], out["rules_from"] = rules, vf
-    # R1 (items 3, 5): rules rmig left out because stock 5.0 covers them, and telemetry rules (--findings mitre), are no
-    # "rule not active": recorded with the rest, from rmig's report
-    if rwork and os.path.isfile(os.path.join(rwork, "report.json")):
-        k = ruleset_kinds(rwork)
-        out["covered_rules"], out["telemetry_rules"] = k["covered"], sorted(k["telemetry"] + k["untagged"])
-    skip = set(out.get("covered_rules") or {}) | set(out.get("telemetry_rules") or [])
-    if skip and out.get("rules_not_active"):
-        out["rules_not_active"] = [r for r in out["rules_not_active"] if r.split(" ", 1)[0] not in skip]
-    dd = os.path.join(ruleset_src, "etc", "decoders") if ruleset_src else ""
-    if dd and os.path.isdir(dd):
-        decoders = []
-        for f in sorted(glob.glob(os.path.join(dd, "*.xml"))):
-            decoders += re.findall(r'<decoder\s+name="([^"]+)"', open(f, errors="replace").read())
-        out["custom_decoders"], out["decoders_from"] = sorted(set(decoders)), dd
-    if out != rec and os.path.isdir(state):
-        out["recorded_at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
-        durable_json(path, out)
-    return out.get("rules_not_active") or [], out.get("custom_decoders") or [], "custom_decoders" in rec and not (dd and os.path.isdir(dd))
-
-
-def raw_facts_cmd(state, rwork="", ruleset_src=""):
-    """CLI: record the raw-at-finish facts while their sources exist (the finish calls it before anything can delete them)."""
-    rules, decoders, _ = raw_facts(state, rwork, ruleset_src)
-    print("raw at the finish: %d rule(s) without a clean verification and %d custom decoder(s) on record (%s)" % (len(rules), len(decoders), os.path.join(state, RAW_FACTS)))
-    return 0
-
-
-def rmig_active(rwork):
-    """E5 fold: the answer "activated" is checked against rmig's own record on this node
-    (<rwork>/work/state.json, written by rmig apply and activate): an activation recorded, every rule of the tool's content
-    (outside an integration set aside) in the custom space, and at least one detector. Returns (True, what) or (False,
-    why). Before, the answer was taken on the person's word, and a wrong one dropped every custom-log event."""
-    p = os.path.join(rwork, "work", "state.json")
-    try:
-        st = json.load(open(p))
-    except (OSError, ValueError) as e:
-        return False, "rmig's record %s cannot be read (%s): no activation is recorded on this node" % (p, e.__class__.__name__)
-    aside = set(st.get("set_aside") or {})
-    res = [(lid, e) for lid, e in (st.get("resources") or {}).items() if isinstance(e, dict) and e.get("integration") not in aside]
-    rules = [(lid, e) for lid, e in res if e.get("type") == "rule"]
-    not_custom = sorted((e.get("title") or lid) for lid, e in rules if e.get("space") != "custom")
-    dets = st.get("detectors") or {}
-    if not st.get("last_activate"):
-        return False, "rmig's record shows no activation (last_activate is empty; %d rule(s) in the test space)" % len(not_custom)
-    # with --findings mitre a rule without MITRE is telemetry: its 4.x rule.id, rule.description and
-    # rule.level are written by its decoder, so it is in force once the decoders are in the custom space; it is no
-    # detection rule and has no detector. A build of telemetry only is active without any rule or detector.
-    tele = ruleset_kinds(rwork)["telemetry"]
-    if tele:
-        decs = [(lid, e) for lid, e in res if e.get("type") == "decoder"]
-        dn = sorted((e.get("title") or lid) for lid, e in decs if e.get("space") != "custom")
-        if not decs or dn:
-            return False, "%d telemetry rule(s) are tagged by decoders that are not in the custom space%s" % (
-                len(tele), (": " + ", ".join(dn[:10])) if dn else " (no decoder recorded)")
-        if not rules:
-            return True, "activated %s: %d telemetry rule(s) tagged by %d decoder(s) in the custom space, no detection rule (no detector needed)" % (
-                st["last_activate"], len(tele), len(decs))
-    if not rules:
-        return False, "rmig's record holds no migrated rule"
-    if not_custom:
-        return False, "%d of %d migrated rule(s) are not in the custom space: %s" % (len(not_custom), len(rules), ", ".join(not_custom[:10]))
-    if not dets:
-        return False, "no detector is recorded: the activated rules run on no index"
-    return True, "activated %s: %d rule(s) in the custom space, detector(s) %s" % (st["last_activate"], len(rules), ", ".join(sorted(dets)))
-
-
-def verify_summary_md(rwork):
-    """The counts of rmig's latest verification.md ("verify: REPRODUCED 5, NOT_REPRODUCED 1, ..., run <time>"), or "".
-    The tool's own summary is the import's; a verify run since (by hand, after a rule was answered) changed the counts
-    and the finish kept printing the first ones."""
-    try:
-        text = open(os.path.join(rwork, "verification.md"), errors="replace").read() if rwork else ""
-    except OSError:
-        return ""
-    rows = re.findall(r"^\|\s*`([A-Z_]+)`\s*\|\s*(\d+)\s*\|\s*$", text, re.M)
-    if not rows:
-        return ""
-    run = re.search(r"^Run (\S+)", text, re.M)
-    return "verify: %s (rmig's verification.md%s)" % (", ".join("%s %s" % r for r in rows), ", run %s" % run.group(1) if run else "")
-
-
-VERIFY_WORDS = {"NOT_REPRODUCED": "did not match its 4.x alerts on 5.0", "NOT_SILENCED": "did not silence the alerts it silences on 4.x",
-                "NO_SAMPLE": "had no 4.x alert to check it against"}
-
-
-def unverified_rules(rwork):
-    """["rule 100300: did not match its 4.x alerts on 5.0 (<the ruleset tool's reason>)", ...]: every migrated rule the
-    verification did not pass, with the reason the ruleset tool gives (verification.json), in the person's words."""
-    try:
-        doc = json.load(open(os.path.join(rwork, "verification.json")))
-    except (OSError, ValueError):
-        return []
-    out = []
-    for e in doc.get("rules") or []:
-        res = e.get("result")
-        if res not in VERIFY_WORDS:
-            continue
-        why = "; ".join(re.sub(r"\s*\(?RM-[A-Z]-[A-Z0-9-]+\)?:?\s*", " ", w).strip() for w in (e.get("not_met") or [])[:3])
-        out.append("rule %s: %s%s" % (e.get("rule_id_4x"), VERIFY_WORDS[res], (" (%s)" % why[:300]) if why else ""))
-    return out
-
-
-def raw_decision(decisions, state, rwork="", ruleset_src=""):
-    """design decision 3 follow-up: raw event indexing is switched off at the finish only
-    when every migrated rule is active, or on an explicit answer. Before, the finish switched it off "once no 4.x agent
-    remains" while rmig had activated nothing (one rule NOT_REPRODUCED), and every custom-log event was dropped from
-    then on. Exit 0: raw may go off (the rules were activated, or the user answered "activated" and rmig's record agrees,
-    or "accept-loss"); 4: the user answered "keep-raw"; 5: "activate-force" (the caller activates, then raw goes off); 3: refused, the question written into the decisions file (section
-    "unclassified-finish"), naming the rules not active and the custom decoders whose events would be dropped. Every
-    answer taken is recorded in <state>/raw.decision."""
-    applied = open(os.path.join(state, "unclassified.applied")).read().split() if os.path.exists(os.path.join(state, "unclassified.applied")) else []
-    if any(x in ("activate", "activate-force") for x in applied):
-        print("raw at the finish: the migrated rules are active (%s): raw indexing can go off" % " ".join(applied))
-        return 0
-    rules, decoders, from_record = raw_facts(state, rwork, ruleset_src)
-    summary = verify_summary_md(rwork) or (open(os.path.join(state, "ruleset.verify_summary")).read().strip() if os.path.exists(os.path.join(state, "ruleset.verify_summary")) else "no verification summary")
-    d = load(os.path.dirname(decisions) or ".", os.path.basename(decisions)) or {}
-    sec = d.get("unclassified-finish") or []
-    ent = next((e for e in sec if e.get("id") == "raw-at-finish"), None) or {}
-    ans = ent.get("action")
-    refused = None
-    if ans == "activated":
-        ok, what = rmig_active(rwork)
-        if ok:
-            print("raw at the finish: the answer \"activated\" agrees with rmig's record (%s)" % what)
-        else:
-            refused = what
-    if ans in RAW_CHOICES and refused is None:
-        with open(os.path.join(state, "raw.decision"), "w") as f:
-            f.write("%s %s\n" % (time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), ans))
-        print("raw at the finish: answered \"%s\" in %s (recorded in state/raw.decision)" % (ans, decisions))
-        return 4 if ans == "keep-raw" else (5 if ans == "activate-force" else 0)
-    q = {"id": "raw-at-finish", "action": None, "choices": list(RAW_CHOICES),
-         "question": "The migrated rules are not active (%s; decision applied: %s), so the events only your custom decoders "
-                     "classify reach 5.0 through raw event indexing alone. Switching raw off at the finish drops them. Answer: "
-                     "\"activate-force\" to have the tool activate the migrated rules anyway at the finish (their verification is "
-                     "kept in %s/verification.md), \"keep-raw\" to keep raw indexing on, \"accept-loss\" to switch it off and lose those "
-                     "events, or \"activated\" once you have activated them yourself (the tool checks the ruleset tool's record)."
-                     % (summary, " ".join(applied) or "none", rwork or "<the ruleset work directory>")
-                     + ("".join(" Not verified: %s." % u for u in unverified_rules(rwork)[:10]) if rwork else ""),
-         "rules_not_active": rules[:50], "custom_decoders": decoders[:100]}
-    if refused is not None:
-        q["refused"] = {"answer": {"action": "activated"}, "why": refused, "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
-    d["unclassified-finish"] = [e for e in sec if e.get("id") != "raw-at-finish"] + [q]
-    write(os.path.dirname(decisions) or ".", os.path.basename(decisions), d)
-    if refused is not None:
-        print("RAW INDEXING NOT SWITCHED OFF: you answered \"activated\", but %s. Answer \"activate-force\" to have the tool "
-              "activate them at the finish (the ruleset review must be accepted first), or keep-raw or accept-loss, and run %s "
-              "again." % (refused, run_again()))
-    else:
-        print("RAW INDEXING NOT SWITCHED OFF: the migrated rules are not active (%s)." % summary)
-    for r in rules[:20]:
-        print("  rule not active: " + r)
-    for u in (unverified_rules(rwork) if rwork else [])[:20]:
-        print("  why: " + u)
-    print("  events of these custom decoders would be dropped with raw off: %s%s" % (", ".join(decoders[:30]) or "(no custom decoder found)",
-                                                                                   " (as recorded before the bundle's ruleset copy was deleted)" if from_record and decoders else ""))
-    cov, tele = raw_kinds(state)
-    if cov:
-        print("  not counted: %d rule(s) left out because stock 5.0 covers them: %s" % (len(cov), ", ".join(sorted(cov)[:20])))
-    if tele:
-        print("  not counted as detection rules: %d telemetry rule(s), in force through their decoder once activated: %s" % (len(tele), ", ".join(tele[:20])))
-    print("  answer the entry \"raw-at-finish\" (section \"unclassified-finish\") in %s: activate-force, keep-raw, accept-loss or activated, and run %s again" % (os.environ.get("DECISIONS_SHOWN") or decisions, run_again()))
-    return 3
-
-
-def raw_kinds(state):
-    try:
-        rec = json.load(open(os.path.join(state, RAW_FACTS)))
-    except (OSError, ValueError):
-        rec = {}
-    return rec.get("covered_rules") or {}, rec.get("telemetry_rules") or []
 
 
 # ------------------------------------------------------------------ the ruleset tool (rmig) at the commit the build manifest pins
@@ -2088,7 +760,200 @@ def review_customer(text, rwork):
     return text
 
 
-def ruleset_review_show(rwork):
+REVIEW_ROWS = {"covered by 5.0 stock": "covered", "migrate": "migrate", "needs your decision": "decision",
+               "manual recipe": "recipe", "not applicable": "not_applicable"}
+
+
+PERSON_REPORT = "report-for-you.md"
+
+
+PLAIN_ROWS = (   # (count key of review_summary, row name, what it means) in the words of a person with no Wazuh 5.x knowledge
+    ("covered", "Covered by Wazuh 5.x", "Not migrated: a rule Wazuh 5.x ships for the same source detects the same kind of "
+     "attack. To migrate them anyway, choose so at the review question."),
+    ("migrate", "Migrated", "Converted for Wazuh 5.x. The import loads them, checks them against your old alerts and "
+     "switches them on."),
+    ("decision", "Your answers", "The import asks you about these in the terminal and uses your answers."),
+    ("recipe", "To set up by hand", "Wazuh 5.x cannot express them as rules: the written steps for each one are in %(recipes)s."),
+    ("not_applicable", "Not needed", "Nothing in them changes what Wazuh 5.x detects (they only group or adjust other "
+     "rules, or Wazuh 4.x never loaded them)."),
+)
+
+
+def _named_items(rwork, state):
+    """E19-aio-same A5: the person's items in one state of the ruleset tool's report (report.json), as "rule 100203"."""
+    out = []
+    for it in _report_items(rwork):
+        if it.get("state") == state:
+            out.append("%s %s" % (it.get("kind") or "item", str(it.get("ref", "")).split(":", 1)[-1] or "?"))
+    return out
+
+
+def _decision_rows(rwork, flow, n):
+    """E19-aio-same A5: the "Your answers" row named the rules and still said "the import asks you about these" after the
+    answer. The rules a question is about, from report.json; what the person answered, from the answers file (a 4.x rule
+    it builds on, left out or not): one row per outcome, each naming its rules. None when report.json names none."""
+    named = [x for x in _named_items(rwork, "DECISION") if x.startswith("rule ")]
+    if not named:
+        return None
+    try:
+        stock = (json.load(open(flow)).get("ruleset") or {}).get("stock") or {} if flow else {}
+    except (OSError, ValueError, AttributeError):
+        stock = {}
+    left, answered = {}, set()
+    for key, e in sorted(stock.items()):
+        if not isinstance(e, dict):
+            continue
+        for u in e.get("used_by") or []:
+            r = "rule " + str(u).split(":", 1)[-1]
+            if e.get("leave_out"):
+                left[r] = str(key).replace(":", " ")
+            elif e.get("selection") or e.get("integration"):
+                answered.add(r)
+    rows = []
+    lo = [r for r in named if r in left]
+    if lo:
+        rows.append(("Left out, as you chose", len(lo), "Each builds on a Wazuh 4.x rule that Wazuh 5.x does not have: %s. "
+                     "Set them up again on Wazuh 5.x if you need them." % "; ".join("%s (on the 4.x %s)" % (r, left[r]) for r in lo[:20])))
+    an = [r for r in named if r in answered and r not in left]
+    if an:
+        rows.append(("Your answers", len(an), "Answered in the terminal: %s." % ", ".join(an[:20])))
+    op = [r for r in named if r not in left and r not in answered]
+    if op:
+        rows.append(("Your answers", len(op), "The import asks you about these in the terminal: %s." % ", ".join(op[:20])))
+    return rows
+
+
+def person_report(rwork, flow=None):
+    """E17-cluster-deb C8, E18 (A2, D2): the report the review and activation questions point to, in plain words. The
+    ruleset tool's own report.md speaks of its codes, files and commands; this one is built from its counts only: what
+    happened to the person's rules, what each count means, the rules left out and why, and the full report named for
+    someone who knows Wazuh 5.x. It never asks the person to edit a file (the import asks in the terminal), never lists an
+    answered question as waiting, and names each path once. Returns its path (the full report's when it cannot be
+    written)."""
+    rep = os.path.join(rwork, "report.md")
+    counts = {}
+    try:
+        for l in open(rep, errors="replace").read().splitlines():
+            m = re.match(r"^\|\s*([^|]+?)\s*\|\s*(\d+)\s*\|", l)
+            if m and m.group(1).lower() in REVIEW_ROWS:
+                counts[REVIEW_ROWS[m.group(1).lower()]] = int(m.group(2))
+    except OSError:
+        return rep
+    na = not_applicable_items(rwork)
+    if counts.get("not_applicable"):
+        counts["not_applicable"] = max(0, counts["not_applicable"] - len(not_applicable_items(rwork, stock_too=True)))
+    lines = ["# Your rules on Wazuh 5.x", "",
+             "What the import does with your own rules, decoders and lists. Wazuh 5.x already detects most attacks on the "
+             "usual sources with its own rules: the import migrates only those of yours it does not cover, after you accept "
+             "this review.", ""]
+    flow = flow or os.environ.get("MIGRATION_DECISIONS") or ""
+    rows = []
+    for k, name, what in PLAIN_ROWS:
+        if not counts.get(k):
+            continue
+        what = what % {"recipes": os.path.join(rwork, "out", "recipes")}
+        if k == "decision":
+            dr = _decision_rows(rwork, flow, counts[k])
+            if dr:
+                rows += dr
+                continue
+        if k == "recipe":       # E19-aio-same A5: which rules
+            named = _named_items(rwork, "RECIPE")
+            if named:
+                what = what.replace("Wazuh 5.x cannot express them as rules:", "Wazuh 5.x cannot express them as rules (%s):" % ", ".join(named[:20]))
+        rows.append((name, counts[k], what))
+    if rows:
+        lines += ["| Your rules | How many | What it means |", "|---|---:|---|"] + ["| %s | %d | %s |" % r for r in rows] + [""]
+    else:
+        lines += ["None of your rules needed migrating.", ""]
+    try:
+        cov = sorted(ruleset_kinds(rwork)["covered"].items())
+    except Exception:
+        cov = []
+    if cov:
+        lines += ["Covered by Wazuh 5.x: " + "; ".join("rule %s by %s" % (r, re.sub(r"\s*\([0-9a-f-]{8,}\)", "", str(st)).replace(" (exact)", ""))
+                                                    for r, st in cov[:20]) + ".", ""]
+    if na:
+        lines += ["Not needed on Wazuh 5.x: " + "; ".join(na) + ".", ""]
+    lines += ["For someone who knows Wazuh 5.x, the ruleset tool's full report: %s" % rep, ""]
+    out = os.path.join(rwork, PERSON_REPORT)
+    try:
+        with open(out, "w") as h:
+            h.write("\n".join(lines))
+    except OSError:
+        return rep
+    return out
+
+
+def publish_person_report(rwork, reports, flow=None):
+    """E18-cluster-rpm R4: the plain report as reports/ruleset-report.md (the ruleset tool's own beside it as
+    ruleset-report-full.md, and named so in it), as migrate.sh ruleset_reports keeps them; its path, or None."""
+    src = person_report(rwork, flow)
+    full = os.path.join(rwork, "report.md")
+    if not src.endswith(PERSON_REPORT):
+        return None
+    try:
+        os.makedirs(reports, exist_ok=True)
+        shutil.copyfile(full, os.path.join(reports, "ruleset-report-full.md"))
+        text = open(src, errors="replace").read().replace(full, os.path.join(reports, "ruleset-report-full.md"))
+        out = os.path.join(reports, "ruleset-report.md")
+        with open(out, "w") as h:
+            h.write(text)
+        return out
+    except OSError:
+        return None
+
+
+def review_summary(rwork):
+    """The counts of the review block's table (rules covered by 5.0, migrated, waiting for a decision, left as a manual
+    recipe, not applicable), the covered rules with their stock rule, and where the whole report is: what the prompt
+    shows in place of the block."""
+    out = {"report": os.path.join(rwork, "report.md"), "recipes": os.path.join(rwork, "out", "recipes")}
+    try:
+        for l in open(out["report"], errors="replace").read().splitlines():
+            m = re.match(r"^\|\s*([^|]+?)\s*\|\s*(\d+)\s*\|", l)
+            if m and m.group(1).lower() in REVIEW_ROWS:
+                out[REVIEW_ROWS[m.group(1).lower()]] = int(m.group(2))
+    except OSError:
+        pass
+    out["report"] = person_report(rwork)      # E17 C8: the question points to the plain one
+    out["covered_rules"] = dict(sorted(ruleset_kinds(rwork)["covered"].items()))
+    out["not_applicable_items"] = not_applicable_items(rwork)
+    if out.get("not_applicable"):
+        out["not_applicable"] = max(0, out["not_applicable"] - len(not_applicable_items(rwork, stock_too=True)))
+    return out
+
+
+NOT_APPLICABLE_WHY = {"RM-R-GROUPING-ONLY": "it only groups other rules, which keep its conditions",
+                      "RM-R-DUPLICATE-ID": "another rule has the same id, so 4.x never used it",
+                      "RM-R-FILE-SHADOWED": "4.x never loads its file",
+                      "RM-R-PARENT-NOT-LOADED": "the rule it builds on is not loaded, so 4.x never used it"}
+
+
+# the lists the 4.x package itself ships: not the site's (E15: aws-sources was listed as the person's "Not needed" item)
+STOCK_LISTS = re.compile(r"(^|/)etc/lists/(audit-keys|security-eventchannel|amazon/aws-(eventnames|sources)|"
+                         r"malicious-ioc/(malicious-ip|malicious-domains|malware-hashes))(\.cdb)?$")
+
+
+def not_applicable_items(rwork, stock_too=False):
+    """The custom items the ruleset tool found nothing to migrate in, each with why in plain words: ["rule 100200 (it
+    only groups other rules, which keep its conditions)", ...] (report.json, state NOT_APPLICABLE). The package's own
+    lists are left out (stock_too: only them, for the count)."""
+    out = []
+    for it in _report_items(rwork):
+        if it.get("state") != "NOT_APPLICABLE":
+            continue
+        kind = it.get("kind") or "item"
+        ref = str(it.get("ref", "")).split(":", 1)[-1] or "?"
+        if bool(kind == "list" and STOCK_LISTS.search(ref)) != stock_too:
+            continue
+        why = next((NOT_APPLICABLE_WHY[c.get("code")] for c in it.get("codes") or [] if c.get("code") in NOT_APPLICABLE_WHY),
+                   "nothing in it changes how Wazuh 5.x works")
+        out.append("%s %s (%s)" % (kind, ref, why))
+    return out[:20]
+
+
+def ruleset_review_show(rwork, flow=""):
     """R1: the block "Review before activate" of rmig's report.md, as the user must read it, then the rules
     left out because stock 5.0 covers them (each with its stock rule and how to build it anyway), the telemetry
     rules and the path to the whole report."""
@@ -2120,6 +985,15 @@ def ruleset_review_show(rwork):
                                                       (": " + ", ".join(sorted(k["telemetry"] + k["untagged"])[:20]))))
     print("the whole report: %s" % rep)
     print("----")
+    if flow:
+        d = load(os.path.dirname(flow) or ".", os.path.basename(flow)) or {}
+        h = d.get("ruleset-hints") if isinstance(d.get("ruleset-hints"), dict) else {}
+        h["review"] = review_summary(rwork)
+        # E18-cluster-rpm R4: the review question names the plain report where the import keeps it (import/reports)
+        h["review"]["report"] = publish_person_report(rwork, os.path.join(os.path.dirname(os.path.abspath(flow)), "reports"), flow) \
+            or h["review"].get("report")
+        d["ruleset-hints"] = h
+        write(os.path.dirname(flow) or ".", os.path.basename(flow), d)
     return 0
 
 
@@ -2148,7 +1022,7 @@ def ruleset_review_ask(flow, rwork, own_file=""):
         where = "%s, section \"ruleset\"" % (os.environ.get("DECISIONS_SHOWN") or flow)
     print("RULESET REVIEW OPEN: the migrated rules are not activated until you accept the review. Read the block "
           "\"Review before activate\" above (the whole report: %s), then set \"review\" to \"accepted\" in %s and run %s "
-          "again. The run stops here, before the freeze; nothing is answered for you."
+          "again. Nothing is answered for you."
           % (os.path.join(rwork, "report.md"), where, run_again()))
     return 3
 
@@ -2170,6 +1044,25 @@ def ruleset_answers_differ(answered, fresh):
         return 1
 
 
+OPEN_WORDS = {"RM-F-UNMAPPED": "the field %s has no 5.0 field yet",
+              "RM-R-FINDING-DECISION": "looks like a security finding but has no MITRE technique (%s)",
+              "RM-R-FEED-NO-SELECTOR": "needs a check that picks its events (%s)",
+              "RM-S-NO-EQUIVALENT": "builds on 4.x stock content 5.0 has no equivalent for (%s)",
+              "RM-S-INVALID-ENTRY": "the answer about the 4.x stock content it builds on cannot be used (%s)",
+              "RM-S-WIN-CONDITION": "a Windows condition has no 5.0 field (%s)",
+              "RM-D-JSON-CATCHALL": "the decoder takes any JSON event and needs a check that picks its events (%s)",
+              "RM-D-STOCK-PARENT": "its parent decoder is stock 4.x content (%s)"}
+
+
+def open_words(code, details):
+    """One waiting item's reason in words, without the ruleset tool's code."""
+    d = ", ".join(details or []).strip()
+    w = OPEN_WORDS.get(code)
+    if w:
+        return (w % d) if d else re.sub(r" \(%s\)| %s", "", w)
+    return d or "it waits for an answer"
+
+
 def ruleset_open(rwork):
     """ruleset-open <rmig workdir>: the items rmig's last plan left waiting for an answer (state DECISION), one line each
     with the entries that would close them. Exit 1 when there is one."""
@@ -2182,8 +1075,8 @@ def ruleset_open(rwork):
         if it.get("state") != "DECISION":
             continue
         n += 1
-        why = ["%s %s" % (c.get("code"), ", ".join(c.get("details") or [])) for c in it.get("codes") or [] if c.get("state") == "DECISION"]
-        print("  %s (%s): %s" % (it.get("ref") or it.get("uid"), it.get("origin") or it.get("file") or "?", "; ".join(w.strip() for w in why) or "a decision"))
+        why = [open_words(c.get("code"), c.get("details")) for c in it.get("codes") or [] if c.get("state") == "DECISION"]
+        print("  %s (%s): %s" % (str(it.get("ref") or it.get("uid")).replace("rule:", "rule "), it.get("origin") or it.get("file") or "?", "; ".join(w.strip() for w in why) or "a decision"))
     return 1 if n else 0
 
 
@@ -2212,34 +1105,6 @@ def ruleset_merge(where, target, rmig_decisions):
     return 0
 
 
-def ruleset_carry(way, cdec, nodefile, out=""):
-    """ruleset-carry to-node|from-node <controller decisions> <node decisions> [<out>]: on a cluster the ruleset tool runs
-    on the master and its questions (the review included) were answered in the master's own file, while every other
-    question is in the controller's decisions file. The person answers the "ruleset" section in the controller's file;
-    to-node writes the node's file with that section in it (to <out>), from-node moves the section the node step left
-    in the node's file into the controller's, keeping every answer already there and adding the new entries."""
-    c = load(os.path.dirname(cdec) or ".", os.path.basename(cdec)) or {}
-    n = load(os.path.dirname(nodefile) or ".", os.path.basename(nodefile)) or {}
-    if way == "to-node":
-        if isinstance(c.get("ruleset"), dict) and c["ruleset"]:
-            n["ruleset"] = _merge_new(c["ruleset"], n.get("ruleset") or {})
-        write(os.path.dirname(out) or ".", os.path.basename(out), n)
-        return 0
-    rs = n.pop("ruleset", None)
-    hints = n.pop("ruleset-hints", None)
-    if isinstance(hints, dict):
-        c["ruleset-hints"] = hints          # the candidates the master found for its stock questions (always the newest)
-    if not isinstance(rs, dict) or not rs:
-        if isinstance(hints, dict):
-            write(os.path.dirname(cdec) or ".", os.path.basename(cdec), c)
-            write(os.path.dirname(nodefile) or ".", os.path.basename(nodefile), n)
-        return 0
-    c["ruleset"] = _merge_new(c.get("ruleset") or {}, rs)
-    write(os.path.dirname(cdec) or ".", os.path.basename(cdec), c)
-    write(os.path.dirname(nodefile) or ".", os.path.basename(nodefile), n)
-    return 0
-
-
 def _stock4_rules(src):
     """{rule id: {"decoded_as", "if_sid": [...], "groups": [...]}} of the 4.x rule files under <src>/ruleset/rules (and
     <src>/etc/rules): a line reader, since 4.x rule files are not one XML document."""
@@ -2257,8 +1122,13 @@ def _stock4_rules(src):
                     top = [g.strip() for g in m.group(1).split(",") if g.strip()]
                 m = re.search(r'<rule\s+id="(\d+)"', line)
                 if m:
-                    cur = rules.setdefault(m.group(1), {"decoded_as": None, "if_sid": [], "groups": list(top)})
+                    cur = rules.setdefault(m.group(1), {"decoded_as": None, "if_sid": [], "groups": list(top), "conds": 0})
+                    cur["conds"] += 1 if re.search(r'<rule\s[^>]*\b(frequency|timeframe)=', line) else 0
                 if cur is not None:
+                    cur["conds"] += len(re.findall(r"<(%s)\b" % "|".join(RULE_CONDITIONS), line))
+                    m = re.search(r"<description>([^<]*)</description>", line)   # E17 S8: what the rule does, in its words
+                    if m and not cur.get("description"):
+                        cur["description"] = re.sub(r"\s+", " ", m.group(1)).strip()
                     for tag, val in re.findall(r"<(decoded_as|if_sid|if_matched_sid|group|if_group)>([^<]*)</\1>", line):
                         vals = [v.strip() for v in re.split(r"[,\s]+", val) if v.strip()]
                         if tag == "decoded_as":
@@ -2270,6 +1140,44 @@ def _stock4_rules(src):
                     if "</rule>" in line:
                         cur = None
     return rules
+
+
+RULE_CONDITIONS = ("match", "regex", "field", "srcip", "dstip", "srcport", "dstport", "user", "program_name", "hostname",
+                   "id", "url", "location", "action", "status", "extra_data", "system_name", "protocol", "data", "list",
+                   "if_matched_sid", "if_matched_group", "same_[a-z_]+", "different_[a-z_]+", "time", "weekday", "srcgeoip",
+                   "dstgeoip", "check_diff", "if_fts")
+
+
+def stock_grouping(key, rules):
+    """True when the 4.x stock rule only groups the events of its decoder: neither it nor any rule it builds on has a
+    condition of its own (match, regex, field, ...), and the chain names a decoder. Its 5.0 counterpart is then every
+    event of that decoder's integration."""
+    kind, _, name = key.partition(":")
+    if kind != "rule":
+        return False
+    seen, todo, dec = set(), [name], False
+    while todo and len(seen) < 20:
+        r = todo.pop(0)
+        if r in seen:
+            continue
+        if r not in rules or rules[r].get("conds"):
+            return False
+        seen.add(r)
+        dec = dec or bool(rules[r]["decoded_as"])
+        todo += rules[r]["if_sid"]
+    return dec
+
+
+def stock_proposal(key, rules, cands, dec):
+    """The tool's best answer to a stock question, or None when it cannot tell: a grouping rule whose decoder has one
+    5.0 integration of the same name. The selection then picks every event of that integration."""
+    if len(cands) != 1 or not stock_grouping(key, rules):
+        return None
+    c = cands[0]
+    if not any(set(_words(c)) & set(_words(x)) for x in dec):
+        return None
+    return {"integration": c, "selection": {"wazuh.integration.name": c},
+            "why": "the 4.x %s only groups the events of the decoder %s, and 5.0 has one integration for them, %s" % (key.replace(":", " "), ", ".join(dec), c)}
 
 
 def _words(s):
@@ -2327,40 +1235,21 @@ def ruleset_hints(flow, src, rmig_dir):
     rules = _stock4_rules(src) if stock else {}
     fields = os.path.join(rmig_dir, "rmig", "data", "wcs-fields.csv")
     hints = {}
+    old = d.get("ruleset-hints") if isinstance(d.get("ruleset-hints"), dict) else {}
+    if isinstance(old.get("review"), dict):
+        hints["review"] = old["review"]            # the review's summary (ruleset-review show) stays beside the hints
     for key in sorted(stock):
         cands, dec, groups = stock_candidates(key, rules, integ)
+        kind_, _, name_ = key.partition(":")
+        users = [u.replace("rule:", "") for u in ((stock.get(key) or {}).get("used_by") or []) if isinstance(u, str)]
         hints["stock/" + key] = {"candidates": cands, "decoders_4x": dec, "groups_4x": groups[:12],
-                                 "fields_file": fields if os.path.isfile(fields) else None}
+                                 "description_4x": (rules.get(name_) or {}).get("description") if kind_ == "rule" else None,
+                                 "used_by_descriptions": {u: (rules.get(u) or {}).get("description") for u in users if (rules.get(u) or {}).get("description")},
+                                 "fields_file": fields if os.path.isfile(fields) else None,
+                                 "proposal": stock_proposal(key, rules, cands, dec)}
     if hints or "ruleset-hints" in d:
         d["ruleset-hints"] = hints
         write(os.path.dirname(flow) or ".", os.path.basename(flow), d)
-    return 0
-
-
-def node_carry(way, cdec, node, nodefile, out=""):
-    """node-carry to-node|from-node <controller decisions> <node> <node decisions> [<out>]: on a cluster every question a
-    node step asks (the settings of each manager, the finish's raw question on the master) is answered in the controller's
-    one decisions file, under "nodes" -> "<node>". from-node takes the node's sections (all but the ruleset's, which
-    ruleset-carry moves) into the controller's file; to-node writes the node's file (to <out>) with the controller's
-    sections, which hold the person's answers. The node's file is the node step's own copy; the person never edits it."""
-    c = load(os.path.dirname(cdec) or ".", os.path.basename(cdec)) or {}
-    n = load(os.path.dirname(nodefile) or ".", os.path.basename(nodefile)) or {}
-    if way == "to-node":
-        for k, v in ((c.get("nodes") or {}).get(node) or {}).items():
-            n[k] = v
-        if n:
-            write(os.path.dirname(out) or ".", os.path.basename(out), n)
-        return 0
-    mine = {k: v for k, v in n.items() if k not in ("ruleset", "ruleset-hints")}
-    nodes = c.get("nodes") if isinstance(c.get("nodes"), dict) else {}
-    if not mine and node not in nodes:
-        return 0
-    if mine:
-        nodes[node] = mine
-    else:
-        nodes.pop(node, None)
-    c["nodes"] = nodes
-    write(os.path.dirname(cdec) or ".", os.path.basename(cdec), c)
     return 0
 
 
@@ -2403,51 +1292,6 @@ def rmig_outcome(cmd, log, rc=""):
               "file (or in RMIG_DECISIONS) after reading \"Review before activate\" in report.md, and run again")
         return 3
     return 1
-
-
-# ------------------------------------------------------------------ R1 extra item 10: the 5.0 indexer heap
-# "4 GB" as the 5.0 assistant gives it on a 16 GB host: free -m reads less than the nominal size (the assistant itself
-# allows 700 MB per 8 GB), so a quarter of a 16 GB host is 3,800 to 3,950 MB; E4-breaker's 3,946 MB heap passed
-HEAP_MIN_MB = 3800
-HEAP_WHY = ("E4-breaker (2026-11-25): at 1.85 GB the 5.0 indexer tripped its parent breaker 38 times in 15 minutes with "
-            "no history load at all, and the full 5 M-alert load took 2 h 7 min with 524 trips and 142 HTTP 429s to the "
-            "manager's modules even with the loader's guard; at 3.9 GB, 0 to 2 trips")
-
-
-def heap_lines(stats):
-    """[(node name, heap MB)] from GET _nodes/stats/jvm."""
-    out = []
-    for nid, n in sorted(((stats or {}).get("nodes") or {}).items()):
-        b = (((n or {}).get("jvm") or {}).get("mem") or {}).get("heap_max_in_bytes")
-        if isinstance(b, int):
-            out.append((n.get("name") or nid, b // 1048576))
-    return out
-
-
-def heap_report(stats):
-    """The heap of every 5.0 indexer node and a WARNING per node below 4 GB (a warning, never a stop)."""
-    rows = heap_lines(stats)
-    if not rows:
-        print("heap5: the 5.0 indexer's heap could not be read (no node in _nodes/stats/jvm)")
-        return 0
-    for name, mb in rows:
-        if mb < HEAP_MIN_MB:
-            print("WARNING heap5: indexer node %s has a %d MB heap, below 4 GB: the history load and the manager's own "
-                  "modules meet the indexer's circuit breaker. Raise -Xms and -Xmx in /etc/wazuh-indexer/jvm.options of "
-                  "that node to 4g or more (at most half its RAM; the host needs the RAM for it) and restart "
-                  "wazuh-indexer before the history phase. Why: %s." % (name, mb, HEAP_WHY))
-        else:
-            print("heap5: indexer node %s has a %d MB heap (4 GB or more)" % (name, mb))
-    return 0
-
-
-def heap5():
-    """R1 extra item 10, after the install: the heap the 5.0 indexer runs with (all-in-one replace gate)."""
-    code, d = idx("GET", "/_nodes/stats/jvm?filter_path=nodes.*.name,nodes.*.jvm.mem.heap_max_in_bytes", idx_password5())
-    if code != 200:
-        print("heap5: the 5.0 indexer did not answer _nodes/stats/jvm (HTTP %s): heap not checked" % code)
-        return 0
-    return heap_report(d)
 
 
 def decisions_section(action, path, section, other):
@@ -2589,47 +1433,54 @@ def feed_wait(log_path="/var/wazuh-manager/logs/wazuh-manager.log", max_s="3600"
         _sleep(poll_s)
 
 
-# ------------------------------------------------------------------------------------------------ rule 8: in force
-_SYNC_RX = re.compile(r"^(\d{4}/\d\d/\d\d \d\d:\d\d:\d\d) .*Successfully synchroni[sz]ed space '([^']+)'")
+def _outside_comments(text, i):
+    return text.rfind("<!--", 0, i) <= text.rfind("-->", 0, i)
 
 
-def synced_spaces(lines, since):
-    """{space: first time it logged 'Successfully synchronized space' at or after `since`} from manager log lines.
-    `since` is the manager log's own 'YYYY/MM/DD HH:MM:SS' (the decision's time); a line at the same second counts."""
-    got = {}
-    for line in lines:
-        m = _SYNC_RX.match(line)
-        if m and m.group(1) >= since and m.group(2) not in got:
-            got[m.group(2)] = m.group(1)
-    return got
+def task_manager_set(text, values):
+    """The 5.0 manager configuration with <task-manager> holding each of values ({option: value}): the option replaced
+    where the block has it, added otherwise; the block added before the closing root tag when there is none. 5.0 reads
+    the agent upgrade settings there (a 4.x-style <agent-upgrade> section makes the manager refuse to start)."""
+    blocks = [m for m in re.finditer(r"<task-manager>(.*?)</task-manager>", text, re.S) if _outside_comments(text, m.start())]
+    if blocks:
+        m = blocks[0]
+        body = m.group(1)
+        for k, v in values.items():
+            if re.search(r"<%s>.*?</%s>" % (k, k), body, re.S):
+                body = re.sub(r"<%s>.*?</%s>" % (k, k), "<%s>%s</%s>" % (k, v, k), body, count=1, flags=re.S)
+            else:
+                body = body.rstrip() + "\n    <%s>%s</%s>\n  " % (k, v, k)
+        return text[:m.start(1)] + body + text[m.end(1):]
+    ends = [m for m in re.finditer(r"</(wazuh_config|ossec_config)>", text) if _outside_comments(text, m.start())]
+    if not ends:
+        raise ValueError("no <wazuh_config> root in the manager configuration")
+    e = ends[-1].start()
+    block = "  <task-manager>\n" + "".join("    <%s>%s</%s>\n" % (k, v, k) for k, v in values.items()) + "  </task-manager>\n\n"
+    return text[:e] + block + text[e:]
 
 
-def wait_in_force(since, spaces, secs="300", log_path="/var/wazuh-manager/logs/wazuh-manager.log"):
-    """F6-D3 (rule 8): the decision on unclassified events is applied to a running manager; the engine takes it only at
-    its next synchronisation of each space it changed (54 to 89 s measured). Restarting to open the listeners before
-    that starts the engine on its cached policy, and the events agents flush in the next 4 to 7 s run under the old one
-    (F6: 42 of 42 Windows event-log lines lost). Wait for every changed space to log its synchronisation after the
-    decision; only then may the opening restart run. spaces: comma-separated (standard, custom); empty: nothing changed."""
-    want = [x for x in spaces.split(",") if x]
-    if not want:
-        print("wait-in-force: the decision changed no policy space; nothing to wait for")
+def task_manager_repo(conf, repo):
+    """task-manager-repo <wazuh-manager.conf> <repository>: exit 0 when the manager already uses that repository for agent
+    upgrades (nothing written), 10 when it was written (the manager must restart: modulesd reads it at its start)."""
+    text = open(conf).read()
+    cur = [m.group(1).strip() for b in re.finditer(r"<task-manager>(.*?)</task-manager>", text, re.S) if _outside_comments(text, b.start())
+           for m in re.finditer(r"<wpk_repository>(.*?)</wpk_repository>", b.group(1), re.S)]
+    if cur and cur[0] == repo:
+        print("agent upgrade packages: the manager already uses %s" % repo)
         return 0
-    t_end = time.time() + int(secs)
-    while True:
-        try:
-            got = synced_spaces(open(log_path, errors="replace"), since)
-        except OSError as e:
-            print(f"wait-in-force: cannot read {log_path}: {e}")   # rule 19: an unreadable gate input stops the run
-            return 1
-        missing = [x for x in want if x not in got]
-        if not missing:
-            print("wait-in-force: the engine synchronised %s after the decision at %s: in force before the opening restart" % (
-                ", ".join("%s at %s" % (x, got[x]) for x in want), since))
-            return 0
-        if time.time() > t_end:
-            print(f"wait-in-force: space(s) {missing} not synchronised within {secs}s after {since}: the listeners stay closed")
-            return 1
-        time.sleep(5)
+    new = task_manager_set(text, {"wpk_repository": repo})
+    st = os.stat(conf)
+    tmp = conf + ".wpk.tmp"
+    with open(tmp, "w") as f:
+        f.write(new)
+    os.chown(tmp, st.st_uid, st.st_gid) if os.geteuid() == 0 else None
+    os.chmod(tmp, st.st_mode & 0o7777)
+    if not os.path.exists(conf + ".pre-wpk"):
+        shutil.copy2(conf, conf + ".pre-wpk")
+    os.replace(tmp, conf)
+    print("agent upgrade packages: <task-manager><wpk_repository> set to %s in %s (was %s)" % (repo, conf, cur[0] if cur else "unset"))
+    return 10
+
 
 def wpk_repo(manifest):
     """CL1: the agent upgrade package repository a development build's artifact_urls.yaml names: every wazuh_wpk_* entry
@@ -2647,22 +1498,170 @@ def wpk_repo(manifest):
             bases.add(u[:k + 1].split("://", 1)[-1])
     if len(bases) != 1:
         print("wpk-repo: %s" % ("no wazuh_wpk_* entry in %s" % manifest if not bases else "several repositories: %s" % sorted(bases)), file=sys.stderr)
-        return 1
+        return 1 if not bases else 3      # E19 A1/E1: none (the screen proposes where they likely are) or several
     print(bases.pop())
+    return 0
+
+
+# the folders a development build's packages sit in, next to each other under one address (nightly or pre-release)
+PACKAGE_FOLDERS = ("yum", "apt", "windows", "macos", "installation-assistant", "debug-symbols", "wpk", "artifact-urls")
+
+
+def wpk_guess(manifest):
+    """wpk-guess <artifact_urls.yaml>: E19-aio-same A1, E19-cluster-deb E1: a development build's list without agent
+    upgrade packages (a nightly published in pieces): where they most likely are, the wpk/ folder next to the packages it
+    lists (https://HOST/nightly/5.0.0/yum/... -> https://HOST/nightly/5.0.0/wpk/). Printed only when every package
+    address of the list shares that one place and it is not the published one (packages.wazuh.com: the manager's default
+    is used there); else exit 1."""
+    bases = set()
+    for line in open(manifest, errors="replace"):
+        m = re.match(r'^\s*wazuh_[A-Za-z0-9_]+:\s*"?(https?://[^"\s]+)"?\s*$', line)
+        if not m:
+            continue
+        u = m.group(1)
+        host_end = u.find("/", u.find("://") + 3)
+        ks = [k for k in (u.find("/%s/" % f, host_end) for f in PACKAGE_FOLDERS) if k >= 0] if host_end > 0 else []
+        if not ks:
+            print("wpk-guess: an address in no known package folder: %s" % u, file=sys.stderr)
+            return 1
+        bases.add(u[:min(ks) + 1])
+    if len(bases) != 1:
+        print("wpk-guess: %s" % ("no package address in %s" % manifest if not bases else "several places: %s" % sorted(bases)), file=sys.stderr)
+        return 1
+    b = bases.pop()
+    if re.match(r"^https?://packages\.wazuh\.com/", b):
+        print("wpk-guess: the published place (the manager's default is used there)", file=sys.stderr)
+        return 1
+    print(b + "wpk/")
+    return 0
+
+
+# ------------------------------------------------------------------------------- B2: clusters
+def cluster_nodes(side, out):
+    """cluster-nodes 4|5 OUT: the managers of the cluster this master runs, from its Server API (/cluster/nodes on
+    loopback): [{"name", "role", "address", "version"}] into OUT, the master first. 4: the 4.x API password
+    (V4_API_PASSWORD); 5: the one the 5.x install published. Unreadable: exit 1 with the reason (rule 19)."""
+    pw = os.environ.get("V4_API_PASSWORD") if side == "4" else api_password5()
+    if not pw:
+        print("cluster-nodes: no Server API password for Wazuh %s.x" % side)
+        return 1
+    try:
+        api = Api(pw)
+    except SystemExit as e:
+        print("cluster-nodes: %s" % e)
+        return 1
+    nodes = api.get("/cluster/nodes?limit=500")
+    if isinstance(nodes, dict):
+        print("cluster-nodes: the Server API refused /cluster/nodes: %s" % json.dumps(nodes)[:300])
+        return 1
+    rows = sorted(({"name": n.get("name"), "role": "master" if n.get("type") == "master" else "worker", "address": n.get("ip"),
+                    "version": n.get("version")} for n in nodes if isinstance(n, dict)), key=lambda n: (n["role"] != "master", n["name"] or ""))
+    durable_json(out, rows)
+    for n in rows:
+        print("cluster-nodes: %s %s %s (%s)" % (n["role"], n["name"], n["address"], n["version"]))
+    return 0 if rows else 1
+
+
+def dash_probe(url):
+    """dash-probe URL: exit 0 when a dashboard answers on URL (/api/status, any HTTP answer through the deployment's
+    CA), else 1."""
+    code, _ = http("GET", url.rstrip("/") + "/api/status", timeout=15)
+    print("dash-probe: %s answers HTTP %s" % (url, code or "nothing"))
+    return 0 if code else 1
+
+
+def bundle_settle(bundle):
+    """bundle-settle DIR: a dump bundle (alerts or archives) made from a RUNNING 4.x, made consistent (E14 gaps 1, 2).
+    Each index's expected count becomes the number of distinct documents its files hold (a document read twice while
+    the index was written counts once; the load writes by id, so it lands once), and an index still being written at
+    the dump is accepted as cut at the dump's start: what arrived after it is not in the file, and is said (one line per
+    index on standard output, the total last: "CUT <time> <after>"). Idempotent: an import settles an older file too."""
+    mp = os.path.join(bundle, "manifest.json")
+    man = json.load(open(mp))
+    started, ncut = None, 0
+    try:
+        runs = sorted(x for x in os.listdir(os.path.join(bundle, "runs")) if x.endswith(".json"))
+        started = json.load(open(os.path.join(bundle, "runs", runs[-1]))).get("started") if runs else None
+    except (OSError, ValueError):
+        pass
+    after_tot = 0
+    for n, ent in sorted(man.get("indices", {}).items()):
+        ids = set()
+        for f in ent.get("files", []):
+            with gzip.open(os.path.join(bundle, f["file"]), "rb") as g:
+                for k, line in enumerate(g):
+                    if k % 2 == 0 and line.strip():
+                        ids.add(hashlib.blake2b(json.loads(line)["_id"].encode(), digest_size=12).digest())
+        if "docs_counted_end" not in ent:           # first settle: what the index held when the dump ended
+            ent["docs_counted_end"] = ent.get("docs_expected", len(ids))
+        after = max(0, int(ent["docs_counted_end"]) - len(ids)) if not ent.get("complete", True) or ent.get("cut") else 0
+        if not ent.get("complete", True) or ent.get("cut"):
+            ent["cut"] = {"at": ent.get("cut", {}).get("at") or started, "after": after}
+            ncut += 1
+        ent["docs_expected"] = len(ids)
+        ent["complete"] = True
+        after_tot += after
+        print("settled %s: %d document(s) in the file%s" % (n, len(ids), ("; %d written after the copy started are not in it" % after) if after else ""))
+    durable_json(mp, man)
+    # E15-cluster: the third field counts the indices still written at the copy: alerts can reach the indexer after the
+    # dump's last count (a worker's Filebeat), so a cut is said even when none was counted after it
+    print("CUT %s %d %d" % (time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(started)) if started else "-", after_tot, ncut))
+    return 0
+
+
+def _seen_lately(ts, within=900):
+    """True when an agent's lastKeepAlive (ISO time, as the Server API gives it) is less than `within` seconds old."""
+    import calendar
+    m = re.match(r"^(\d{4})-(\d\d)-(\d\d)[T ](\d\d):(\d\d):(\d\d)", str(ts or ""))
+    if not m:
+        return False
+    t = calendar.timegm(tuple(int(x) for x in m.groups()) + (0, 0, 0))
+    return 0 <= time.time() - t < within
+
+
+def agents_state(out=None):
+    """E16 (D7, A5): where the agents are now, for the last lines of an import: one JSON object with the IDs that are
+    connected on 5.x, connected on 4.x, disconnected, and never connected (the manager itself left out). Exit 1 when
+    the Server API does not answer (the import then keeps its general words)."""
+    try:
+        api = Api(api_password5())
+    except SystemExit as e:
+        print(json.dumps({"error": str(e)[:200]}))
+        return 1
+    rows = api.get("/agents?limit=100000&select=id,status,version,lastKeepAlive")
+    if isinstance(rows, dict):
+        print(json.dumps({"error": "HTTP %s" % rows.get("_error")}))
+        return 1
+    s = {"on5": [], "on4": [], "disconnected": [], "never": [], "off5": [], "back": []}
+    for a in rows:
+        i = str(a.get("id", ""))
+        if not i or i == "000":
+            continue
+        st, v = a.get("status"), str(a.get("version") or "")
+        if st == "active":
+            s["on5" if re.search(r"v?5\.", v) else "on4"].append(i)
+        elif st == "never_connected" or not v:
+            s["never"].append(i)
+        elif re.search(r"v?5\.", v):     # E17-cluster-rpm P4: on 5.x and not connecting (pointing it again is not the fix)
+            s["off5"].append(i)
+        elif _seen_lately(a.get("lastKeepAlive")):
+            # E18-cluster-rpm R1: a 4.x agent this Wazuh 5.x heard from already (a restart of this run cut it off a moment
+            # ago): it points here and comes back by itself; telling the person to point it here was wrong
+            s["back"].append(i)
+        else:
+            s["disconnected"].append(i)
+    d = json.dumps(s)
+    if out:
+        open(out, "w").write(d + "\n")
+    print(d)
     return 0
 
 
 if __name__ == "__main__":
     cmd, args = (sys.argv[1] if len(sys.argv) > 1 else ""), sys.argv[2:]
-    fn = {"truth4": truth4, "fingerprint": fingerprint, "export-saved-objects": export_saved_objects,
-          "export-security-rest": export_security_rest, "bundle-ids": bundle_ids, "setup-status": setup_status,
-          "handshake": handshake, "reconcile-membership": reconcile_membership, "import-security": import_security,
-          "import-saved-objects": import_saved_objects, "policy-unclassified": policy_unclassified, "truth5": truth5,
-          "compare": compare, "wait-agents": wait_agents, "wait-in-force": wait_in_force, "agent-registry": agent_registry, "feed-status": feed_status, "feed-wait": feed_wait, "group-versions": group_versions, "retention-4x": retention_4x, "ism-restore4": ism_restore4, "source-version": source_version, "source-version-cluster": source_version_cluster, "v4-assistant-check": v4_assistant_check,
-          "decisions-section": decisions_section, "wpk-repo": wpk_repo, "settle-agents": settle_agents, "raw-decision": raw_decision, "raw-facts": raw_facts_cmd,
-          "rmig-check": rmig_check, "ruleset-review": ruleset_review, "ruleset-answers-differ": ruleset_answers_differ, "ruleset-open": ruleset_open, "ruleset-merge": ruleset_merge, "ruleset-carry": ruleset_carry, "ruleset-hints": ruleset_hints, "node-carry": node_carry,
-          "rmig-outcome": rmig_outcome, "heap5": heap5,
-          "rollback-saved-objects": rollback_saved_objects}.get(cmd)
+    fn = {"export-saved-objects": export_saved_objects,
+          "import-saved-objects": import_saved_objects, "feed-status": feed_status, "feed-wait": feed_wait, "group-versions": group_versions, "retention-4x": retention_4x, "source-version": source_version,
+          "decisions-section": decisions_section, "wpk-repo": wpk_repo, "wpk-guess": wpk_guess, "task-manager-repo": task_manager_repo, "rmig-check": rmig_check, "ruleset-review": ruleset_review, "ruleset-answers-differ": ruleset_answers_differ, "ruleset-open": ruleset_open, "ruleset-merge": ruleset_merge, "ruleset-hints": ruleset_hints, "rmig-outcome": rmig_outcome, "cluster-nodes": cluster_nodes, "dash-probe": dash_probe, "bundle-settle": bundle_settle, "index-pattern": index_pattern, "strip-stock-examples": stock_examples, "agents-state": agents_state, }.get(cmd)
     if not fn:
         sys.exit(__doc__)
     sys.exit(fn(*args) or 0)

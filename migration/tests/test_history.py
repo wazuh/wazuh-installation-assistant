@@ -70,7 +70,6 @@ class OnCannotBeBypassedC5(unittest.TestCase):
             with self.assertRaises(SystemExit):
                 HL.cmd_on(None, self._a(unproven=True), None)
         self.assertNotIn('add_argument("--unproven"', open(os.path.join(SRC, "history_load.py")).read())
-        self.assertNotIn('"--unproven"', open(os.path.join(SRC, "snap_consolidate.py")).read())
 
 
 
@@ -140,40 +139,8 @@ class FieldHidingMapC8(unittest.TestCase):
 
 
 
-class SnapshotRulesH6(unittest.TestCase):
-    SR = helpers.load(os.path.join(SRC, "snapshot_repo.py"), "snapshot_repo")
-
-    def test_repository_locations(self):
-        for p in ("/var/lib/wazuh-indexer/backup", "/tmp/repo", "/root/repo", "/etc/repo", "/var/ossec/backup", "relative"):
-            self.assertFalse(self.SR.check_path(p)[0], p)
-        for p in (self.SR.DEFAULT_REPO, "/srv/repo", "/opt/x", "/var/backups/r"):
-            self.assertTrue(self.SR.check_path(p)[0], p)
-
-    def test_path_repo_line_rewritten_as_a_list_never_added(self):
-        y = "cluster.name: x\npath.repo: /var/lib/wazuh-indexer/backup\n"
-        out = self.SR.path_repo_rewrite(y, "/var/lib/wazuh-migration/repo")
-        self.assertEqual(len(re.findall(r"^path\.repo", out, re.M)), 1)
-        self.assertIn('["/var/lib/wazuh-indexer/backup", "/var/lib/wazuh-migration/repo"]', out)
-        self.assertEqual(out, self.SR.path_repo_rewrite(out, "/var/lib/wazuh-migration/repo"))
-        with self.assertRaises(ValueError):
-            self.SR.path_repo_rewrite(y + "path.repo: /x\n", "/y")
-
-    def test_restore_body(self):
-        b = self.SR.restore_body("wazuh-alerts-4.x-2026.11.*")
-        self.assertIs(b["include_global_state"], False)
-        with self.assertRaises(ValueError):
-            self.SR.restore_body("wazuh-findings-v5-x")
 
 
-class SnapshotTransportC7(unittest.TestCase):
-    def test_consolidate_refuses_an_unsafe_repository_first(self):
-        """OF1 (decision 9): the C7 refusal of an empty pipeline is gone (restored copies go through the Python loader,
-        test_of1.SnapshotThroughThePythonLoaderDecision9); the repository rule (H6) still refuses before anything."""
-        SC = helpers.load(os.path.join(SRC, "snap_consolidate.py"), "snap_consolidate", extra_path=SRC)
-        a = types.SimpleNamespace(repo_path="/var/lib/wazuh-indexer/backup/sc1", meta="/nonexistent")
-        with self.assertRaises(SystemExit) as e:
-            SC.cmd_consolidate(None, a)
-        self.assertIn("REFUSED repository", str(e.exception))
 
 
 class Python38(unittest.TestCase):

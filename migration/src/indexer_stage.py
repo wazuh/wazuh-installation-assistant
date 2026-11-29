@@ -189,6 +189,21 @@ def yml_keys(text):
     return keys
 
 
+def as_served(t, o):
+    """A role as the security plugin serves it once it rewrote its index: the defaults it fills in. A 4.x whose security
+    index was never written through the REST API holds the roles as roles.yml wrote them, without those defaults, and
+    every stock role read as "stock but modified" (V1-matrix: 36 on a fresh 4.x, 0 after one REST write). Compared by
+    meaning: the same role either way."""
+    if t != "roles" or not isinstance(o, dict):
+        return o
+    o = dict(o)
+    for k, d in (("reserved", False), ("hidden", False), ("static", False), ("cluster_permissions", []),
+                 ("index_permissions", []), ("tenant_permissions", [])):
+        o.setdefault(k, d)
+    o["index_permissions"] = [dict({"fls": [], "masked_fields": []}, **ip) if isinstance(ip, dict) else ip for ip in o["index_permissions"]]
+    return o
+
+
 def classify_security(sec, rest_roles):
     stock = rjson(os.path.join(HERE, "stock-4.14.10.json"))
     res = {}
@@ -201,7 +216,7 @@ def classify_security(sec, rest_roles):
             if flagged or name in stock["names"].get(t, []):
                 why = "flagged reserved/hidden/static" if flagged else "name shipped by 4.14.10"
                 d = stock["digests"].get(t, {}).get(name)
-                if d and d != digest(o):
+                if d and d != digest(as_served(t, o)):
                     res[t][name] = ("stock-modified", why + "; its content differs from what 4.14.10 ships")
                 else:
                     res[t][name] = ("stock", why)
@@ -478,7 +493,9 @@ def cmd_import(a):
     sec = rjson(os.path.join(ind, "security.json"))
     cl = rjson(os.path.join(ind, "classification.json"))
     st = rjson(os.path.join(ind, "settings.json"))
-    state_path = os.path.join(ind, "import-state.json")
+    # E14 (gap 3): the record of what this tool wrote must outlive the bundle (an import's decrypted file is deleted at
+    # its end), or a second import of a newer export refuses the users the first one created: --state keeps it outside
+    state_path = a.state or os.path.join(ind, "import-state.json")
     state = rjson(state_path, {})
     rep = Report(os.path.join(ind, "report-import"))
     filt, hide = load_maps(a)
@@ -494,6 +511,12 @@ def cmd_import(a):
         have = live[kind].get(name)
         if have is not None:
             mine = state.get(key)
+            if mine is None and MARK in str(have.get("description") or "") and digest(comparable(kind, have)) == digest(want):
+                # written by an earlier import whose record was lost (a tool before E14's fix): the same object, adopted
+                state[key] = digest(comparable(kind, have))
+                wjson(state_path, state)
+                rep.add(kind, name, "already there", "the same as an earlier import wrote it")
+                return True
             if mine is None or mine != digest(comparable(kind, have)):
                 rep.add(kind, name, "refused", "5.0 already has an object of this name that this tool did not create "
                         "(or it was changed after the tool wrote it); not overwritten")
@@ -618,7 +641,8 @@ def import_backends(a, conn, sec, live, state, state_path, rep):
             if http_type in ("saml", "openid"):
                 rep.add("config", f"{part}/{name}", "left to the user",
                         "the dashboard needs opensearch_security.auth.type and its own settings in opensearch_dashboards.yml")
-    k4 = (c4.get("kibana") or {}).get("multitenancy_enabled", True)
+    # V1-matrix: the 4.x package leaves it unset (the plugin's default, on): a stock value needs nothing from the person
+    k4 = (c4.get("kibana") or {}).get("multitenancy_enabled", None)
     k5 = (c5["dynamic"].get("kibana") or {}).get("multitenancy_enabled", True)
     if k4 and not k5:
         rep.add("config", "kibana.multitenancy_enabled", "left to the user", "on in 4.x, false in the 5.0 security config: custom tenants "
@@ -630,13 +654,15 @@ def import_backends(a, conn, sec, live, state, state_path, rep):
             # The REST endpoint is closed unless plugins.security.unsupported.restapi.allow_securityconfig_modification
             # is true, even for the admin certificate. securityadmin takes the config as JSON (JSON is YAML).
             doc = json.dumps({"_meta": {"type": "config", "config_version": 2}, "config": c5})
-            tmp = "/tmp/wazuh-migrate-security-config.json"
             pre = shlex.split(a.local5) if a.local5 else []
-            w = subprocess.run(pre + ["sh", "-c", f"umask 077; cat > {tmp}"], input=doc, capture_output=True, text=True)
+            # a fresh private directory (mktemp -d, mode 700), never a fixed name another user could prepare
+            w = subprocess.run(pre + ["sh", "-c", "umask 077; d=$(mktemp -d) && cat > \"$d/config.json\" && echo \"$d/config.json\""],
+                               input=doc, capture_output=True, text=True)
+            tmp = shlex.quote((w.stdout or "").strip() or "/nonexistent/config.json")
             cd = a.certs_dir5
             r = subprocess.run(pre + ["sh", "-c", f"JAVA_HOME={a.home}/jdk {a.home}/plugins/opensearch-security/tools/securityadmin.sh "
                                       f"-f {tmp} -t config -cacert {cd}/root-ca.pem -cert {cd}/admin.pem -key {cd}/admin-key.pem "
-                                      f"-icl -nhnv -h {a.securityadmin_host}; rc=$?; rm -f {tmp}; exit $rc"], capture_output=True, text=True)
+                                      f"-icl -nhnv -h {a.securityadmin_host}; rc=$?; rm -rf $(dirname {tmp}); exit $rc"], capture_output=True, text=True)
             code = 200 if r.returncode == 0 and "Done with success" in r.stdout else 500
             how += f"; securityadmin -t config: {'Done with success' if code == 200 else (r.stdout + r.stderr)[-300:]}"
         if code not in (200, 201):
@@ -692,8 +718,13 @@ def import_settings(a, conn, st, state, state_path, rep):
     args = st.get("jvm_input_arguments") or []
     heap = [x for x in args if x.startswith(("-Xms", "-Xmx"))]
     filed = [l.strip() for l in (st.get("jvm_options") or "").splitlines() if l.strip().startswith(("-Xms", "-Xmx"))]
-    rep.add("jvm", "heap", "left to the user", f"4.x ran with {heap} (jvm.options says {filed or 'nothing'}, the last argument wins); "
-            "5.0 sizes its own heap: set it in /etc/wazuh-indexer/jvm.options if the host is the same")
+    # V1-matrix: 1 GB is what the 4.x package writes (-Xms1g/-Xmx1g or 1024m): a stock value is not listed
+    stock_heap = {"-Xms1g", "-Xmx1g", "-Xms1024m", "-Xmx1024m"}
+    if heap and not set(heap) <= stock_heap:
+        rep.add("jvm", "heap", "left to the user", f"4.x ran with {heap} (jvm.options says {filed or 'nothing'}, the last argument wins); "
+                "Wazuh 5.x sizes its own heap: set it in /etc/wazuh-indexer/jvm.options if the host is the same")
+    else:
+        rep.add("jvm", "heap", "stock", f"4.x ran with the package's own heap ({heap or 'its default'}): nothing to carry")
     # keystore
     ks = [k for k in (st.get("keystore_entries") or []) if k != "keystore.seed"]
     for k in ks:
@@ -762,6 +793,7 @@ def main():
     ap.add_argument("--securityadmin-host", default="localhost")
     ap.add_argument("--dashboard-public-url", default="", help="5.0 dashboard URL for SAML kibana_url, if it differs from 4.x")
     ap.add_argument("--dry-run", action="store_true")
+    ap.add_argument("--state", default="", help="import: the record of what this tool wrote (default: in the bundle); keep it outside the bundle so a later import knows it")
     ap.add_argument("--grant-states", action="store_true", help="also grant read on wazuh-states-* to roles that read alerts")
     a = ap.parse_args()
     sys.exit({"export": cmd_export, "import": cmd_import, "verify": cmd_verify}[a.cmd](a) or 0)

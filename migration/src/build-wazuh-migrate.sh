@@ -4,8 +4,8 @@
 #
 # The file is a short bash launcher followed by the tool (this tree, and the identity tool when given) as a base64
 # gzip tar. On start it checks the tar against the sha256 written in the launcher, extracts it to a private directory
-# (mode 700, under /root, never under /tmp: the 4.x removal, the 5.0 assistant's rollback and a reboot clean /tmp while
-# the tool runs), runs migrate.sh from there with the same arguments, and removes the directory at exit.
+# (mode 700, under /root, never under /tmp: a reboot cleans /tmp while the tool runs), runs migrate.sh from there with
+# the same arguments (export, import), and removes the directory at exit.
 #   wazuh-migrate.sh --version     the tool fingerprint, the ruleset tool commit and the identity tool it carries
 #   wazuh-migrate.sh --self-test   extracts, checks the sha256 and the fingerprint, parses every script; changes nothing
 #
@@ -21,7 +21,7 @@ OUT="$PWD/wazuh-migrate.sh"; IDENT=""; FETCH=0
 while [ $# -gt 0 ]; do case "$1" in
   --out) OUT="$2"; shift;; --identity) IDENT="$2"; shift;; --fetch-identity) FETCH=1;;
   -h|--help) sed -n '2,19p' "$0"; exit 0;; *) echo "unknown option $1" >&2; exit 2;; esac; shift; done
-mf() { python3 -c 'import json,sys; d=json.load(open(sys.argv[1]));
+mf() { python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1]));
 for k in sys.argv[2].split("."): d=(d or {}).get(k)
 print(d or "")' "$HERE/manifest/builds.json" "$1"; }
 RMIG_COMMIT=$(mf ruleset_tool.commit); ID_COMMIT=$(mf identity_tool.commit); ID_SHA=$(mf identity_tool.sha256)
@@ -42,15 +42,19 @@ if [ -n "$IDENT" ]; then
   IDENTITY="embedded: $ID_REPO $ID_PATH at $ID_COMMIT (sha256 ${ID_SHA:0:16})"
 fi
 FP=$(cd "$STAGE/p/src" && find . -type f ! -path "*/__pycache__/*" -print0 | LC_ALL=C sort -z | xargs -0 sha256sum | sed "s#  \./#  src/#" | sha256sum | cut -c1-16)
-( cd "$STAGE/p" && tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner -cf - * ) | gzip -n -9 > "$STAGE/payload.tgz"
+# --mode=go-w: no file of the payload is writable by its group or others, whatever the builder's umask or checkout modes
+# (as root, tar -x keeps the modes it is given, and the run refuses a tool another user could change); the same tree
+# then gives the same payload, byte for byte, under umask 002 and 022
+( cd "$STAGE/p" && tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner --mode=go-w -cf - * ) | gzip -n -9 > "$STAGE/payload.tgz"
 SHA=$(sha256sum "$STAGE/payload.tgz" | cut -d' ' -f1)
 
 {
 cat <<'LAUNCHER' | sed -e "s|@FP@|$FP|" -e "s|@RMIG@|$RMIG_COMMIT|" -e "s|@SHA@|$SHA|" -e "s|@IDENTITY@|$IDENTITY|" -e "s|@IDSHA@|$ID_SHA|"
 #!/usr/bin/env bash
-# wazuh-migrate.sh - the Wazuh 4.14.x -> 5.0 migration tool as one file. Run it as root on the 4.x host (on the master
-# of a cluster): it stops with exit 3 on each question, printing it and the decisions file to answer it in; run it again
-# after answering. It ends with "MIGRATION FINISHED". `wazuh-migrate.sh back` returns to 4.x until the point of no return.
+# wazuh-migrate.sh - Wazuh 4.14.x to 5.x as one file, in two steps. As root on the Wazuh 4.x all-in-one, while it keeps
+# running: `wazuh-migrate.sh export` writes one encrypted file (it asks for a passphrase). Install Wazuh 5.x your own
+# way, then as root on it: `wazuh-migrate.sh import FILE` loads it (it asks the passphrase, and in a terminal every
+# question, Enter taking the recommended answer). Later, `wazuh-migrate.sh import --upgrade-agents` upgrades the agents.
 #   --version     the tool fingerprint, the ruleset tool commit and the identity tool it carries
 #   --self-test   checks the embedded tool (sha256, fingerprint, syntax); changes nothing
 #   --help        the tool's own help (every command, the advanced ones included)
@@ -67,7 +71,9 @@ wm_extract() { # wm_extract <dir>: the embedded tool, checked against its sha256
     echo "wazuh-migrate.sh: the embedded tool does not match its sha256 ($WM_PAYLOAD_SHA256): the file is damaged or was changed; download it again" >&2
     return 1
   fi
-  tar -xzf "$1/payload.tgz" -C "$1"; rm -f "$1/payload.tgz"; }
+  # owner-only modes whatever the archive says (as root, tar keeps the archive's modes by default): the run refuses a
+  # tool file its group or others could change, its own embedded copy included
+  ( umask 077; tar --no-same-permissions -xzf "$1/payload.tgz" -C "$1" ); rm -f "$1/payload.tgz"; }
 wm_fp() { ( cd "$1" && find . -type f ! -path "*/__pycache__/*" -print0 | LC_ALL=C sort -z | xargs -0 sha256sum | sed "s#  \./#  src/#" | sha256sum | cut -c1-16 ); }
 case "${1:-}" in
   --version)
@@ -83,7 +89,7 @@ case "${1:-}" in
     [ "$fp" = "$WM_TOOL_FINGERPRINT" ] || { echo "self-test FAILED: the extracted tool's fingerprint is $fp, not $WM_TOOL_FINGERPRINT" >&2; exit 1; }
     echo "tool: fingerprint $fp matches"
     for f in $(cd "$d/src" && find . -name '*.sh'); do bash -n "$d/src/$f" || { echo "self-test FAILED: $f does not parse" >&2; exit 1; }; done
-    python3 -c 'import ast,sys; [ast.parse(open(f).read(), f) for f in sys.argv[1:]]' $(find "$d/src" -name '*.py') || { echo "self-test FAILED: a Python file does not parse" >&2; exit 1; }
+    python3 -I -c 'import ast,sys; [ast.parse(open(f).read(), f) for f in sys.argv[1:]]' $(find "$d/src" -name '*.py') || { echo "self-test FAILED: a Python file does not parse" >&2; exit 1; }
     echo "scripts: every bash and Python file parses ($(find "$d/src" -name '*.sh' -o -name '*.py' | wc -l) files)"
     if [ -f "$d/identity/wazuh-migrate-identity.py" ]; then
       [ "$(sha256sum "$d/identity/wazuh-migrate-identity.py" | cut -d' ' -f1)" = "$WM_IDENTITY_SHA256" ] || { echo "self-test FAILED: the identity tool's sha256 differs from the pinned one" >&2; exit 1; }
@@ -91,12 +97,23 @@ case "${1:-}" in
     else echo "identity tool: $WM_IDENTITY"; fi
     echo "self-test passed"; exit 0;;
 esac
-base="${WAZUH_MIGRATE_TMP:-/root}"   # never /tmp: the 4.x removal, the 5.0 assistant's rollback and a reboot clean it
+base="${WAZUH_MIGRATE_TMP:-/root}"   # never /tmp: a reboot cleans it
 { [ -d "$base" ] && [ -w "$base" ]; } || base="$HOME"
+wm_in_use() { # wm_in_use <dir>: a live process runs from <dir> (its command line or working directory is in it). A kill -9
+  # of the tool leaves its children running (the agent upgrade, the alert copy or load); their folder must stay
+  local q a w
+  for q in /proc/[0-9]*; do
+    a=$(tr '\0' '\n' 2>/dev/null < "$q/cmdline") || continue
+    case "$a" in *"$1/"*) return 0;; esac
+    w=$(readlink "$q/cwd" 2>/dev/null) || continue
+    case "$w/" in "$1/"*) return 0;; esac
+  done
+  return 1; }
 for old in "$base"/.wazuh-migrate.*; do   # the directories of runs killed before their exit (kill -9, a reboot)
-  [ -d "$old" ] || continue; p=$(cat "$old/.pid" 2>/dev/null || echo 0); [ "$p" -gt 0 ] && kill -0 "$p" 2>/dev/null || rm -rf "$old"
+  [ -d "$old" ] || continue; p=$(cat "$old/.pid" 2>/dev/null || echo 0)
+  { [ "$p" -gt 0 ] && kill -0 "$p" 2>/dev/null; } || wm_in_use "$old" || rm -rf "$old"
 done
-WM_DIR=$(mktemp -d "$base/.wazuh-migrate.XXXXXX"); chmod 700 "$WM_DIR"; echo $$ > "$WM_DIR/.pid"
+WM_DIR=$(mktemp -d "$base/.wazuh-migrate.XXXXXX"); chmod 700 "$WM_DIR"; ( umask 077; echo $$ > "$WM_DIR/.pid" )
 trap 'rm -rf "$WM_DIR"' EXIT
 trap 'exit 130' INT; trap 'exit 143' TERM; trap 'exit 129' HUP
 wm_extract "$WM_DIR"

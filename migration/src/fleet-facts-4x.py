@@ -24,6 +24,7 @@ Python standard library only.
 import argparse
 import base64
 import json
+import re
 import os
 import ssl
 import sys
@@ -35,6 +36,17 @@ import urllib.request
 
 STATS = {"calls": 0, "throttled": 0}
 
+
+
+def usable_address(a):
+    """An IP address, or a host name (letters, digits, dots and hyphens, at most 253 characters)."""
+    import ipaddress
+    a = str(a)
+    try:
+        ipaddress.ip_address(a)
+        return True
+    except ValueError:
+        return bool(re.match(r"^[A-Za-z0-9]([A-Za-z0-9.-]{0,251}[A-Za-z0-9])?$", a))
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -105,7 +117,18 @@ def main():
         if ag.get("status") == "active":
             c = call(f"/agents/{ag['id']}/config/agent/client", token)
             servers = (c.get("data") or {}).get("client", {}).get("server", [])
-            f["dialed"] = [s.get("address") for s in servers if s.get("address")]
+            f["dialed"] = []
+            for s in servers:            # what an agent reports is not trusted: an IP address or a host name only
+                ad = s.get("address")
+                if not ad:
+                    continue
+                if usable_address(ad):
+                    f["dialed"].append(ad)
+                else:
+                    f["notes"].append("a manager address this agent reported is neither an IP address nor a host name; "
+                                      "left out: %r" % str(ad)[:80])
+                    print("WARNING: agent %s reported a manager address that is neither an IP address nor a host name; "
+                          "it is left out: %r" % (ag["id"], str(ad)[:80]), file=sys.stderr)
             f["protocol"] = sorted({s.get("protocol", "") for s in servers})
             if not servers:
                 f["notes"].append("live client configuration not readable: " + json.dumps(c)[:200])

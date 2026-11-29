@@ -22,6 +22,7 @@ final delta after the write stop works.
 import argparse
 import base64
 import datetime
+import fcntl
 import getpass
 import gzip
 import hashlib
@@ -118,6 +119,68 @@ class HashingFile(object):
     def flush(self):
         self.f.flush()
 
+
+
+# ---- one run at a time, also after a kill -9 ------------------------------------------------------------------------
+# A kill -9 of the tool leaves this script running (it is not the tool's process). A rerun then failed on the lock with
+# no pid and no advice, or (with no lock) started a second copy beside it. Now the rerun names the earlier run's pid,
+# waits for it and goes on from what it left. A run of an older version that holds no lock is found by its command line.
+LOCK_POLL_S = 5.0      # tests replace these three
+LOCK_SAY_S = 120.0
+LOCK_CLOCK = time.monotonic
+
+
+def same_runs(script, path, cmd=None):
+    """Live processes other than this one running `script` (its `cmd`, when given) on `path` (their command line names
+    them)."""
+    found, me, paths = [], os.getpid(), {path, os.path.abspath(path)}
+    for d in os.listdir("/proc"):
+        if not d.isdigit() or int(d) == me:
+            continue
+        try:
+            args = [x.decode(errors="replace") for x in open("/proc/%s/cmdline" % d, "rb").read().split(b"\0") if x]
+        except OSError:
+            continue
+        if any(x.endswith(script) for x in args) and any(x in paths for x in args) and (cmd is None or cmd in args):
+            found.append(int(d))
+    return sorted(found)
+
+
+def run_lock(lockpath, script, path, doing, say, cmd=None, _sleep=time.sleep):
+    """Hold `lockpath` for this run; first wait for an earlier run of `script` on `path` (holding the lock or found by
+    its command line). `doing`: what the earlier run does ("upgrading agents"); `say`: a function printing one line."""
+    f = open(lockpath, "a+")             # not "w": the holder's pid is read before it is replaced
+    t0 = LOCK_CLOCK()
+    waited, last = False, t0
+    while True:
+        try:
+            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            others = same_runs(script, path, cmd)
+            if not others:
+                break
+            fcntl.flock(f, fcntl.LOCK_UN)
+        except OSError:
+            f.seek(0)
+            try:
+                pid = int((f.read().split() or ["0"])[0])
+            except ValueError:
+                pid = 0
+            others = [pid] if pid and os.path.exists("/proc/%d" % pid) else same_runs(script, path, cmd)
+        who = "pid %s" % ", ".join(map(str, others)) if others else "its pid is unknown"
+        if not waited:
+            say("an earlier run is still %s (%s): waiting for it" % (doing, who))
+            waited = True
+        elif LOCK_CLOCK() - last >= LOCK_SAY_S:
+            say("still waiting for the earlier run (%s), %d s so far" % (who, LOCK_CLOCK() - t0))
+            last = LOCK_CLOCK()
+        _sleep(LOCK_POLL_S)
+    if waited:
+        say("the earlier run ended after %d s: going on from what it left" % (LOCK_CLOCK() - t0))
+    f.seek(0)
+    f.truncate()
+    f.write("%d\n" % os.getpid())
+    f.flush()
+    return f
 
 def open_private(path, mode):
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
@@ -308,6 +371,7 @@ def main():
             sys.exit("refusing: %s is removed by the 4.x uninstall or the 5.0 installer rollback" % out)
     for d in ("", "indices", "runs", "data"):
         os.makedirs(os.path.join(out, d), mode=0o700, exist_ok=True)
+    lock = run_lock(os.path.join(out, ".dump.lock"), "dump.py", a.out, "copying the alert history", log)   # noqa: F841 (held)
     conn = {"url": a.url, "user": a.user, "password": pw, "cafile": a.cafile, "insecure": a.insecure}
     c = Client(**conn)
 

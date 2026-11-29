@@ -30,6 +30,11 @@ What it does differently from the identity tool's import (G1's findings):
     after a kill restores it; the clean restart that restores it also applies the carried secrets;
   * after that restart the target is compared with the bundle again, and repaired if it differs.
 State and journal live in --state (one JSON file, one NDJSON journal, the saved api.yaml).
+
+B1 (export and import, 2026-11-27): --keep-others (run, verify, preflight), for the import of a newer export of the same
+4.x: agents already on 5.x that the bundle does not carry (enrolled on 5.x since the first import, or removed on 4.x
+since) are left as they are and named; they are no refusal and no difference. An id whose name or key differs from
+the bundle's is still refused: it is another agent.
 """
 import argparse
 import base64
@@ -359,6 +364,65 @@ def load_expected(path):
     return out
 
 
+ACCEPTED = "conf-accepted.json"
+
+
+def expected_for(args, m):
+    """E17 (S4, C2): the agent.conf 5.x must hold for each group, kept across imports by content. When the flow's
+    pre-upgrade pass record is given (load_expected), it is remembered in the stage's state with the digest of the 4.x
+    file it was made from; a later run without the record (the first identity run of a newer export) takes it back for
+    each group whose 4.x file is the same. Before, that run found the cleaned file "different" from the 4.x one, sent the
+    4.x file again and restarted the manager on every unchanged import (acme-audit: prefilter_cmd removed by the pass)."""
+    import hashlib
+    exp = load_expected(getattr(args, "expected_conf", None))
+    sd = getattr(args, "state", None)
+    if not sd:
+        return exp
+    p = os.path.join(sd, ACCEPTED)
+    try:
+        rec = json.load(open(p))
+    except (OSError, ValueError):
+        rec = {}
+    src = {g["name"]: hashlib.sha256(strip_conf(g.get("agent_conf") or "").encode()).hexdigest() for g in m["groups"]}
+    # E18-cluster-deb D1: the agent upgrade's post-upgrade pass set a group for Wazuh 5.x agents (pci-scope without its
+    # labels); an unchanged later import found that file "different" from the 4.x one, sent the 4.x one back and
+    # restarted the master. Its record (with the digest of the 4.x file it was made from) counts over the older ones.
+    post = {}
+    for g, v in (load_expected_src(getattr(args, "expected_conf_post", None)) or {}).items():
+        if src.get(g) and v[0] == src[g]:
+            post[g] = v[1]
+    if exp:
+        for g, text in exp.items():
+            if g in src:
+                rec[g] = {"src": src[g], "text": text}
+        try:
+            os.makedirs(sd, mode=0o700, exist_ok=True)
+            durable_write(p, json.dumps(rec, indent=1, sort_keys=True).encode())
+        except OSError:
+            pass
+        return dict(post, **exp)       # this import's own pass record first: it saw what 5.x holds now
+    old = {g: r["text"] for g, r in rec.items() if isinstance(r, dict) and src.get(g) == r.get("src") and r.get("text")}
+    return dict(old, **post)
+
+
+def load_expected_src(path):
+    """{group: (digest of the 4.x file, agent.conf text)} from a pass record that keeps the digest (E18: settings_stage.py
+    record_upload src); groups without it are left out."""
+    if not path:
+        return {}
+    try:
+        d = json.load(open(path))
+    except (OSError, ValueError):
+        return {}
+    out = {}
+    for g, v in (d.items() if isinstance(d, dict) else []):
+        if isinstance(v, dict) and v.get("agent_conf") and v.get("src"):
+            text = read_file(os.path.join(os.path.dirname(os.path.abspath(path)), v["agent_conf"]))
+            if text is not None:
+                out[g] = (v["src"], text)
+    return out
+
+
 def read_api_yaml_limit():
     """The limit api.yaml sets (300 when absent). 5.0 has no endpoint that reports it (404)."""
     try:
@@ -440,7 +504,10 @@ def preflight(bundle, args, api=None, quiet=False):
         groups = {g["name"] for g in api.all_items("/groups?select=name")}
         extra = sorted(set(have) - set(want))
         renamed = sorted(a for a in set(have) & set(want) if have[a] != by_id[a]["name"])
-        if extra:
+        if extra and getattr(args, "keep_others", False):
+            rep["kept_others"] = extra
+            log("preflight: %d agent(s) on 5.x that this bundle does not carry are left as they are (first %s)" % (len(extra), extra[:5]))
+        elif extra:
             rep["blockers"].append("the target holds %d agent(s) the bundle does not carry (first %s): a person decides"
                                    % (len(extra), extra[:5]))
         if renamed:
@@ -969,7 +1036,18 @@ def cmd_run(args):
         return 2
     refused = set(rep["conf_refused"])
 
-    if args.limit_mode == "raise":
+    # E16 (all three labs): a second import of unchanged agents restarted the manager twice to raise and restore the
+    # API limit (connected agents dropped each time). The limit is raised only when the writes this run needs do not fit
+    # comfortably in the stock limit: an equal registry, or a few new agents, keep the stock limit and no restart
+    need_raise = args.limit_mode == "raise"
+    if need_raise and not left_raised:
+        d0, _h0, _g0 = compare(api, args.bundle, m, want, by_id, refused, expected_for(args, m))
+        writes = len(d0["agents_missing"]) + len(d0["membership_differs"]) + len(d0["groups_missing"]) + len(d0["conf_differs"])
+        if writes <= max(1, limit // 4):
+            need_raise = False
+            log("limit: not raised (%d write(s) to make fit in the stock limit of %s/min): no restart for it" % (writes, limit))
+            run["limit_not_raised"] = writes
+    if need_raise:
         t = time.time()
         raise_limit(st, args.raised_value)
         done("limit_raise_with_restart", time.time() - t)
@@ -984,6 +1062,10 @@ def cmd_run(args):
     done("read_target", time.time() - t)
     # F7 (rule 5): before writing anything, a registry that already holds agents must be a cut import of THIS bundle
     eq, _miss, wrong, foreign = cut_import_check(by_id, registry_keys())
+    if foreign and getattr(args, "keep_others", False) and not wrong:
+        log("agents on 5.x that this bundle does not carry, left as they are: %s" % foreign[:20])
+        run["kept_others"] = foreign
+        foreign = []
     if wrong or foreign:
         run["result"] = "refused: the registry is not a cut import of this bundle"
         run["self_enrolled"] = {"name_or_key_differs": wrong, "not_in_bundle": foreign}
@@ -994,7 +1076,7 @@ def cmd_run(args):
         return 3
     if eq:
         log("cut import: %d agent(s) already on 5.0, every one equal to the bundle by id, name and key; resuming" % len(eq))
-    expected = load_expected(getattr(args, "expected_conf", None))
+    expected = expected_for(args, m)
     tg, tc = do_groups(api, st, args.bundle, m, groups, refused, res, expected)
     done("groups_create", tg)
     done("groups_conf_and_policies", tc)
@@ -1084,7 +1166,7 @@ def cmd_run(args):
     yaml_ok = True
     if os.path.isfile(st.saved_yaml):
         yaml_ok = open(st.saved_yaml, "rb").read() == open(API_YAML, "rb").read()
-    equal = not repairable(d) and not d["renamed"] and not d["keys_differ"] and not d["agents_extra"]
+    equal = not repairable(d) and not d["renamed"] and not d["keys_differ"] and (not d["agents_extra"] or getattr(args, "keep_others", False))
     run["gate"] = {"target_equals_bundle": equal, "set_aside": sorted(refused),
                    "api_yaml_is_the_original": yaml_ok, "api_limit_now": limit_now,
                    "differences": summary(d)}
@@ -1104,10 +1186,10 @@ def cmd_verify(args):
     st = State(args.state) if args.state else None
     refused = set(((st.data.get("preflight") or {}).get("conf_refused") or {}) if st else {})
     api = Api(read_api_yaml_limit()[0])
-    d, have, groups = compare(api, args.bundle, m, want, by_id, refused, load_expected(getattr(args, "expected_conf", None)))
+    d, have, groups = compare(api, args.bundle, m, want, by_id, refused, expected_for(args, m))
     print(json.dumps({"summary": summary(d), "first": {k: v[:5] for k, v in d.items()}, "set_aside": sorted(refused),
                       "api_stats": dict(api.stats), "seconds": round(time.time() - T0, 1)}, indent=1))
-    return 0 if not repairable(d) and not d["renamed"] and not d["keys_differ"] and not d["agents_extra"] else 1
+    return 0 if not repairable(d) and not d["renamed"] and not d["keys_differ"] and (not d["agents_extra"] or getattr(args, "keep_others", False)) else 1
 
 
 def cmd_restore_limit(args):
@@ -1132,6 +1214,9 @@ def main():
         p.add_argument("--with-password", action="store_true")
         p.add_argument("--with-rbac", action="store_true")
         p.add_argument("--expected-conf", help="settings/groups-pre/uploaded.json: agent.conf files the flow's pre-upgrade pass uploaded")
+        p.add_argument("--expected-conf-post", help="E18: groups-post/uploaded.json: agent.conf files the agent upgrade's "
+                       "post-upgrade pass uploaded, each with the digest of the 4.x file it was made from")
+        p.add_argument("--keep-others", action="store_true", help="B1: agents on 5.x that the bundle does not carry are left as they are")
         if name == "run":
             p.add_argument("--limit-mode", choices=("stock", "raise"), default="stock")
             p.add_argument("--raised-value", type=int, default=0, help="max_request_per_minute while raised (0 = off)")

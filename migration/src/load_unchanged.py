@@ -16,6 +16,13 @@ counts from it: created with today's date, a restored index was kept up to its o
 kept it. An indexer that refuses the setting gets the index without it, named in the log and in the summary line.
 
   load.py --bundle /srv/bundle --url https://v5.indexer:9200 --user admin --password-env IDX_PASS --cafile ca.pem
+
+B1 (export and import, 2026-11-27): the 4.x archives are carried with it, unchanged, into monthly indices of their own:
+--rename wazuh-archives-4.x-=wazuh-legacy-4x-archives- with --rollup month. --add takes target indices an earlier import
+of this tool made (a newer export of the same 4.x) and adds to them: documents keep their ids and go with "create", so
+one already there answers 409 and is never duplicated; the count check is then "at least the file's documents".
+--retention 30d --retention-policy NAME: an ISM policy that deletes a target that many days after its creation date
+(the newest day it holds), attached to every target.
 """
 import argparse
 import concurrent.futures
@@ -226,6 +233,168 @@ def creation_ms(name, ent):
     return rec if rec is not None else end
 
 
+ISM_POLL_S = 1.0          # E17: between two reads while ISM catches up
+ISM_SHOW_TRIES = 20
+
+
+def ism_pid(e):
+    return (e or {}).get("index.plugins.index_state_management.policy_id") or (e or {}).get("policy_id")
+
+
+def ism_failed(st, r):
+    if st not in (200, 201) or not isinstance(r, dict):
+        return ["HTTP %s" % st]
+    if not r.get("failures"):
+        return None
+    return [str(x.get("reason") or x) for x in r.get("failed_indices") or [{}]]
+
+
+def shown_policy(c, t):
+    """The explain entry of t once ISM shows a policy on it; None when it never does."""
+    for i in range(ISM_SHOW_TRIES):
+        _, ex = c.request("GET", "/_plugins/_ism/explain/%s" % q(t))
+        e = (ex or {}).get(t) if isinstance(ex, dict) else None
+        if ism_pid(e):
+            return e
+        if i + 1 < ISM_SHOW_TRIES:
+            time.sleep(ISM_POLL_S)
+    return None
+
+
+def held_age(c, t):
+    """E18: the delete age of the policy ISM runs on t (explain show_policy), None when it does not show one."""
+    try:
+        st, ex = c.request("GET", "/_plugins/_ism/explain/%s?show_policy=true" % q(t), ok=(200, 400, 404))
+    except Exception:
+        return None
+    pol = ((ex or {}).get(t) or {}).get("policy") if st == 200 and isinstance(ex, dict) else None
+    try:
+        for s_ in (pol or {}).get("states") or []:
+            for tr in s_.get("transitions") or []:
+                v = (tr.get("conditions") or {}).get("min_index_age")
+                if v:
+                    return v
+    except (AttributeError, TypeError):
+        pass
+    return None
+
+
+def change_to(c, a, t, pending=False):
+    """The target on this run's retention with change_policy: ISM applies it at its next check (about every 5 minutes),
+    also on a target it has not started yet (E18-aio-same: such a target otherwise starts on the version it was attached
+    with). Refused on a target ISM has not started: the policy is taken off and attached again at this run's version."""
+    st, r = c.request("POST", "/_plugins/_ism/change_policy/%s" % q(t), {"policy_id": a.retention_policy, "state": "hot"},
+                      ok=(200, 201, 400, 404, 409, 500))
+    if ism_failed(st, r) is None:
+        print("LATER %s" % t, flush=True)       # migrate.sh says how many months get it within a few minutes
+        log("retention: %s moved to the retention set now (%s); the indexer applies it at its next check" % (t, a.retention))
+        return 1
+    log("retention: indexer answer for %s (move): HTTP %s %s" % (t, st, json.dumps(r)[:600]))
+    if pending:
+        st2, r2 = c.request("POST", "/_plugins/_ism/remove/%s" % q(t), ok=(200, 201, 400, 404, 409, 500))
+        if ism_failed(st2, r2) is None:
+            for i in range(ISM_SHOW_TRIES):
+                st3, r3 = c.request("POST", "/_plugins/_ism/add/%s" % q(t), {"policy_id": a.retention_policy}, ok=(200, 201, 400, 404, 409, 500))
+                why = ism_failed(st3, r3)
+                if why is None:
+                    log("retention: %s attached again at this run's version (%s)" % (t, a.retention))
+                    return 1
+                if not any("already has a policy" in w for w in why) or i + 1 == ISM_SHOW_TRIES:
+                    break
+                time.sleep(ISM_POLL_S)
+    print("UNCHECKED %s" % t, flush=True)
+    log("retention: %s could not be checked now; the next import checks it again" % t)
+    return 0
+
+
+def retention(c, a, targets):
+    """B1: the ISM policy that deletes a target --retention after its creation date (the newest day it holds), attached
+    to every target that has none yet."""
+    import re
+    mm = re.match(r"^(\d+)([dhm])$", a.retention)
+    if not mm:
+        sys.exit("--retention must be a number of days, hours or minutes (30d, 12h, 90m): %r" % a.retention)
+    body = {"policy": {"description": "migrated 4.x archives are deleted %s after the newest day they hold" % a.retention,
+                       "default_state": "hot",
+                       "states": [{"name": "hot", "actions": [], "transitions": [{"state_name": "delete", "conditions": {"min_index_age": a.retention}}]},
+                                  {"name": "delete", "actions": [{"delete": {}}], "transitions": []}]}}
+    st, cur = c.request("GET", "/_plugins/_ism/policies/%s" % q(a.retention_policy), ok=(200, 404))
+    qs = "?if_seq_no=%s&if_primary_term=%s" % (cur["_seq_no"], cur["_primary_term"]) if st == 200 else ""
+    put = c.request("PUT", "/_plugins/_ism/policies/%s%s" % (q(a.retention_policy), qs), body, ok=(200, 201))
+    seq = put[1].get("_seq_no") if isinstance(put, tuple) and isinstance(put[1], dict) else None
+    # E16-aio-same: every index of this kind on the indexer follows the retention this run sets, those an earlier file
+    # loaded too (ISM keeps the policy version an index was attached with until change_policy moves it)
+    m = re.match(r"^(.*-)\d{4}\.\d{2}(\.\d{2})?$", targets[0]) if targets else None
+    if m:
+        prefix = m.group(1)
+        _, rows = c.request("GET", "/_cat/indices/%s*?format=json&h=index&expand_wildcards=all" % q(prefix), ok=(200, 404))
+        targets = sorted(set(targets) | {r["index"] for r in (rows if isinstance(rows, list) else []) if r.get("index")})
+    n = moved = 0
+    other = []
+    for t in targets:
+        _, ex = c.request("GET", "/_plugins/_ism/explain/%s" % q(t))
+        e = ex.get(t) or {}
+        pid = ism_pid(e)
+        if pid is None:
+            # E17: ISM refuses to attach a policy to an index that has one, and shows a policy attached a moment ago only
+            # after a delay: a refusal "already has a policy" is read again, never a stop
+            st_, r = c.request("POST", "/_plugins/_ism/add/%s" % q(t), {"policy_id": a.retention_policy}, ok=(200, 201, 400, 404, 409, 500))
+            why = ism_failed(st_, r)
+            if why is None:
+                n += 1
+                continue
+            if not any("already has a policy" in w for w in why):
+                log("retention: indexer answer for %s: HTTP %s %s" % (t, st_, json.dumps(r)[:600]))
+                sys.exit("ERROR the retention could not be set on %s. Run the same command again: what is loaded is not loaded twice." % t)
+            e = shown_policy(c, t) or {}
+            pid = ism_pid(e)
+            if pid is None:
+                moved += change_to(c, a, t, pending=True)
+                continue
+        if pid != a.retention_policy:
+            other.append(t)
+            print("FOREIGN %s %s" % (t, pid), flush=True)
+            log("retention: %s follows a retention rule set on Wazuh 5.x by someone else (%s): left as it is" % (t, pid))
+            continue
+        have = e.get("policy_seq_no")
+        if have is None:
+            # E18-aio-same: attached by an earlier import and not started yet by ISM, which starts it on the version it
+            # was attached with (an earlier retention), not on this run's
+            moved += change_to(c, a, t, pending=True)
+        elif seq is not None and int(have) != int(seq) and (e.get("state") or {}).get("name") != "delete" \
+                and held_age(c, t) != a.retention:
+            moved += change_to(c, a, t)
+    log("retention: policy %s deletes each target %s after the newest day it holds; attached to %d target(s), moved %d "
+        "to this retention, %d under another rule, %d had it already" % (a.retention_policy, a.retention, n, moved, len(other),
+                                                                         len(targets) - n - moved - len(other)))
+    # E16: the month the retention deletes first, and when (migrate.sh says it on screen)
+    if m:
+        st_, cd = c.request("GET", "/%s*/_settings/index.creation_date?expand_wildcards=all" % q(m.group(1)), ok=(200, 404))
+        cds = {}
+        for k, v in (cd.items() if st_ == 200 and isinstance(cd, dict) else []):
+            try:
+                cds[k] = int(((v.get("settings") or {}).get("index") or {}).get("creation_date"))
+            except (TypeError, ValueError, AttributeError):
+                pass
+        if cds:
+            k = min(cds, key=lambda x: (cds[x], x))
+            secs = int(mm.group(1)) * {"d": 86400, "h": 3600, "m": 60}[mm.group(2)]
+            print("OLDEST %s %s" % (time.strftime("%Y-%m-%d", time.gmtime(cds[k] / 1000.0 + secs)), k.rsplit("-", 1)[-1]), flush=True)
+
+
+def stop_now(signum, frame):
+    """E17-aio-same S2: Ctrl-C stops the load at once (the pool went on with every queued file); what is loaded stays
+    and the same command goes on without loading anything twice."""
+    import signal
+    try:
+        log("STOPPED (Ctrl-C): the load stops now; what is loaded stays")
+    except Exception:
+        pass
+    signal.signal(signal.SIGINT, signal.SIG_DFL)
+    os.kill(os.getpid(), signal.SIGINT)
+    os._exit(130)
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--bundle", required=True)
@@ -249,10 +418,16 @@ def main():
     ap.add_argument("--shards", type=int, help="primary shards per target index (default: as in the source)")
     ap.add_argument("--index-prefix", default="", help="prefix for target index names (default none)")
     ap.add_argument("--remove-bundle", action="store_true", help="delete the bundle files after a fully verified load")
+    ap.add_argument("--rename", help="OLD=NEW: target names starting with OLD start with NEW instead (B1: the archives)")
+    ap.add_argument("--add", action="store_true", help="B1: add to target indices an earlier import of this tool made")
+    ap.add_argument("--retention", help="B1: 30d: delete each target that long after its creation date (with --retention-policy)")
+    ap.add_argument("--retention-policy", help="B1: the ISM policy's name")
     ap.add_argument("--no-creation-date", action="store_true",
                     help="create the target indices with today's creation date (default: the source's, so ISM ages count from it)")
     ap.add_argument("--stop-after-files", type=int, help="TEST ONLY: exit hard after N files")
     a = ap.parse_args()
+    import signal
+    signal.signal(signal.SIGINT, stop_now)
 
     pw = os.environ[a.password_env] if a.password_env else (open(a.password_file).read().strip() if a.password_file else getpass.getpass("indexer password: "))
     bundle = os.path.abspath(a.bundle)
@@ -289,8 +464,13 @@ def main():
     log("target: %s %s" % (info["version"].get("distribution", "?"), info["version"]["number"]))
 
     # 2. targets: one per source index, or one per month
+    ren = a.rename.split("=", 1) if a.rename else None
+
     def target_of(n):
-        return a.index_prefix + (n[:-3] if a.rollup == "month" else n)
+        t = n[:-3] if a.rollup == "month" else n
+        if ren and t.startswith(ren[0]):
+            t = ren[1] + t[len(ren[0]):]
+        return a.index_prefix + t
 
     groups = {}
     for n in sorted(man["indices"]):
@@ -330,8 +510,11 @@ def main():
         originals[t] = {"number_of_replicas": st.get("number_of_replicas", "1"), "refresh_interval": st.get("refresh_interval")}
         if t in existing:
             _, cur = c.request("GET", "/%s/_mapping?filter_path=*.mappings._meta" % q(t))
-            if cur.get(t, {}).get("mappings", {}).get("_meta", {}).get("wazuh_migration_bundle") != man["bundle_id"]:
+            meta_b = cur.get(t, {}).get("mappings", {}).get("_meta", {}).get("wazuh_migration_bundle")
+            if meta_b != man["bundle_id"] and not (a.add and meta_b):
                 sys.exit("refusing: index %s exists and was not created by this bundle" % t)
+            if meta_b != man["bundle_id"]:
+                log("%s: made by an earlier import: this file adds to it (documents already there are not duplicated)" % t)
             continue
         mp = {} if a.no_mappings else json.loads(json.dumps(ent["mappings"]))
         if len(members) > 1 and not a.no_mappings:
@@ -416,7 +599,7 @@ def main():
         c.request("POST", "/%s/_refresh" % q(t))
         _, r = c.request("GET", "/%s/_count" % q(t))
         want = sum(man["indices"][m]["docs_expected"] for m in members)
-        if r["count"] != want:
+        if r["count"] != want and not (a.add and r["count"] > want and t in existing):
             fails.append("%s: %d documents in the target, manifest expects %d" % (t, r["count"], want))
     state.d["verified"] = not fails
     state.save()
@@ -425,6 +608,8 @@ def main():
             log("COUNT MISMATCH " + x)
         sys.exit(3)
     log("verified: every index holds exactly the manifest count (%d target indices)" % len(groups))
+    if a.retention and a.retention_policy:
+        retention(c, a, sorted(groups))
     if a.remove_bundle:
         import shutil
         shutil.rmtree(bundle)
