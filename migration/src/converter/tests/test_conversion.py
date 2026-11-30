@@ -14,6 +14,7 @@ from migration_common import (CARRY, CHANGE, DROP, NONE, DECIDE, UNKNOWN, InputE
                               options, parse_xml, write_run)
 import convert_manager_conf as manager
 import clean_agent_conf as agent
+import refpack
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
@@ -467,10 +468,10 @@ class GoldenTests(unittest.TestCase):
                 self.assertEqual(hashlib.sha256(data).hexdigest(), record['sha256'])
                 convert = manager.convert_xml if 'ossec' in fixture.name else agent.clean
                 out = convert(data, r, fixture.name)
-                golden = HERE / 'golden' / fixture.stem
-                expected = golden / ('wazuh-manager.conf' if 'ossec' in fixture.name else 'agent.conf')
-                self.assertEqual(out, expected.read_bytes())
-                self.assertEqual(json.loads(r.files()['report.json']), json.loads((golden / 'report.json').read_text()))
+                golden = refpack.read(str(HERE / 'golden' / (fixture.stem + '.txt')))
+                expected = golden['wazuh-manager.conf' if 'ossec' in fixture.name else 'agent.conf']
+                self.assertEqual(out, expected)
+                self.assertEqual(json.loads(r.files()['report.json']), json.loads(golden['report.json'].decode()))
 
 
 

@@ -32,7 +32,7 @@ SRC = helpers.SRC
 TOOL = helpers.TOOL
 REFS = os.path.join(os.path.dirname(TOOL), "refs")
 IDENTITY = os.environ.get("MIG_TEST_IDENTITY_TOOL") or os.path.join(REFS, "wazuh-docs-5.0.0", "wazuh-migrate-identity.py")
-FX = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures", "settings")
+FX = helpers.fixture_dir("settings")
 PASS = "correct horse battery staple"
 
 # ------------------------------------------------------------------------------------------------ system stubs
@@ -280,6 +280,9 @@ want = {"%03d" % int(a["id"]): (a["name"], a["key"]) for a in m["agents"]}
 wrong = sorted(i for i in reg if i in want and tuple(reg[i][:2]) != want[i])
 foreign = sorted(i for i in reg if i not in want)
 if cmd == "run":
+    w["v5"]["identity_args"] = sys.argv[3:]          # what the import hands the stage (the 4.x group folders, their sums)
+    if arg("--merged4"):
+        w["v5"]["merged4"] = json.load(open(arg("--merged4")))
     if wrong or (foreign and not flag("--keep-others")):
         print("REFUSE: the 5.0 registry holds agents that are not this bundle's: name or key differs for %s; not in the bundle: %s" % (wrong, foreign)); sys.exit(3)
     if foreign:
@@ -303,7 +306,7 @@ else:
 if "wazuh-manager" in open(os.path.join(os.environ["WM_ROOT"], "fake", "stopped")).read().split() if os.path.exists(os.path.join(os.environ["WM_ROOT"], "fake", "stopped")) else False:
     sys.exit("<urlopen error [Errno 111] Connection refused> (the 4.x manager is stopped)")   # B10 (J-B): no Server API
 w = world(); out = arg("--out")
-agents = {i: {"name": a[0], "version": "Wazuh v4.14.11", "os": {"platform": "ubuntu"},
+agents = {i: {"name": a[0], "version": "Wazuh v4.14.11", "os": {"platform": (w["v4"].get("platforms") or {}).get(i, "ubuntu")},
               "status": "never_connected" if a[0].startswith("never") else "active",   # E17: as 4.x lists them (the lab's never-01)
               "dialed": list((w["v4"].get("dials") or {}).get(i, []))} for i, a in w["v4"]["agents"].items()}   # E17: what each agent dials
 json.dump({"agents": agents}, open(out, "w"), indent=1); print("fleet facts: %d agent(s)" % len(agents))
@@ -344,6 +347,9 @@ elif cmd == "run":
             # E17: the real reason, and the event line the real one logs when it happens
             st["agents"][i] = {"name": reg[i][0], "state": "failed", "reason": "the agent reported upgrade result error 2: Upgrade failed; still on Wazuh v4.14.11"}
             print("[%s] failed: the agent reported upgrade result error 2: Upgrade failed; still on Wazuh v4.14.11" % i)
+        elif i in os.environ.get("FAKE_DISCONNECTED", "").split():   # the real planner's words for an agent not connected
+            st["agents"][i] = {"name": reg[i][0], "state": "skipped", "reason": "agent is disconnected: a task waits at most "
+                               "task_ttl (3600s) and then expires; re-run when it is back"}
         elif i in up:
             reg[i][2] = "5.0.0"; st["agents"][i] = {"name": reg[i][0], "state": "upgraded"}
             print("[%s] upgraded: 4.14.11 -> 5.0.0" % i)
@@ -434,7 +440,7 @@ else:
 '''
 
 RMIG_MAIN = r'''
-import json, os, sys
+import json, os, sys, time
 a = sys.argv[1:]
 cmd = a[0]
 def arg(n):
@@ -543,6 +549,17 @@ if cmd == "activate":
         print("activate: test and custom already match for the tool's content")
     else:
         print("POST /_plugins/_content_manager/promote  (promote test -> custom: %d rules)" % len(set(new) ^ set(v["custom"])))
+        # B12: as the 5.x managers do about 2 min later, each one's log says it synchronized the custom space
+        # (FAKE_NO_SYNC: a manager that never says it)
+        if not os.environ.get("FAKE_NO_SYNC"):
+            r0 = os.environ.get("WM_ROOT", "")
+            roots = [r0] + [os.path.join(os.path.dirname(r0), d) for d in os.listdir(os.path.dirname(r0) or ".") if d.startswith("n5-")]
+            for r in roots:
+                lg = os.path.join(r, "var", "wazuh-manager", "logs")
+                if os.path.isdir(os.path.join(r, "var", "wazuh-manager")):
+                    os.makedirs(lg, exist_ok=True)
+                    with open(os.path.join(lg, "wazuh-manager.log"), "a") as f:
+                        f.write(time.strftime("%Y/%m/%d %H:%M:%S") + " wazuh-manager-analysisd: INFO: [CM::Sync] Successfully synchronized space 'custom'\n")
     v["custom"] = new
     ids = sorted(st["resources"][l] for l in lids if st["resources"].get(l) in v["custom"])
     if ids:
@@ -673,7 +690,7 @@ class Lab:
         open(os.path.join(r, "fake", "calls.log"), "w").close()
         json.dump({"wazuh-manager": "5.0.0-1", "wazuh-indexer": "5.0.0-1", "wazuh-dashboard": "5.0.0-1"},
                   open(os.path.join(r, "fake", "packages.json"), "w"))
-        base = os.path.join(SRC, "converter", "refs", "base-5.0.0-aio")
+        base = helpers.ref_dir("base-5.0.0-aio")
         e = os.path.join(r, "etc", "wazuh-manager")
         shutil.copy(os.path.join(base, "wazuh-manager.conf"), os.path.join(e, "wazuh-manager.conf")) if os.makedirs(e, exist_ok=True) is None else None
         for f in ("wazuh-manager-internal-options.conf", "wazuh-manager.schema.json"):
@@ -709,7 +726,7 @@ class Lab:
                   "MIG_OS_RELEASE": os.path.join(self.v4root, "etc", "os-release"), "API5_WAIT_STEP": "0", "PASSWORD_WAIT": "0",
                   "TRUST_TRIES": "1", "IDX_WAIT_STEP": "0", "MIG_V5_CREDENTIALS": os.path.join(root, "etc", "wazuh-manager", "export", "credentials.env"),
                   "HOME": os.path.join(root, "root"), "LC_ALL": "C.UTF-8",
-                  "WM_SCHEMA": os.path.join(SRC, "converter", "refs", "base-5.0.0-aio", "api.schema.json")})
+                  "WM_SCHEMA": os.path.join(helpers.ref_dir("base-5.0.0-aio"), "api.schema.json")})
         for k in ("V4_INDEXER_ADMIN_PASSWORD", "V4_API_PASSWORD", "MIGRATION_DECISIONS", "NX_PROMPT", "NX_QUIET"):
             e.pop(k, None)
         # B10 (J-A): the default run takes the recommended answers; the tests written before it answer the decisions

@@ -1,0 +1,730 @@
+"""The export: the encrypted file and its passphrase, the 4.x stop before the copy and the checks before it, and the
+secrets it never leaves unencrypted."""
+from unittest import mock
+import contextlib
+import fakehost
+import helpers
+import io
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tarfile
+import tempfile
+import types
+import unittest
+import unittest.mock
+
+from cases import (_ScreensLab, _Lab, _Lab_2, KEEP_LINE, BS_3 as BS, BS_4, DEFAULT, DF_STUB, EF, PASS, quiet_2 as quiet,
+    SHORT, SRC, tree_digest, write_2 as write)
+
+
+class WrongPassphraseAskedAgain(_Lab):
+    def test_three_tries_at_the_terminal(self):
+        f, _ = self.export()
+        rc, out = self.lab.tty(self.lab.v5root, ["import", f, "--only", "agents"],
+                               [(r"Passphrase of the export file: ", "not the passphrase at all"),
+                                (r"Passphrase of the export file: ", PASS)])
+        self.assertEqual(rc, 0, out)
+        self.assertIn("That passphrase does not open this file: try again (1 of 3 tries used).", out)
+        self.assertEqual(out.count("Passphrase of the export file:"), 2)
+        rc, out = self.lab.tty(self.lab.v5root, ["import", f, "--only", "agents"], [(r"Passphrase of the export file: ", PASS)])
+        # The explanation left the short screen for the report (and the long output, --verbose)
+        self.assertNotIn("The passphrase is asked on every run", out)
+        self.assertIn("The passphrase is asked on every run: the file's content is never kept unencrypted between runs",
+                      open(os.path.join(self.lab.home(self.lab.v5root), "import", "report.md")).read())
+        rc, out = self.lab.tty(self.lab.v5root, ["import", f, "--only", "agents", "--verbose"], [(r"Passphrase of the export file: ", PASS)])
+        self.assertIn("The passphrase is asked on every run: the file's content is never kept unencrypted between runs", out)
+
+
+class NothingWrittenUnderVarOssec(_Lab):
+    def test_no_python_cache_file_appears_under_4x(self):
+        f, out = self.export()
+        caches = [r for r, ds, _ in os.walk(os.path.join(self.lab.v4root, "var", "ossec")) if os.path.basename(r) == "__pycache__"]
+        self.assertEqual(caches, [])
+        self.assertIn("export PYTHONDONTWRITEBYTECODE=1", open(os.path.join(SRC, "migrate.sh")).read())
+
+
+class Stop4xFirst(_ScreensLab):
+    """The export stops the 4.x manager and Filebeat before it copies (after the passphrase and every check), leaves
+    them stopped and says so in one line with the command to start them; a second export of a stopped 4.x works."""
+
+    def test_the_stop_comes_after_the_checks_and_before_the_copy(self):
+        f, out = self.export()
+        c = self.calls4()
+        self.assertEqual(self.stopped4(), ["filebeat", "wazuh-manager"])
+        self.assertLess(c.index("_cat/indices/wazuh-alerts-4.x-*,wazuh-archives-4.x-*"), c.index("systemctl stop wazuh-manager"))  # the space check
+        self.assertLess(c.index("systemctl stop wazuh-manager"), c.index("_cat/indices/wazuh-archives-4.x-*?h=index"))           # the copy
+        self.assertIn("Wazuh 4.x is stopped, so nothing arrives after the copy. %sTo start it again meanwhile, sudo systemctl start "
+                      "wazuh-manager filebeat" % KEEP_LINE, out)
+        self.assertTrue(os.path.exists(os.path.join(self.lab.home(self.lab.v4root), "export-fleet-facts.json")))
+
+    def test_a_refused_export_stops_nothing(self):   # guard
+        json.dump({"wazuh-manager": "4.13.0-1", "wazuh-indexer": "4.13.0-1", "wazuh-dashboard": "4.13.0-1"},
+                  open(os.path.join(self.lab.v4root, "fake", "packages.json"), "w"))
+        rc, out = self.lab.export("--passphrase-file", self.pf)
+        self.assertEqual(rc, 2, out)
+        self.assertNotIn("systemctl stop", self.calls4())
+        self.assertEqual(self.stopped4(), [])
+
+    def test_a_second_export_of_a_stopped_4x_works(self):
+        f1, _ = self.export()
+        self.assertEqual(self.stopped4(), ["filebeat", "wazuh-manager"])
+        f2, out = self.export()
+        self.assertNotEqual(f1, f2)
+        self.assertIn("Agents: 3 agents, 2 groups", out)
+        log = re.search(r"Details: (\S+)/report\.md", out).group(1) + "/logs/run-01.log"
+        self.assertIn("what it knew of each agent comes from that export", open(log).read())
+        rc, out = self.lab.import_(f2, "--passphrase-file", self.pf, **DEFAULT)
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(sorted(json.load(open(self.home5("preflight", "fleet-facts.json")))["agents"]), ["001", "002", "003"])
+
+    def test_a_stopped_4x_no_export_read_says_what_to_do_and_changes_nothing(self):
+        open(os.path.join(self.lab.v4root, "fake", "stopped"), "w").write("wazuh-manager\n")
+        rc, out = self.lab.export("--passphrase-file", self.pf)
+        self.assertEqual(rc, 2, out)
+        self.assertIn("Not started: the Wazuh 4.x manager is not running, and no earlier export read what it knows of your agents. "
+                      "Start it (sudo systemctl start wazuh-manager), then run the same command again", out)
+        self.assertNotIn("systemctl stop", self.calls4())
+        self.assertNotIn("Passphrase", out)                          # refused before anything is asked
+
+    def test_an_export_that_fails_after_the_stop_says_4x_is_stopped(self):
+        rc, out = self.lab.export("--passphrase-file", self.pf, FAKE_DUMP_FAIL="1")
+        self.assertNotEqual(rc, 0, out)
+        self.assertIn("Wazuh 4.x is stopped, so nothing arrives after the copy. To start it again meanwhile, sudo systemctl start "
+                      "wazuh-manager filebeat", out)
+
+
+class EncryptedFile(unittest.TestCase):
+    """export_file.py: gpg AES-256 with its integrity check; the passphrase through a pipe; refusals in plain words."""
+
+    def setUp(self):
+        self.t = tempfile.mkdtemp(prefix="b1-ef-")
+        self.addCleanup(shutil.rmtree, self.t, True)
+        self.b = os.path.join(self.t, "bundle")
+        os.makedirs(os.path.join(self.b, "identity"))
+        os.makedirs(os.path.join(self.b, "history", "data"))
+        self.fmt(1, "4.14.3")
+        open(os.path.join(self.b, "identity", "manifest.json"), "w").write('{"agents": [{"id": 1, "key": "SECRET-KEY-0123456789"}]}')
+        open(os.path.join(self.b, "history", "data", "x.gz"), "wb").write(os.urandom(40000))
+        self.pf = os.path.join(self.t, "pass")
+        fakehost.write(self.pf, PASS + "\n", 0o600)
+
+    def fmt(self, version, source, name="wazuh-migrate-export"):
+        json.dump({"format": name, "format_version": version, "source": {"version": source},
+                   "parts": {"agents": {"carried": True}, "alerts": {"carried": True}}}, open(os.path.join(self.b, "FORMAT.json"), "w"))
+
+    def run_ef(self, *args, stdin=None):
+        p = subprocess.run([sys.executable, os.path.join(SRC, "export_file.py")] + list(args), input=stdin,
+                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=120)
+        return p.returncode, p.stdout.decode(errors="replace")
+
+    def seal(self, out=None):
+        out = out or os.path.join(self.t, "out", "export.tar.gz.gpg")
+        rc, o = self.run_ef("seal", "--bundle", self.b, "--out", out, "--passphrase-file", self.pf)
+        self.assertEqual(rc, 0, o)
+        return out
+
+    def raw_seal(self, members, out):
+        """An encrypted file of any content (for the refusals seal itself would not write)."""
+        g = EF.Gpg(self.t)
+        try:
+            buf = io.BytesIO()
+            with tarfile.open(fileobj=buf, mode="w:gz") as t:
+                for name, data in members:
+                    ti = tarfile.TarInfo(name)
+                    ti.size = len(data)
+                    t.addfile(ti, io.BytesIO(data))
+            p = g.popen(EF.ENCRYPT + ["--output", out], PASS, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+            p.communicate(buf.getvalue())
+            self.assertEqual(p.returncode, 0)
+        finally:
+            g.close()
+        return out
+
+    def open_(self, f, into=None, *extra, pf=None):
+        into = into or os.path.join(self.t, "into-%d" % len(os.listdir(self.t)))
+        rc, o = self.run_ef("open", "--file", f, "--into", into, "--passphrase-file", pf or self.pf, *extra)
+        return rc, o, into
+
+    def test_a_sealed_file_opens_with_its_passphrase_and_holds_the_bundle(self):
+        f = self.seal()
+        self.assertEqual(os.stat(f).st_mode & 0o777, 0o600)
+        self.assertFalse(os.path.exists(f + ".part"))
+        self.assertNotIn(b"SECRET-KEY-0123456789", open(f, "rb").read())
+        self.assertEqual(open(f, "rb").read(1)[0] & 0xC0, 0x80)          # an OpenPGP packet, not a tar
+        rc, o, into = self.open_(f)
+        self.assertEqual(rc, 0, o)
+        self.assertEqual(open(os.path.join(into, "identity", "manifest.json")).read(), open(os.path.join(self.b, "identity", "manifest.json")).read())
+        self.assertTrue(os.path.isfile(os.path.join(into, "MANIFEST.sha256")))
+        self.assertEqual(os.stat(into).st_mode & 0o777, 0o700)
+
+    def test_gpg_writes_aes256_with_the_integrity_check(self):
+        f = self.seal()
+        g = EF.Gpg(self.t)
+        try:
+            p = g.popen(["--list-packets", f], PASS, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+            out = p.communicate()[0].decode(errors="replace")
+        finally:
+            g.close()
+        self.assertIn("cipher 9", out)          # AES-256
+        self.assertIn("mdc_method: 2", out)     # the integrity check (SEIPD version 1, read by every gpg since 2.2)
+        self.assertIn("hash 10", out)           # the passphrase stretched with SHA-512
+
+    def test_a_wrong_passphrase_is_refused_and_nothing_is_left(self):
+        f = self.seal()
+        bad = os.path.join(self.t, "bad")
+        fakehost.write(bad, "not the passphrase at all\n", 0o600)
+        rc, o, into = self.open_(f, pf=bad)
+        self.assertEqual(rc, 2)
+        self.assertIn("REFUSED: the passphrase is not the one this file was exported with", o)
+        self.assertEqual(os.listdir(into), [])
+
+    def test_a_changed_byte_is_refused_and_what_was_extracted_is_deleted(self):
+        f = self.seal()
+        data = bytearray(open(f, "rb").read())
+        data[len(data) // 2] ^= 0x55
+        t = os.path.join(self.t, "tampered.gpg")
+        open(t, "wb").write(bytes(data))
+        rc, o, into = self.open_(t)
+        self.assertEqual(rc, 2, o)
+        self.assertIn("the file is damaged or was changed after the export", o)
+        self.assertEqual(os.listdir(into), [])
+
+    def test_a_cut_file_is_refused(self):
+        f = self.seal()
+        t = os.path.join(self.t, "cut.gpg")
+        open(t, "wb").write(open(f, "rb").read()[:-500])
+        rc, o, into = self.open_(t)
+        self.assertEqual(rc, 2)
+        self.assertIn("damaged or was changed", o)
+        self.assertEqual(os.listdir(into), [])
+
+    def test_a_format_this_tool_does_not_know_is_refused_in_plain_words(self):
+        t = self.raw_seal([("FORMAT.json", json.dumps({"format": "wazuh-migrate-export", "format_version": 3,
+                                                       "source": {"version": "4.14.3"}}).encode()), ("MANIFEST.sha256", b"")],
+                          os.path.join(self.t, "v3.gpg"))
+        rc, o, into = self.open_(t)
+        self.assertEqual(rc, 2)
+        # Format 2 (a cluster's file) is read too; a format-1-only reader refuses it (test_b2_cluster FileFormat)
+        self.assertIn("this file has export format 3, which this version of the tool does not read (it reads format 1, 2)", o)
+        self.assertEqual(os.listdir(into), [])
+
+    def test_an_export_of_another_4x_series_is_refused(self):
+        for v in ("4.13.2", "4.15.0", "5.0.0"):
+            t = self.raw_seal([("FORMAT.json", json.dumps({"format": "wazuh-migrate-export", "format_version": 1,
+                                                           "source": {"version": v}}).encode())], os.path.join(self.t, v + ".gpg"))
+            rc, o, into = self.open_(t)
+            self.assertEqual(rc, 2, v)
+            self.assertIn("this file comes from Wazuh %s; this tool imports exports of Wazuh 4.14.x only" % v, o)
+
+    def test_every_4_14_release_is_accepted(self):
+        for v in ("4.14.0", "4.14.1", "4.14.11", "4.14.12"):
+            self.assertTrue(EF.supported_source(v)[0], v)
+
+    def test_a_file_that_is_not_an_export_is_refused(self):
+        plain = os.path.join(self.t, "plain.txt")
+        open(plain, "w").write("hello\n")
+        rc, o, _ = self.open_(plain)
+        self.assertEqual(rc, 2)
+        self.assertIn("this is not a file written by wazuh-migrate export", o)
+        other = self.raw_seal([("hello.txt", b"hi")], os.path.join(self.t, "other.gpg"))
+        rc, o, into = self.open_(other)
+        self.assertEqual(rc, 2)
+        self.assertIn("this is not a file written by wazuh-migrate export", o)
+        self.assertEqual(os.listdir(into), [])
+
+    def test_an_entry_outside_the_folder_is_refused(self):
+        t = self.raw_seal([("FORMAT.json", json.dumps({"format": "wazuh-migrate-export", "format_version": 1,
+                                                       "source": {"version": "4.14.3"}}).encode()), ("../escape", b"x")],
+                          os.path.join(self.t, "escape.gpg"))
+        rc, o, into = self.open_(t)
+        self.assertEqual(rc, 2)
+        self.assertIn("unsafe entry", o)
+        self.assertFalse(os.path.exists(os.path.join(os.path.dirname(into), "escape")))
+
+    def test_only_opens_the_parts_asked_for(self):
+        f = self.seal()
+        rc, o, into = self.open_(f, None, "--only", "alerts")
+        self.assertEqual(rc, 0, o)
+        self.assertTrue(os.path.isfile(os.path.join(into, "history", "data", "x.gz")))
+        self.assertFalse(os.path.exists(os.path.join(into, "identity")))
+        self.assertIn("not opened (not asked for): agents", o)
+
+    def test_an_unknown_part_is_refused(self):
+        with self.assertRaises(EF.Refused) as e:
+            EF.parse_only("agents,keys")
+        self.assertIn("unknown part keys: the parts are agents, users, settings, ruleset, dashboards, alerts, archives", str(e.exception))
+
+    def test_the_passphrase_file_must_be_the_users_own_and_private(self):
+        f = os.path.join(self.t, "open-pass")
+        fakehost.write(f, PASS + "\n", 0o644)
+        self.assertIn("can be read or changed by other users: run chmod 600", EF.check_passphrase_file(f))
+        fakehost.write(f, PASS + "\n", 0o600)
+        self.assertIsNone(EF.check_passphrase_file(f))
+        os.symlink(f, f + ".lnk")
+        self.assertIn("is not a regular file", EF.check_passphrase_file(f + ".lnk"))
+        with mock.patch.object(EF.os, "geteuid", lambda: os.getuid() + 1):
+            self.assertIn("belongs to another user", EF.check_passphrase_file(f))
+
+    def test_a_short_passphrase_is_refused_at_export(self):
+        short = os.path.join(self.t, "short")
+        fakehost.write(short, "tooshort\n", 0o600)
+        rc, o = self.run_ef("seal", "--bundle", self.b, "--out", os.path.join(self.t, "o.gpg"), "--passphrase-file", short)
+        self.assertEqual(rc, 2)
+        self.assertIn("shorter than 12 characters", o)
+        self.assertFalse(os.path.exists(os.path.join(self.t, "o.gpg")))
+
+    def test_without_a_terminal_or_a_file_no_passphrase_is_asked(self):
+        p = subprocess.run([sys.executable, os.path.join(SRC, "export_file.py"), "seal", "--bundle", self.b, "--out",
+                            os.path.join(self.t, "o.gpg")], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                           start_new_session=True, timeout=60)       # a new session: no controlling terminal
+        self.assertEqual(p.returncode, 2)
+        self.assertIn("there is no terminal to ask it in", p.stdout.decode())
+
+    def test_the_passphrase_never_reaches_gpgs_command_line_or_environment(self):
+        seen = []
+        real = subprocess.Popen
+
+        def spy(cmd, *a, **k):
+            seen.append((list(cmd), dict(k.get("env") or {})))
+            return real(cmd, *a, **k)
+        with mock.patch.object(EF.subprocess, "Popen", spy), contextlib.redirect_stdout(io.StringIO()):
+            EF.seal(self.b, os.path.join(self.t, "spy.gpg"), self.pf)
+            EF.open_file(os.path.join(self.t, "spy.gpg"), os.path.join(self.t, "spy-into"), None, self.pf)
+        gpg = [c for c in seen if c[0][0] == "gpg"]
+        self.assertEqual(len(gpg), 2)
+        for cmd, env in gpg:
+            self.assertNotIn(PASS, " ".join(cmd))
+            self.assertFalse([k for k, v in env.items() if PASS in v])
+            self.assertIn("--passphrase-fd", cmd)
+            self.assertIn("--no-symkey-cache", cmd)
+            self.assertNotIn(os.path.expanduser("~/.gnupg"), cmd)       # a throwaway key directory, not the user's
+
+    def test_nothing_unencrypted_is_left_beside_the_file(self):
+        out = os.path.join(self.t, "o2", "export.gpg")
+        self.seal(out)
+        self.assertEqual(os.listdir(os.path.dirname(out)), ["export.gpg"])
+        self.assertEqual([x for x in os.listdir(self.t) if x.startswith(".g")], [])   # the key directory is gone
+
+    def test_the_file_is_never_written_inside_the_folder_it_holds(self):
+        rc, o = self.run_ef("seal", "--bundle", self.b, "--out", os.path.join(self.b, "x.gpg"), "--passphrase-file", self.pf)
+        self.assertEqual(rc, 2)
+        self.assertIn("cannot be written inside the folder being exported", o)
+
+
+class Export(_Lab_2):
+    def test_every_part_is_exported_and_nothing_on_4x_changes_but_its_stop(self):
+        # The export stops the 4.x manager and Filebeat before it copies and leaves them stopped; nothing else
+        # on 4.x changes (its files, no restart, nothing disabled)
+        before = tree_digest(os.path.join(self.lab.v4root, "var", "ossec"))
+        os.makedirs(os.path.join(self.lab.v4root, "var/ossec/var/run"), exist_ok=True)
+        open(os.path.join(self.lab.v4root, "var/ossec/var/run/wazuh-db-1234.pid"), "w").write("1234\n")   # 4.x runs
+        before = tree_digest(os.path.join(self.lab.v4root, "var", "ossec"))
+        f, out = self.export()
+        self.assertEqual(tree_digest(os.path.join(self.lab.v4root, "var", "ossec")), before)
+        calls = open(os.path.join(self.lab.v4root, "fake", "calls.log")).read()
+        self.assertNotRegex(calls, r"systemctl (restart|disable|start)")
+        self.assertEqual(re.findall(r"systemctl stop (\S+)", calls), ["wazuh-manager", "filebeat"])
+        self.assertEqual(sorted(open(os.path.join(self.lab.v4root, "fake", "stopped")).read().split()), ["filebeat", "wazuh-manager"])
+        self.assertEqual(os.stat(f).st_mode & 0o777, 0o600)
+        self.assertTrue(f.startswith(os.path.join(self.lab.v4root, "root") + os.sep))
+        for part in ("Agents: 3 agents, 2 groups", "Users: Server API users and roles; indexer users, roles and mappings",
+                     "Settings: the manager configuration", "Your rules: 3 file(s)", "Dashboards: 2 dashboard(s)",
+                     "Old alerts: 5 alert(s) in 2 daily index(es)", "Archives: 4 archived event(s) in 1 daily index(es)"):
+            self.assertIn(part, out)
+        self.assertIn("Copy it to the machine where Wazuh 5.x runs, or to a safe place, before you remove Wazuh 4.x", out)
+        self.assertIn("Each agent's own state (inventory, file integrity baselines, SCA results): the agents send it again", out)
+        into = os.path.join(self.lab.tmp, "check")
+        with contextlib.redirect_stdout(io.StringIO()):
+            EF.open_file(f, into, None, self.pf)
+        fmt = json.load(open(os.path.join(into, "FORMAT.json")))
+        self.assertEqual((fmt["format"], fmt["format_version"], fmt["source"]["version"]), ("wazuh-migrate-export", 1, "4.14.11"))
+        self.assertEqual(sorted(k for k, v in fmt["parts"].items() if v["carried"]), sorted(EF.ORDER))
+        man = json.load(open(os.path.join(into, "identity", "manifest.json")))
+        self.assertEqual(sorted("%03d" % a["id"] for a in man["agents"]), ["001", "002", "003"])     # read from the live copy
+        self.assertEqual({a["name"]: a["key"] for a in man["agents"]}["web-01"], self.lab.keys["001"])
+        self.assertTrue(os.path.isfile(os.path.join(into, "identity", "authd.pass")))
+        self.assertTrue(os.path.isfile(os.path.join(into, "api-users", "rbac.db")))
+        self.assertEqual(json.load(open(os.path.join(into, "history-registry.json")))["agents"]["001"]["groups"], ["default", "acme-web"])
+        self.assertTrue(os.path.isfile(os.path.join(into, "archives", "manifest.json")))
+        self.assertEqual(json.load(open(os.path.join(into, "archives", "retention-4x.json")))["retention_days"], 30)
+
+    def test_no_secret_is_left_unencrypted_after_the_export(self):
+        f, out = self.export()
+        home = self.lab.home(self.lab.v4root)
+        self.assertEqual(self.lab.find_secrets(home), [])
+        runs = [x for x in os.listdir(home) if x.startswith("export-2")]      # The facts kept for a second export sit beside it
+        self.assertEqual(len(runs), 1)
+        self.assertEqual([d for d in os.listdir(os.path.join(home, runs[0])) if d == "bundle"], [])
+        self.assertNotIn(PASS, open(os.path.join(self.lab.tmp, "v4", "fake", "calls.log")).read())
+        logs = "".join(open(os.path.join(r, x), errors="replace").read() for r, _, fs in os.walk(home) for x in fs)
+        self.assertNotIn(PASS, logs)
+        self.assertNotIn(self.lab.keys["001"], logs)
+
+    def test_a_failed_export_leaves_no_secret_and_no_file(self):
+        rc, out = self.lab.export("--passphrase-file", self.pf, FAKE_DUMP_FAIL="1")
+        self.assertNotEqual(rc, 0)
+        self.assertIn("Stopped: something went wrong in \"alerts: the alert indices and their retention\"", out)
+        self.assertEqual(self.lab.find_secrets(self.lab.home(self.lab.v4root)), [])
+        self.assertEqual([x for x in os.listdir(os.path.join(self.lab.v4root, "root")) if x.endswith((".gpg", ".part"))], [])
+
+    def test_a_version_other_than_4_14_is_refused_in_one_plain_line(self):
+        for v in ("4.13.2-1", "4.15.0-1", "5.0.0-1", "4.14.12-1"):   # 4.14.0 to 4.14.11 supported
+            json.dump({"wazuh-manager": v, "wazuh-indexer": v, "wazuh-dashboard": v}, open(os.path.join(self.lab.v4root, "fake", "packages.json"), "w"))
+            rc, out = self.lab.export("--passphrase-file", self.pf)
+            self.assertEqual(rc, 2, out)
+            self.assertIn("Not started: this machine runs Wazuh %s, which this tool does not support. Supported: Wazuh 4.14.0 to 4.14.11. %s"
+                          % (v.split("-")[0], "Upgrade Wazuh to 4.14.11 first, then export." if v < "4.14" else "Use a newer version of this tool."), out)
+            self.assertEqual([x for x in os.listdir(os.path.join(self.lab.v4root, "root")) if x.endswith(".gpg")], [])
+
+    def test_a_cluster_worker_is_refused_and_the_master_named(self):
+        """A cluster is exported from its master (test_b2_cluster.py); a worker refuses in one line."""
+        conf = os.path.join(self.lab.v4root, "var/ossec/etc/ossec.conf")
+        text = re.sub(r"(<cluster>.*?<disabled>)\s*yes\s*(</disabled>)", r"\1no\2", open(conf).read(), count=1, flags=re.S)
+        text = text.replace("<node_type>master</node_type>", "<node_type>worker</node_type>").replace("<node>NODE_IP</node>", "<node>10.0.0.1</node>")
+        open(conf, "w").write(text)
+        rc, out = self.lab.export("--passphrase-file", self.pf)
+        self.assertEqual(rc, 2, out)
+        self.assertIn("Not started: this is a worker of a Wazuh 4.x cluster: run the export on its master (10.0.0.1)", out)
+
+    def test_every_4_14_release_is_exported(self):
+        json.dump({"wazuh-manager": "4.14.0-1", "wazuh-indexer": "4.14.0-1", "wazuh-dashboard": "4.14.0-1"},
+                  open(os.path.join(self.lab.v4root, "fake", "packages.json"), "w"))
+        f, out = self.export("--only", "settings")
+        self.assertTrue(os.path.isfile(f))
+
+    def test_only_exports_the_parts_named(self):
+        f, out = self.export("--only", "agents,alerts")
+        into = os.path.join(self.lab.tmp, "only")
+        with contextlib.redirect_stdout(io.StringIO()):
+            EF.open_file(f, into, None, self.pf)
+        fmt = json.load(open(os.path.join(into, "FORMAT.json")))
+        self.assertEqual(sorted(k for k, v in fmt["parts"].items() if v["carried"]), ["agents", "alerts"])
+        self.assertEqual(fmt["parts"]["dashboards"], {"carried": False, "summary": "not asked for (--only)"})
+        self.assertFalse(os.path.exists(os.path.join(into, "dashboard")))
+        self.assertIn("Dashboards: not asked for (--only)", out)
+
+    def test_no_archive_index_is_said_and_not_carried(self):
+        self.lab.set_world(lambda w: w["v4"]["indices"].pop("wazuh-archives-4.x-2026.11.26"))
+        f, out = self.export()
+        self.assertIn("Archives: Wazuh 4.x has no archive indices (archiving was not switched on)", out)
+
+    def test_the_file_never_goes_where_the_4x_removal_or_a_reboot_deletes_it(self):
+        for where in ("var/ossec/x.gpg", "etc/wazuh-indexer/x.gpg", "tmp/x.gpg"):
+            rc, out = self.lab.export("--passphrase-file", self.pf, "-o", os.path.join(self.lab.v4root, where))
+            self.assertEqual(rc, 2, out)
+            self.assertIn("removing Wazuh 4.x or a reboot deletes it", out)
+        existing = os.path.join(self.lab.v4root, "root", "taken.gpg")
+        open(existing, "w").write("x")
+        rc, out = self.lab.export("--passphrase-file", self.pf, "-o", existing)
+        self.assertEqual(rc, 2)
+        self.assertIn("already exists: choose another name", out)
+        self.assertEqual(open(existing).read(), "x")
+
+    def test_a_passphrase_file_others_can_read_is_refused(self):
+        rc, out = self.lab.export("--passphrase-file", self.lab.passfile(mode=0o644))
+        self.assertEqual(rc, 2)
+        self.assertIn("can be read or changed by other users", out)
+
+    def test_without_a_terminal_and_without_a_passphrase_file_nothing_is_exported(self):
+        p = subprocess.run(["bash", os.path.join(SRC, "migrate.sh"), "export"], env=self.lab.env(self.lab.v4root),
+                           stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True, timeout=120)
+        out = p.stdout.decode()
+        self.assertEqual(p.returncode, 2, out)
+        self.assertIn("no passphrase was given: nothing was written", out)
+
+    def test_the_install_files_are_asked_for_when_not_found(self):
+        os.rename(os.path.join(self.lab.v4root, "root", "wazuh-install-files.tar"), os.path.join(self.lab.tmp, "elsewhere.tar"))
+        rc, out = self.lab.export("--passphrase-file", self.pf, V4_INSTALL_FILES_TAR="")
+        self.assertEqual(rc, 3, out)
+        self.assertIn("QUESTION: Where is wazuh-install-files.tar, the file the 4.x installation assistant wrote", out)
+        dec = os.path.join(self.lab.home(self.lab.v4root), "export-decisions.json")
+        d = json.load(open(dec))
+        d["inputs"][0]["path"] = os.path.join(self.lab.tmp, "elsewhere.tar")
+        json.dump(d, open(dec, "w"))
+        rc, out = self.lab.export("--passphrase-file", self.pf, V4_INSTALL_FILES_TAR="")
+        self.assertEqual(rc, 0, out)
+        self.assertIn("Export finished.", out)
+
+
+class ExportAndImportInATerminal(_Lab_2):
+    """Export and import in a pseudo-terminal, as a person runs them. In the user test of 2026-11-30: the
+    passphrase asked twice at export and once at import, no other question (the tool takes its recommended answers),
+    and the short screen of her mock-up: no time on the lines, one line per part, the end, one "To do later" list and
+    the report's name."""
+
+    def test_export_and_import_in_a_terminal(self):
+        rc, ex = self.lab.tty(self.lab.v4root, ["export"], [(r"Passphrase for the export file: ", PASS), (r"Type it again: ", PASS)])
+        self.assertEqual(rc, 0, ex)
+        f = re.search(r"The file: (\S+) \(", ex).group(1)
+        rc, im = self.lab.tty(self.lab.v5root, ["import", f], [(r"Passphrase of the export file: ", PASS)])
+        self.assertEqual(rc, 0, im)
+        self.assertNotIn(PASS, ex + im)
+        for t in (ex, im):
+            self.assertNotRegex(t, r"(?m)^\d\d:\d\d:\d\d ")                       # no time on the short screen
+            self.assertNotRegex(t, r"STEP STOPPED|Traceback|\bstep  |rmig |identity_stage|FORMAT\.json|== |The tool decided|Note:")
+            self.assertNotIn("Your choice", t)
+        self.assertEqual(ex.count("Passphrase for the export file:"), 1)
+        self.assertEqual(ex.count("Type it again:"), 1)
+        self.assertEqual(im.count("Passphrase of the export file:"), 1)
+        self.assertNotIn("question", im)
+        lines = [l for l in im.splitlines() if l.strip()]
+        self.assertEqual(lines[1], "Importing Wazuh 4.14.11 from %s (exported %s)" % (re.search(r"Importing Wazuh 4\.14\.11 from (\S+)", im).group(1),
+                                                                                        re.search(r"\(exported (\d{4}-\d\d-\d\d \d\d:\d\d)\)", im).group(1)))
+        # The agents come after the users, the settings and the rules
+        self.assertEqual(lines[2:9], ["  Users         done", "  Settings      done", "  Your rules    done (2, switched on)",
+                                      "  Agents        done (3)", "  Dashboards    done (2)", "  Old alerts    done (5)",
+                                      "  Archives      done (4)"])
+        self.assertEqual(lines[9:11], ["Import finished.", "To do later:"])
+        # Every setting to set up again, in one line
+        self.assertRegex(lines[11], r"^  1\. Email alerts, the integration \(custom-acme-webhook\), syslog output and active response "
+                                    r"were not migrated: set them up again in Wazuh 5\.x if you need them\.$")
+        self.assertRegex(lines[-2], r"^  \d\. Point your agents to this machine( \(\S+\))?, then run: sudo \S+ import --upgrade-agents$")
+        self.assertRegex(lines[-1], r"^Details: \S+/root/wazuh-migrate/import/report\.md$")
+        self.assertLessEqual(len(lines), 16)
+        ex_lines = [l for l in ex.splitlines() if l.strip()]
+        self.assertRegex(ex_lines[0], r"^Exporting Wazuh 4\.14\.11 from \S+ \(Wazuh 4\.x is stopped before the copy\)$")
+        self.assertIn("  Archives      done (4)", ex_lines)
+        self.assertIn("Wazuh 4.x is stopped, so nothing arrives after the copy. %sTo start it again meanwhile, sudo systemctl start "
+                      "wazuh-manager filebeat (then export again just before you switch)." % ("Your agents keep only their last few minutes of events while "
+                      "it is stopped: install Wazuh 5.x and import soon. "), ex_lines)   # The short stop
+        self.assertRegex(ex_lines[-1], r"^Details: \S+/root/wazuh-migrate/export-\d{8}-\d{6}/report\.md$")
+        self.assertLessEqual(len(ex_lines), 16)
+        # A second export and import of the same 4.x (new alerts, a rule's text changed), as the person runs them;
+        # The first export left Wazuh 4.x stopped, and the second one works on it
+        o = os.path.join(self.lab.v4root, "var", "ossec")
+        with open(os.path.join(o, "logs", "alerts", "alerts.json"), "a") as a_:
+            a_.write(json.dumps({"rule": {"id": "100100"}, "id": "walk-2"}) + "\n")
+        r_ = os.path.join(o, "etc", "rules", "local_rules.xml")
+        t_ = open(r_).read()
+        open(r_, "w").write(t_.replace("<description>x</description>", "<description>x, second export</description>"))
+        self.lab.set_world(lambda w: w["v4"]["indices"]["wazuh-alerts-4.x-2026.11.26"].append("walk-2"))
+        self.assertIn("wazuh-manager", open(os.path.join(self.lab.v4root, "fake", "stopped")).read().split())
+        rc, ex2 = self.lab.tty(self.lab.v4root, ["export"], [(r"Passphrase for the export file: ", PASS), (r"Type it again: ", PASS)])
+        self.assertEqual(rc, 0, ex2)
+        f2 = re.search(r"The file: (\S+) \(", ex2).group(1)
+        rc, im2 = self.lab.tty(self.lab.v5root, ["import", f2], [(r"Passphrase of the export file: ", PASS)])
+        self.assertEqual(rc, 0, im2)
+        self.assertIn("Import finished.", im2)
+        self.assertNotIn("Stopped", im2)
+        self.assertIn("  Settings      unchanged", im2)
+        ex = ex + "\n# ---- a second export, of the Wazuh 4.x the first one stopped\n\n" + ex2
+        im = im + "\n# ---- a second export of the same Wazuh 4.x (new alerts, a rule's text changed), imported after the first\n\n" + im2
+        d = os.environ.get("MIG_TEST_TRANSCRIPT_DIR")
+        if d:
+            for name, text in (("TRANSCRIPT-export.txt", ex), ("TRANSCRIPT-import.txt", im)):
+                open(os.path.join(d, name), "w").write(text.replace(self.lab.tmp + "/v4", "").replace(self.lab.tmp + "/v5", "")
+                                                       .replace(os.path.join(SRC, "migrate.sh"), "./wazuh-migrate.sh")
+                                                       .replace("msizojmgn", "wazuh-aio"))
+
+
+class AFullFolderIsRefusedBeforeTheStop(_ScreensLab):
+    """An export into a full folder stopped Wazuh 4.x, copied a minute, then failed with gpg's "No space left on
+    device", Wazuh 4.x left stopped."""
+
+    def test_the_full_folder_is_refused_and_nothing_is_stopped(self):
+        stub = os.path.join(self.lab.tmp, "stub-bin")
+        os.makedirs(stub)
+        real = shutil.which("df")
+        open(os.path.join(stub, "df"), "w").write(DF_STUB.replace("exec /usr/bin/env -u WM_NONE df", "exec %s" % real))
+        os.chmod(os.path.join(stub, "df"), 0o755)
+        full = os.path.join(self.lab.tmp, "full")
+        os.makedirs(full)
+        rc, out = self.lab.export("--passphrase-file", self.pf, "-o", os.path.join(full, "w.tar.gz.gpg"),
+                                  PATH=stub + ":" + self.lab.bin + ":" + os.environ["PATH"])
+        self.assertEqual(rc, 2, out)
+        self.assertIn("not enough free disk in %s for the file" % full, out)
+        self.assertEqual(self.stopped4(), [])                        # Wazuh 4.x still runs
+        self.assertFalse(os.path.exists(os.path.join(full, "w.tar.gz.gpg")))
+
+    def test_a_write_that_fails_later_says_it_plainly(self):
+        src = open(os.path.join(SRC, "migrate.sh")).read()
+        self.assertIn('is full. Free some space there, or choose another place (-o FILE), then run the same command again."', src)
+
+
+class KeepTheStopShort(_ScreensLab):
+    """A 4.x Linux agent keeps only about 1,000 events (about 10 min) while its manager is down."""
+
+    def test_the_export_end_says_it_in_one_sentence(self):
+        rc, out = self.lab.export("--passphrase-file", self.pf, **SHORT)
+        self.assertEqual(rc, 0, out)
+        stop = [l for l in out.splitlines() if l.startswith("Wazuh 4.x is stopped")]
+        self.assertEqual(len(stop), 1, out)
+        self.assertIn("Your agents keep only their last few minutes of events while it is stopped: install Wazuh 5.x and "
+                      "import soon.", stop[0])
+        rep = open(os.path.join(re.search(r"Details: (\S+)", out).group(1))).read()
+        self.assertIn("a Linux agent keeps only about its last 1,000 events", rep)
+        self.assertIn("Windows event logs wait in the Windows event log and are kept", rep)
+
+    def test_a_failed_export_keeps_its_stop_line(self):   # guard: the restart command, without the advice to import soon
+        rc, out = self.lab.export("--passphrase-file", self.pf, FAKE_DUMP_FAIL="1")
+        self.assertNotEqual(rc, 0, out)
+        self.assertIn("Wazuh 4.x is stopped, so nothing arrives after the copy. To start it again meanwhile", out)
+
+
+class SecretDigestsAreOwnerOnly(unittest.TestCase):
+    def test_mode_600(self):
+        for tree, want in ((SRC, 0o600),):
+            bs = helpers.load(os.path.join(tree, "bundle_secrets.py"), "cl1_bs_%d" % (want or 0))
+            t = tempfile.mkdtemp()
+            self.addCleanup(shutil.rmtree, t, True)
+            old = os.umask(0o022)
+            try:
+                bs.record_digests(t, {"x": "a" * 20})
+            finally:
+                os.umask(old)
+            m = os.stat(os.path.join(t, "state", "secret-digests.json")).st_mode & 0o777
+            if want:
+                self.assertEqual(m, want)
+            else:
+                self.assertEqual(m, 0o644)
+
+    def test_the_ca_key_message_does_not_claim_what_the_key_signs(self):
+        self.assertNotIn("signs this deployment's certificates", open(os.path.join(SRC, "bundle_secrets.py")).read())
+
+
+class TheSweepIsShortAndSaysWhatItDoes(_Lab):
+    """Every import ended with 60-80 s of secret sweep, even a 13 s run: the old alerts got shred's three random passes
+    and every file of the work folder was searched again on every run."""
+
+    def test_a_rerun_searches_only_what_it_wrote_and_still_finds_a_copy_it_wrote(self):
+        f, _ = self.export()
+        self.import_(f)
+        imp = os.path.join(self.lab.home(self.lab.v5root), "import")
+        old = os.path.join(imp, "logs", "old-note.txt")                 # written before this run, checked back then
+        open(old, "w").write("nothing secret\n")
+        os.utime(old, (1000000000, 1000000000))
+        rc, out = self.import_(f)      # The long output (the short screen leaves these words to the report)
+        self.assertIn("Checking the ", out)
+        self.assertIn("file(s) this run wrote for a copy of a secret.", out)
+        log = open(sorted(os.path.join(imp, "logs", x) for x in os.listdir(os.path.join(imp, "logs")) if re.match(r"run-\d+\.log$", x))[-1]).read()
+        self.assertRegex(log, r"searched: \d+ file\(s\) this run wrote; [1-9]\d* older file\(s\)")
+        # a copy of a carried secret written now is still found (the search covers what this run wrote)
+        leak = os.path.join(imp, "logs", "leak.txt")
+        open(leak, "w").write(self.lab.authd + "\n")
+        os.utime(leak, (4000000000, 4000000000))
+        rc, out = self.import_(f, ok=False)
+        self.assertIn("a copy of a secret was found", out)
+        os.unlink(leak)
+
+    def test_the_old_alerts_get_one_pass_of_zeros(self):
+        import subprocess, tempfile, shutil
+        bs = fakehost.helpers.load(os.path.join(fakehost.SRC, "bundle_secrets.py"), "e15_bs")
+        d = tempfile.mkdtemp(prefix="e15-")
+        self.addCleanup(shutil.rmtree, d, True)
+        for x in ("history/data/a.ndjson.gz", "identity/authd.pass"):
+            os.makedirs(os.path.dirname(os.path.join(d, x)), exist_ok=True)
+            open(os.path.join(d, x), "w").write("x" * 100)
+        calls = []
+        real = bs.subprocess.run
+        bs.subprocess.run = lambda a, **k: (calls.append(a), real(a, **k))[1]
+        try:
+            bs.shred(os.path.join(d, "history", "data"), bulk=True)
+            bs.shred(os.path.join(d, "identity"))
+        finally:
+            bs.subprocess.run = real
+        if not shutil.which("shred"):
+            self.skipTest("no shred here")
+        # The old alerts get their pass of zeros in one go, no shred per file. The
+        # secret parts too (shred's passes and renames cost about 15 syncs per file)
+        self.assertEqual(calls, [])
+        self.assertFalse(os.path.exists(os.path.join(d, "identity")))
+        self.assertFalse(os.path.exists(os.path.join(d, "history", "data")))
+        self.assertIn("history/data", bs.BULK)
+
+
+class TheDeletionCostsOneSyncPerFile(unittest.TestCase):
+    """Deleting the unencrypted copy took 25-61 s on the labs' disks. Every part but
+    the old alerts and archives went through `shred -u` per file: three passes and a rename per letter of the name, each
+    synced (about 15 syncs per file; the copy of the 4.x ruleset is hundreds of files)."""
+
+    def test_small_files_are_zeroed_with_one_fdatasync_each_and_no_shred(self):
+        d = tempfile.mkdtemp(prefix="e17-bs-")
+        self.addCleanup(shutil.rmtree, d, True)
+        part = os.path.join(d, "ruleset-src", "ruleset", "rules")
+        os.makedirs(part)
+        for i in range(20):
+            open(os.path.join(part, "0%03d-rules.xml" % i), "w").write("secret-%d " % i * 50)
+        seen, synced, ran = [], [], []
+        real_unlink, real_fds = os.unlink, os.fdatasync
+
+        def unlink(p):
+            if os.path.isfile(p):
+                seen.append(open(p, "rb").read().strip(b"\0"))   # what is on the file when it goes
+            return real_unlink(p)
+        with mock.patch.object(BS.subprocess, "run", lambda *a, **k: ran.append(a) or types.SimpleNamespace(returncode=0)), \
+                mock.patch.object(BS.os, "unlink", unlink), mock.patch.object(BS.os, "fdatasync", lambda fd: synced.append(fd) or real_fds(fd)), \
+                mock.patch.object(BS.os, "sync", lambda: synced.append("sync")), mock.patch.object(BS.os, "fsync", lambda fd: synced.append(fd)):
+            BS.shred(os.path.join(d, "ruleset-src"), bulk=False)
+        self.assertEqual(ran, [])                          # no shred per file
+        self.assertEqual(len(seen), 20)
+        self.assertEqual(set(seen), {b""})                 # every file held only zeros when it was unlinked
+        self.assertLessEqual(len(synced), 20)              # at most one sync per file
+        self.assertNotIn("sync", synced)                   # never every program's data
+        self.assertFalse(os.path.exists(os.path.join(d, "ruleset-src")))
+
+
+class BundleSecretsSweep(unittest.TestCase):
+    KEY = "0123456789abcdef0123456789abcdef01234567"
+
+    def setUp(self):
+        self.t = tempfile.mkdtemp()
+        self.b = os.path.join(self.t, "bundle")
+        write(os.path.join(self.b, "v4", "etc", "client.keys"), "001 ag1 any %s\n" % self.KEY)
+        os.makedirs(os.path.join(self.b, "state"))
+        self.work = os.path.join(self.t, "work")
+        os.makedirs(self.work)
+
+    def tearDown(self):
+        shutil.rmtree(self.t, ignore_errors=True)
+
+    def tgz(self, path, members):
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with tarfile.open(path, "w:gz") as t:
+            for name, data in members.items():
+                i = tarfile.TarInfo(name)
+                i.size = len(data)
+                t.addfile(i, io.BytesIO(data))
+
+    def sweep(self, **kw):
+        return quiet(BS_4.sweep, self.b, [self.work], (), False, [self.t], **kw)
+
+    def test_a_carried_value_inside_an_archive_is_found(self):
+        """Values inside a gzip archive were not seen by the raw search."""
+        self.tgz(os.path.join(self.b, "logs", "evidence.tar.gz"), {"x/log.txt": ("key %s\n" % self.KEY).encode()})
+        rc, out = self.sweep()
+        self.assertEqual(rc, 1, out)
+        self.assertIn("key of agent 001 in %s:x/log.txt" % os.path.join(self.b, "logs", "evidence.tar.gz"), out)
+
+
+    def test_an_installer_credentials_archive_in_the_work_directory_is_named_not_failed(self):
+        self.tgz(os.path.join(self.work, "v5-install", "wazuh-install-files.tar"),
+                 {"wazuh-install-files/wazuh-passwords.txt": b"x", "wazuh-install-files/admin-key.pem": b"-----BEGIN PRIVATE KEY-----\n"})
+        rc, out = self.sweep()
+        self.assertEqual(rc, 0, out)
+        self.assertIn("v5-install/wazuh-install-files.tar (holds installer credentials", out)
+
+    def test_cluster_bundle_values_are_read_from_the_rollback_archive(self):
+        shutil.rmtree(os.path.join(self.b, "v4", "etc"))
+        self.tgz(os.path.join(self.b, "v4", "rollback", "var-ossec.tar.gz"),
+                 {"var/ossec/etc/client.keys": ("002 ag2 any %s\n" % self.KEY).encode(),
+                  "var/ossec/etc/ossec.conf": b"<ossec_config><cluster><key>2123456789abcdef0123456789abcdef</key></cluster></ossec_config>",
+                  "var/ossec/etc/authd.pass": b"enrollment-password-28-bytes\n"})
+        vals = BS_4.carried_values(self.b)
+        self.assertEqual(sorted(vals), ["4.x cluster key", "enrollment password", "key of agent 002"])
+
+    def test_the_identity_stage_state_is_not_another_bundle(self):
+        """The identity stage keeps its own journal.ndjson; it was named as another migration bundle."""
+        write(os.path.join(self.b, "identity-stage", "journal.ndjson"), "{}\n")
+        os.makedirs(os.path.join(self.b, "identity-stage", "state"))
+        other = os.path.join(self.t, "bundle-a")
+        write(os.path.join(other, "journal.ndjson"), "{}\n")
+        os.makedirs(os.path.join(other, "state"))
+        self.assertEqual(BS_4.other_bundles(self.b, [self.t]), [os.path.realpath(other)])
+
+
+if __name__ == "__main__":
+    unittest.main()

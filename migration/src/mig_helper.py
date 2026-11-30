@@ -8,7 +8,7 @@
                                  every policy's body and each index's policy into ism-4x.json beside it
 5.x side (import)
   import-saved-objects <ndjson> custom dashboards as a view of the migrated history
-  group-versions, feed-status, feed-wait, task-manager-repo, wpk-repo, wpk-guess, repo-norm   the agent upgrade
+  group-versions, feed-status, feed-wait, sync-seen, task-manager-repo, wpk-repo, wpk-guess, repo-norm   the agent upgrade
   agents-state [OUT]            where the agents are now: connected on 5.x or 4.x, disconnected, never connected
   decisions-section, ruleset-review, ruleset-answers-differ, ruleset-open, ruleset-merge, ruleset-hints, rmig-check,
   rmig-outcome                  the ruleset tool's questions and outcomes
@@ -655,22 +655,36 @@ def group_versions():
     return 0
 
 
-# ------------------------------------------------------------------ the ruleset tool (rmig) at the commit the build manifest pins
+# ------------------------------------------------------------------ the ruleset tool (rmig), the one the one-file build carries
 RMIG_REVIEW_BLOCK = "## Review before activate"
 COVERED_CODE, TELEMETRY_CODES = "RM-S-STOCK-COVERED", ("RM-R-TELEMETRY", "RM-R-TELEMETRY-UNTAGGED")
 
 
 def rmig_pin():
-    """The rmig commit this tool was tested with (manifest/builds.json, ruleset_tool)."""
+    """What the build manifest says of the ruleset tool (manifest/builds.json, ruleset_tool): where it comes from."""
     return build_manifest().get("ruleset_tool") or {}
+
+
+def rmig_commit(rmig_dir):
+    """The ruleset tool's commit: the one the one-file build recorded beside its copy (SOURCE, "commit <sha>"), else the
+    git checkout's HEAD, else ""."""
+    try:
+        for line in open(os.path.join(rmig_dir, "SOURCE")):
+            if line.startswith("commit "):
+                return line.split(None, 1)[1].strip()
+    except OSError:
+        pass
+    try:
+        return subprocess.run(["git", "-C", rmig_dir, "rev-parse", "HEAD"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                              universal_newlines=True, timeout=10).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        return ""
 
 
 def rmig_check(rmig_dir):
     """R1: the ruleset tool at rmig_dir knows what this tool passes it and reads from it: the mandatory review
     (RM-P-REVIEW-PENDING), --findings on migrate, plan and build, and --engine-limit on activate. An older rmig refuses
-    --findings (exit 2) and never stops for the review. The commit is named when the directory is a git checkout."""
-    pin = rmig_pin()
-    want = (pin.get("commit") or "")[:12] or "the pinned commit"
+    --findings (exit 2) and never stops for the review. The commit is named when it is known (rmig_commit)."""
     need = {"rmig/reasons.py": "RM-P-REVIEW-PENDING", "rmig/cli.py": "--findings", "rmig/api/commands.py": "--engine-limit"}
     missing = []
     for rel, token in need.items():
@@ -680,19 +694,12 @@ def rmig_check(rmig_dir):
             txt = ""
         if token not in txt:
             missing.append("%s (%s)" % (token, rel))
-    head = ""
-    try:
-        head = subprocess.run(["git", "-C", rmig_dir, "rev-parse", "HEAD"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                              universal_newlines=True, timeout=10).stdout.strip()
-    except (OSError, subprocess.SubprocessError):
-        pass
+    head = rmig_commit(rmig_dir)
     at = (" at commit %s" % head[:12]) if re.fullmatch(r"[0-9a-f]{40}", head or "") else ""
     if missing:
-        print("ruleset tool %s%s is older than the one this tool was tested with (%s, %s): it lacks %s"
-              % (rmig_dir, at, want, pin.get("source", "tools/ruleset-migration"), ", ".join(missing)))
+        print("ruleset tool %s%s is older than this tool needs: it lacks %s" % (rmig_dir, at, ", ".join(missing)))
         return 1
-    note = "" if not at or head.startswith(pin.get("commit", "-")) else " (tested with %s)" % want
-    print("ruleset tool %s%s: mandatory review, --findings and the detector cap known%s" % (rmig_dir, at, note))
+    print("ruleset tool %s%s: mandatory review, --findings and the detector cap known" % (rmig_dir, at))
     return 0
 
 
@@ -1470,6 +1477,66 @@ def feed_wait(log_path="/var/wazuh-manager/logs/wazuh-manager.log", max_s="3600"
         _sleep(poll_s)
 
 
+_SYNC_RX = re.compile(r"^(\d{4}/\d\d/\d\d \d\d:\d\d:\d\d) .*\[CM::Sync\] Successfully synchronized space 'custom'")
+
+
+def _log_files(log_path, since):
+    """The manager log and, when it rotated since, its rotated copies (any wazuh-manager*.log or .log.gz under the logs
+    folder written since then): a rotation between the rules' switch and the sync line must not hide the line."""
+    out = [log_path]
+    base = os.path.dirname(log_path)
+    for r, _, fs in os.walk(base):
+        for f in fs:
+            p = os.path.join(r, f)
+            if p != log_path and f.startswith("wazuh-manager") and (f.endswith(".log") or f.endswith(".log.gz")):
+                try:
+                    if os.path.getmtime(p) >= since - 5:
+                        out.append(p)
+                except OSError:
+                    pass
+    return out
+
+
+def rules_synced(log_path, since):
+    """B12 (E24-events): the time of the first "[CM::Sync] Successfully synchronized space 'custom'" line written at or
+    after since (an epoch; the manager writes its local time), in the manager log or a copy rotated since; None when
+    there is none yet. The engine uses the rules switched on only from that line on (about 2 min later)."""
+    since = int(float(since))
+    found = None
+    for p in _log_files(log_path, since):
+        try:
+            f = gzip.open(p, "rt", errors="replace") if p.endswith(".gz") else open(p, errors="replace")
+        except OSError:
+            continue
+        with f:
+            try:
+                for line in f:
+                    if "Successfully synchronized space 'custom'" not in line:
+                        continue
+                    m = _SYNC_RX.match(line)
+                    if not m:
+                        continue
+                    try:
+                        t = int(time.mktime(time.strptime(m.group(1), "%Y/%m/%d %H:%M:%S")))
+                    except ValueError:
+                        continue
+                    if t >= since and (found is None or t < found[0]):
+                        found = (t, m.group(1))
+            except (OSError, EOFError):
+                continue
+    return found[1] if found else None
+
+
+def sync_seen(log_path, since):
+    """sync-seen <manager log> <epoch>: exit 0 (and the line's time) once the manager synchronized the rules switched on
+    at or after epoch; exit 1, quietly, while it has not."""
+    t = rules_synced(log_path, since)
+    if t:
+        print("sync-seen: the manager synchronized your rules at %s (its log's own time)" % t)
+        return 0
+    return 1
+
+
 def _outside_comments(text, i):
     return text.rfind("<!--", 0, i) <= text.rfind("-->", 0, i)
 
@@ -1727,7 +1794,7 @@ def agents_state(out=None):
 if __name__ == "__main__":
     cmd, args = (sys.argv[1] if len(sys.argv) > 1 else ""), sys.argv[2:]
     fn = {"export-saved-objects": export_saved_objects,
-          "import-saved-objects": import_saved_objects, "feed-status": feed_status, "feed-wait": feed_wait, "group-versions": group_versions, "retention-4x": retention_4x, "source-version": source_version,
+          "import-saved-objects": import_saved_objects, "feed-status": feed_status, "feed-wait": feed_wait, "sync-seen": sync_seen, "group-versions": group_versions, "retention-4x": retention_4x, "source-version": source_version,
           "decisions-section": decisions_section, "wpk-repo": wpk_repo, "wpk-guess": wpk_guess, "repo-norm": repo_norm_cmd, "task-manager-repo": task_manager_repo, "rmig-check": rmig_check, "ruleset-review": ruleset_review, "ruleset-answers-differ": ruleset_answers_differ, "ruleset-open": ruleset_open, "ruleset-merge": ruleset_merge, "ruleset-hints": ruleset_hints, "rmig-outcome": rmig_outcome, "cluster-nodes": cluster_nodes, "dash-probe": dash_probe, "bundle-settle": bundle_settle, "index-pattern": index_pattern, "strip-stock-examples": stock_examples, "agents-state": agents_state, }.get(cmd)
     if not fn:
         sys.exit(__doc__)

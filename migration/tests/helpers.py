@@ -9,6 +9,7 @@
   rmig checkout and MIG_TEST_STOCK_RULESET a 4.14.10 /var/ossec/ruleset (rules/, decoders/); a case that needs one that is
   not found is skipped and says which variable to set (needs()).
 """
+import atexit
 import importlib.util
 import json
 import os
@@ -48,6 +49,37 @@ def runs(tree, name):
 
 
 RMIG_SKIP = "needs the ruleset migration tool: set MIG_TEST_RMIG_DIR"
+
+
+def _rmig_stand_in():
+    """A stand-in for the ruleset migration tool, written at start: the names the one-file build checks for and an
+    answer to --help; it migrates nothing. Removed at exit."""
+    import atexit
+    d = tempfile.mkdtemp(prefix="rmig-stand-in-")
+    atexit.register(shutil.rmtree, d, True)
+    files = {"NOTICE": "A stand-in for the ruleset migration tool, for the build tests only: it migrates nothing.\n",
+             "rmig/__init__.py": "",
+             "rmig/__main__.py": "import sys\nprint('usage: python3 -m rmig COMMAND (a stand-in: it migrates nothing)')\n"
+                                 "sys.exit(0 if sys.argv[1:] in ([], ['--help']) else 2)\n",
+             "rmig/reasons.py": "REVIEW_PENDING = 'RM-P-REVIEW-PENDING'\n",
+             "rmig/cli.py": "OPTIONS = ['--findings']\n",
+             "rmig/api/__init__.py": "",
+             "rmig/api/commands.py": "OPTIONS = ['--engine-limit']\n"}
+    for rel, text in files.items():
+        os.makedirs(os.path.dirname(os.path.join(d, rel)), exist_ok=True)
+        with open(os.path.join(d, rel), "w") as f:
+            f.write(text)
+    return d
+
+
+# The one-file build embeds the ruleset tool: the cases that build take it from MIG_TEST_RMIG_DIR when set, else from
+# the stand-in, so they need neither the network nor the private repository. A case that tests where the build gets it
+# sets these variables itself.
+RMIG_STAND_IN = _rmig_stand_in()
+if not os.environ.get("RMIG_SRC_DIR"):
+    os.environ["RMIG_SRC_DIR"] = os.environ.get("MIG_TEST_RMIG_DIR") or RMIG_STAND_IN
+    if not os.environ.get("MIG_TEST_RMIG_DIR"):
+        os.environ.setdefault("RMIG_SRC_COMMIT", "stand-in")
 STOCK_SKIP = "needs the 4.14.10 stock ruleset: set MIG_TEST_STOCK_RULESET"
 
 
@@ -70,6 +102,30 @@ def needs(rmig="", stock=""):
     if stock is None:
         return unittest.skip(STOCK_SKIP)
     return lambda case: case
+
+
+_UNPACKED = {}
+
+
+def _unpacked(pack, name):
+    """The pack (converter/refpack.py) unpacked once per process into a temporary folder named name."""
+    if pack not in _UNPACKED:
+        rp = load(os.path.join(SRC, "converter", "refpack.py"), "refpack_tests")
+        d = tempfile.mkdtemp(prefix="unpacked-")
+        atexit.register(shutil.rmtree, d, True)
+        rp.unpack(pack, os.path.join(d, name))
+        _UNPACKED[pack] = os.path.join(d, name)
+    return _UNPACKED[pack]
+
+
+def ref_dir(name):
+    """The folder of the reference pack src/converter/refs/<name>.txt, as the tool unpacks a stock reference."""
+    return _unpacked(os.path.join(SRC, "converter", "refs", name + ".txt"), name)
+
+
+def fixture_dir(name):
+    """The folder of the test fixtures pack tests/fixtures/<name>.txt (each file with its own mode)."""
+    return _unpacked(os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures", name + ".txt"), name)
 
 
 class Shell:

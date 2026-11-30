@@ -1,0 +1,119 @@
+# Before you start
+
+Read this page before the export. It lists what each machine needs, how to get the tool, and the choices to make first.
+
+## What you need
+
+On the Wazuh 4.x machine and on the Wazuh 5.x machine:
+
+- bash, Python 3.8 or later (its standard library is enough) and gpg. Ubuntu 22.04 and 24.04, Red Hat Enterprise
+  Linux 9 and Amazon Linux 2023 have them by default.
+- Root access. Every command of the tool runs as root.
+
+On the Wazuh 4.x machine:
+
+- Free disk space for the copy of the old alerts and archives, and for the file the export writes.
+- The file `wazuh-install-files.tar` that the Wazuh 4.x installation assistant wrote. It holds the admin passwords.
+  The export looks for it in the current folder and in `/root`. If it cannot find it, it asks where it is.
+
+On a cluster, also:
+
+- On the master: ssh (OpenSSH 7.6 or later), and an SSH user and key that reach the other nodes (root, or a user who
+  can use sudo without a password).
+- On the other nodes: bash and base64. On the 5.x workers, Python 3 (when there is none, the tool uses the one Wazuh
+  5.x includes).
+
+The tool carries what else it needs inside its one file:
+
+- The identity tool of Wazuh 5.0 (`wazuh-migrate-identity.py`, from `tools/migration` in `wazuh/wazuh`). It carries
+  the agents. The file carries it at the commit its build manifest names (`migration/src/manifest/builds.json`).
+- The ruleset migration tool (`rmig`). It converts your own rules, decoders and lists. It is taken when the file is
+  built, so each file carries the current one. `./wazuh-migrate.sh --version` names its commit.
+
+## The Wazuh 5.x machines
+
+- **Operating system and hardware.** The recommended operating systems for 5.0 are Amazon Linux 2023, Ubuntu 24.04
+  and 26.04, and Red Hat Enterprise Linux 9 and 10. An all-in-one host needs 8 GB of RAM, 4 CPU cores and 20 GB of
+  free disk space. See [Requirements](../../ref/getting-started/requirements.md).
+- **Ports.** The 4.x agents connect on `1514/tcp`, and enroll on `1515/tcp`. The agents upgraded to 5.0 connect and
+  enroll on `1517/tcp`. Open the three ports to the agents on the 5.0 Wazuh manager nodes, once the import is done
+  (see [Install Wazuh 5.x](./install-5x.md)).
+- **Agent address.** Every 4.x agent connects to the address in `<client><server><address>` of its `ossec.conf`. The
+  Wazuh manager 5.0 must be reachable at that address, or you change it on every agent. Once upgraded, a 5.0 agent also
+  checks that this address is in the certificate of the Wazuh manager. On an all-in-one host, the certificate has the
+  addresses of the network interfaces of the host. On a cluster, it has the `ip` and `dns` values of each Wazuh manager
+  node in `config.yml`. Add a DNS name, a public or NAT address, or a load balancer with `-as|--agent-san` when you
+  install 5.0. See [The address agents dial](../../ref/configuration/command-line-options.md#the-address-agents-dial)
+  and [Agents that reach the manager by a name](./upgrade-agents.md#agents-that-reach-the-manager-by-a-name).
+- **Backup.** Back up the 4.x deployment as described in the 4.x
+  [Backup guide](https://documentation.wazuh.com/4.14/migration-guide/creating/wazuh-central-components.html). If the
+  hosts are virtual machines, a snapshot of each one is the simplest rollback.
+
+## Get the tool
+
+The tool is one file, `wazuh-migrate.sh`. Get it in one of these ways:
+
+- **From a build.** The build workflow publishes it with the installation assistant files, named
+  `wazuh-migrate-<version>-<revision>.sh`. Copy it to the machine and name it `wazuh-migrate.sh`.
+- **Build it yourself** from this repository with `bash builder.sh -m`. It writes `wazuh-migrate.sh` at the
+  repository root. See [Build the migration tool](../../dev/migration/build.md).
+
+You need the same file on the Wazuh 4.x machine and on the Wazuh 5.x machine. Put it in a folder of root, for example
+`/root`, and let root run it:
+
+```
+sudo chmod 700 wazuh-migrate.sh
+```
+
+## Check the tool
+
+Two commands check the file. Neither changes anything.
+
+```
+sudo ./wazuh-migrate.sh --version
+```
+
+It shows the tool's fingerprint, the commit of the ruleset tool it carries and the identity tool it carries, for
+example:
+
+```
+wazuh-migrate.sh b8c216b32bfbba37 (tool fingerprint)
+ruleset tool wazuh/intelligence-data tools/ruleset-migration at commit fcfd48fb4555d8b3dda03213c38bb69c134c483a (fetched at main): embedded
+identity tool embedded: wazuh/wazuh tools/migration/wazuh-migrate-identity.py at f3da36e4fda342bab5949897fe1b7ef2eec1c58b (sha256 dff28a0fa5f58bf2)
+```
+
+```
+sudo ./wazuh-migrate.sh --self-test
+```
+
+It checks that the file is complete and unchanged (its checksum and fingerprints) and that every script in it can be
+read. The last line is `self-test passed`. If it says `self-test FAILED`, or that the file "is damaged or was
+changed", get the file again.
+
+## Choose where Wazuh 5.x goes
+
+You can install Wazuh 5.x in two ways. The tool works with both.
+
+- **New machines.** Wazuh 4.x stays on its machines. You can start it again after the export, and export again just
+  before you switch it off (see [Export again before you switch Wazuh 4.x off](export-again.md)). Plan how the agents
+  will reach the new machines: moving the name or address they already use keeps the events they kept during the stop
+  (see [Point your agents to Wazuh 5.x](import.md#point-your-agents-to-wazuh-5x)).
+- **The same machine.** You export, remove Wazuh 4.x, install Wazuh 5.x and import. The export file is then your only
+  copy of the 4.x data. Read [Install Wazuh 5.x](install-5x.md) before the export: it lists what to copy off the
+  machine first.
+
+## Keep the stop short
+
+The export stops the Wazuh 4.x manager. While it is stopped, your agents keep their events and send them once they
+reach a manager again, but only their last few minutes:
+
+- A Wazuh 4.x Linux agent keeps about its last 1,000 events (about 10 minutes at a normal rate) and drops the older ones.
+- Windows event logs wait in the Windows event log, and are kept.
+
+So plan to install Wazuh 5.x and import soon after the export.
+
+## Choose a passphrase
+
+The export file holds your agents' keys and password hashes, so it is encrypted. Choose a passphrase of at least 12
+characters (a few words work well) and keep it safe: nobody can open the file without it, you included. See
+[Troubleshooting and exit codes](troubleshooting.md#the-passphrase-and-the-file) for how the tool keeps it.

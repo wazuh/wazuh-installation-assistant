@@ -1,0 +1,143 @@
+# Upgrade an agent by hand
+
+You can upgrade an agent yourself, without the migration tool. This worked in a lab for a Linux agent (Red Hat 9,
+`.rpm` package) and for a Windows agent (Windows Server 2022), in about two minutes each.
+
+Do the steps in this order. The program of step 5 comes with the Wazuh 5.x package, so a Wazuh 4.x agent does not have
+it yet. Run the commands as root on Linux, and in PowerShell as Administrator on Windows.
+
+## 1. Get the Wazuh 5.x agent package
+
+Get the package for the agent's system:
+
+- For a published release: packages.wazuh.com. The last lines of the Wazuh 5.x installation point to the agent
+  installation guide.
+- For a development build: the `artifact_urls.yaml` that Wazuh 5.x was installed from lists it
+  (`wazuh_agent_x86_64_rpm`, `wazuh_agent_amd64_deb`, `wazuh_agent_windows`, ...).
+
+Download it on the agent's machine, for example into `/root` or `C:\`, with its address (URL) and file name:
+
+- Linux:
+
+  ```
+  cd /root && curl -fsSLO URL
+  ```
+
+- Windows:
+
+  ```
+  Invoke-WebRequest -Uri URL -OutFile C:\wazuh-agent-5.0.0.msi
+  ```
+
+In the commands below, use the file name of your package.
+
+## 2. Install it over the Wazuh 4.x agent
+
+Run this in the folder where the file is. The agent keeps its ID and key, and restarts on Wazuh 5.x by itself, still
+on its old manager address. Until step 5 it does not check that it talks to your manager: its log says "TLS
+verification is DISABLED".
+
+- Linux, `.rpm` package:
+
+  ```
+  dnf install -y ./wazuh-agent-5.0.0.x86_64.rpm
+  ```
+
+  `.deb` package:
+
+  ```
+  apt-get install -y ./wazuh-agent_5.0.0_amd64.deb
+  ```
+
+- Windows:
+
+  ```
+  Start-Process msiexec.exe -ArgumentList '/i C:\wazuh-agent-5.0.0.msi /qn' -Wait
+  ```
+
+  It prints nothing when it works. Check it with this command; the file names 5.0.0:
+
+  ```
+  Get-Content "C:\Program Files (x86)\ossec-agent\VERSION.json"
+  ```
+
+## 3. Set its manager address
+
+Set the agent's manager address to an address in the Wazuh 5.x certificate. Most often it is the manager's IP
+address, the one the tool's line names. It is the `<address>` inside `<client><server>` in the agent's `ossec.conf`:
+
+- Linux: `/var/ossec/etc/ossec.conf`
+- Windows: `C:\Program Files (x86)\ossec-agent\ossec.conf` (the Wazuh 5.x package keeps that folder).
+
+Change it with a text editor, or with these commands. Replace `OLD` with the address it has now and `IP` with the new
+one:
+
+- Linux:
+
+  ```
+  sed -i 's#<address>OLD</address>#<address>IP</address>#' /var/ossec/etc/ossec.conf
+  ```
+
+- Windows:
+
+  ```
+  $f = "C:\Program Files (x86)\ossec-agent\ossec.conf"; (Get-Content $f) -replace "<address>OLD</address>", "<address>IP</address>" | Set-Content $f
+  ```
+
+  It prints nothing when it works. Check it with this command; it shows the new address:
+
+  ```
+  Select-String -Path $f -Pattern "<address>"
+  ```
+
+## 4. Make an enrollment token on the Wazuh 5.x manager
+
+On the Wazuh 5.x manager (on a cluster, on the master), with `IP` the address of step 3:
+
+```
+umask 077
+/var/wazuh-manager/bin/wazuh-manager-authd --create-enrollment-token --address IP --no-credential > /root/agent.token
+```
+
+The token goes into the file, which only root can read (`umask 077`). The screen shows a few lines about it (its id,
+the endpoint, when it expires, the pin, "credential: no") and a warning about using an IP address. Both are expected.
+This token cannot enroll an agent: it only lets the agent check the manager.
+
+Copy the file to the agent's machine, for example as `/root/agent.token` or `C:\agent.token`.
+
+## 5. Install the manager's CA on the agent
+
+Stop the agent, run `wazuh-agent-auth`, and start the agent:
+
+- Linux:
+
+  ```
+  systemctl stop wazuh-agent
+  /var/ossec/bin/wazuh-agent-auth --token-file /root/agent.token --certs-only
+  systemctl start wazuh-agent
+  ```
+
+- Windows:
+
+  ```
+  Stop-Service WazuhSvc
+  & "C:\Program Files (x86)\ossec-agent\wazuh-agent-auth.exe" --token-file C:\agent.token --certs-only
+  Start-Service WazuhSvc
+  ```
+
+It says "anchor installed" and writes the CA to `/var/ossec/etc/certs/root-ca.pem` (Windows: `certs\root-ca.pem` in
+the agent's folder). Warnings about the "legacy `<client>` block" are expected.
+
+Then delete both copies of the token file: the one on the agent (`/root/agent.token` or `C:\agent.token`) and the one
+on the manager (`/root/agent.token`).
+
+## After the upgrade
+
+Step 5 is needed: Wazuh 5.x does not send its CA to an agent upgraded by hand.
+
+The agent's settings end as after the tool's upgrade: its `ossec.conf` stays the Wazuh 4.x one, with the new address.
+A later `--upgrade-agents` shows the agent as "already on Wazuh 5.x and connected securely to your manager" and never
+asks it again.
+
+Not tried yet: macOS (its Wazuh 5.x installer stops when the CA is missing, so these steps do not apply as they are),
+`.deb` packages, and the `WAZUH_ENROLLMENT_TOKEN` setting the package mentions while it installs.

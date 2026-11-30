@@ -59,6 +59,18 @@ def num(rx, s):
 
 
 # ------------------------------------------------------------------------------------------------ one line per part
+def tools_line():
+    """The tool and the ruleset tool this run used: the tool fingerprint, and the ruleset tool commit the one-file build
+    recorded (or the folder given instead)."""
+    if env("WM_RMIG_COMMIT") and (not env("RMIG_DIR") or env("RMIG_DIR") == env("WM_RMIG_DIR")):
+        rmig = "the ruleset tool at commit %s" % env("WM_RMIG_COMMIT")
+    elif env("RMIG_DIR"):
+        rmig = "the ruleset tool in %s" % env("RMIG_DIR")
+    else:
+        rmig = "no ruleset tool"
+    return "Tools: wazuh-migrate %s, with %s." % (env("WM_TOOL_FP") or "?", rmig)
+
+
 def note_of(part, imported=True):
     """(note, earlier): this run's note of the part, else (import) the record of an earlier run of the same file."""
     n = jload(os.path.join(env("PARTNOTES"), part + ".json"))
@@ -293,8 +305,8 @@ def monitoring_section(bundle):
     lines = ["## Wazuh 4.x watched its own machine (agent 000)", "",
              "On Wazuh 4.x the manager also watched the machine it ran on, as agent 000: file integrity (syscheck), log "
              "collection (localfile), rootcheck and SCA. The Wazuh 5.x manager does not: its configuration has none of "
-             "these. Nothing was installed for this. To keep watching that machine, install a Wazuh agent on it (README, "
-             "\"The manager's own machine (agent 000)\"). The alerts agent 000 raised on Wazuh 4.x stay in the old alerts.", ""]
+             "these. Nothing was installed for this. To keep watching that machine, install a Wazuh agent on it (migration "
+             "guide, \"The manager's own machine (agent 000)\"). The alerts agent 000 raised on Wazuh 4.x stay in the old alerts.", ""]
     any_own = False
     for name, conf, stock in mans:
         own = own_settings(conf, stock)
@@ -479,9 +491,9 @@ def agents_todo(cmd, cluster, nodes_file, ip, state, facts_path):
         where = "this machine%s" % (" (%s)" % ip if ip else "")
     up = "sudo %s import --upgrade-agents" % cmd
     out = []
-    if now is None:
-        return ["Point your agents to %s; once they show as connected, run: %s" % (where, up)]
     facts = (jload(facts_path, {}) or {}).get("agents", {})
+    if now is None:
+        return ["Point your agents to %s; once they show as connected, run: %s" % (where, up)] + windows_line(facts, {}, up)
     on4x = [i for i in now.get("never", []) if (facts.get(i) or {}).get("status") == "active"]
     n4 = len(now.get("on4", [])) + len(now.get("back") or [])
     nd = len(now.get("disconnected", [])) + len(on4x)
@@ -497,7 +509,39 @@ def agents_todo(cmd, cluster, nodes_file, ip, state, facts_path):
             nd, "" if nd == 1 else "s", where, up))
     elif n4:
         out.append("Upgrade your agents to Wazuh 5.x: %s" % up)
-    return out
+    w = windows_line(facts, now, up)
+    if w:      # the plain upgrade line gives way to it (the same command)
+        out = [l for l in out if not l.startswith("Upgrade your agents to Wazuh 5.x: ")]
+    return out + w
+
+
+def windows_line(facts, now, up):
+    """B12 (E24-events): a 4.x Windows agent's event-log events are not analysed by Wazuh 5.x until the agent runs 5.x: one
+    plain line when the file has Windows agents not on Wazuh 5.x yet."""
+    on5 = set(now.get("on5") or []) | set(now.get("off5") or [])
+    if any(((a or {}).get("os") or {}).get("platform") == "windows" and i not in on5 for i, a in (facts or {}).items()):
+        return ["Windows event logs from your Windows agents are not analysed until those agents are upgraded: run %s right "
+                "after the import." % up]
+    return []
+
+
+TODO_GROUPS = ("settings", "ruleset", "alerts.retention", "archives.retention", "dashboards.left", "users.left", "alerts.left",
+               "archives.left", "settings.agent000", "agents")
+
+
+def todo_union(home, groups, sel):
+    """B12 (E23-aio-same A4): the "To do later" list shrank on a later run that loaded only some parts (--only): a part this
+    run did not take keeps the lines an earlier run gave it (import/todo-open.json); a part it took has this run's."""
+    p = os.path.join(home, "todo-open.json")
+    saved = jload(p, {}) or {}
+    for g in TODO_GROUPS:
+        if g.split(".")[0] in sel:
+            saved[g] = groups.get(g, [])
+    try:
+        write(p, json.dumps(saved, indent=1) + "\n")
+    except OSError:
+        pass
+    return [l for g in TODO_GROUPS for l in (saved.get(g) or [])]
 
 
 def cmd_import_end(summary_path, *kept):
@@ -510,6 +554,7 @@ def cmd_import_end(summary_path, *kept):
     cluster = env("CLUSTER") == "1"
     ip = env("WM_HOST_IP")
     todo = []
+    groups = {}          # B12 (E23-aio-same A4): each line under the part it belongs to
     done = {p: import_status(p) for p in ORDER if p in sel}
     loaded = {p for p, st in done.items() if st and st.startswith(("done", "unchanged"))}
     # what could not be migrated, and what to do
@@ -524,6 +569,7 @@ def cmd_import_end(summary_path, *kept):
         if redo:
             todo.append(redo_line(redo))
         todo += left
+        groups["settings"], todo = todo, []
         # B11 (E23-cluster-deb D5): "New events are not archived" asks nothing of the person: the report's "What was
         # loaded" says it (the settings line), not the To do list
     if "ruleset" in loaded:
@@ -537,32 +583,36 @@ def cmd_import_end(summary_path, *kept):
         if n and "not active" in (n.get("summary") or ""):
             todo.append("Your rules are loaded but not switched on: some did not give the same alerts as on Wazuh 4.x. Read %s, "
                         "then switch them on (the command is in it)." % os.path.join(home, "reports", "ruleset-report.md"))
+        groups["ruleset"], todo = todo, []
     for p, opt, what in (("alerts", "--alerts-retention", "Your old alerts"), ("archives", "--archives-retention", "Your archives")):
         n, _ = note_of(p)
         m = re.search(r"the oldest month, (\S+), is deleted on (\d{4}-\d\d-\d\d)", (n or {}).get("summary") or "")
         if m and "That is within a week" in n["summary"]:      # E18-cluster-deb D5: said where the person reads it
-            todo.append("%s of %s are deleted on %s, within a week: to keep them longer, run the same command again with %s and a "
-                        "longer time, for example %s 400d." % (what, m.group(1), m.group(2), opt, opt))
+            groups.setdefault(p + ".retention", []).append(
+                "%s of %s are deleted on %s, within a week: to keep them longer, run the same command again with %s and a "
+                "longer time, for example %s 400d." % (what, m.group(1), m.group(2), opt, opt))
     for p in ("dashboards", "users", "alerts", "archives"):
         n, _ = note_of(p)
         if n and n.get("carried") is False and "unchanged since" not in (n.get("summary") or "") and p in sel:
             s = re.sub(r"^the ", "The ", n.get("summary") or "")
-            todo.append("%s were not loaded: %s." % (NAMES[p], s.rstrip(".")))
+            groups.setdefault(p + ".left", []).append("%s were not loaded: %s." % (NAMES[p], s.rstrip(".")))
     if mon:
         w = [n for n, c, _ in managers4(bundle) if watched(c)]
         if len(w) > 1:       # B11 (E23-cluster-deb D6): a cluster: the 4.x manager machines by name
-            todo.append("Wazuh 5.x does not watch its manager machines as 4.x did (agent 000 on %s). To keep watching them, install "
+            groups.setdefault("settings.agent000", []).append("Wazuh 5.x does not watch its manager machines as 4.x did (agent 000 on %s). To keep watching them, install "
                         "a Wazuh agent on each." % (", ".join(w[:-1]) + " and " + w[-1]))
         else:
-            todo.append("Wazuh 5.x does not watch its own machine as 4.x did (agent 000). To keep watching it, install a Wazuh agent on it.")
+            groups.setdefault("settings.agent000", []).append(
+                "Wazuh 5.x does not watch its own machine as 4.x did (agent 000). To keep watching it, install a Wazuh agent on it.")
     if "agents" in loaded and not os.path.exists(os.path.join(bundle, "identity-noagents", "MANIFEST")):
-        todo += agents_todo(cmd, cluster, env("NODES_FILE"), ip, state, os.path.join(home, "preflight", "fleet-facts.json"))
+        groups["agents"] = agents_todo(cmd, cluster, env("NODES_FILE"), ip, state, os.path.join(home, "preflight", "fleet-facts.json"))
+    todo = todo_union(home, groups, sel)
     # the report: one file, the import's section (and the agent upgrade's, when one ran)
     when = time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime())
     r = ["# Wazuh 4.x import: report", "",
          "Wazuh %s from %s, exported %s; imported %s. The whole output of this run: %s" % (
              src.get("version", "4.x"), src.get("host", "?"), (fmt.get("created") or "?").replace("T", " ").replace("Z", " UTC"),
-             when, env("RUNLOG")), ""]
+             when, env("RUNLOG")), "", tools_line(), ""]
     r += ["## To do later", ""] + (["%d. %s" % (k, t) for k, t in enumerate(todo, 1)] or ["Nothing."]) + [""]
     body = read(summary_path).splitlines()
     look = [i for i, l in enumerate(body) if l.startswith("Where to look")]
@@ -664,12 +714,16 @@ def todo_agent(i, name, words, cmd):
     w = re.sub(r";\s*it stays on 4\.x until then$", "", w)
     w = re.sub(r",?\s*\b(?:then|and) run again with --agents-moved (\S+)", r", then run: %s --agents-moved \1" % up, w)
     w = re.sub(r"\brun again with --agents-moved (\S+)", r"run: %s --agents-moved \1" % up, w)
+    # B12 (E25-aio-same G2): an agent still opening its session ("pending"): plain words and the command at the end
+    w = re.sub(r"agent is pending after \d+s of waiting \(.*?\): run the agents? (?:phase|upgrade) again once it is active",
+               "it was still connecting to Wazuh 5.x; in a few minutes, run: %s" % up, w)
     w = re.sub(r"\brun the upgrade again once it is connected", "once it is connected, run: %s" % up, w)
     w = re.sub(r"\s*\(run again once it is back\)", "; once it is back, run: %s" % up, w)
     return "%s: %s" % (who, w)
 
 
 AGENT_TODO = re.compile(r"^\d+\. (Point your agents to |Point the \d+ agents? not connected yet to |Upgrade your agents to Wazuh 5\.x: |"
+                        r"Windows event logs from your Windows agents |"
                         r"Agents? \S.* on Wazuh 5\.x but (does|do) not connect)")
 
 
@@ -683,11 +737,28 @@ def import_todo_after_upgrade(home):
         return
     items = [l for l in m.group(1).splitlines() if re.match(r"^\d+\. ", l)]
     keep = [re.sub(r"^\d+\. ", "", l) for l in items if not AGENT_TODO.match(l)]
+    tp = os.path.join(home, "todo-open.json")      # B12: a later import of other parts does not bring them back
+    saved = jload(tp, None)
+    if isinstance(saved, dict) and saved.pop("agents", None) is not None:
+        write(tp, json.dumps(saved, indent=1) + "\n")
     if len(keep) == len(items):
         return
     body = ["%d. %s" % (k, x) for k, x in enumerate(keep, 1)] or ["Nothing."]
     body.append("The agents: see \"Agent upgrade\" below.")
     write(p, t[:m.start(1)] + "\n".join(body) + t[m.end(1):])
+
+
+def where_after_upgrade(home):
+    """B12 (E25-cluster-rpm F-b): the import's "Where to look" said where the agents were at the import ("4 still report
+    to Wazuh 4.x") after every agent had moved to Wazuh 5.x: after --upgrade-agents it points to the upgrade's section,
+    which each run rewrites from its own state."""
+    p = os.path.join(home, "reports", "import-section.md")
+    t = read(p)
+    line = ("- Agents: Agents management > Summary. Where each agent is now (after the agent upgrade of %s): see "
+            "\"Agent upgrade\" below." % time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime()))
+    n = re.sub(r"(?m)^- Agents: Agents management > Summary\..*$", lambda _: line, t, count=1)
+    if n != t:
+        write(p, n)
 
 
 def cmd_upgrade_end(gate_log):
@@ -715,17 +786,18 @@ def cmd_upgrade_end(gate_log):
             r.append("- " + l)
     r.append("")
     if hand:
-        r += ["Agents that use a name may also be upgraded by hand, without this tool: README, \"Upgrading an agent by hand\".", ""]
+        r += ["Agents that use a name may also be upgraded by hand, without this tool: migration guide, \"Upgrade an agent by hand\".", ""]
     if todo:
         r += ["### To do later (agents)", ""] + ["%d. %s" % (k, t) for k, t in enumerate(todo, 1)] + [""]
     os.makedirs(os.path.join(home, "reports"), exist_ok=True)
     write(os.path.join(home, "reports", "upgrade-section.md"), "\n".join(r) + "\n")
     import_todo_after_upgrade(home)
+    where_after_upgrade(home)
     assemble(home)
     for t in todo:
         print("TODO\t" + t)
     if hand:
-        print("HAND\tYou can also upgrade %s by hand, without this tool (README, \"Upgrading an agent by hand\")." % ", ".join(hand))
+        print("HAND\tYou can also upgrade %s by hand, without this tool (migration guide, \"Upgrade an agent by hand\")." % ", ".join(hand))
     return 0
 
 
@@ -782,14 +854,16 @@ def cmd_export_end(summary_path, out_file, size, stopped):
     r = ["# Wazuh 4.x export: report", "",
          "Wazuh %s on %s, exported %s. The file: %s (%s). The whole output of this run: %s" % (
              src.get("version", "4.x"), src.get("host", "?"), (fmt.get("created") or "?").replace("T", " ").replace("Z", " UTC"),
-             out_file, size, env("RUNLOG")), ""]
+             out_file, size, env("RUNLOG")), "", tools_line(), ""]
     if todo:
         r += ["## To do", ""] + ["%d. %s" % (k, t) for k, t in enumerate(todo, 1)] + [""]
     if stopped:
         r += ["## Wazuh 4.x is stopped", "", stopped, "",
               "The export stopped the Wazuh 4.x manager and Filebeat before it copied, so nothing arrives after the copy, and "
-              "left them stopped (the indexer and the dashboard keep running). Agents keep their events while their manager is "
-              "down and send them when they reach a manager again, up to the size of their buffer.", ""]
+              "left them stopped (the indexer and the dashboard keep running). While their manager is down, Wazuh 4.x agents keep "
+              "their events and send them when they reach a manager again, but a Linux agent keeps only about its last 1,000 "
+              "events (a few minutes at a normal rate) and drops the older ones; Windows event logs wait in the Windows event "
+              "log and are kept. So install Wazuh 5.x and import soon after the export.", ""]
     body = read(summary_path).splitlines()
     r += ["## What the file carries", ""] + bullets(body) + [""]
     notes = log_lines(env("RUNLOG"), WARN)

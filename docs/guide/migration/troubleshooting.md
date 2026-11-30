@@ -1,0 +1,109 @@
+# Troubleshooting and exit codes
+
+## When a run stops
+
+When a run stops, the screen says in plain words what happened and what to do. It proposes running the same command
+again only when that can help. Most often, the same command goes on from where it stopped, and what is already loaded
+is not loaded again.
+
+## Exit codes
+
+| Code | Meaning | What to do |
+| - | - | - |
+| 0 | Done. | Nothing. |
+| 1 | A step failed before anything was loaded, or the export failed. When the export had already stopped Wazuh 4.x, its last line says so, with the command to start it again. The screen says which step, its last lines and where its log is. `import --upgrade-agents` also exits 1 when no agent was upgraded, or one failed. | Read the last lines and the log they name. |
+| 2 | Refused before anything was changed. The line says why: the version, the file, the passphrase, the place. | Fix what the line says, then run the same command again. |
+| 3 | A question is open (without a terminal), you chose to stop at one, or the recommended answer was to stop. The line says what to fix. | Answer the question or fix what the line says, then run the same command again. |
+| 4 | The import stopped part-way. The screen says which parts are loaded and which are not yet. | Run the same command again, after fixing what the screen says when it names a cause. What is loaded is not loaded again. |
+| 130 | Stopped with Ctrl-C. The screen says "Stopping" at once, then what is loaded and the command to go on (with the file as you gave it). | Run that command: it goes on, and what is loaded is not loaded again. |
+
+## The screen, the reports and the logs
+
+In a terminal the screen is short:
+
+- One line per part when it ends, for example `  Old alerts    done (5)`.
+- The progress of long copies and loads, on one line updated in place, for example `Loading your old alerts: 40 %`.
+  It shows only when the copy or load takes more than about 10 seconds, and the part's line replaces it at the end.
+  With `--quiet` and no terminal, there is a line at 25, 50 and 75 % at most.
+- After about 20 seconds without a line while a step runs, a line such as `Still checking your agents (1 min so far)`
+  (updated in place in a terminal and gone once the next line comes). The agent upgrade's wait says what it waits
+  for, again when that changes or after ten minutes.
+- At the end, one "To do later" list and the report's name.
+
+Without a terminal, or with `--verbose`, every line is printed with its time.
+
+The reports hold what left the screen:
+
+- The export's report is beside its log: `/root/wazuh-migrate/export-<time>/report.md`.
+- The import's report is `/root/wazuh-migrate/import/report.md`. It has what was loaded, a part that an earlier run of
+  the same file loaded apart, where to look in the dashboard, what the tool decided for you, the notes, the copies kept
+  to go back, and agent 000. Then comes the last agent upgrade's section.
+- The other reports a person reads are in `/root/wazuh-migrate/import/reports/`:
+  - `settings-report.md`: one row per section where the words are the same. A setting the tool decided by itself is
+    never said as "as you chose".
+  - `ruleset-report.md`: what happened to your rules, in plain words. It names the rules to set up by hand and those
+    left out: "Left out by the tool (recommended)" when the tool took its recommended answer, "as you chose" only when
+    you answered. The questions and their "Details:" point to it.
+  - `ruleset-report-full.md`: the ruleset tool's own report, for someone who knows Wazuh 5.x.
+  - `recipes/`: the written steps for the rules to set up by hand. It is the one folder the questions and the report
+    name.
+- The report names the log file, `logs/run-NN.log` under `/root/wazuh-migrate`. It holds every detail, the questions
+  and the answers (typed, or taken by the tool) included.
+
+About your rules: at the first questions, before your rules are loaded, the import says that they are switched on if
+every check passes, or that you are asked first. Until you answer that question, they are "switched on if you say
+yes". Then it says what happened. Its "Loaded from this file" line counts only what this file put in.
+
+## Without a terminal
+
+Without a terminal (from a script or a pipe), the run takes its recommended answers, as in a terminal. What it cannot
+guess (where the 4.x installation files are, a cluster's SSH access) stops it with exit code 3.
+
+With `--no-prompt`, it takes no answer by itself: it stops with exit code 3 at every question.
+
+Either way, it prints each open question with what its answer needs, and names the decisions file (JSON) to answer it
+in:
+
+- the import's: `/root/wazuh-migrate/import/decisions.json`, or the file given with `--decisions FILE`,
+- the export's: `/root/wazuh-migrate/export-decisions.json`.
+
+Run the same command again after answering: it goes on from there. Every way (a terminal, `--ask`, the decisions file)
+writes the same answers into the same file.
+
+## The passphrase and the file
+
+- The file holds your agents' keys and password hashes, so it is encrypted (gpg, AES-256, with an integrity check: a
+  changed or incomplete file is refused).
+- The archives part holds whatever Wazuh 4.x recorded. That can include passwords someone typed on a monitored
+  command line. Keep the export file as safe as the 4.x machine itself.
+- Choose a passphrase of at least 12 characters (a few words work well) and keep it: the file cannot be opened
+  without it.
+- The import asks the passphrase on every run: the file's content is never kept unencrypted between runs.
+- The passphrase is never written to disk, to a log, to the command line or to the environment.
+- For unattended runs, `--passphrase-file FILE` reads it from the first line of a file. The file must belong to the
+  user running the tool (root) and must not be readable by anyone else (`chmod 600`). Any other file is refused.
+
+Nothing unencrypted that holds a secret stays on disk after an export or an import, whether it finished or failed:
+
+- The copy the file is made from, and the file's decrypted content at import, are overwritten with zeros (written to
+  disk file by file) and deleted.
+- The tool's folder is searched for every secret value afterwards.
+- The copies the import keeps of the files Wazuh 5.x installed (`/root/wazuh-migrate/import/settings-installed/`, the
+  base of later imports) hold no secret: the cluster key in them is masked, and read again from the running manager
+  when they are used.
+- The copies it keeps to go back (`*.pre-migration`, readable by root only) are named in the import's report.
+
+## Common situations
+
+- **"the embedded tool does not match its sha256 ... the file is damaged or was changed"**: get `wazuh-migrate.sh`
+  again, and check it with `sudo ./wazuh-migrate.sh --self-test`.
+- **The export refuses the version**: only Wazuh 4.14.0 to 4.14.11 are supported. Upgrade an older Wazuh 4.x to
+  4.14.11 first.
+- **The export cannot find `wazuh-install-files.tar`**: run it in the folder that holds the file, or answer the
+  question with its place.
+- **The import refuses to start and says that the agent upgrade is running**: a `--upgrade-agents` run is still
+  waiting for agents. Let it end, or stop it with Ctrl-C.
+- **Agents show as disconnected after the import**: point the address they use to Wazuh 5.x (see
+  [Import into Wazuh 5.x](import.md#point-your-agents-to-wazuh-5x)).
+- **An agent that uses a name is not upgraded**: see
+  [Agents that reach the manager by a name](upgrade-agents.md#agents-that-reach-the-manager-by-a-name).

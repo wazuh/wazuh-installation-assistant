@@ -163,4 +163,8 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except (urllib.error.URLError, OSError) as e:
+        # B12 (E25-cluster-rpm F-d): a stopped 4.x Server API refuses the connection: one plain line, no traceback
+        sys.exit("fleet facts: the Wazuh 4.x Server API did not answer (%s)" % (getattr(e, "reason", None) or e))

@@ -1,0 +1,1056 @@
+"""What a person reads: the console lines and waits, Ctrl-C, the end of a run, the reports and the To do list, the README,
+and the words of the messages."""
+from unittest import mock
+import argparse
+import fakehost
+import helpers
+import io
+import json
+import os
+import pty
+import re
+import shutil
+import shutil as _shutil
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+import unittest.mock
+
+from cases import (_ScreensLab, _Lab, _Screen, _Screen_2, answer_all, ask_module, REDO_LINE, seen_before, KEEP_LINE, BS_2 as BS,
+    CODES, CON, CON_2, CONSOLE, COPY, DF_STUB, feed_console, FU_9 as FU, FU_12, LAB_REPORT, Lines, MH_4 as MH, newer_4x,
+    NF_2 as NF, quiet_3 as quiet, README, guide, REPORT, screen_lines, shipped_strings, SHORT, SRC, Tmp)
+
+
+class NoSilenceAtTheEnd(_Lab):
+    def test_the_end_of_the_export_and_import_says_what_it_does(self):
+        f, out = self.export()
+        self.assertIn("Deleting the unencrypted copy of the file", out)      # Each thing it does, as it starts it
+        text = open(os.path.join(SRC, "migrate.sh")).read()
+        self.assertIn('say "   Still: ${cur:-deleting the unencrypted copy and checking for secrets}', text)
+        self.assertNotIn("sweep_bundle >> ", text.split("swept() {", 1)[0])    # every sweep goes through swept()
+
+
+class PlainWords(unittest.TestCase):
+    def test_the_words_the_lab_could_not_follow_are_gone(self):
+        text = "".join(open(os.path.join(SRC, f)).read() for f in ("migrate.sh", "ask_terminal.py", "next_flow.py", "history_load.py", "console.py"))
+        for w in ("take the final delta after the write stop", "Rerun apply: it resumes", "documents in the target, the bundle has",
+                  "trust from the agent's own report", "made its own private copy", "test space", "called an integration",
+                  "a manager setting 5.0 cannot"):
+            self.assertNotIn(w, text, w)
+        self.assertNotRegex(open(os.path.join(SRC, "ask_terminal.py")).read(), r"(?<![\w.])5\.0(?![.\d])")
+
+    def test_a_stock_list_is_not_counted_among_your_rules(self):
+        self.assertIn("audit-keys|security-eventchannel|amazon/aws-(eventnames|sources)", open(os.path.join(SRC, "migrate.sh")).read())
+
+
+class ExitCodesMatchTheReadme(_Lab):
+    def test_a_part_way_stop_exits_4_and_names_what_is_loaded(self):
+        f, _ = self.export()
+        rc, out = self.import_(f, ok=False, FAKE_HISTORY_FAIL="1")
+        self.assertEqual(rc, 4, out)
+        self.assertIn("Loaded from this file: users, settings, your rules, agents, dashboards. Not loaded yet: old alerts, archives.", out)   # in the order loaded
+        self.assertIn("Run the same command again: it goes on from the part that failed", out)
+
+
+class SummaryCoversEarlierRuns(_Lab):
+    def test_a_resumed_import_still_lists_every_part(self):
+        f, _ = self.export()
+        rc, out = self.import_(f, ok=False, FAKE_HISTORY_FAIL="1")
+        self.assertEqual(rc, 4, out)
+        rc, out = self.import_(f)
+        last = out.split("Opening the export file")[-1]
+        for line in ("Agents: 3 agents with their IDs and keys", "Users: Server API users and roles", "Settings: the manager configuration",
+                     "Your rules: converted", "Dashboards: 2 dashboard(s)", "Old alerts: 5 alert(s)", "Archives: 4 archived event(s)"):
+            self.assertIn(line, last)
+
+
+class TimeLeftAndNoLongSilence(unittest.TestCase):
+    def test_the_load_line_says_the_time_left_and_the_wait_shows_it(self):
+        C = helpers.load(os.path.join(SRC, "console.py"), "e14_console", extra_path=SRC)
+        said = []
+        scr = type("S", (), {"say": lambda self, t, *a, **k: said.append(t), "last": 0})()
+        p = C.Progress(scr)
+        p.start(40, "load", "alerts.load")
+        p.t0 -= 100
+        for _ in range(4):
+            p.item()
+        self.assertRegex(said[-1], r"^   Loading your old alerts: 10 %, about \d+ min( \d+ s)? left$")
+        w = C.Waits(scr, C.Words(), p)
+        w.started("alerts: load")
+        w.tick()
+        self.assertRegex(said[-1], r"^   Loading your old alerts: 10 %, about ")
+        self.assertLessEqual(C.Waits.WAIT + 5, 60)
+
+
+class ShortScreens(_ScreensLab):
+    """The import's and the export's screen is about 15 lines on a clean run: one line per part, the end, one "To
+    do later" list and the report; the rest is in the report."""
+
+    def test_the_import_screen_is_the_mock_up(self):
+        f, _ = self.export()
+        rc, out = self.lab.import_(f, "--passphrase-file", self.pf, **SHORT)
+        self.assertEqual(rc, 0, out)
+        lines = screen_lines(out)
+        self.assertRegex(lines[0], r"^Importing Wazuh 4\.14\.11 from \S+ \(exported \d{4}-\d\d-\d\d \d\d:\d\d\)$")
+        # The agents come after the users, the settings and the rules
+        self.assertEqual(lines[1:8], ["  Users         done", "  Settings      done", "  Your rules    done (2, switched on)",
+                                      "  Agents        done (3)", "  Dashboards    done (2)", "  Old alerts    done (5)",
+                                      "  Archives      done (4)"])
+        self.assertEqual(lines[8:10], ["Import finished.", "To do later:"])
+        # Every setting the settings report says to set up again, in one line (syslog alone before)
+        self.assertEqual(lines[10], "  1. %s" % REDO_LINE)
+        self.assertEqual(lines[11], "  2. Wazuh 5.x does not watch its own machine as 4.x did (agent 000). To keep watching it, install a Wazuh agent on it.")
+        self.assertRegex(lines[12], r"^  3\. Point your agents to this machine( \(\S+\))?, then run: sudo \S+ import --upgrade-agents$")
+        self.assertEqual(lines[13], "Details: %s" % self.home5("report.md"))
+        self.assertEqual(len(lines), 14)
+        for w in ("The passphrase is asked on every run", "Kept to go back", "Where to look", "The tool decided", "== ", "Loaded:"):
+            self.assertNotIn(w, out)
+
+    def test_the_report_holds_what_left_the_screen(self):
+        f, _ = self.export()
+        rc, out = self.lab.import_(f, "--passphrase-file", self.pf, **SHORT)
+        rep = open(self.home5("report.md")).read()
+        for h in ("# Wazuh 4.x import: report", "## To do later", "## What was loaded", "## Where to look in the Wazuh 5.x dashboard",
+                  "## What the tool decided for you", "## Copies kept to go back", "## The other reports"):
+            self.assertIn(h, rep)
+        self.assertIn("- Old alerts: 5 alert(s), kept 90 days", rep)
+        self.assertIn("- Old alerts: Discover, index pattern wazuh-findings-v5*-legacy-4x.", rep)
+        self.assertIn(self.home5("reports", "settings-report.md"), rep)
+        self.assertIn(self.home5("reports", "ruleset-report.md"), rep)
+        self.assertIn("The passphrase is asked on every run", rep)
+        self.assertIn("rbac.db.pre-migration", rep)
+        self.assertEqual(os.stat(self.home5("report.md")).st_mode & 0o077, 0)
+
+    def test_the_long_output_keeps_its_lines(self):   # guard: without a terminal, every line as before
+        f, _ = self.export()
+        rc, out = self.import_(f)
+        for w in ("Loaded:", "   Old alerts: 5 alert(s), kept 90 days", "Where to look in the Wazuh 5.x dashboard:", "Import finished.",
+                  "Kept to go back, root only:"):
+            self.assertIn(w, out)
+
+    def test_the_export_screen(self):
+        rc, out = self.lab.export("--passphrase-file", self.pf, **SHORT)
+        self.assertEqual(rc, 0, out)
+        lines = screen_lines(out)
+        self.assertRegex(lines[0], r"^Exporting Wazuh 4\.14\.11 from \S+ \(Wazuh 4\.x is stopped before the copy\)$")
+        self.assertEqual(lines[1:8], ["  Agents        done (3)", "  Users         done", "  Settings      done",
+                                      "  Your rules    done (3 files)", "  Dashboards    done (2)", "  Old alerts    done (5)",
+                                      "  Archives      done (4)"])
+        self.assertRegex(lines[8], r"^Export finished\. The file: \S+\.tar\.gz\.gpg \(\S+\)\.$")
+        # The short stop in one sentence
+        self.assertEqual(lines[9], "Wazuh 4.x is stopped, so nothing arrives after the copy. %sTo start it again meanwhile, sudo "
+                                   "systemctl start wazuh-manager filebeat (then export again just before you switch)." % KEEP_LINE)
+        self.assertRegex(lines[10], r"^Next: copy the file to the Wazuh 5\.x machine \(keep it safe: it holds your agents' keys\), "
+                                    r"then run there: sudo \S+ import wazuh-export-\S+\.tar\.gz\.gpg$")
+        self.assertRegex(lines[11], r"^Details: \S+/export-\d{8}-\d{6}/report\.md$")
+        self.assertEqual(len(lines), 12)
+        rep = open(lines[11].split(" ", 1)[1]).read()
+        for w in ("# Wazuh 4.x export: report", "## Wazuh 4.x is stopped", "## What the file carries", "Each agent's own state",
+                  "store it like a password"):
+            self.assertIn(w, rep)
+
+
+class EveryDetailsLineIsThePlainReport(_Lab):
+    """The activation question's "Details:" named import/work/ruleset-migration/report.md, the ruleset
+    tool's own report (RM- codes, decisions.json, rmig); the plain one is import/reports/ruleset-report.md."""
+
+    def test_the_activation_question_points_to_the_plain_report(self):
+        f, _ = self.export()
+        self.lab.import_(f, "--passphrase-file", self.pf)
+        answer_all(self.lab)
+        rc, out = self.lab.import_(f, "--passphrase-file", self.pf, FAKE_RMIG_REPRODUCED="1", FAKE_RMIG_NO_SAMPLE="1")
+        self.assertEqual(rc, 3, out)
+        home = os.path.join(self.lab.home(self.lab.v5root), "import")
+        e = json.load(open(os.path.join(home, "decisions.json")))["ruleset-activate"][0]
+        self.assertEqual(e["report"], os.path.join(home, "reports", "ruleset-report.md"))
+        self.assertTrue(os.path.isfile(e["report"]))
+
+
+class TheCtrlCNoteIsTrueAtEachRound(_Lab):
+    """"Ctrl-C stops without writing anything" was said at the second round of questions (the activation
+    question), when agents, users and settings were already written."""
+
+    def test_the_second_round_says_what_is_loaded_stays(self):
+        f, _ = self.export()
+        rc, scr = self.lab.tty(self.lab.v5root, ["import", f, "--passphrase-file", self.pf, "--ask"],     # --ask asks them
+                               [(r"Your choice \[\d\]: ", "")] * 2 + [(r"activate them now", "\x03")],
+                               FAKE_RMIG_REPRODUCED="1", FAKE_RMIG_NO_SAMPLE="1", timeout=200)
+        heads = re.findall(r"(?m)^\d+ questions? before the import can go on\..*$", scr)
+        self.assertEqual(len(heads), 2, scr)
+        self.assertIn("Ctrl-C stops without writing anything", heads[0])
+        self.assertNotIn("without writing anything", heads[1])
+        self.assertIn("Ctrl-C stops here: what is loaded stays (users, settings), these answers are not saved", heads[1])   # The agents after the rules
+        self.assertNotIn("nothing was written", scr)
+
+
+class SmallWordsAndTimes(unittest.TestCase):
+    """The first "Still upgrading your agents (10 s so far)" came 22 s after the phase began."""
+
+    def test_a_still_line_of_the_agents_phase_counts_from_the_phase(self):
+        import time as _t
+        scr = _Screen()
+        w = CON.Words()
+        w("=== PHASE 4 agents BEGIN")
+        waits = CON.Waits(scr, w)
+        waits.tick()
+        waits.phase_since = _t.time() - 41
+        waits.started("agents: upgrade in waves")
+        waits.since = _t.time() - 13
+        scr.last = _t.time() - 21
+        waits.tick()
+        self.assertRegex(scr.lines[-1], r"^   Still upgrading your agents \(4[12] s so far\)$")
+
+
+class TheProgressIsOneLine(unittest.TestCase):
+    """"Copying/Loading your old alerts: N %" printed 11 and 12 lines for a 5 s copy."""
+
+    def test_in_a_terminal_one_line_in_place_erased_at_the_end(self):
+        out, log = feed_console(COPY, tty=True, env={"WM_CONSOLE_PROGRESS_AFTER": "0.2"})
+        self.assertIn("\r   Copying your old alerts: ", out)                     # updated in place
+        lines = out.split("\n")
+        for l in lines:
+            if "Copying your old alerts" in l:
+                self.assertIn("\r", l)                                         # never a line of its own
+        self.assertEqual(re.sub(r"\x1b\[K", "", [l for l in lines if l.strip()][-1].split("\r")[-1]), "  Old alerts    done (101,967)")
+        self.assertEqual(len([l for l in lines if l.strip()]), 1, out)          # one screen line in all
+        self.assertIn("(console) Copying your old alerts: 10 %", log)            # the log keeps a line at each 10 %
+
+    def test_a_quick_copy_shows_no_progress(self):
+        out, _ = feed_console(COPY, tty=True, env={"WM_CONSOLE_PROGRESS_AFTER": "10"})
+        self.assertNotIn("Copying your old alerts", out)
+        self.assertEqual([l for l in out.split("\n") if l.strip()], ["  Old alerts    done (101,967)"])
+
+    def test_without_a_terminal_a_line_every_25_percent_at_most(self):
+        out, log = feed_console(COPY, tty=False)
+        prog = [l for l in out.splitlines() if "Copying your old alerts" in l]
+        self.assertEqual([re.search(r"(\d+) %", l).group(1) for l in prog], ["25", "50", "75"])
+        self.assertEqual(len(re.findall(r"\(console\) Copying your old alerts: \d+ %", log)), 11)    # the log: each 10 % and the end
+
+
+    def test_a_finished_small_copy_never_shows_as_running_later(self):
+        C = helpers.load(CONSOLE, "b11_console_small", extra_path=SRC)
+
+        class S:
+            out, lines = io.StringIO(), []
+
+            def say(self, t, *a, **k):
+                self.lines.append(t)
+
+            def note(self, t):
+                pass
+        p = C.Progress(S(), short=True)
+        p.start(5, "load", "alerts.load")
+        for _ in range(5):
+            p.item()
+        self.assertIsNone(p.now_line())                 # the later waits say "Still ..." again, never "0 %"
+        self.assertFalse(p.tick())
+
+
+class ToDoOnlyWhatAPersonDoes(unittest.TestCase):
+    def setUp(self):
+        self.R = helpers.load(os.path.join(SRC, "report.py"), "b11_report_d4", extra_path=SRC)
+
+    def test_a_setting_5x_sets_itself_is_not_a_to_do(self):
+        d = {"settings": {"ossec.conf:/ossec_config/remote[1]/queue_size": {"action": "omit", "decided_by": "tool",
+                                                                           "question": {"option": "remote/queue_size"}}},
+             "nodes": {"w": {"settings": {"ossec.conf:/ossec_config/syslog_output[1]": {"action": "omit", "question": {"option": "syslog_output"}}}}}}
+        names = []
+        self.assertEqual(self.R.settings_left(d, names), [])
+        self.assertEqual(names, ["syslog output"])
+
+    def test_the_import_end(self):
+        src = open(os.path.join(SRC, "report.py")).read()
+        self.assertNotIn('todo.append("New events are not archived', src)
+        self.assertIn("Wazuh 5.x does not watch its manager machines as 4.x did (agent 000 on %s)", src)
+
+
+class GuideAgent000AndHandUpgradeToken(unittest.TestCase):
+    def test_agent_000_steps_as_they_worked(self):
+        sec = guide("agent-000")
+        self.assertIn("ignores\n   `WAZUH_MANAGER`", sec)
+        self.assertIn("/var/wazuh-manager/bin/wazuh-manager-authd --create-enrollment-token --address IP > /root/own.token", sec)
+        self.assertIn("/var/ossec/bin/wazuh-agent-auth --token-file /root/own.token", sec)
+        self.assertIn("umask 077", sec)
+        self.assertNotIn("not checked on a lab yet", sec)
+        self.assertIn("systemctl enable --now wazuh-agent", sec)          # Started after a reboot too
+
+    def test_hand_upgrade_token_file_root_only(self):
+        sec = guide("upgrade-agents-by-hand")
+        self.assertRegex(sec, r"umask 077\s+/var/wazuh-manager/bin/wazuh-manager-authd --create-enrollment-token --address IP --no-credential > /root/agent\.token")
+
+    def test_the_guide_says_what_changed(self):
+        t = guide()
+        self.assertIn("one line updated in place", t)
+        self.assertIn("4,691 older than your\n4.x retention were not kept", t)
+        self.assertIn("uses the name mgr2.acme.lab: change its manager\naddress to 192.0.2.51, then run: sudo ./wazuh-migrate.sh import --upgrade-agents --agents-moved 003", t)
+        self.assertIn("Left out by the tool (recommended)", t)
+        self.assertIn("The wait's line is said again only when it changes", t)
+        self.assertIn("asks nothing of you and is in the report only", t)
+
+
+class GuideImportOrderAndWindows(unittest.TestCase):
+    def test_the_guide_says_the_order_windows_and_the_short_stop(self):
+        t = guide()
+        for w in ("**Keep the stop short.**", "about its last 1,000 events", "Windows event logs wait in the",
+                  "**The agents come in last, so the events they kept are not lost.**",
+                  "Waiting until Wazuh 5.x uses your rules, before\nyour agents come in", "your rules may start a few minutes late",
+                  "Windows event logs from your\nWindows agents are not analysed until those agents are upgraded",
+                  "in waves, the Windows agents first", "Your agents keep only their last few minutes of events while it is stopped"):
+            self.assertIn(w, t)
+        self.assertNotIn("how many events an agent keeps over a long stop is not\nmeasured yet", t)
+
+
+class SmallWords(unittest.TestCase):
+    """An --ask run's Ctrl-C line gave the command without --ask; --no-prompt said the review was
+    "printed above" when it was not."""
+
+    def test_the_ctrl_c_line_keeps_ask(self):
+        t = open(os.path.join(SRC, "migrate.sh")).read()
+        fn = t[t.index("import_interrupted() {"):t.index("\ninputs_or_ask() {")]      # the function alone, as migrate.sh has it
+        code = 'say() { echo "SAY $*"; }; ME=./wazuh-migrate.sh; IN_FILE=wazuh-export-x.tar.gz.gpg; IN_GIVEN=""\n%s\nimport_interrupted' % fn
+        for prompt, want in (("1", " --ask\n"), ("auto", ".gpg\n")):
+            out = subprocess.run(["bash", "-c", code], env=dict(os.environ, NX_PROMPT=prompt, BUNDLE_DIR="/nonexistent"),
+                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT).stdout.decode()
+            self.assertIn("run the same command again: sudo ./wazuh-migrate.sh import wazuh-export-x.tar.gz.gpg", out)
+            self.assertTrue(out.endswith(want), (prompt, out))
+
+    def test_the_review_question_says_where_the_review_is(self):
+        q = [x for x in NF.open_questions({"ruleset": {"review": None}}) if x[1] == "review"]
+        self.assertEqual(len(q), 1)
+        self.assertNotIn("printed above", q[0][2])
+        self.assertIn("work/ruleset-build/report.md", q[0][2])
+
+
+class TheToDoKeepsWhatIsStillOpen(_ScreensLab):
+    """A later run that loaded only some parts (--only) dropped the other parts' To-do lines."""
+
+    def test_a_run_with_only_some_parts_keeps_the_other_lines(self):
+        f, _ = self.export()
+        rc, out = self.lab.import_(f, "--passphrase-file", self.pf, **SHORT)
+        self.assertEqual(rc, 0, out)
+        first = re.search(r"## To do later\n\n(.*?)\n\n", open(self.home5("report.md")).read(), re.S).group(1)
+        self.assertIn(REDO_LINE, first)
+        rc, out = self.lab.import_(f, "--passphrase-file", self.pf, "--only", "dashboards", **SHORT)
+        self.assertEqual(rc, 0, out)
+        second = re.search(r"## To do later\n\n(.*?)\n\n", open(self.home5("report.md")).read(), re.S).group(1)
+        self.assertEqual(second, first)
+        self.assertIn(REDO_LINE, out)                              # the screen's list too
+
+
+class GuideTokenUpgradeReportAndRefusedApi(unittest.TestCase):
+    def test_the_guide_token_made_on_the_5x_manager_for_another_machine(self):
+        t = guide()
+        sec = guide("agent-000")
+        self.assertIn("only it has `wazuh-manager-authd`", sec)
+        self.assertIn("scp /root/own.token root@MACHINE:/root/own.token && rm -f /root/own.token", sec)
+        self.assertIn("Unable to add agent (from manager)\":\nit then connects as itself", t)      # F-e, a note only
+        self.assertIn("updated in place in a terminal and gone once the next line comes", t)               # G1
+
+    def test_where_to_look_after_the_upgrade(self):
+        d = tempfile.mkdtemp(prefix="b12-where-")
+        self.addCleanup(lambda: __import__("shutil").rmtree(d, ignore_errors=True))
+        os.makedirs(os.path.join(d, "reports"))
+        open(os.path.join(d, "reports", "import-section.md"), "w").write(
+            "# Wazuh 4.x import: report\n\n## Where to look in the Wazuh 5.x dashboard\n\n- Agents: Agents management > Summary. "
+            "4 still report to Wazuh 4.x: point the address they use to this machine; 1 never connected.\n- Old alerts: Discover.\n")
+        REPORT.where_after_upgrade(d)
+        t = open(os.path.join(d, "reports", "import-section.md")).read()
+        self.assertNotIn("still report to Wazuh 4.x", t)
+        self.assertRegex(t, r"- Agents: Agents management > Summary\. Where each agent is now \(after the agent upgrade of "
+                            r"\d{4}-\d\d-\d\d \d\d:\d\d UTC\): see \"Agent upgrade\" below\.\n- Old alerts: Discover\.")
+
+    def test_a_refused_4x_api_is_one_plain_line(self):
+        import socket
+        s_ = socket.socket(); s_.bind(("127.0.0.1", 0)); port = s_.getsockname()[1]; s_.close()     # nothing listens there
+        p = subprocess.run([sys.executable, os.path.join(SRC, "fleet-facts-4x.py"), "--insecure", "--api", "https://127.0.0.1:%d" % port,
+                            "--out", os.devnull], env=dict(os.environ, WAZUH_API_PASSWORD="x"), stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        out = p.stdout.decode()
+        self.assertNotEqual(p.returncode, 0)
+        self.assertNotIn("Traceback", out)
+        self.assertIn("fleet facts: the Wazuh 4.x Server API did not answer", out)
+
+
+class StillLinesPendingAgentsAndRefusedExport(_ScreensLab):
+    def test_the_still_lines_are_one_line_in_place_in_a_terminal(self):
+        d = tempfile.mkdtemp(prefix="b12-still-")
+        self.addCleanup(_shutil.rmtree, d, True)
+        log = os.path.join(d, "run.log")
+        m, s_ = pty.openpty()
+        p = subprocess.Popen([sys.executable, CONSOLE, log, "--short"], stdin=subprocess.PIPE, stdout=s_,
+                             env=dict(os.environ, WM_CONSOLE_WAIT_S="1"))
+        os.close(s_)
+        p.stdin.write(b"=== PHASE 4 agents BEGIN\n[t]   step  agents: preflight (read-only)\n"); p.stdin.flush()
+        time.sleep(6)
+        p.stdin.write(b"PART Agents: done (3)\n"); p.stdin.close()
+        raw = b""
+        import select
+        while True:
+            r, _, _ = select.select([m], [], [], 5)
+            if not r:
+                break
+            try:
+                c = os.read(m, 65536)
+            except OSError:
+                break
+            if not c:
+                break
+            raw += c
+        p.wait()
+        raw = raw.decode(errors="replace")
+        self.assertGreaterEqual(raw.count("Still checking your agents"), 2, raw)      # updated in place
+        self.assertEqual(seen_before(raw), ["  Agents        done (3)"], raw)            # and gone once a line comes
+
+    def test_a_pending_agent_line_is_plain_and_ends_with_the_command(self):
+        w = REPORT.todo_agent("003", "lin-01", "not upgraded, still on Wazuh 4.x: agent is pending after 120s of waiting (connected, "
+                              "but its session with this manager is not complete; right after the opening it may still be applying "
+                              "the new shared configuration): run the agents phase again once it is active", "./wazuh-migrate.sh")
+        self.assertNotIn("phase", w)
+        self.assertTrue(w.endswith("in a few minutes, run: sudo ./wazuh-migrate.sh import --upgrade-agents"), w)
+
+    def test_a_refused_export_prints_no_stop_header(self):
+        stub = os.path.join(self.lab.tmp, "stub-bin")
+        os.makedirs(stub)
+        open(os.path.join(stub, "df"), "w").write(DF_STUB.replace("exec /usr/bin/env -u WM_NONE df", "exec %s" % _shutil.which("df")))
+        os.chmod(os.path.join(stub, "df"), 0o755)
+        full = os.path.join(self.lab.tmp, "full")
+        os.makedirs(full)
+        rc, out = self.lab.export("--passphrase-file", self.pf, "-o", os.path.join(full, "w.tar.gz.gpg"),
+                                  PATH=stub + ":" + self.lab.bin + ":" + os.environ["PATH"], **SHORT)
+        self.assertEqual(rc, 2, out)
+        self.assertIn("Not started: not enough free disk", out)
+        self.assertNotIn("stopped before the copy", out)
+
+
+class TheStopSaysWhatThisFileLoaded(_Lab):
+    """After a stop the summary said "Loaded: agents, users, settings, ruleset, dashboards, alerts, archives. Not loaded
+    yet: none." because an earlier file had loaded them; and it proposed a rerun that met the same refusal."""
+
+    def test_a_stop_in_a_newer_file_names_only_what_this_file_put_in_and_what_helps(self):
+        f, _ = self.export()
+        self.import_(f)
+        newer_4x(self.lab, "e15c")
+        f2, _ = self.export()
+        rc, out = self.import_(f2, "--quiet", ok=False, FAKE_RMIG_REFUSE="1")
+        self.assertEqual(rc, 4, out)
+        self.assertNotIn("Not loaded yet: none", out)
+        self.assertRegex(out, r"Loaded from this file: users, settings[^.]*\. Not loaded yet: your rules, agents, dashboards, old alerts, archives\.")   # The agents after the rules
+        # a refusal a rerun meets again: no rerun proposed, what helps instead; the request stays in the log only
+        self.assertNotIn("Run the same command again: it goes on", out)
+        self.assertIn("Wazuh 5.x refused to switch on your rules", out)
+        self.assertIn("--only agents,dashboards,alerts,archives", out)
+        self.assertNotIn("/_plugins/", out)
+        self.assertIn("/_plugins/_content_manager/promote", open(os.path.join(self.lab.home(self.lab.v5root), "import", "results", "ruleset.activate.log")).read())
+
+    def test_a_stop_of_an_unknown_kind_still_proposes_the_rerun(self):
+        f, _ = self.export()
+        rc, out = self.import_(f, "--quiet", ok=False, FAKE_HISTORY_FAIL="1")
+        self.assertIn("Run the same command again", out)
+        self.assertRegex(out, r"Loaded from this file: users, settings, your rules, agents, dashboards\. Not loaded yet: old alerts, archives\.")
+
+
+class WordsAndSmall(_Lab):
+    def test_the_settings_report_says_they_were_applied(self):
+        f, _ = self.export()
+        self.import_(f)
+        t = open(os.path.join(self.lab.home(self.lab.v5root), "import", "reports", "settings-report.md")).read()
+        self.assertNotIn("candidate_requires_lab_validation", t)
+        self.assertNotIn("No runtime validation was run", t)
+        self.assertIn("Your settings were converted, checked by Wazuh 5.x and applied", t)
+        self.assertNotIn(" lab", t)          # No notes to the converter's developers
+
+    def test_a_refused_export_says_nothing_about_deleting(self):
+        import fakecluster
+        c = fakecluster.ClusterLab()
+        self.addCleanup(c.close)
+        conf = os.path.join(c.v4root, "var/ossec/etc/ossec.conf")
+        t = open(conf).read()
+        open(conf, "w").write(t.replace("<node_type>master</node_type>", "<node_type>worker</node_type>"))
+        rc, out = c.export("--quiet", "--passphrase-file", c.passfile())
+        self.assertEqual(rc, 2, out)
+        self.assertIn("Not started: this is a worker", out)
+        self.assertNotIn("Deleting the unencrypted copy", out)
+
+    def test_archiving_every_event_is_said_on_screen_when_4x_did(self):
+        c = os.path.join(self.lab.v4root, "var", "ossec", "etc", "ossec.conf")
+        t = open(c).read()
+        open(c, "w").write(t.replace("<logall_json>no</logall_json>", "<logall_json>yes</logall_json>"))
+        f, _ = self.export()
+        rc, out = self.import_(f)      # The long output (the short screen leaves these words to the report)
+        self.assertIn("Wazuh 4.x kept a copy of every event (archives); Wazuh 5.x has no setting for that, so new events are not archived", out)
+        # Nothing to do, so not in the To do list; the report's settings line says it
+        self.assertNotRegex(out, r"  \d\. New events are not archived")
+        rep = open(os.path.join(self.lab.home(self.lab.v5root), "import", "report.md")).read()
+        self.assertIn("new events are not archived", rep)
+
+
+class NothingMigratedSaysSo(_Lab):
+    def test_no_rule_migrated_is_said_in_one_line(self):
+        f, _ = self.export()
+        rc, out = self.import_(f, FAKE_RMIG_NONE="1")      # The long output (the short screen leaves these words to the report)
+        self.assertIn("Your rules: no rule of yours needed migrating", out)
+        self.assertNotIn("reproduced every checked alert", out)
+
+
+class TheWaitSaysTheRealLimit(unittest.TestCase):
+    def test_the_limit_is_the_runs_own_and_the_count_does_not_change(self):
+        import subprocess, sys, tempfile, shutil
+        lines = ["wait limit: 19:30 (--max-wait 21600s)", "  wave 0 (one canary per operating system): 002", "  wave 1: 003, 004",
+                 "2026-11-27T13:34:25Z waiting for 2 agent(s): 003 (a) requested, due by 2026-11-27T13:46:11Z; 004 (b) requested, "
+                 "due by 2026-11-27T13:46:11Z; the manager offers an upgrade to a 4.x agent on its poll, every 900s",
+                 "2026-11-27T13:35:00Z [002] upgraded: reports v5.0.0, active"]
+        d = tempfile.mkdtemp(prefix="e15-con-")
+        self.addCleanup(shutil.rmtree, d, True)
+        p = subprocess.run([sys.executable, os.path.join(fakehost.SRC, "console.py"), os.path.join(d, "run.log")], input="\n".join(lines) + "\n",
+                           stdout=subprocess.PIPE, universal_newlines=True)
+        out = [re.sub(r"^\d\d:\d\d:\d\d ", "", l) for l in p.stdout.splitlines()]
+        self.assertEqual(out, ["   Agents upgraded: 0 of 3; waiting for 003, 004: a Wazuh 4.x "
+                               "agent gets its upgrade when it next checks in, every 15 min; this run stops waiting at 19:30 at the latest",
+                               "   Agents upgraded: 1 of 3"])
+
+
+class OnlyListsWhatMatters(_Lab):
+    def test_parts_an_earlier_run_loaded_are_not_listed_as_not_loaded(self):
+        f, _ = self.export()
+        self.import_(f)
+        newer_4x(self.lab, "e15-31")
+        f2, _ = self.export()
+        rc, out = self.import_(f2, "--quiet", "--only", "alerts")
+        self.assertNotIn("not asked for", out)
+        self.assertNotIn("Agents:", out.split("Where to look")[0].split("Loaded:")[-1])
+
+
+class CtrlCDuringAnImport(_Lab):
+    """Ctrl-C during the alert load ended with exit 130 and no line on what was loaded, that the data
+    is safe, or that the same command goes on."""
+
+    def test_ctrl_c_says_what_is_loaded_and_the_command_to_go_on(self):
+        f, _ = self.export()
+        self.import_(f, "--only", "agents,users,settings,ruleset")
+        rc, screen = self.lab.tty(self.lab.v5root, ["import", f, "--passphrase-file", self.pf],
+                                  [(r"  Agents        done", "\x03")], FAKE_HISTORY_SLEEP="40")   # The short screen's part line (the agents after the rules)
+        self.assertEqual(rc, 130, screen)
+        self.assertRegex(screen, r"Stopped \(Ctrl-C\)\. Loaded from this file: users, settings, your rules, agents[^.]*\. Not loaded yet: "
+                                 r"[^.]*old alerts, archives\. Nothing is lost: to go on, run the same command again: sudo \S+ import \S+")
+
+
+class TheEndOfARunIsNotSilent(unittest.TestCase):
+    """25 s (export, 22 MB) to 70 s (import, 206 MB) with no line at the end of every run: the deletion of the
+    unencrypted copy, file by file with shred, each file and each of its renames synced."""
+
+    def test_the_old_alerts_are_zeroed_with_one_sync_and_no_shred_per_file(self):
+        d = tempfile.mkdtemp(prefix="e16-")
+        self.addCleanup(shutil.rmtree, d, True)
+        for i in range(30):
+            p = os.path.join(d, "data", "i%02d" % i)
+            os.makedirs(p)
+            open(os.path.join(p, "r001-0.ndjson.gz"), "wb").write(b"secret" * 1000)
+        runs, syncs, fsyncs = [], [], []
+        with mock.patch.object(BS.subprocess, "run", lambda *a, **k: runs.append(a)), \
+                mock.patch.object(BS.os, "sync", lambda: syncs.append(1), create=True), \
+                mock.patch.object(BS.os, "fsync", lambda fd: fsyncs.append(fd)), \
+                mock.patch.object(BS.os, "fdatasync", lambda fd: fsyncs.append(fd)):
+            BS.shred(os.path.join(d, "data"), bulk=True)
+        self.assertFalse(os.path.exists(os.path.join(d, "data")))
+        # One fdatasync per file, this copy's data only, in place of a sync of everything
+        self.assertEqual((len(runs), len(syncs), len(fsyncs)), (0, 0, 30))
+
+    def test_a_line_at_least_every_20_seconds(self):
+        self.assertIn("every=${WM_PROGRESS_S:-20}", open(os.path.join(SRC, "migrate.sh")).read())
+
+
+class OneCountAndWhyItWaits(unittest.TestCase):
+    """"Agents upgraded: 1 of 2" then "2 of 3" in the same second, "waiting
+    for 003 (until 22:45 at most)" every minute for 14 minutes with no reason, a six-hour limit read as an estimate."""
+
+    def test_the_count_is_the_runs_plan_and_the_wait_says_why(self):
+        import subprocess
+        import sys
+        lines = ["wait limit: 22:45 (--max-wait 21600s)", "upgrade plan: 2 agent(s) to upgrade in this run",
+                 "  wave 0 (one canary per operating system): 004", "  wave 1: 003",
+                 "2026-11-27T16:47:00Z waiting for 2 agent(s): 003 (ag2) requested, due by 2026-11-27T17:02:00Z; 004 (w) requested, "
+                 "due by 2026-11-27T17:02:00Z; the manager offers an upgrade to a 4.x agent on its poll, every 900s",
+                 "2026-11-27T16:48:00Z [004] upgraded: reports v5.0.0, active", "  wave 2: 005",
+                 "2026-11-27T17:00:00Z [003] upgraded: reports v5.0.0, active"]
+        d = tempfile.mkdtemp(prefix="e16-con-")
+        self.addCleanup(shutil.rmtree, d, True)
+        p = subprocess.run([sys.executable, os.path.join(SRC, "console.py"), os.path.join(d, "run.log")], input="\n".join(lines) + "\n",
+                           stdout=subprocess.PIPE, universal_newlines=True)
+        out = [re.sub(r"^\d\d:\d\d:\d\d ", "", l) for l in p.stdout.splitlines()]
+        self.assertEqual(out, ["   Agents upgraded: 0 of 2; waiting for 003, 004: a Wazuh "
+                               "4.x agent gets its upgrade when it next checks in, every 15 min; this run stops waiting at 22:45 at the latest",
+                               "   Agents upgraded: 1 of 2", "   Agents upgraded: 2 of 2"])
+
+
+class TheEndCountLeavesOutNeverConnected(_Lab):
+    def test_the_last_line_counts_the_agents_that_can_upgrade(self):
+        f, _ = self.export()
+        self.import_(f)
+        self.lab.set_world(lambda w: w["v5"].__setitem__("connected", ["001", "002"]))
+        rc, out = self.lab.import_("--upgrade-agents", "--quiet", FAKE_NEVER="003")
+        self.assertIn("Agent upgrade finished: 2 of 2 agent(s) upgraded.", out)
+        self.assertNotIn("of 3", out)
+
+
+class PlainWordsInTheSettingsReportAndQuestion(_Lab):
+    """The settings report's table in developer words; A8: question 2 ("builds on the 4.x rule 5716 that Wazuh
+    ships", "completes it in the decisions file")."""
+
+    def test_the_settings_report_reads_plainly(self):
+        f, _ = self.export()
+        self.import_(f)
+        t = open(os.path.join(self.lab.home(self.lab.v5root), "import", "reports", "settings-report.md")).read()
+        self.assertIn("| 4.x setting | What happened | What to do |", t)
+        for x in ("carried_with_change", "carried_as_is", "dropped_", "Guide section", "Option id", "rmig", ".md#",
+                  "Generated configs retain", "ossec_config[1]"):
+            self.assertNotIn(x, t)
+
+    def test_question_2_in_plain_words(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("e16_ask", os.path.join(SRC, "ask_terminal.py"))
+        A = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(A)
+        q = A.stock_q({}, "rule:5716", {"used_by": ["rule:100300"]}, {"groups_4x": ["authentication_failed", "sshd"], "proposal": None}, "")
+        text = q.title + "\n" + "\n".join("%s: %s" % f for f in q.facts) + "\n" + "\n".join(c["label"] for c in q.choices)
+        self.assertIn("one of your rules depends on a Wazuh 4.x rule that Wazuh 5.x does not have", text)
+        self.assertIn("100300 adds to the Wazuh 4.x rule 5716 (events of authentication failed)", text)   # No "sshd, syslog"
+        for x in ("that Wazuh ships", "decisions file", "builds on", "Proposal"):
+            self.assertNotIn(x, text)
+
+
+class NoRawJsonOnScreen(_Lab):
+    """The indexer's answer was printed on screen as raw JSON, twice (the ERROR line and the stop's last lines)."""
+
+    def test_the_console_cuts_an_answer_in_json(self):
+        line = ('ERROR attaching the retention policy to wazuh-legacy-4x-alerts-2026.08: {"updated_indices": 0, "failures": true, '
+                '"failed_indices": [{"index_name": "wazuh-legacy-4x-alerts-2026.08", "reason": "This index already has a policy"}]}')
+        r = CON_2.Words()(line)
+        text = r[1] if isinstance(r, tuple) else str(r)
+        self.assertNotIn("{", text)
+        self.assertIn("wazuh-legacy-4x-alerts-2026.08", text)
+
+    def test_a_stop_shows_no_json(self):
+        f, _ = self.export()
+        rc, out = self.import_(f, "--quiet", ok=False, FAKE_HISTORY_FAIL="json")
+        self.assertEqual(rc, 4, out)
+        self.assertIn("Stopped", out)
+        self.assertNotRegex(out, r'[{\[]\s*"')
+
+
+class CtrlCSaysStoppingAtOnce(_Lab):
+    """Nothing on screen between the key and the stop line; S3: the command it gave dropped the file's folder."""
+
+    def test_stopping_is_said_at_once_and_the_command_has_the_path_as_given(self):
+        f, _ = self.export()
+        self.import_(f, "--only", "agents,users,settings,ruleset,dashboards")
+        given = os.path.join("..", os.path.basename(os.path.dirname(f)), os.path.basename(f))   # relative, with its folder
+        if not os.path.exists(os.path.join(self.lab.tmp, given)):
+            given = f
+        rc, screen = self.lab.tty(self.lab.v5root, ["import", given, "--passphrase-file", self.pf],
+                                  [(r"Loading your old alerts", "\x03")], FAKE_HISTORY_SLEEP="40", FAKE_HISTORY_SLOW_STOP="8")
+        self.assertEqual(rc, 130, screen)
+        self.assertRegex(screen, r"(?m)^Stopping \(Ctrl-C\)")
+        self.assertRegex(screen, r"(?m)^Stopped \(Ctrl-C\)")
+        # The short screen has no time on its lines; the run's log has both lines with theirs
+        logs = os.path.join(self.lab.home(self.lab.v5root), "import", "logs")
+        log = open(os.path.join(logs, sorted(x for x in os.listdir(logs) if re.match(r"^run-\d+\.log$", x))[-1])).read()
+        m1 = re.search(r"\[\d{4}-\d\d-\d\dT(\d\d):(\d\d):(\d\d)Z\] \(console\) Stopping \(Ctrl-C\)", log)
+        m2 = re.search(r"\[\d{4}-\d\d-\d\dT(\d\d):(\d\d):(\d\d)Z\] Stopped \(Ctrl-C\)", log)
+        self.assertTrue(m1 and m2, log[-1500:])
+        sec = lambda m: int(m.group(1)) * 3600 + int(m.group(2)) * 60 + int(m.group(3))
+        self.assertGreaterEqual((sec(m2) - sec(m1)) % 86400, 6, screen[-2500:])
+        self.assertIn("run the same command again: sudo %s import %s" % (re.search(r"sudo (\S+) import", screen).group(1), given), screen)
+
+
+class NoLineClaimsWorkNotDone(_Lab):
+    """"Indexer users and roles created" with nothing written; the summary of a run that skipped every
+    step said "the manager restarted once to take them". the rerun after a stop said the restarts of
+    the stopped run."""
+
+    def test_a_rerun_of_the_same_file_says_what_an_earlier_run_loaded_and_no_restart(self):
+        f, _ = self.export()
+        rc, out = self.import_(f)               # The long output (the short screen leaves these lines to the report)
+        self.assertIn("restarted once", out)                 # the first import inserted the agents (fake: one restart)
+        rc, out = self.import_(f)
+        self.assertNotIn("restarted", out)
+        self.assertIn("Loaded by an earlier run of this file:", out)
+        self.assertNotIn("Indexer users and roles created", out)
+
+    def test_a_newer_file_with_the_same_users_does_not_say_created(self):
+        f, _ = self.export()
+        self.import_(f, "--quiet")
+        self.lab.set_world(lambda w: w["v4"]["indices"]["wazuh-alerts-4.x-2026.11.26"].append("e17-s5"))
+        f2, _ = self.export()
+        rc, out = self.import_(f2, "--quiet")
+        self.assertNotIn("Indexer users and roles created", out)
+        self.assertNotIn("Your rules converted", out)
+
+
+class TheWaitSaysWhyAndWhen(unittest.TestCase):
+    """The reason was given once, then 14 lines "waiting for 003 (this run stops waiting at 02:22 at
+    the latest)", 02:22 being tomorrow; "(agents that never connected are not counted)" with none such. "1 of 1" then "1 of 4"; P4: a failed agent only left the "waiting for" list."""
+
+    def agents(self):
+        a = CON_2.Agents(_Screen_2())
+        tomorrow = (int(time.time()) // 86400 + 1) * 86400 + 2 * 3600 + 22 * 60
+        a.line("wait limit: 02:22 at %d (--max-wait 21600s)" % tomorrow)
+        return a
+
+    def wait(self, a, ids="003 (acme-w-01) requested"):
+        a.last = 0
+        a.line("2026-11-27T20:25:50Z waiting for 1 agent(s): %s, due by 2026-11-27T20:40:00Z; the manager offers an upgrade to "
+               "a 4.x agent on its poll, every 900s" % ids)
+
+    def test_every_wait_line_says_why_and_the_day(self):
+        a = self.agents()
+        a.line("upgrade plan: 1 agent(s) to upgrade in this run; 3 in all, 2 already on 5.x, 0 never connected")
+        self.wait(a)
+        self.wait(a)
+        first, second = a.screen.lines
+        # With agents already on Wazuh 5.x, the line counts agents on Wazuh 5.x, as the last line does
+        self.assertEqual(first, "   Agents on Wazuh 5.x: 2 of 3 (2 of them before this run); waiting for 003: a Wazuh 4.x agent gets "
+                                "its upgrade when it next checks in, every 15 min; this run stops waiting tomorrow at 02:22 UTC at the latest")
+        self.assertEqual(second, "   Agents on Wazuh 5.x: 2 of 3; waiting for 003 (it checks in every 15 min); this run stops waiting "
+                                 "tomorrow at 02:22 UTC at the latest")
+
+    def test_never_connected_is_said_only_when_there_are_some(self):
+        a = self.agents()
+        a.line("upgrade plan: 3 agent(s) to upgrade in this run; 3 in all, 0 already on 5.x, 1 never connected")
+        self.wait(a)
+        self.assertIn("Agents upgraded: 0 of 3 (1 that never connected is not counted)", a.screen.lines[0])
+
+    def test_one_count_with_the_agents_an_earlier_run_upgraded(self):
+        a = self.agents()
+        a.line("upgrade plan: 1 agent(s) to upgrade in this run; 4 in all, 3 already on 5.x, 1 never connected")
+        a.line("2026-11-27T21:18:00Z [004] upgraded: reports v5.0.0, active")
+        self.assertTrue(a.screen.lines[-1].startswith("   Agents on Wazuh 5.x: 4 of 4"), a.screen.lines)
+
+    def test_a_failed_agent_is_said_when_it_fails_in_plain_words(self):
+        a = self.agents()
+        a.line("upgrade plan: 2 agent(s) to upgrade in this run; 2 in all, 0 already on 5.x, 0 never connected")
+        a.line("2026-11-27T20:47:54Z [004] failed: the agent reported upgrade result error 2: Upgrade failed; still on v4.14.11")
+        self.assertIn("004 did not upgrade: its installer stopped and it stays on Wazuh 4.x", a.screen.lines[-1])
+        self.assertNotIn("Upgrade failed", a.screen.lines[-1])
+
+
+class NoSilenceOverAbout20s(unittest.TestCase):
+    """54 s with no line at the start of --upgrade-agents, the first "Still" line then said "35 s so
+    far"; 45 s before "Agents registered"."""
+
+    def test_a_still_line_after_20_seconds_with_the_time_since_the_phase_began(self):
+        scr = _Screen_2()
+        w = CON_2.Words()
+        w("=== PHASE 4 agents BEGIN")
+        waits = CON_2.Waits(scr, w)
+        waits.tick()
+        waits.phase_since = getattr(waits, "phase_since", 0) and time.time() - 54
+        waits.started("agents: the manager uses the agent package repository the upgrade names")
+        waits.since = time.time() - 35
+        scr.last = time.time() - 21
+        waits.tick()
+        self.assertTrue(scr.lines, "no line after 21 s of silence")
+        self.assertRegex(scr.lines[-1], r"\((54|55) s so far\)|pointing the manager")
+
+
+class TheCtrlCLineAtTheSecondRound(_Lab):
+    """Ctrl-C at the second round printed two near-identical stop lines, the first telling the person to
+    "answer them in .../decisions.json" and giving the command without sudo. A4: it listed "Not loaded yet: your rules"
+    right after the screen said the rules were loaded and checked."""
+
+    def test_one_stop_line_with_sudo_and_the_rules_said_as_loaded_not_on(self):
+        f, _ = self.export()
+        rc, scr = self.lab.tty(self.lab.v5root, ["import", f, "--passphrase-file", self.pf, "--ask"],     # --ask asks them
+                               [(r"Your choice \[\d\]: ", "")] * 2 + [(r"activate them now", "\x03")],
+                               FAKE_RMIG_REPRODUCED="1", FAKE_RMIG_NO_SAMPLE="1", timeout=200)
+        stops = re.findall(r"(?m)^(?:\d\d:\d\d:\d\d )?Stopped.*$", scr)
+        self.assertEqual(len(stops), 1, scr)
+        s = stops[0]
+        self.assertNotIn("decisions.json", s)
+        self.assertNotIn("answer them in", scr)
+        self.assertRegex(s, r"run the same command again: sudo \S+ import \S+")
+        self.assertIn("at a question: these answers were not saved", s)
+        self.assertIn("your rules: loaded, not switched on yet", s)
+        self.assertNotRegex(s, r"Not loaded yet: [^.]*your rules")
+
+
+class TheReportIsThisRuns(unittest.TestCase):
+    """The upgrade's report (import/fleet/report.json, and the report in the run's log) kept the
+    reason "change its manager address ... --agents-moved 004" for agents upgraded by hand since: the state kept the
+    reason of the run before."""
+
+    STALE = "change its manager address to 198.51.100.19 and run again with --agents-moved 004 (mgr2.acme.lab is not in the certificate)"
+
+    def plan(self):
+        return {"target": "v5.0.0", "poll_interval": 900, "task_ttl": 3600,
+                "plan": {"004": {"name": "acme-w-02", "platform": "rhel", "arch": "x86_64", "os": "Red Hat 9.9", "dialed": ["mgr2.acme.lab"],
+                                 "warn": [], "skip": "already-target", "version": "v5.0.0", "steps": []}}}
+
+    def state(self, state):
+        return {"agents": {"004": {"name": "acme-w-02", "state": state, "reason": self.STALE, "give": "198.51.100.19",
+                                   "step": 0, "requests": [], "evidence": {}}}, "events": []}
+
+    def check(self, st):
+        s = st["agents"]["004"]
+        self.assertEqual(s["state"], "already-target")
+        self.assertEqual(s["reason"], "already on Wazuh 5.0.0 when this run started: nothing to ask")
+        self.assertNotIn("give", s)
+        d = tempfile.mkdtemp(prefix="e21-j2-")
+        self.addCleanup(shutil.rmtree, d, True)
+        p = os.path.join(d, "report.json")
+        _, out = quiet(FU.report, st, argparse.Namespace(report=p))
+        self.assertNotIn("change its manager address", out)
+        self.assertNotIn("change its manager address", open(p).read())
+        self.assertEqual(json.load(open(p))["agents"]["004"]["reason"], s["reason"])
+
+    def test_upgraded_by_hand_after_a_run_that_skipped_it(self):
+        st = self.state("skipped")
+        quiet(FU.merge_plan, st, self.plan())
+        self.check(st)
+
+    def test_a_state_an_earlier_tool_left_with_the_old_reason(self):
+        st = self.state("already-target")
+        quiet(FU.merge_plan, st, self.plan())
+        self.check(st)
+
+    def test_an_agent_this_tool_upgraded_keeps_its_reason(self):
+        """guard"""
+        st = self.state("upgraded")
+        st["agents"]["004"]["reason"] = "reports v5.0.0, active; the agent reports verification_mode=full"
+        st["agents"]["004"]["requests"] = [{"t": 1, "version": "v5.0.0"}]
+        quiet(FU.merge_plan, st, self.plan())
+        self.assertEqual(st["agents"]["004"]["state"], "upgraded")
+        self.assertEqual(st["agents"]["004"]["reason"], "reports v5.0.0, active; the agent reports verification_mode=full")
+
+
+class TheFirstRoundReportWords(unittest.TestCase):
+    """At the review question (first round, before loading) the plain report said the import "switches
+    them on" and "asks you about these ... rule 100300" after that rule was answered one question earlier (the round's
+    answers are saved after its last question)."""
+
+    def report(self, activation=None):
+        d = tempfile.mkdtemp(prefix="e21-1-")
+        self.addCleanup(shutil.rmtree, d, True)
+        open(os.path.join(d, "report.md"), "w").write(LAB_REPORT.replace("{D}", d))
+        json.dump({"items": [{"kind": "rule", "ref": "rule:100300", "state": "DECISION"}]}, open(os.path.join(d, "report.json"), "w"))
+        flow = os.path.join(d, "answers.json")
+        json.dump({}, open(flow, "w"))
+        with mock.patch.object(MH, "ruleset_kinds", lambda w: {"covered": {}}):
+            return open(MH.person_report(d, flow, activation)).read()
+
+    def test_words_that_hold_before_and_after_the_rounds_answers(self):
+        t = self.report()
+        self.assertNotIn("switches them on.", t)
+        self.assertIn("| Migrated | 5 | Converted for Wazuh 5.x. The import loads them and checks them against your old alerts, "
+                      "then switches them on if every check passes, or asks you first. |", t)
+        self.assertNotIn("asks you about these", t)
+        self.assertIn("| Your answers | 1 | Your answers in the terminal decide these: rule 100300. |", t)
+
+    def test_the_activation_words_stay(self):
+        """guard"""
+        self.assertIn("switched on if you say yes", self.report("pending"))
+
+
+class NoNamesOrDesignCodesInMessages(unittest.TestCase):
+    """A person's name and a date in the assess WARN, "settings stage (C4 converter)", "decision 3",
+    "decision 11", "rule 14", "rule 9" in what the person reads. None is left in the shipped messages."""
+
+    def test_the_tree_has_none(self):
+        self.assertEqual(shipped_strings(SRC), [])
+
+
+class AnswersInTheRunsLog(Tmp):
+    """At the prompt itself: with WM_ANSWER_LOG, every question line and every typed answer goes to that file;
+    Enter is written as "(Enter)"."""
+
+    def test_questions_and_answers_are_copied_to_the_log(self):
+        dec = os.path.join(self.t, "d.json")
+        self.plan(dec)
+        logf = os.path.join(self.t, "run-01.log")
+        out = io.StringIO()
+        with mock.patch.dict(os.environ, {"WM_ANSWER_LOG": logf}):
+            rc = ask_module().run("./wazuh-migrate.sh", [dec], inp=Lines("2", "30"), out=out)
+        self.assertEqual(rc, 0, out.getvalue())
+        log = open(logf).read()
+        self.assertIn("Question 1 of 1: a manager setting 5.x cannot use as it is", log)
+        self.assertIn("Your choice [1]: 2\n", log)
+        self.assertIn("New value, in seconds: 30\n", log)
+        self.assertIn("Answers saved in", log)
+
+
+class Wording(Tmp):
+    """A review line with 0, "Nothing to do: 1 (tuning and content 4.x never loads)", "Not taken: … is not
+    there (a file).", and a choice to name 5.0 integrations and fields with no hint how."""
+
+    def test_the_review_prints_no_zero_line_and_says_what_needs_nothing(self):
+        A = ask_module()
+        q = A.review_q({"stock": {}}, {"review": {"migrate": 5, "covered": 0, "recipe": 1, "not_applicable": 1,
+                                                  "report": "/r.md", "recipes": "/rec"}}, "")
+        text = "\n".join("%s: %s" % f for f in q.facts)
+        self.assertNotIn("Covered by 5.0", text)
+        self.assertNotIn("Nothing to do", text)
+        self.assertIn("Not needed: 1 custom item(s) with nothing to migrate: a rule that only groups other rules", text)
+
+    def test_a_missing_key_file_reads_plainly(self):
+        A = ask_module()
+        ok, why = A.check_file("file", "key file")("/nonexistent/id_ed25519")
+        self.assertEqual((ok, why), (False, "that key file does not exist: /nonexistent/id_ed25519"))
+
+    def test_no_5_0_names_are_typed_at_the_prompt(self):
+        A = ask_module()
+        e = {"integration": None, "selection": None, "used_by": ["rule:100300"]}
+        q = A.stock_q({}, "rule:5716", e, {"candidates": ["system-auth"], "proposal": None}, "")
+        labels = [c["label"] for c in q.choices]
+        self.assertFalse(any("yourself" in l and not l.startswith("stop here") for l in labels), labels)
+        self.assertTrue(labels[-1].startswith("stop here, so someone who knows Wazuh 5.x can say which events match"))   # the plain words
+        self.assertEqual(q.choices[-1]["result"], A.STOP)
+        self.assertFalse(any(c["ask"] for c in q.choices))
+
+
+class NoLabNamesInMessages(unittest.TestCase):
+    """"(rules 21, 22)" in an outage step's name, RMIG_DIR in --version, "(RMIG_DECISIONS still names a
+    file of its own)" at the first stop, BUNDLE_DIR at the end of the way back, HISTORY_LOAD=after-open. The sweep of
+    shipped strings now looks for these too."""
+
+    MORE = re.compile(r"\(rules? \d+(, ?\d+)+\)|HISTORY_LOAD=|RMIG_DECISIONS still|asks for RMIG_DIR|new BUNDLE_DIR|"
+                      r"state_dir and bundle_dir|'\$0 --inventory|or set %s in the environment")
+
+    def test_none(self):
+        with mock.patch("cases.CODES", re.compile(CODES.pattern + "|" + self.MORE.pattern)):
+            self.assertEqual(shipped_strings(SRC), [])
+
+
+class ProgressLinesSayWhoAndUntilWhen(unittest.TestCase):
+    """The stop came 17 minutes after the agent left, while the run waited for another agent's
+    900 s poll, and the progress lines did not say so. Each line names every agent waited for and when its request is
+    due, and when an agent that is not connected is left for a later run."""
+
+    def test_line(self):
+        t = 1_000_000
+        play = {"003": {"state": "requested", "name": "acme-w-01", "requests": [{"t": t - 100}]},
+                "002": {"state": "waiting-for-agent", "name": "acme-m-01", "requests": [{"t": t - 50}]}}
+        line = FU_12.progress_line(play, ["003", "002"], {"poll_interval": 900}, 180, 0, t)
+        self.assertIn("003 (acme-w-01) requested, requested 100s ago, due by %s" % FU_12.iso(t - 100 + 900), line)
+        self.assertIn("002 (acme-m-01) not connected", line)
+        self.assertIn("left for a later run once the others are done (by %s at the latest), then 180s more" % FU_12.iso(t + 800), line)
+
+
+# ------------------------------------------------------------------------------------------------ the one-file build carries the ruleset tool; the guide; the parallel runner
+_HERE = os.path.dirname(os.path.abspath(__file__))
+_GUIDE_REF = re.compile(r'migration (?:"\s*")?guide, (?:"\s*")?\\?"([^"\\]+)\\?"')
+
+
+def _guide_pages():
+    for d in (os.environ.get("MIG_TEST_DOCS"), os.path.join(_HERE, "..", "export", "docs"), os.path.join(_HERE, "..", "..", "docs")):
+        if d and os.path.isdir(os.path.join(d, "guide", "migration")):
+            return os.path.join(d, "guide", "migration")
+    return None
+
+
+class TheScreensNameTheMigrationGuide(unittest.TestCase):
+    """The tool's lines that sent the user to "the README" name the migration guide's section instead, by its title."""
+
+    FILES = ("migrate.sh", "report.py", "fleet-upgrade.py", "mig_helper.py", "next_flow.py", "ask_terminal.py")
+
+    def refs(self):
+        out = []
+        for f in self.FILES:
+            text = open(os.path.join(SRC, f)).read()
+            out += [(f, m.group(1)) for m in _GUIDE_REF.finditer(text)]
+        return out
+
+    def test_no_line_names_the_readme(self):
+        for f in self.FILES:
+            with open(os.path.join(SRC, f)) as fh:
+                lines = fh.readlines()
+            for n, line in enumerate(lines, 1):
+                if line.lstrip().startswith("#") and "README" in line and f.endswith(".py"):
+                    continue
+                self.assertNotRegex(line, r"\(README\b|README, ", "%s:%d" % (f, n))
+
+    def test_every_title_named_is_a_heading_of_the_guide(self):
+        refs = self.refs()
+        self.assertGreaterEqual(len({t for _, t in refs}), 4, refs)
+        pages = _guide_pages()
+        if pages is None:
+            self.skipTest("the docs are not beside this tree: set MIG_TEST_DOCS to the docs folder")
+        heads = set()
+        for f in os.listdir(pages):
+            for line in open(os.path.join(pages, f)):
+                m = re.match(r"#+ +(?:\d+\. +)?(.+?)\s*$", line)
+                if m:
+                    heads.add(m.group(1))
+        for f, title in refs:
+            self.assertIn(title, heads, "%s names %r, which is no heading of the migration guide" % (f, title))
+
+
+class EarlierPartsStayInTheReport(_ScreensLab):
+    """After `import FILE --only dashboards`, report.md's "What was loaded" kept only the dashboards line, with a stale
+    "import the alerts part", and the other parts' lines and places to look were gone (the To do list keeps them)."""
+
+    def test_an_only_run_keeps_the_earlier_parts(self):
+        f, _ = self.export()
+        self.import_(f)
+        self.import_(f, "--only", "dashboards")
+        rep = open(self.home5("report.md")).read()
+        loaded = rep.split("## What was loaded", 1)[1].split("\n## ", 1)[0]
+        for part in ("Agents:", "Users:", "Settings:", "Old alerts:", "Archives:", "Dashboards:"):
+            self.assertIn("- " + part, loaded, rep)
+        self.assertNotIn("import the alerts part", loaded)
+        look = rep.split("## Where to look in the Wazuh 5.x dashboard", 1)[1].split("\n## ", 1)[0]
+        for where in ("Agents:", "Old alerts:", "Your dashboards:"):
+            self.assertIn("- " + where, look, rep)
+
+
+class TheStillLineWaitsForTheStepToLast(unittest.TestCase):
+    """"Still pointing the manager to the agent packages (2 s so far)" came 2 s into that step, because the screen had
+    been quiet a while before it: a step is said as "Still ..." only once it has lasted the usual wait, in plain words."""
+
+    def test_not_before_the_wait_and_in_plain_words(self):
+        scr = _Screen_2()
+        w = CON_2.Words()
+        w("=== PHASE 3 import BEGIN")
+        waits = CON_2.Waits(scr, w)
+        waits.tick()
+        waits.started("agents: the manager uses the agent package location, set before the agents come in")
+        waits.since = waits.phase_since = time.time() - 2
+        scr.last = time.time() - 60
+        waits.tick()
+        self.assertEqual(scr.lines, [])
+        waits.since = waits.phase_since = time.time() - 25
+        waits.tick()
+        self.assertRegex(scr.lines[-1], r"^   Still setting where your agents get their upgrade \((25|26) s so far\)$")
+
+
+class NoReconnectWordsBeforeAnyAgent(_ScreensLab):
+    """report.md said "the manager restarted once to take them (connected agents reconnect within seconds)" on the first
+    import, when no agent can be connected yet (the agents are registered last)."""
+
+    def test_the_first_import_says_the_restart_without_agents(self):
+        f, _ = self.export()
+        self.import_(f)
+        rep = open(self.home5("report.md")).read()
+        self.assertIn("restarted once to take them", rep)
+        self.assertNotIn("reconnect within seconds", rep)
+
+
+class TheWaitNamesAgentsInTheOrderAsked(unittest.TestCase):
+    """The first wait line said "waiting for 002, 004, then 003" (by ID: Linux first) while the requests went to the
+    Windows agent first; the agents are named in the order they were asked."""
+
+    def test_windows_first_as_asked(self):
+        scr = _Screen_2()
+        a = CON_2.Agents(scr)
+        for l in ("  wave 0 (one canary per operating system): 002, 004", "  wave 1: 003",
+                  "2026-11-30T08:01:21Z [004] requested: v5.0.0 (step 1 of 1)",
+                  "2026-11-30T08:01:21Z [002] requested: v5.0.0 (step 1 of 1)",
+                  "2026-11-30T08:02:21Z waiting for 2 agent(s): 002 (acme-m-01) requested, requested 60s ago, due by "
+                  "2026-11-30T08:21:21Z; 004 (acme-win-01) requested, requested 60s ago, due by 2026-11-30T08:21:21Z; the "
+                  "manager offers an upgrade to a 4.x agent on its poll, every 900s"):
+            a.line(l)
+        said = "\n".join(scr.lines)
+        self.assertIn("waiting for 004, 002, then 003", said)
+
+
+if __name__ == "__main__":
+    unittest.main()

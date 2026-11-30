@@ -1,0 +1,106 @@
+run-name: PR Check Migration Tool - ${{ github.event.pull_request.title }} - Branch ${{ github.head_ref }}
+name: (5.x) PR Check - Migration Tool
+
+# The migration tool's unit tests (migration/tests, standard library unittest) on pull requests that change it. When the
+# repository secret GH_CLONE_TOKEN is available (not on pull requests from forks), the ruleset migration tool
+# (wazuh/intelligence-data, tools/ruleset-migration) is checked out too: the ruleset cases then run, and the one-file
+# build (builder.sh -m) is made and checked. Without it those cases are skipped and say so.
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths:
+      - 'migration/**'
+      - 'builder.sh'
+      - '.github/workflows/5_check_migration_tool.yaml'
+      - '.github/workflows/5_builder_migration_tool.yml'
+
+permissions:
+  contents: read
+
+env:
+  RULESET_TOOL_PATH: "rmig-checkout/tools/ruleset-migration"
+  STOCK_RULESET_VERSION: "v4.14.10"
+
+jobs:
+  migration_tests:
+    # As the other pull request checks: not while the pull request is a draft.
+    if: ${{ !github.event.pull_request.draft }}
+    runs-on: ubuntu-24.04
+    env:
+      HAS_RULESET_TOKEN: ${{ secrets.GH_CLONE_TOKEN != '' }}
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v6
+
+      # The token is used for this checkout only and is not kept in the checkout's git settings.
+      - name: Checkout the ruleset migration tool (wazuh/intelligence-data, tools/ruleset-migration)
+        if: ${{ env.HAS_RULESET_TOKEN == 'true' }}
+        uses: actions/checkout@v6
+        with:
+          repository: wazuh/intelligence-data          # tools/ruleset-migration only (sparse checkout)
+          ref: main
+          token: ${{ secrets.GH_CLONE_TOKEN }}
+          path: rmig-checkout
+          sparse-checkout: tools/ruleset-migration
+          persist-credentials: false
+
+      - name: Checkout the Wazuh 4.x stock ruleset (for the ruleset test cases)
+        uses: actions/checkout@v6
+        with:
+          repository: wazuh/wazuh
+          ref: ${{ env.STOCK_RULESET_VERSION }}
+          path: wazuh-4x
+          sparse-checkout: ruleset
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+
+      - name: Run the migration tool unit tests
+        shell: bash
+        run: |
+          export MIG_TEST_STOCK_RULESET="${{ github.workspace }}/wazuh-4x/ruleset"
+          if [ "${{ env.HAS_RULESET_TOKEN }}" == "true" ]; then
+            export MIG_TEST_RMIG_DIR="${{ github.workspace }}/${{ env.RULESET_TOOL_PATH }}"
+          fi
+          bash migration/tests/run_tests.sh
+
+      - name: Build and check the migration tool file
+        if: ${{ env.HAS_RULESET_TOKEN == 'true' }}
+        env:
+          RMIG_SRC_DIR: ${{ github.workspace }}/${{ env.RULESET_TOOL_PATH }}
+        run: |
+          bash builder.sh -m
+          bash wazuh-migrate.sh --self-test
+          bash wazuh-migrate.sh --version
+
+      - name: Create test summary
+        if: always()
+        shell: bash
+        run: |
+          echo "## 🧪 Migration Tool Unit Tests" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          OUT=migration/tests/OUTPUT.txt
+          if [ -f "$OUT" ]; then
+            echo '```' >> $GITHUB_STEP_SUMMARY
+            grep -E '^(Ran [0-9]+ tests|OK|FAILED)' "$OUT" | tail -n 2 >> $GITHUB_STEP_SUMMARY
+            echo '```' >> $GITHUB_STEP_SUMMARY
+          else
+            echo "No test output was written." >> $GITHUB_STEP_SUMMARY
+          fi
+          if [ "${{ env.HAS_RULESET_TOKEN }}" != "true" ]; then
+            echo "" >> $GITHUB_STEP_SUMMARY
+            echo "The ruleset migration tool was not available (no GH_CLONE_TOKEN): its cases were skipped and the one-file build was not made." >> $GITHUB_STEP_SUMMARY
+          fi
+
+      - name: Upload test output
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: migration-tests-output
+          path: migration/tests/OUTPUT*.txt
+          if-no-files-found: ignore

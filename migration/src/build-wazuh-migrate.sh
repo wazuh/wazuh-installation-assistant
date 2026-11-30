@@ -2,29 +2,37 @@
 # build-wazuh-migrate.sh [--out FILE] [--identity FILE | --fetch-identity] : the migration tool as one file,
 # wazuh-migrate.sh, from this tree (the directory this script is in).
 #
-# The file is a short bash launcher followed by the tool (this tree, and the identity tool when given) as a base64
-# gzip tar. On start it checks the tar against the sha256 written in the launcher, extracts it to a private directory
-# (mode 700, under /root, never under /tmp: a reboot cleans /tmp while the tool runs), runs migrate.sh from there with
-# the same arguments (export, import), and removes the directory at exit.
+# The file is a short bash launcher followed by the tool (this tree, the ruleset tool and, when given, the identity tool)
+# as a base64 gzip tar. On start it checks the tar against the sha256 written in the launcher, extracts it to a private
+# directory (mode 700, under /root, never under /tmp: a reboot cleans /tmp while the tool runs), runs migrate.sh from
+# there with the same arguments (export, import), and removes the directory at exit.
 #   wazuh-migrate.sh --version     the tool fingerprint, the ruleset tool commit and the identity tool it carries
-#   wazuh-migrate.sh --self-test   extracts, checks the sha256 and the fingerprint, parses every script; changes nothing
+#   wazuh-migrate.sh --self-test   extracts, checks the sha256 and the fingerprints, parses every script; changes nothing
+#
+# The ruleset tool (rmig, tools/ruleset-migration of wazuh/intelligence-data) is always embedded, taken at build time so
+# that the file carries the current one. By default it is fetched from GitHub at RMIG_REF (default main; a branch, a tag
+# or a full commit). That repository is private: the token is read from INTELLIGENCE_DATA_TOKEN, else GITHUB_TOKEN, else
+# GH_TOKEN, else from a logged-in gh, and goes to git through the environment only (never to a file, a log or a command
+# line). RMIG_SRC_DIR=DIR takes it from a local folder instead (a copy of tools/ruleset-migration, with rmig/ inside):
+# offline builds and the tests; its commit is RMIG_SRC_COMMIT, else the folder's git checkout's, else "unknown". The
+# commit embedded is printed at the end, by --version and in the reports. The build fails, and writes no file, when it
+# cannot get the ruleset tool or the one it got lacks what this tool uses.
 #
 # The identity tool (wazuh/wazuh, tools/migration/wazuh-migrate-identity.py) is embedded at the commit the build
 # manifest pins (manifest/builds.json "identity_tool"): --identity takes a local copy, --fetch-identity downloads it
 # read-only from GitHub; either must match the pinned sha256. Without either, the file carries no identity tool and the
-# run needs IDENTITY_TOOL (it asks for its path). The ruleset tool (rmig) lives in a private repository and is never
-# embedded: the run needs RMIG_DIR, and asks for its path when it is not found.
-# Python 3 standard library and coreutils only.
+# run needs IDENTITY_TOOL (it asks for its path).
+# Python 3 standard library, coreutils and git.
 set -euo pipefail
 HERE="$(cd "$(dirname "$(readlink -f "$0")")" && pwd)"
 OUT="$PWD/wazuh-migrate.sh"; IDENT=""; FETCH=0
 while [ $# -gt 0 ]; do case "$1" in
   --out) OUT="$2"; shift;; --identity) IDENT="$2"; shift;; --fetch-identity) FETCH=1;;
-  -h|--help) sed -n '2,19p' "$0"; exit 0;; *) echo "unknown option $1" >&2; exit 2;; esac; shift; done
+  -h|--help) sed -n '2,25p' "$0"; exit 0;; *) echo "unknown option $1" >&2; exit 2;; esac; shift; done
 mf() { python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1]));
 for k in sys.argv[2].split("."): d=(d or {}).get(k)
 print(d or "")' "$HERE/manifest/builds.json" "$1"; }
-RMIG_COMMIT=$(mf ruleset_tool.commit); ID_COMMIT=$(mf identity_tool.commit); ID_SHA=$(mf identity_tool.sha256)
+ID_COMMIT=$(mf identity_tool.commit); ID_SHA=$(mf identity_tool.sha256)
 ID_REPO=$(mf identity_tool.repository); ID_PATH=$(mf identity_tool.path)
 
 STAGE=$(mktemp -d); trap 'rm -rf "$STAGE"' EXIT
@@ -41,6 +49,48 @@ if [ -n "$IDENT" ]; then
   mkdir -p "$STAGE/p/identity"; cp "$IDENT" "$STAGE/p/identity/wazuh-migrate-identity.py"
   IDENTITY="embedded: $ID_REPO $ID_PATH at $ID_COMMIT (sha256 ${ID_SHA:0:16})"
 fi
+# ---- the ruleset tool (rmig), embedded under ruleset-tool/
+RMIG_REPO=wazuh/intelligence-data RMIG_PATH=tools/ruleset-migration    # where the ruleset tool lives (private repository)
+rmig_fail() { echo "the ruleset tool could not be embedded: $1" >&2
+  echo "Give a token with read access to $RMIG_REPO in INTELLIGENCE_DATA_TOKEN, or a copy of its $RMIG_PATH folder in RMIG_SRC_DIR. No file was written." >&2
+  exit 1; }
+rmig_fetch() { # rmig_fetch: $RMIG_PATH at RMIG_REF, a shallow sparse git checkout under $STAGE/rmig-git; sets RMIG_SRC and RMIG_COMMIT
+  local ref="${RMIG_REF:-main}" g="$STAGE/rmig-git" tok
+  tok="${INTELLIGENCE_DATA_TOKEN:-${GITHUB_TOKEN:-${GH_TOKEN:-}}}"
+  if [ -z "$tok" ] && command -v gh > /dev/null 2>&1; then tok=$(gh auth token 2> /dev/null || true); fi
+  [ -n "$tok" ] || rmig_fail "no GitHub token (INTELLIGENCE_DATA_TOKEN, GITHUB_TOKEN, GH_TOKEN or a logged-in gh) to read $RMIG_REPO"
+  command -v git > /dev/null 2>&1 || rmig_fail "git is not installed"
+  # git asks this script for the password; the script holds no secret, it prints the variable git's environment carries
+  printf '#!/bin/sh\ncase "$1" in Username*) echo x-access-token;; *) printf "%%s\\n" "$WM_RMIG_TOKEN";; esac\n' > "$STAGE/askpass"
+  chmod 700 "$STAGE/askpass"; mkdir -p "$g"
+  if ! ( export WM_RMIG_TOKEN="$tok" GIT_ASKPASS="$STAGE/askpass" GIT_TERMINAL_PROMPT=0 GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
+         unset GIT_TRACE GIT_TRACE_CURL GIT_CURL_VERBOSE GIT_TRACE_PACKET
+         cd "$g" && git init -q && git config credential.helper '' && git remote add origin "https://github.com/$RMIG_REPO.git" \
+           && git sparse-checkout set "$RMIG_PATH" \
+           && git fetch -q --depth 1 --filter=blob:none origin "$ref" && git checkout -q FETCH_HEAD ) > "$STAGE/rmig-fetch.log" 2>&1; then
+    rmig_fail "git could not fetch $RMIG_PATH of $RMIG_REPO at $ref: $(grep -v '^ *$' "$STAGE/rmig-fetch.log" | tail -n 2 | tr '\n' ' ')"
+  fi
+  RMIG_COMMIT=$(git -C "$g" rev-parse HEAD); RMIG_SRC="$g/$RMIG_PATH"; RMIG_FROM="fetched at $ref"; }
+if [ -n "${RMIG_SRC_DIR:-}" ]; then
+  [ -d "$RMIG_SRC_DIR/rmig" ] || rmig_fail "RMIG_SRC_DIR=$RMIG_SRC_DIR has no rmig/ folder"
+  RMIG_SRC=$(cd "$RMIG_SRC_DIR" && pwd); RMIG_FROM="local folder"
+  RMIG_COMMIT="${RMIG_SRC_COMMIT:-}"          # given, else the folder's git checkout, else unknown
+  if [ -z "$RMIG_COMMIT" ]; then
+    RMIG_COMMIT=$(git -C "$RMIG_SRC" rev-parse HEAD 2> /dev/null || true)
+    if [[ "$RMIG_COMMIT" =~ ^[0-9a-f]{40}$ ]]; then
+      [ -z "$(git -C "$RMIG_SRC" status --porcelain -- . 2> /dev/null)" ] || RMIG_FROM="local folder, with changes not committed"
+    else RMIG_COMMIT=unknown; fi
+  fi
+else
+  rmig_fetch
+fi
+RC_=$(PYTHONDONTWRITEBYTECODE=1 python3 "$HERE/mig_helper.py" rmig-check "$RMIG_SRC" 2>&1) || rmig_fail "$RC_"
+mkdir -p "$STAGE/p/ruleset-tool"
+tar -C "$RMIG_SRC" --exclude=__pycache__ --exclude='*.pyc' -cf - rmig $(cd "$RMIG_SRC" && ls NOTICE LICENSE* 2> /dev/null) | tar -C "$STAGE/p/ruleset-tool" -xf -
+( cd "$STAGE/p/ruleset-tool" && PYTHONDONTWRITEBYTECODE=1 python3 -m rmig --help > /dev/null 2>&1 ) || rmig_fail "the copy taken does not start (python3 -m rmig --help fails)"
+printf 'repository %s\npath %s\ncommit %s\nfrom %s\n' "$RMIG_REPO" "$RMIG_PATH" "$RMIG_COMMIT" "$RMIG_FROM" > "$STAGE/p/ruleset-tool/SOURCE"
+RMIG_FP=$(cd "$STAGE/p/ruleset-tool" && find . -type f ! -path "*/__pycache__/*" -print0 | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum | cut -c1-16)
+RMIG="$RMIG_REPO $RMIG_PATH at commit $RMIG_COMMIT ($RMIG_FROM)"
 FP=$(cd "$STAGE/p/src" && find . -type f ! -path "*/__pycache__/*" -print0 | LC_ALL=C sort -z | xargs -0 sha256sum | sed "s#  \./#  src/#" | sha256sum | cut -c1-16)
 # --mode=go-w: no file of the payload is writable by its group or others, whatever the builder's umask or checkout modes
 # (as root, tar -x keeps the modes it is given, and the run refuses a tool another user could change); the same tree
@@ -49,18 +99,20 @@ FP=$(cd "$STAGE/p/src" && find . -type f ! -path "*/__pycache__/*" -print0 | LC_
 SHA=$(sha256sum "$STAGE/payload.tgz" | cut -d' ' -f1)
 
 {
-cat <<'LAUNCHER' | sed -e "s|@FP@|$FP|" -e "s|@RMIG@|$RMIG_COMMIT|" -e "s|@SHA@|$SHA|" -e "s|@IDENTITY@|$IDENTITY|" -e "s|@IDSHA@|$ID_SHA|"
+cat <<'LAUNCHER' | sed -e "s|@FP@|$FP|" -e "s|@RMIG@|$RMIG|" -e "s|@RMIGC@|$RMIG_COMMIT|" -e "s|@RMIGFP@|$RMIG_FP|" -e "s|@SHA@|$SHA|" -e "s|@IDENTITY@|$IDENTITY|" -e "s|@IDSHA@|$ID_SHA|"
 #!/usr/bin/env bash
 # wazuh-migrate.sh - Wazuh 4.14.x to 5.x as one file, in two steps. As root on the Wazuh 4.x all-in-one, while it keeps
 # running: `wazuh-migrate.sh export` writes one encrypted file (it asks for a passphrase). Install Wazuh 5.x your own
 # way, then as root on it: `wazuh-migrate.sh import FILE` loads it (it asks the passphrase, and in a terminal every
 # question, Enter taking the recommended answer). Later, `wazuh-migrate.sh import --upgrade-agents` upgrades the agents.
 #   --version     the tool fingerprint, the ruleset tool commit and the identity tool it carries
-#   --self-test   checks the embedded tool (sha256, fingerprint, syntax); changes nothing
+#   --self-test   checks the embedded tool (sha256, fingerprints, syntax); changes nothing
 #   --help        the tool's own help (every command, the advanced ones included)
 set -euo pipefail
 WM_TOOL_FINGERPRINT="@FP@"
-WM_RMIG_COMMIT="@RMIG@"
+WM_RMIG="@RMIG@"
+WM_RMIG_COMMIT="@RMIGC@"
+WM_RMIG_FP="@RMIGFP@"
 WM_IDENTITY="@IDENTITY@"
 WM_IDENTITY_SHA256="@IDSHA@"
 WM_PAYLOAD_SHA256="@SHA@"
@@ -78,7 +130,7 @@ wm_fp() { ( cd "$1" && find . -type f ! -path "*/__pycache__/*" -print0 | LC_ALL
 case "${1:-}" in
   --version)
     echo "wazuh-migrate.sh $WM_TOOL_FINGERPRINT (tool fingerprint)"
-    echo "ruleset tool commit $WM_RMIG_COMMIT: not embedded (private repository); the run asks where the ruleset tool is"
+    echo "ruleset tool $WM_RMIG: embedded"
     echo "identity tool $WM_IDENTITY"
     exit 0;;
   --self-test)
@@ -91,6 +143,11 @@ case "${1:-}" in
     for f in $(cd "$d/src" && find . -name '*.sh'); do bash -n "$d/src/$f" || { echo "self-test FAILED: $f does not parse" >&2; exit 1; }; done
     python3 -I -c 'import ast,sys; [ast.parse(open(f).read(), f) for f in sys.argv[1:]]' $(find "$d/src" -name '*.py') || { echo "self-test FAILED: a Python file does not parse" >&2; exit 1; }
     echo "scripts: every bash and Python file parses ($(find "$d/src" -name '*.sh' -o -name '*.py' | wc -l) files)"
+    [ -d "$d/ruleset-tool/rmig" ] || { echo "self-test FAILED: the ruleset tool is not in the file" >&2; exit 1; }
+    fp=$( cd "$d/ruleset-tool" && find . -type f ! -path "*/__pycache__/*" -print0 | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum | cut -c1-16 )
+    [ "$fp" = "$WM_RMIG_FP" ] || { echo "self-test FAILED: the ruleset tool's fingerprint is $fp, not $WM_RMIG_FP" >&2; exit 1; }
+    python3 -I -c 'import ast,sys; [ast.parse(open(f).read(), f) for f in sys.argv[1:]]' $(find "$d/ruleset-tool" -name '*.py') || { echo "self-test FAILED: a Python file of the ruleset tool does not parse" >&2; exit 1; }
+    echo "ruleset tool: $WM_RMIG, fingerprint $fp matches"
     if [ -f "$d/identity/wazuh-migrate-identity.py" ]; then
       [ "$(sha256sum "$d/identity/wazuh-migrate-identity.py" | cut -d' ' -f1)" = "$WM_IDENTITY_SHA256" ] || { echo "self-test FAILED: the identity tool's sha256 differs from the pinned one" >&2; exit 1; }
       echo "identity tool: $WM_IDENTITY"
@@ -118,6 +175,7 @@ trap 'rm -rf "$WM_DIR"' EXIT
 trap 'exit 130' INT; trap 'exit 143' TERM; trap 'exit 129' HUP
 wm_extract "$WM_DIR"
 [ ! -f "$WM_DIR/identity/wazuh-migrate-identity.py" ] || export WM_IDENTITY_TOOL="$WM_DIR/identity/wazuh-migrate-identity.py"
+[ ! -d "$WM_DIR/ruleset-tool/rmig" ] || export WM_RMIG_DIR="$WM_DIR/ruleset-tool" WM_RMIG_COMMIT
 export WM_SELF="${WM_SELF:-$0}" WM_ORIGIN_DIR="$(dirname "$WM_FILE")"
 rc=0; bash "$WM_DIR/src/migrate.sh" "$@" || rc=$?
 exit "$rc"
@@ -126,4 +184,4 @@ echo "__WAZUH_MIGRATE_PAYLOAD__"
 base64 -w 76 "$STAGE/payload.tgz"
 } > "$OUT.part"
 chmod 755 "$OUT.part"; mv -f "$OUT.part" "$OUT"
-echo "built $OUT: tool fingerprint $FP, payload sha256 ${SHA:0:16}, $(du -h "$OUT" | cut -f1); identity tool $IDENTITY; rmig $RMIG_COMMIT (not embedded)"
+echo "built $OUT: tool fingerprint $FP, payload sha256 ${SHA:0:16}, $(du -h "$OUT" | cut -f1); identity tool $IDENTITY; ruleset tool $RMIG, embedded"

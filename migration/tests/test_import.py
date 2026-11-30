@@ -1,0 +1,1021 @@
+"""The import: its steps and their order, a second import of a newer file, a cut import that resumes, the identity stage
+(users, keys, the agents' records), the dashboards and the 5.x content feed."""
+from unittest import mock
+import contextlib
+import fakehost
+import hashlib
+import helpers
+import io
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import types
+import unittest
+import unittest.mock
+import urllib.error
+import urllib.parse
+
+from cases import (_ScreensLab, _C as _CL, _Lab, _Lab_2, _ts, after_agents, answer_all_2 as answer_all, BY_ID, DEFAULT,
+    EQUAL, FIRST_LOAD, H_3 as H, H_13, H_7, INTERRUPTED, IS_2 as IS, IS_3, IS_4, IS_7, IS_8, journal_order, newer_4x,
+    NF_3 as NF, PASS, quiet_2 as quiet, quiet as quiet_2, RESTART, sequence, SHORT, SRC, START, VS, WPK,
+    write_2 as write, write as write_2)
+
+
+class SecondImportKeepsItsUsers(_Lab):
+    def test_a_second_import_does_not_refuse_the_users_the_first_one_created(self):
+        f, _ = self.export()
+        self.import_(f)
+        st = os.path.join(self.lab.home(self.lab.v5root), "import", "indexer-import-state.json")
+        self.assertTrue(os.path.isfile(st))                         # the record outlives the file's content
+        self.lab.set_world(lambda w: w["v4"]["indices"]["wazuh-alerts-4.x-2026.11.26"].append("b3"))
+        f2, _ = self.export()
+        rc, out = self.import_(f2)
+        self.assertNotIn("refused          ", out)
+        self.assertIn("indexer stage import: 1 user(s), 0 refused", open(os.path.join(self.lab.home(self.lab.v5root), "import", "logs", "indexer-stage-import.log")).read())
+        os.unlink(st)                                               # without the record: refused, as in the lab
+        self.lab.set_world(lambda w: w["v4"]["indices"]["wazuh-alerts-4.x-2026.11.26"].append("b4"))
+        f3, _ = self.export()
+        rc, out = self.import_(f3, ok=False)
+        self.assertNotEqual(rc, 0)
+        self.assertIn("refused          internalusers/analyst", out)
+
+
+class DashboardsDoNotWaitForTheAlerts(_Lab):
+    def test_the_dashboards_are_loaded_when_the_alerts_part_fails(self):
+        f, _ = self.export()
+        rc, out = self.import_(f, ok=False, FAKE_HISTORY_FAIL="1")
+        self.assertNotEqual(rc, 0)
+        self.assertIn('Stopped: something went wrong in "alerts: load"', out)
+        self.assertEqual(sorted(self.v5()["saved_objects"]), ["d-1", "v-1"])
+        rc, out = self.import_(f)                                    # the rerun finishes the alerts; dashboards not again
+        self.assertTrue(self.v5()["alias"])
+        self.assertEqual(sorted(self.v5()["saved_objects"]), ["d-1", "v-1"])
+
+
+class KeptCopiesNamed(_Lab):
+    def test_the_copies_the_import_kept_are_named_and_root_only(self):
+        f, _ = self.export()
+        rc, out = self.import_(f)
+        self.assertIn("Kept to go back, root only: /var/wazuh-manager/api/configuration/security/rbac.db.pre-migration", out)
+        self.assertEqual(os.stat(os.path.join(self.lab.v5root, "var/wazuh-manager/api/configuration/security/rbac.db.pre-migration")).st_mode & 0o777, 0o600)
+
+
+class Import(_Lab_2):
+    def test_every_part_is_loaded_after_the_questions(self):
+        f, _ = self.export()
+        rc, out = self.lab.import_(f, "--passphrase-file", self.pf)
+        self.assertEqual(rc, 3, out)
+        self.assertIn("QUESTION: ", out)
+        self.assertIn("monitord.day_wait", out)
+        self.assertIn('section "ruleset", "review"', out)
+        self.assertNotIn("agents", self.v5())          # nothing was loaded before the questions were answered
+        answer_all(self.lab)
+        rc, out = self.lab.import_(f, "--passphrase-file", self.pf)
+        self.assertEqual(rc, 0, out)
+        v5 = self.v5()
+        self.assertEqual({i: a[:2] for i, a in v5["agents"].items()}, {i: [self.lab.agents[i], self.lab.keys[i]] for i in self.lab.agents})
+        self.assertEqual(v5["groups"], ["acme-web", "c4-audit"])
+        self.assertEqual(v5["group_passes"], ["pre-upgrade"])
+        self.assertIn("analyst", v5["indexer_users"])
+        self.assertEqual(sum(len(t["docs"]) for t in v5["history"].values()), 5)
+        self.assertTrue(v5["alias"])
+        self.assertEqual({k: (len(v["docs"]), v["retention"]) for k, v in v5["archives"].items()}, {"wazuh-legacy-4x-archives-2026.11": (4, "30d")})
+        self.assertEqual(sorted(v5["saved_objects"]), ["d-1", "v-1"])
+        conf = open(os.path.join(self.lab.v5root, "etc/wazuh-manager/wazuh-manager-internal-options.conf")).read()
+        self.assertNotIn("day_wait=0", conf.replace(" ", ""))            # the converted settings are in place
+        for line in ("Agents: 3 agents with their IDs and keys, 2 groups", "Old alerts: 5 alert(s), kept 90 days",
+                     "Archives: 4 archived event(s), kept 30 days", "Where to look in the Wazuh 5.x dashboard:",
+                     "Old alerts: Discover, index pattern wazuh-findings-v5*-legacy-4x", "Import finished.",
+                     "upgrade them to Wazuh 5.x: sudo"):
+            self.assertIn(line, out)
+
+    def test_no_secret_is_left_unencrypted_after_the_import(self):
+        f, _ = self.export()
+        self.import_ok(f)
+        home = self.lab.home(self.lab.v5root)
+        self.assertEqual(self.lab.find_secrets(home), [])
+        self.assertFalse(os.path.exists(os.path.join(home, "import", "file")))
+        logs = "".join(open(os.path.join(r, x), errors="replace").read() for r, _, fs in os.walk(home) for x in fs)
+        self.assertNotIn(PASS, logs)
+
+    def test_a_failed_import_leaves_no_secret_and_goes_on_from_the_failed_part(self):
+        f, _ = self.export()
+        rc, out = self.lab.import_(f, "--passphrase-file", self.pf)
+        answer_all(self.lab)
+        rc, out = self.lab.import_(f, "--passphrase-file", self.pf, FAKE_HISTORY_FAIL="1")
+        self.assertNotEqual(rc, 0)
+        self.assertIn('Stopped: something went wrong in "alerts: load"', out)
+        self.assertIn("Run the same command again: it goes on from the part that failed", out)
+        self.assertEqual(self.lab.find_secrets(self.lab.home(self.lab.v5root)), [])
+        agents_before = self.v5()["agents"]
+        rc, out = self.lab.import_(f, "--passphrase-file", self.pf)
+        self.assertEqual(rc, 0, out)
+        self.assertIn("skip  agents: register them with the same IDs and keys", out)
+        self.assertEqual(self.v5()["agents"], agents_before)
+        self.assertEqual(sum(len(t["docs"]) for t in self.v5()["history"].values()), 5)
+
+    def test_import_refuses_a_host_without_5x_in_one_plain_line(self):
+        f, _ = self.export()
+        json.dump({"wazuh-manager": "4.14.11-1"}, open(os.path.join(self.lab.v5root, "fake", "packages.json"), "w"))
+        rc, out = self.lab.import_(f, "--passphrase-file", self.pf)
+        self.assertEqual(rc, 2)
+        self.assertIn("Not started: this machine runs Wazuh 4.14.11-1: import runs on Wazuh 5.x", out)
+        json.dump({}, open(os.path.join(self.lab.v5root, "fake", "packages.json"), "w"))
+        rc, out = self.lab.import_(f, "--passphrase-file", self.pf)
+        self.assertEqual(rc, 2)
+        self.assertIn("Wazuh 5.x is not installed on this machine: install it first (the tool installs nothing)", out)
+
+    def test_a_wrong_passphrase_or_a_changed_file_is_refused_and_nothing_is_loaded(self):
+        f, _ = self.export()
+        rc, out = self.lab.import_(f, "--passphrase-file", self.lab.passfile("another passphrase entirely"))
+        self.assertEqual(rc, 2)
+        self.assertIn("The file was not imported: the passphrase is not the one this file was exported with", out)
+        data = bytearray(open(f, "rb").read())
+        data[len(data) // 2] ^= 1
+        open(f, "wb").write(bytes(data))
+        rc, out = self.lab.import_(f, "--passphrase-file", self.pf)
+        self.assertEqual(rc, 2)
+        self.assertIn("The file was not imported: the file is damaged or was changed after the export", out)
+        self.assertEqual(self.v5(), {})
+        self.assertEqual(self.lab.find_secrets(self.lab.home(self.lab.v5root)), [])
+
+    def test_only_loads_the_parts_named(self):
+        f, _ = self.export()
+        out = self.import_ok(f, "--only", "alerts,dashboards")
+        v5 = self.v5()
+        self.assertNotIn("agents", v5)
+        self.assertNotIn("indexer_users", v5)
+        self.assertEqual(sum(len(t["docs"]) for t in v5["history"].values()), 5)
+        self.assertEqual(sorted(v5["saved_objects"]), ["d-1", "v-1"])
+        self.assertIn("Agents: not loaded yet: not asked for in this run (--only)", out)
+        self.assertNotIn("QUESTION", out)                    # no settings or ruleset question for parts not loaded
+
+    def test_dashboards_without_the_old_alerts_are_loaded_and_say_when_they_show_them(self):
+        """The dashboards no longer wait for the old alerts (a failed alerts part lost them)."""
+        f, _ = self.export()
+        out = self.import_ok(f, "--only", "dashboards")
+        self.assertEqual(sorted(self.v5()["saved_objects"]), ["d-1", "v-1"])
+        self.assertIn("they show your old alerts once those are loaded (import the alerts part)", out)
+
+    def test_a_part_not_in_the_file_is_said(self):
+        f, _ = self.export("--only", "agents")
+        out = self.import_ok(f)
+        self.assertIn("Not in the file: users, settings, ruleset, dashboards, alerts, archives.", out)
+        self.assertIn("Old alerts: not in the file: not asked for (--only)", out)
+
+    def test_rules_that_did_not_reproduce_are_a_question_with_the_tools_proposal(self):
+        f, _ = self.export()
+        rc, out = self.lab.import_(f, "--passphrase-file", self.pf)
+        answer_all(self.lab)
+        rc, out = self.lab.import_(f, "--passphrase-file", self.pf, FAKE_RMIG_REPRODUCED="1", FAKE_RMIG_NO_SAMPLE="1")
+        self.assertEqual(rc, 3, out)
+        d = json.load(open(os.path.join(self.lab.home(self.lab.v5root), "import", "decisions.json")))
+        e = d["ruleset-activate"][0]
+        self.assertEqual((e["action"], e["recommended"]), (None, "activate"))     # no rule failed: only one had no sample
+        sys.path.insert(0, SRC)
+        import ask_terminal
+        q = ask_terminal.flow_q("ruleset-activate", e, d, "x", "")
+        self.assertEqual(q.default, 1)
+        self.assertIn("1 rule(s) gave the same alerts as on 4.x, 0 did not, 1 had no old alert to check with", dict(q.facts)["Result"])
+        e["action"] = "test"
+        json.dump(d, open(os.path.join(self.lab.home(self.lab.v5root), "import", "decisions.json"), "w"))
+        rc, out = self.lab.import_(f, "--passphrase-file", self.pf, FAKE_RMIG_REPRODUCED="1", FAKE_RMIG_NO_SAMPLE="1")
+        self.assertEqual(rc, 0, out)
+        self.assertIn("Your rules: loaded but not active (as you chose)", out)
+
+    def test_roles_that_would_lose_access_stop_the_old_alerts_until_answered(self):
+        f, _ = self.export()
+        self.lab.set_world(lambda w: w["v5"].__setitem__("role_loss", ["soc-exact"]))
+        rc, out = self.lab.import_(f, "--passphrase-file", self.pf)
+        answer_all(self.lab)
+        rc, out = self.lab.import_(f, "--passphrase-file", self.pf)
+        self.assertEqual(rc, 3, out)
+        self.assertNotIn("alias", self.v5())
+        dec = os.path.join(self.lab.home(self.lab.v5root), "import", "decisions.json")
+        d = json.load(open(dec))
+        d["history-roles"][0]["action"] = "accept"
+        json.dump(d, open(dec, "w"))
+        rc, out = self.lab.import_(f, "--passphrase-file", self.pf)
+        self.assertEqual(rc, 0, out)
+        self.assertTrue(self.v5()["alias"])
+
+
+class SecondImport(_Lab_2):
+    """Export again just before switching 4.x off: the import of that file adds what is new and duplicates nothing."""
+
+    def test_a_newer_export_adds_the_new_alerts_and_agents_and_duplicates_nothing(self):
+        f1, _ = self.export()
+        self.import_ok(f1)
+
+        def more(w):
+            w["v4"]["indices"]["wazuh-alerts-4.x-2026.11.26"] += ["b3", "b4"]
+            w["v4"]["indices"]["wazuh-alerts-4.x-2026.11.27"] = ["c1"]
+            w["v4"]["indices"]["wazuh-archives-4.x-2026.11.26"] += ["x5"]
+            w["v5"]["agents"]["010"] = ["enrolled-on-5", "e" * 64, "5.0.0"]      # enrolled on 5.x since the first import
+        self.lab.set_world(more)
+        with open(os.path.join(self.lab.v4root, "var/ossec/etc/client.keys"), "a") as k:
+            k.write("004 late-01 any %s\n" % ("d" * 64))
+        import time
+        time.sleep(1.1)          # a new export id (by the second)
+        f2, _ = self.export()
+        self.assertNotEqual(f1, f2)
+        out = self.import_ok(f2)
+        v5 = self.v5()
+        docs = [d for t in v5["history"].values() for d in t["docs"]]
+        self.assertEqual(len(docs), len(set(docs)))
+        self.assertEqual(len(docs), 8)
+        self.assertIn("loaded 8 docs (3 created, 5 already there", out)
+        arch = [d for t in v5["archives"].values() for d in t["docs"]]
+        self.assertEqual(sorted(arch), ["x1", "x2", "x3", "x4", "x5"])
+        self.assertEqual(sorted(v5["agents"]), ["001", "002", "003", "004", "010"])
+        self.assertIn("left as they are: ['010']", out)
+        self.assertEqual(sorted(v5["saved_objects"]), ["d-1", "v-1"])
+        self.assertIn("Settings: unchanged since the import of", out)
+        self.assertIn("Your rules: unchanged since the import of", out)
+        self.assertNotIn("QUESTION", out)          # the answers of the first import still stand
+
+    def test_an_agent_whose_id_another_agent_took_on_5x_is_refused(self):
+        f1, _ = self.export()
+        self.import_ok(f1)
+        self.lab.set_world(lambda w: w["v5"]["agents"].__setitem__("002", ["impostor", "f" * 64, "5.0.0"]))
+        f2, _ = self.export()
+        rc, out = self.lab.import_(f2, "--passphrase-file", self.pf)
+        self.assertNotEqual(rc, 0)
+        self.assertIn("name or key differs for ['002']", out)
+
+
+class IdentityKeepOthers(unittest.TestCase):
+    """identity_stage.py --keep-others: an agent on 5.x that the bundle does not carry is left as it is; an agent whose
+    id the bundle gives to another (name or key differs) is still refused."""
+    IS = helpers.load(os.path.join(SRC, "identity_stage.py"), "b1_identity_stage", extra_path=SRC)
+
+    def test_the_preflight_names_them_instead_of_blocking(self):
+        IS = self.IS
+        t = tempfile.mkdtemp(prefix="b1-is-")
+        self.addCleanup(shutil.rmtree, t, True)
+        json.dump({"bundle_version": 3, "agents": [{"id": 1, "name": "a", "ip": "any", "key": "k" * 64, "groups": ["default"]}],
+                   "groups": [], "secrets": []}, open(os.path.join(t, "manifest.json"), "w"))
+
+        class Api:
+            def all_items(self, path):
+                return [{"id": "001", "name": "a"}, {"id": "010", "name": "enrolled-on-5"}] if path.startswith("/agents") else [{"name": "default"}]
+        for keep, blocked in ((False, True), (True, False)):
+            args = types.SimpleNamespace(with_password=False, with_rbac=False, keep_others=keep)
+            with mock.patch.object(IS, "read_api_yaml_limit", lambda: (300, None)), contextlib.redirect_stdout(io.StringIO()), \
+                    contextlib.redirect_stderr(io.StringIO()):
+                rep = IS.preflight(t, args, Api(), quiet=True)
+            self.assertEqual(any("does not carry" in b for b in rep["blockers"]), blocked, rep)
+            if keep:
+                self.assertEqual(rep["kept_others"], ["010"])
+
+    def test_the_cut_import_check_still_tells_another_agent_from_a_missing_one(self):
+        eq, miss, wrong, foreign = self.IS.cut_import_check({"001": {"name": "a", "key": "k1"}, "002": {"name": "b", "key": "k2"}},
+                                                            {"001": ("a", "k1"), "002": ("impostor", "k9"), "010": ("c", "k3")})
+        self.assertEqual((eq, wrong, foreign), (["001"], ["002"], ["010"]))
+
+
+class TheAgentsComeLastAllInOne(_ScreensLab):
+    """The import registered the agents first, then restarted the manager for the users and the
+    settings: the events the agents kept during the stop, sent within seconds of connecting, died with the restarts."""
+
+    def setUp(self):
+        super().setUp()
+        fakehost.write(os.path.join(self.lab.v5root, "root", "artifact_urls.yaml"), WPK)
+        self.seq = sequence(self.lab)
+
+    def test_no_manager_restart_after_the_agents_and_the_order(self):
+        f, _ = self.export()
+        rc, out = self.lab.import_(f, "--passphrase-file", self.pf, **DEFAULT)
+        self.assertEqual(rc, 0, out)
+        lines, after = after_agents(self.seq)
+        self.assertIsNotNone(after, lines)
+        self.assertEqual(after, [], lines)                        # no manager restart once the agents are registered
+        self.assertTrue([l for l in lines if l.startswith("restart")], lines)    # the users and settings restarts, before
+        order = journal_order(os.path.join(self.lab.home(self.lab.v5root), "import"))
+        want = ["users.api", "settings.apply", "ruleset.activate", "ruleset.sync", "agents.packages", "agents.register"]
+        self.assertEqual([s for s in order if s in want], want, order)
+        # the package location is set during the import, before the agents
+        self.assertIn("<wpk_repository>packages-dev.example/x/wpk/</wpk_repository>",
+                      open(os.path.join(self.lab.v5root, "etc/wazuh-manager/wazuh-manager.conf")).read())
+
+    def test_upgrade_agents_then_restarts_no_manager(self):
+        f, _ = self.export()
+        rc, out = self.lab.import_(f, "--passphrase-file", self.pf, **DEFAULT)
+        self.assertEqual(rc, 0, out)
+        self.lab.set_world(lambda w: w["v5"].__setitem__("connected", ["001", "002"]))
+        open(self.seq, "w").close()
+        rc, out = self.lab.import_("--upgrade-agents", FAKE_NEVER="003", **SHORT)
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(open(self.seq).read(), "", out)          # the location was set already: no restart
+        self.assertNotIn("restarted", out)
+        self.assertIn("The agent packages: packages-dev.example/x/wpk/", out)
+
+
+class IdentityRestartThroughTheUnit(unittest.TestCase):
+    """The identity stage restarts the manager with systemctl, so its daemons live in wazuh-manager.service."""
+
+    def restart(self, mod, env):
+        t = tempfile.mkdtemp()
+        try:
+            b = os.path.join(t, "bin")
+            os.makedirs(b)
+            write(os.path.join(b, "systemctl"), "#!/bin/sh\nexit 0\n")
+            os.chmod(os.path.join(b, "systemctl"), 0o755)
+            ran = []
+
+            def fake_run(cmd, **k):
+                ran.append(list(cmd))
+                return subprocess.CompletedProcess(cmd, 0, "", "")
+
+            def up(*a, **k):
+                raise urllib.error.HTTPError("https://localhost:55000/", 401, "unauthorized", {}, None)
+            e = dict(os.environ, PATH=b + ":" + os.environ["PATH"], **env)
+            with mock.patch.dict(os.environ, e, clear=True), mock.patch.object(mod.subprocess, "run", fake_run), \
+                    mock.patch.object(mod.urllib.request, "urlopen", up), mock.patch.object(mod, "log", lambda m: None):
+                st = mod.State(os.path.join(t, "st"))
+                mod.restart_manager(st, "test")
+            return ran
+        finally:
+            shutil.rmtree(t, ignore_errors=True)
+
+    def test_the_stage_restarts_through_the_unit(self):
+        ran = self.restart(IS, {"MIG_ASSUME_SYSTEMD": "1"})
+        self.assertEqual(ran[0][1:], ["restart", "wazuh-manager"], ran)
+        self.assertTrue(ran[0][0].endswith("systemctl"), ran)
+
+
+    def test_without_systemd_the_control_script_stays(self):
+        with mock.patch.object(IS.shutil, "which", lambda n: None):
+            self.assertEqual(IS.restart_cmd(), [IS.CONTROL, "restart"])
+
+
+class FeedCompleteAfterARestart(unittest.TestCase):
+    """A restart after a complete load logs an incremental update and 'Feed update process completed', never 'CVE feed
+    fully loaded' again: the wait failed on a loaded feed (feed-wait NOT LOADED, cluster legacy-close, deb agents/finish
+    reruns). A first load still running must never read as loaded."""
+
+    def test_a_restart_after_a_complete_load_is_complete(self):
+        self.assertEqual(H.feed_load_state(FIRST_LOAD + RESTART, _ts("2026/11/24 19:21:36")), ("complete", "2026/11/24 19:19:07"))
+
+
+    def test_the_first_load_completes_on_either_line(self):
+        self.assertEqual(H.feed_load_state(FIRST_LOAD, _ts("2026/11/24 18:40:00")), ("complete", "2026/11/24 18:31:29"))
+        no_fully = [l for l in FIRST_LOAD if "fully loaded" not in l]
+        self.assertEqual(H.feed_load_state(no_fully, _ts("2026/11/24 18:40:00")), ("complete", "2026/11/24 18:31:29"))
+
+    def test_a_first_load_still_running_is_never_loaded(self):
+        running = FIRST_LOAD[:4]
+        self.assertEqual(H.feed_load_state(running, _ts("2026/11/24 18:28:00"))[0], "loading")
+        self.assertEqual(H.feed_load_state(running, _ts("2026/11/24 19:00:00"))[0], "quiet")
+        self.assertEqual(H.feed_load_state(INTERRUPTED, _ts("2026/11/24 17:32:00"))[0], "loading")
+
+    def test_a_completion_line_inside_a_full_load_does_not_count(self):
+        """Only a load that is incremental, or whose initial download completed, ends on 'Feed update process completed'.
+        The run's own fix (a second alternative in the completion regex) would take this as loaded."""
+        odd = INTERRUPTED + ["2026/11/24 17:31:50 " + VS + "Feed update process completed (changed=false)."]
+        self.assertEqual(H.feed_load_state(odd, _ts("2026/11/24 17:32:00"))[0], "loading")
+        self.assertEqual(H.feed_load_state(odd, _ts("2026/11/24 18:00:00"))[0], "quiet")
+
+    def test_a_feed_removed_after_a_complete_load_loads_again(self):
+        """The local feed removed, the manager started: a full load in progress after an earlier complete."""
+        again = FIRST_LOAD + RESTART + [
+            "2026/11/24 19:57:18 " + VS + "No existing local vulnerability feed detected at startup. A full feed will be downloaded.",
+            "2026/11/24 19:57:18 " + START]
+        self.assertEqual(H.feed_load_state(again, _ts("2026/11/24 19:58:00"))[0], "loading")
+
+    def test_feed_wait_returns_on_the_restart_lines(self):
+        t = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, t, True)
+        log = write(os.path.join(t, "wazuh-manager.log"), "\n".join(FIRST_LOAD + RESTART) + "\n")
+        clock = [_ts("2026/11/24 19:21:36")]
+        r, out = quiet(H.feed_wait, log, "60", "", "30", lambda: clock[0], lambda s: clock.__setitem__(0, clock[0] + s))
+        self.assertEqual(r, 0, out)
+        self.assertIn("load is complete", out)
+        clock = [_ts("2026/11/24 19:21:36")]
+
+
+class IdentityStageRestartsOnlyAfterAWrite(unittest.TestCase):
+    """The hand repair changed nothing and still restarted the manager ("apply nothing", 7.9 s), dropping every agent; on the cluster master three identity-stage restarts each threw away the feed's first load."""
+
+    def run_stage(self, mod, writes=(), pending=None):
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        json.dump({"agents": [{"id": 1, "name": "ag1", "key": "K1", "groups": ["default"]}], "groups": []},
+                  open(os.path.join(d, "manifest.json"), "w"))
+        stdir = os.path.join(d, "st")
+        if pending:
+            os.makedirs(stdir)
+            json.dump({"runs": [], "steps": {}, "restart_pending": pending}, open(os.path.join(stdir, "state.json"), "w"))
+        args = types.SimpleNamespace(state=stdir, bundle=d, limit_mode="stock", raised_value=0, workers=1, chunk=500,
+                                     max_passes=1, cooldown_wait=0, stop_after=None, with_password=False, with_rbac=False,
+                                     expected_conf=None)
+        ran = []
+
+        def fake_groups(api, st, *a, **k):
+            for w in writes:
+                if hasattr(mod, "will_write"):
+                    mod.will_write(st, w)
+            return 0, 0
+
+        def up(*a, **k):
+            import urllib.error
+            raise urllib.error.HTTPError("https://localhost:55000/", 401, "unauthorized", {}, None)
+        patches = [mock.patch.object(mod, "read_api_yaml_limit", lambda: (300, None)),
+                   mock.patch.object(mod, "Api", lambda *a, **k: types.SimpleNamespace(stats={}, set_budget=lambda v: None)),
+                   mock.patch.object(mod, "preflight", lambda *a, **k: {"blockers": [], "conf_refused": []}),
+                   mock.patch.object(mod, "read_registry", lambda api: ({"001": {"name": "ag1", "groups": ["default"]}}, {"default"})),
+                   mock.patch.object(mod, "registry_keys", lambda path=None: {"001": ("ag1", "K1")}),
+                   mock.patch.object(mod, "do_groups", fake_groups),
+                   mock.patch.object(mod, "do_inserts", lambda *a, **k: 0),
+                   mock.patch.object(mod, "do_memberships", lambda *a, **k: 0),
+                   mock.patch.object(mod, "compare", lambda *a, **k: (dict(EQUAL), {}, set())),
+                   mock.patch.object(mod, "restart_cmd", lambda: ["systemctl", "restart", "wazuh-manager"]),
+                   mock.patch.object(mod.subprocess, "run", lambda cmd, **k: ran.append(cmd) or subprocess.CompletedProcess(cmd, 0, "", "")),
+                   mock.patch.object(mod.urllib.request, "urlopen", up)]
+        with contextlib.ExitStack() as es:
+            for x in patches:
+                es.enter_context(x)
+            r, out = quiet(mod.cmd_run, args)
+        state = json.load(open(os.path.join(stdir, "state.json")))
+        return r, out, [c for c in ran if "restart" in c], state
+
+    def test_a_run_that_wrote_nothing_does_not_restart(self):
+        r, out, restarts, st = self.run_stage(IS_3)
+        self.assertEqual(r, 0, out)
+        self.assertEqual(restarts, [], out)
+        self.assertIn("manager restart skipped", out)
+        self.assertIn("GATE PASS", out)
+
+
+    def test_an_api_write_needs_no_restart(self):
+        """The agents, groups, their files and memberships take effect without a restart; only the carried secrets
+        need one, and it comes before the agents."""
+        r, out, restarts, st = self.run_stage(IS_3, writes=["agent.conf of acme-audit"])
+        self.assertEqual(restarts, [], out)
+        self.assertIn("manager restart skipped", out)
+        self.assertNotIn("restart_pending", st)
+
+    def test_a_killed_runs_writes_are_restarted_for_by_the_rerun(self):
+        r, out, restarts, st = self.run_stage(IS_3, pending="agent 002")
+        self.assertEqual(len(restarts), 1, out)
+        self.assertNotIn("restart_pending", st)
+
+
+class IdentityResumesAfterARbacCut(unittest.TestCase):
+    """A reboot 0.25 s after the stage wrote the carried rbac.db back left 'wazuh' on its 4.x password;
+    every rerun stopped on 'API login as wazuh failed: HTTP 401'."""
+
+    class Api:
+        def __init__(self, err):
+            self.err = err
+
+        def authenticate(self):
+            if self.err:
+                raise SystemExit(self.err)
+
+    def test_a_401_to_the_published_password_is_recognised_and_other_failures_still_stop(self):
+        self.assertTrue(IS_4.published_login_refused(self.Api('API login as wazuh failed: HTTP 401 b\'{"title": "Unauthorized"}\'')))
+        self.assertFalse(IS_4.published_login_refused(self.Api(None)))
+        with self.assertRaises(SystemExit):
+            IS_4.published_login_refused(self.Api("API login as wazuh failed: connection refused"))
+
+    def test_the_resume_resets_the_service_passwords_before_the_preflight(self):
+        t = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, t, True)
+        open(os.path.join(t, "rbac.db.pre-migration"), "w").close()
+        calls = []
+
+        class Stop(Exception):
+            pass
+
+        def preflight(*a, **k):
+            calls.append("preflight")
+            raise Stop()
+        args = mock.Mock(with_rbac=True, with_password=False, workers=4, state=os.path.join(t, "state"), limit_mode="raise", bundle=t)
+        with mock.patch.object(IS_4, "RBAC_DB", os.path.join(t, "rbac.db")), \
+                mock.patch.object(IS_4, "Api", lambda *a, **k: self.Api("API login as wazuh failed: HTTP 401 x")), \
+                mock.patch.object(IS_4, "read_api_yaml_limit", lambda: (300, None)), mock.patch.object(IS_4, "load_bundle", lambda b: ({}, {}, {})), \
+                mock.patch.object(IS_4, "reset_service_passwords", lambda st: calls.append("reset") or True), \
+                mock.patch.object(IS_4, "preflight", preflight), mock.patch.object(IS_4, "log", lambda *a: None):
+            with self.assertRaises(Stop):
+                IS_4.cmd_run(args)
+        self.assertEqual(calls, ["reset", "preflight"])
+
+
+
+class FeedWaitWritesEachLine(unittest.TestCase):
+    def first_output(self, tree):
+        t = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, t, True)
+        import time
+        log = write_2(os.path.join(t, "m.log"), time.strftime("%Y/%m/%d %H:%M:%S") + " wazuh-manager-modulesd: content-updater: INFO: Starting feed download\n")
+        o = open(os.path.join(t, "out"), "w")
+        p = subprocess.Popen([sys.executable, os.path.join(tree, "mig_helper.py"), "feed-wait", log, "5", "", "1"], stdout=o, stderr=subprocess.STDOUT)
+        time.sleep(2)
+        seen = open(os.path.join(t, "out")).read()
+        p.kill()
+        p.wait()
+        o.close()
+        return seen
+
+    def test_progress_is_in_the_log_while_it_waits(self):
+        self.assertIn("feed-wait:", self.first_output(SRC))
+
+
+
+class IdentityJournalIsSynced(unittest.TestCase):
+    def test_each_line_is_on_disk_before_the_stage_goes_on(self):
+        for mod, want in ((IS_4, True),):
+            t = tempfile.mkdtemp()
+            self.addCleanup(shutil.rmtree, t, True)
+            st = mod.State(t)
+            calls = []
+            real = os.fsync
+            with mock.patch.object(mod.os, "fsync", lambda fd: calls.append(fd) or real(fd)):
+                st.journal(event="x")
+            self.assertEqual(bool(calls), want, mod)
+
+
+class IndexPatternsAsTheDashboardShowsThem(_Lab):
+    def test_the_summary_names_the_patterns_as_shown_and_the_archives_one_is_made(self):
+        f, _ = self.export()
+        rc, out = self.import_(f)      # The long output (the short screen leaves these words to the report)
+        self.assertIn("Old alerts: Discover, index pattern wazuh-findings-v5*-legacy-4x.", out)
+        self.assertNotIn("wazuh-findings-v5-legacy-4x (and", out)
+        self.assertIn("Archives: Discover, index pattern wazuh-legacy-4x-archives-*.", out)
+        self.assertNotIn("after you add an index pattern", out)
+        pats = self.v5()["index_patterns"]
+        self.assertEqual(pats["wazuh-legacy-4x-archives-*"]["time"], "timestamp")
+        self.assertIn("wazuh-findings-v5*-legacy-4x", pats)
+
+    def test_a_dashboard_that_does_not_take_it_is_said_in_one_line(self):
+        f, _ = self.export()
+        rc, out = self.import_(f, FAKE_NO_DASHBOARD="1")      # The long output (the short screen leaves these words to the report)
+        self.assertIn("Archives: Discover, index pattern wazuh-legacy-4x-archives-* (the dashboard did not take it: add it in "
+                      "Dashboards Management > Index patterns, time field timestamp).", out)
+
+
+class The5xDashboardIsFoundAndKept(_CL):
+    def test_found_in_the_5x_install_files_and_kept_for_the_next_run(self):
+        import subprocess, tempfile
+        f, _ = self.export()
+        self.lab.world_set("v5", "dashboard_addr", "198.51.100.99")
+        d = tempfile.mkdtemp(dir=self.lab.tmp)
+        os.makedirs(os.path.join(d, "wazuh-install-files"))
+        open(os.path.join(d, "wazuh-install-files", "config.yml"), "w").write(
+            "nodes:\n  indexer:\n    - name: idx-5a\n      ip: \"198.51.100.21\"\n  server:\n    - name: master-5\n      ip: \"198.51.100.10\"\n"
+            "  dashboard:\n    - name: dash-5\n      ip: \"198.51.100.99\"\n")
+        subprocess.run(["tar", "-cf", os.path.join(self.lab.v5root, "root", "wazuh-install-files.tar"), "-C", d, "wazuh-install-files"], check=True)
+        out = self.import_ok(f)
+        self.assertIn("Dashboards: 2 dashboard(s)", out)
+        self.assertNotIn("dashboard not known", out)
+        os.unlink(os.path.join(self.lab.v5root, "root", "wazuh-install-files.tar"))     # the next run: the kept address
+        out = self.import_ok(f, "--only", "dashboards")
+        self.assertNotIn("dashboard not known", out)
+
+
+class NeverSaysToAddAPatternThatExists(_Lab):
+    """The screen said to add wazuh-findings-v5*-legacy-4x by hand though the dashboards part had
+    loaded it (the 4.x alerts pattern, retitled)."""
+
+    def test_the_pattern_the_dashboards_part_loaded_is_not_said_missing(self):
+        self.lab.set_world(lambda w: w["v4"]["saved_objects"].append(
+            {"type": "index-pattern", "id": "wazuh-alerts", "attributes": {"title": "wazuh-alerts-*"}}))
+        f, _ = self.export()
+        rc, out = self.import_(f, FAKE_NO_DASHBOARD="1")     # The long output (and the report)
+        self.assertIn("Old alerts: Discover, index pattern wazuh-findings-v5*-legacy-4x.", out)
+        self.assertNotIn("wazuh-findings-v5*-legacy-4x (the dashboard did not take it", out)
+
+
+class NoLeftoversOfAnEarlierRun(_Lab):
+    """After a stop, the next run's summary had no Settings line (the earlier run found them
+    unchanged), kept an earlier tool's "Not needed: list etc/lists/amazon/aws-sources (... 5.0 ...)"."""
+
+    def test_after_a_stop_the_rerun_still_says_the_settings(self):
+        f, _ = self.export()
+        self.import_(f)
+        newer_4x(self.lab, "e16-a6")
+        f2, _ = self.export()
+        rc, out = self.import_(f2, "--quiet", ok=False, FAKE_RMIG_REFUSE="1")
+        self.assertEqual(rc, 4, out)
+        rc, out = self.import_(f2, "--quiet")
+        self.assertIn("\n  Settings      unchanged\n", out)        # The short screen's part line
+
+    def test_an_earlier_review_naming_a_stock_list_is_not_repeated(self):
+        d = tempfile.mkdtemp(prefix="e16-")
+        self.addCleanup(shutil.rmtree, d, True)
+        p = os.path.join(d, "decisions.json")
+        json.dump({"ruleset-hints": {"review": {"not_applicable_items": [
+            "list etc/lists/amazon/aws-sources (nothing in it changes how 5.0 works)",
+            "rule 100200 (it only groups other rules, which keep its conditions)"]}}}, open(p, "w"))
+        _, out = quiet_2(NF.cmd_finish_notes, p)
+        self.assertIn("Not needed on Wazuh 5.x: rule 100200", out)
+        self.assertNotIn("aws-sources", out)
+
+
+class TheServerApiUsersStep(_Lab):
+    """"Server API users and roles created (41 s)" (12 s on an earlier run), with nothing in the log to say where
+    the time went. A try the 5.x security database refuses was tried again after 10 s."""
+
+    def test_its_parts_are_timed_and_a_refused_try_is_tried_again_soon(self):
+        b = os.path.join(self.lab.v5root, "var", "wazuh-manager", "bin", "rbac_control")
+        n = os.path.join(self.lab.tmp, "rbac-tries")
+        open(b, "w").write("#!/usr/bin/env bash\ncat > /dev/null\nc=$(cat %s 2>/dev/null || echo 0); c=$((c + 1)); echo $c > %s\n"
+                           "[ $c -gt 2 ]\n" % (n, n))           # two tries refused, as a security database still being rebuilt
+        f, _ = self.export()
+        rc, out = self.import_(f, "--only", "agents,users", PASSWORD_WAIT="")
+        self.assertEqual(rc, 0, out)
+        log = open(sorted(p for p in (os.path.join(self.lab.home(self.lab.v5root), "import", "logs", x) for x in
+                                      os.listdir(os.path.join(self.lab.home(self.lab.v5root), "import", "logs"))) if re.search(r"run-\d+\.log$", p))[-1]).read()
+        self.assertRegex(log, r"users: the manager restarted in \d+ s")
+        self.assertRegex(log, r"users: the Server API answered \d+ s after the restart began")
+        self.assertRegex(log, r"passwords: try 1: the 5\.x security database did not take them yet \(\d+ s\)")
+        self.assertRegex(log, r"login as wazuh works \(try 3, \d+ s\)")
+        took = int(re.search(r"done  users: Server API users and roles \((\d+) s\)", log).group(1))
+        self.assertLess(took, 15, log)           # two waits of 3 s (20 s before)
+
+
+class TheImportPassesTheRecord(_Lab):
+    def test_both_loaders_get_a_record_kept_across_imports(self):
+        f, _ = self.export()
+        self.import_(f)
+        home = os.path.join(self.lab.home(self.lab.v5root), "import")
+        v5 = self.v5()
+        for k, name in (("history_args", "alerts-retention-record.json"), ("archives_args", "archives-retention-record.json")):
+            a = v5.get(k) or []
+            self.assertIn("--retention-record", a, k)
+            self.assertEqual(a[a.index("--retention-record") + 1], os.path.join(home, name))
+
+
+class IdentityStagePowerCut(unittest.TestCase):
+    ORIGINAL = b"host: 0.0.0.0\nport: 55000\nhttps:\n  enabled: yes\n"
+
+    def setUp(self):
+        self.t = tempfile.mkdtemp()
+        self.api_yaml = write(os.path.join(self.t, "api.yaml"), self.ORIGINAL)
+
+    def tearDown(self):
+        shutil.rmtree(self.t, ignore_errors=True)
+
+    def patches(self, mod):
+        return [mock.patch.object(mod, "API_YAML", self.api_yaml), mock.patch.object(mod, "restart_manager", lambda st, why: 0.0),
+                mock.patch.object(mod, "log", lambda m: None)] + ([mock.patch.object(mod, "chown_like", lambda p, r: None)])
+
+    def ctx(self, mod):
+        st = contextlib.ExitStack()
+        for p in self.patches(mod):
+            st.enter_context(p)
+        return st
+
+    def test_state_and_saved_original_are_fsynced(self):
+        with self.ctx(IS_7), mock.patch("os.fsync", wraps=os.fsync) as fs:
+            st = IS_7.State(os.path.join(self.t, "st"))
+            IS_7.raise_limit(st, 0)
+        self.assertGreaterEqual(fs.call_count, 4)          # saved original, state, raised api.yaml, state again
+
+
+    def _cut_after_raise(self, mod, emptied):
+        """raise, then a power cut that empties `emptied` (paths under the state directory or 'api'): the run A picture."""
+        with self.ctx(mod):
+            st = mod.State(os.path.join(self.t, "st"))
+            mod.raise_limit(st, 0)
+        for e in emptied:
+            open(self.api_yaml if e == "api" else os.path.join(self.t, "st", e), "w").close()
+        return os.path.join(self.t, "st")
+
+    def test_an_empty_saved_original_is_never_put_back(self):
+        sd = self._cut_after_raise(IS_7, ["api.yaml.orig"])
+        with self.ctx(IS_7):
+            st = IS_7.State(sd)
+            with self.assertRaises(SystemExit) as e:
+                IS_7.put_back_yaml(st)
+        self.assertIn("cannot be put back automatically", str(e.exception))
+        self.assertTrue(open(self.api_yaml, "rb").read().startswith(IS_7.RAISED_MARK.encode()))   # left as it was, not emptied
+
+
+    def test_a_damaged_original_with_an_unraised_live_file_is_saved_again(self):
+        st_dir = os.path.join(self.t, "st")
+        with self.ctx(IS_7):
+            st = IS_7.State(st_dir)
+            write(st.saved_yaml, b"")                     # the cut came before the raise reached the disk
+            st.data["limit"] = {"saved_sha": "x"}
+            IS_7.check_saved_original(st)
+        self.assertEqual(open(os.path.join(st_dir, "api.yaml.orig"), "rb").read(), self.ORIGINAL)
+
+    def test_the_raise_is_built_from_the_saved_original_not_an_emptied_live_file(self):
+        sd = self._cut_after_raise(IS_7, ["api"])
+        with self.ctx(IS_7):
+            IS_7.raise_limit(IS_7.State(sd), 0)
+        self.assertIn(b"port: 55000", open(self.api_yaml, "rb").read())
+
+
+    def test_an_emptied_state_file_is_set_aside_not_a_traceback(self):
+        sd = self._cut_after_raise(IS_7, ["state.json"])
+        with self.ctx(IS_7):
+            st = IS_7.State(sd)
+        self.assertIn("damaged_state", st.data)
+        pre = os.path.join(self.t, "st-pre")
+        write(os.path.join(pre, "state.json"), "")
+
+
+class FeedCompletionLine(unittest.TestCase):
+    LINES = ["2026/11/24 11:06:01 wazuh-manager-modulesd:content-updater: INFO: IndexerDownloader: Consumer 'x' is ready. Starting feed download.",
+             "2026/11/24 11:13:55 wazuh-manager-modulesd:content-updater: INFO: IndexerDownloader: Initial load download phase complete — 424972 documents, cursor: '1346239'",
+             "2026/11/24 11:13:55 wazuh-manager-modulesd:vulnerability-scanner: INFO: CVE feed fully loaded — per-agent scans unblocked."]
+
+    def test_the_completion_line_is_complete(self):
+        t = time.mktime(time.strptime("2026/11/24 11:14:00", "%Y/%m/%d %H:%M:%S"))
+        self.assertEqual(H_7.feed_load_state(self.LINES, t), ("complete", "2026/11/24 11:13:55"))
+
+    def test_a_download_after_the_completion_is_a_new_load(self):
+        later = self.LINES + ["2026/11/24 12:00:00 wazuh-manager-modulesd:content-updater: INFO: IndexerDownloader: Consumer 'x' is ready. Starting feed download."]
+        t = time.mktime(time.strptime("2026/11/24 12:00:30", "%Y/%m/%d %H:%M:%S"))
+        self.assertEqual(H_7.feed_load_state(later, t)[0], "loading")
+
+
+
+class SavedObjects(unittest.TestCase):
+    NDJSON = "\n".join(json.dumps(o) for o in [
+        {"type": "index-pattern", "id": "wazuh-alerts-*", "attributes": {"title": "wazuh-alerts-*", "timeFieldName": "timestamp"}},
+        {"type": "search", "id": "s1", "attributes": {"title": "high", "columns": ["rule.level"], "sort": [["timestamp", "desc"]],
+                                                       "kibanaSavedObjectMeta": {"searchSourceJSON": json.dumps(
+                                                           {"query": {"query": "rule.level >= 10 and agent.name:web", "language": "kuery"}})}}},
+    ]) + "\n"
+
+    def _run(self, aliases, fields=5):
+        sent = {}
+
+        def fake_idx(method, path, pw, body=None, **k):
+            return (200, aliases) if path.startswith("/_cat/aliases") else (404, {})
+
+        def fake_http(method, url, **k):
+            if "_import" in url:
+                sent["payload"] = k.get("body", b"")
+                return 200, json.dumps({"success": True}).encode()
+            if "_fields_for_wildcard" in url:
+                sent["fields_url"] = url
+                return 200, json.dumps({"fields": [{"name": "x"}] * fields}).encode()
+            return 404, b"{}"
+        with tempfile.NamedTemporaryFile("w", suffix=".ndjson", delete=False) as f:
+            f.write(self.NDJSON)
+        try:
+            with mock.patch.object(H_13, "idx", fake_idx), mock.patch.object(H_13, "http", fake_http), \
+                    mock.patch.object(H_13, "idx_password5", lambda: "x"), mock.patch.object(H_13, "saved_objects", lambda *a: []):
+                r, out = quiet(H_13.import_saved_objects, f.name)
+        finally:
+            os.unlink(f.name)
+        return r, out, sent
+
+    def test_imported_while_no_history_alias_exists(self):
+        """The dashboards no longer wait for the old alerts; they read them once those are on."""
+        r, out, sent = self._run([])
+        self.assertEqual(r, 0, out)
+        self.assertIn("payload", sent)
+        self.assertNotIn("fields_url", sent)
+        self.assertIn("the old alerts are not on yet", out)
+
+    def test_one_wildcard_over_the_aliases_kql_range_and_sort_rewritten(self):
+        r, out, sent = self._run([{"alias": "wazuh-findings-v5-legacy-4x", "index": "wazuh-legacy-4x-alerts-2026.11"}])
+        self.assertEqual(r, 0, out)
+        p = sent["payload"].decode()
+        self.assertIn("wazuh-findings-v5*-legacy-4x", p)
+        self.assertIn("legacy.alert.rule.level >= 10", p)           # KQL range on the preserved field
+        self.assertIn('[\\"legacy.alert.timestamp\\", \\"desc\\"]', json.dumps(p)[0:0] + p.replace('"', '\\"'))
+        self.assertIn("pattern=wazuh-findings-v5%2A-legacy-4x", sent["fields_url"])
+
+    def test_an_import_whose_pattern_has_no_fields_fails(self):
+        r, out, sent = self._run([{"alias": "wazuh-findings-v5-legacy-4x", "index": "i"}], fields=0)
+        self.assertEqual(r, 1)
+
+
+class FeedLoadInProgress(unittest.TestCase):
+    LINES = ["2026/11/23 15:58:01 wazuh-manager-modulesd:content-updater: INFO: IndexerDownloader: Consumer 'cti:catalog:consumer:vulnerabilities' in index '.wazuh-cti-consumers' is ready. Starting feed download.",
+             "2026/11/23 16:15:32 wazuh-manager-modulesd:content-updater: INFO: IndexerDownloader: Slice 0 (1/2) in progress \u2014 203900 documents so far, cursor '1321088', 1050s elapsed"]
+
+    def test_a_load_in_progress_is_seen_and_quiet_after(self):
+        import time as _t
+        t = _t.mktime(_t.strptime("2026/11/23 16:15:32", "%Y/%m/%d %H:%M:%S"))
+        self.assertEqual(H_13.feed_load_state(self.LINES, t + 60)[0], "loading")
+        self.assertEqual(H_13.feed_load_state(self.LINES, t + 600)[0], "quiet")
+        self.assertEqual(H_13.feed_load_state(["2026/11/23 16:00:00 other: INFO: x"], t)[0], "unknown")
+
+
+class CutImportResumes(unittest.TestCase):
+    def test_a_cut_import_of_this_bundle_resumes(self):
+        eq, miss, wrong, foreign = IS_8.cut_import_check(BY_ID, {"001": ("ag1", "K1")})
+        self.assertEqual((eq, miss, wrong, foreign), (["001"], ["002"], [], []))
+
+    def test_a_self_enrolled_agent_under_a_bundle_id_is_named(self):
+        eq, miss, wrong, foreign = IS_8.cut_import_check(BY_ID, {"001": ("ag2", "NEWKEY"), "005": ("x", "K5")})
+        self.assertEqual((wrong, foreign), (["001"], ["005"]))
+
+    def test_registry_keys_reads_usable_entries(self):
+        with tempfile.NamedTemporaryFile("w", delete=False) as f:
+            f.write("001 ag1 any K1\n002 !ag2 any K2\n# c\n3 ag3 any K3\n")
+        try:
+            self.assertEqual(IS_8.registry_keys(f.name), {"001": ("ag1", "K1"), "003": ("ag3", "K3")})
+        finally:
+            os.unlink(f.name)
+
+    def _run(self, mod, on_disk):
+        d = tempfile.mkdtemp()
+        try:
+            json.dump({"agents": [dict(v, groups=["default"]) for v in BY_ID.values()], "groups": []}, open(os.path.join(d, "manifest.json"), "w"))
+            args = types.SimpleNamespace(state=os.path.join(d, "st"), bundle=d, limit_mode="stock", raised_value=0, workers=1, chunk=500,
+                                         max_passes=1, cooldown_wait=0, stop_after="inserts", with_password=False, with_rbac=False)
+            touched = []
+            patches = [mock.patch.object(mod, "read_api_yaml_limit", lambda: (300, None)),
+                       mock.patch.object(mod, "Api", lambda *a, **k: types.SimpleNamespace(stats={}, set_budget=lambda v: None)),
+                       mock.patch.object(mod, "preflight", lambda *a, **k: {"blockers": [], "conf_refused": []}),
+                       mock.patch.object(mod, "read_registry", lambda api: ({"001": {"name": "ag2", "groups": ["default"]}}, {"default"})),
+                       mock.patch.object(mod, "do_groups", lambda *a, **k: touched.append("groups") or (0, 0)),
+                       mock.patch.object(mod, "do_inserts", lambda *a, **k: touched.append("inserts") or 0)]
+            if hasattr(mod, "registry_keys"):
+                patches.append(mock.patch.object(mod, "registry_keys", lambda path=None: on_disk))
+            with contextlib.ExitStack() as st:
+                for p in patches:
+                    st.enter_context(p)
+                r, out = quiet(mod.cmd_run, args)
+            return r, out, touched
+        finally:
+            shutil.rmtree(d, ignore_errors=True)
+
+    def test_the_stage_refuses_before_writing_anything(self):
+        r, out, touched = self._run(IS_8, {"001": ("ag2", "NEWKEY")})
+        self.assertEqual(r, 3)
+        self.assertIn("REFUSE", out)
+        self.assertEqual(touched, [])
+
+
+
+class TheSecretsRestartComesBeforeTheAgents(unittest.TestCase):
+    """The identity stage's restart came in the same second as "Reloaded N agent key(s)", just after it: an agent that
+    connected in that gap could lose its first events. The carried secrets (the only writes that need a restart) are
+    installed and restarted for before any agent is written, and no restart follows the agents."""
+
+    def order(self, mod):
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        json.dump({"agents": [{"id": 1, "name": "ag1", "key": "K1", "groups": ["default"]}], "groups": []},
+                  open(os.path.join(d, "manifest.json"), "w"))
+        open(os.path.join(d, "authd.pass"), "w").write("a-carried-enrollment-password\n")
+        conf = os.path.join(d, "etc")
+        os.makedirs(conf)
+        args = types.SimpleNamespace(state=os.path.join(d, "st"), bundle=d, limit_mode="stock", raised_value=0, workers=1,
+                                     chunk=500, max_passes=1, cooldown_wait=0, stop_after=None, with_password=True,
+                                     with_rbac=False, expected_conf=None)
+        seen = []
+
+        def inserts(api, st, *a, **k):
+            mod.will_write(st, "agent 001")
+            seen.append("insert")
+            return 0
+
+        def run(cmd, **k):
+            if "restart" in cmd:
+                seen.append("restart")
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+
+        def up(*a, **k):
+            import urllib.error
+            raise urllib.error.HTTPError("https://localhost:55000/", 401, "unauthorized", {}, None)
+        patches = [mock.patch.object(mod, "CONF", conf),
+                   mock.patch.object(mod, "read_api_yaml_limit", lambda: (300, None)),
+                   mock.patch.object(mod, "Api", lambda *a, **k: types.SimpleNamespace(stats={}, set_budget=lambda v: None)),
+                   mock.patch.object(mod, "preflight", lambda *a, **k: {"blockers": [], "conf_refused": []}),
+                   mock.patch.object(mod, "read_registry", lambda api: ({}, {"default"})),
+                   mock.patch.object(mod, "registry_keys", lambda path=None: {}),
+                   mock.patch.object(mod, "do_groups", lambda *a, **k: (0, 0)),
+                   mock.patch.object(mod, "do_inserts", inserts),
+                   mock.patch.object(mod, "do_memberships", lambda *a, **k: 0),
+                   mock.patch.object(mod, "compare", lambda *a, **k: (dict(EQUAL), {}, set())),
+                   mock.patch.object(mod, "restart_cmd", lambda: ["systemctl", "restart", "wazuh-manager"]),
+                   mock.patch.object(mod.subprocess, "run", run),
+                   mock.patch.object(mod.urllib.request, "urlopen", up)]
+        with contextlib.ExitStack() as es:
+            for x in patches:
+                es.enter_context(x)
+            r, out = quiet(mod.cmd_run, args)
+        self.assertEqual(r, 0, out)
+        self.assertTrue(os.path.isfile(os.path.join(conf, "authd.pass")), out)
+        return seen, out
+
+    def test_one_restart_before_the_agents_and_none_after(self):
+        seen, out = self.order(IS_3)
+        self.assertEqual(seen, ["restart", "insert"], out)
+        self.assertIn("before the agents", out)
+        self.assertIn("manager restart skipped", out)
+
+
+class GroupFilesKeepTheir4xBytes(unittest.TestCase):
+    """Wazuh 5.x's API re-indents an agent.conf it is given: the same settings with another checksum. A 4.x Linux agent
+    that came back saw another checksum, reloaded at once and dropped every event it kept (0 of 120 on a cluster). Each
+    group's shared files are written byte for byte as Wazuh 4.x had them; a group the pre-upgrade pass cleaned still
+    goes through the API."""
+
+    CONF = (b"<agent_config>\n  <localfile>\n    <log_format>syslog</log_format>\n"
+            b"    <location>/var/log/app.log</location>\n  </localfile>\n</agent_config>\n")
+    POLICY = b"policy:\n  id: baseline\n"
+
+    def setUp(self):
+        self.t = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.t, True)
+        self.shared, self.g4, self.bundle = (os.path.join(self.t, x) for x in ("shared", "groups4", "bundle"))
+        for d in (os.path.join(self.g4, "linux-servers"), os.path.join(self.bundle, "groups", "linux-servers"),
+                  os.path.join(self.shared, "linux-servers")):
+            os.makedirs(d)
+        open(os.path.join(self.g4, "linux-servers", "agent.conf"), "wb").write(self.CONF)
+        for d in (self.g4, os.path.join(self.bundle, "groups")):
+            open(os.path.join(d, "linux-servers", "baseline.yml"), "wb").write(self.POLICY)
+        open(os.path.join(self.shared, "linux-servers", "agent.conf"), "wb").write(b"<agent_config></agent_config>\n")
+        self.calls = []
+
+    def run_groups(self, mod, expected=None, **kw):
+        shared, calls = self.shared, self.calls
+
+        class Api:
+            def call(self, method, path, body=None, ctype=None, timeout=None):
+                calls.append((method, path))
+                if method == "PUT" and path.endswith("/configuration"):     # as Wazuh 5.x does: re-indented
+                    text = body.decode() if isinstance(body, bytes) else body
+                    with open(os.path.join(shared, path.split("/")[2], "agent.conf"), "w") as f:
+                        f.write("".join("  " + l + "\n" for l in text.splitlines()))
+                return 200, {"error": 0, "data": {}}
+        m = {"groups": [{"name": "linux-servers", "agent_conf": self.CONF.decode(), "sca_policies": ["baseline.yml"]}]}
+        st = types.SimpleNamespace(will_write=lambda what: None, journal=lambda **k: None)
+        with mock.patch.object(mod, "SHARED", shared), mock.patch.object(mod.pwd, "getpwnam", mock.Mock(side_effect=KeyError)):
+            mod.do_groups(Api(), st, self.bundle, m, {"linux-servers"}, set(), __import__("collections").Counter(), expected, **kw)
+
+    def read(self, f):
+        with open(os.path.join(self.shared, "linux-servers", f), "rb") as h:
+            return h.read()
+
+    def test_every_shared_file_is_the_4x_bytes(self):
+        self.run_groups(IS_3, groups4=self.g4)
+        self.assertEqual(self.read("agent.conf"), self.CONF)
+        self.assertEqual(self.read("baseline.yml"), self.POLICY)
+        self.assertNotIn(("PUT", "/groups/linux-servers/configuration"), self.calls)
+
+    def test_a_second_run_writes_nothing(self):
+        self.run_groups(IS_3, groups4=self.g4)
+        before = os.stat(os.path.join(self.shared, "linux-servers", "agent.conf")).st_mtime_ns
+        self.run_groups(IS_3, groups4=self.g4)
+        self.assertEqual(os.stat(os.path.join(self.shared, "linux-servers", "agent.conf")).st_mtime_ns, before)
+
+    def test_a_cleaned_group_still_goes_through_the_api(self):
+        """guard"""
+        cleaned = "<agent_config>\n  <localfile>\n    <location>/var/log/other.log</location>\n  </localfile>\n</agent_config>\n"
+        self.run_groups(IS_3, expected={"linux-servers": cleaned}, groups4=self.g4)
+        self.assertIn(("PUT", "/groups/linux-servers/configuration"), self.calls)
+        self.assertEqual(self.read("baseline.yml"), self.POLICY)
+
+
+class TheMergedSumsAreWaitedFor(unittest.TestCase):
+    """The identity stage waits, before any agent is written, until Wazuh 5.x reports for each group the merged sum the
+    group's 4.x agents hold; a group still different is said with what it means for its agents."""
+
+    def sums(self, reported, timeout=0):
+        t = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, t, True)
+        p = os.path.join(t, "groups4-merged.json")
+        json.dump({"linux-servers": "a" * 32, "default": "b" * 32}, open(p, "w"))
+        api = types.SimpleNamespace(all_items=lambda path: [{"name": g, "mergedSum": s} for g, s in reported.items()])
+        return quiet(IS_3.wait_merged, api, p, timeout, 0)[1]
+
+    def test_equal_sums_are_said(self):
+        out = self.sums({"linux-servers": "a" * 32, "default": "b" * 32})
+        self.assertIn("shared files: 2 group(s) as on Wazuh 4.x", out)
+        self.assertNotIn("MERGED-DIFF", out)
+
+    def test_a_different_sum_is_said_with_its_meaning(self):
+        out = self.sums({"linux-servers": "c" * 32, "default": "b" * 32})
+        self.assertIn("MERGED-DIFF group linux-servers", out)
+        self.assertIn("drop the events they kept", out)
+
+
+class TheExportCarriesTheMergedSums(_Lab_2):
+    """The export records the md5 of each 4.x group's merged.mg, and the import hands the 4.x group folders and those sums
+    to the identity stage."""
+
+    def test_the_sums_reach_the_identity_stage(self):
+        sh = os.path.join(self.lab.v4root, "var", "ossec", "etc", "shared")
+        sums = {}
+        for g in sorted(os.listdir(sh)):
+            data = ("#%s\n!0 agent.conf\n" % g).encode()
+            with open(os.path.join(sh, g, "merged.mg"), "wb") as f:
+                f.write(data)
+            sums[g] = hashlib.md5(data).hexdigest()
+        f, _ = self.export()
+        self.import_ok(f)
+        v5 = self.lab.world_()["v5"]
+        self.assertEqual(v5.get("merged4"), sums)
+        self.assertIn("--groups4", v5.get("identity_args", []))
+
+
+if __name__ == "__main__":
+    unittest.main()

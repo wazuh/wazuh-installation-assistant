@@ -7,7 +7,7 @@
   "source_min_version": "4.14.0",
   "source_min_note": "V1-matrix, 2026-11-27: export tested on every release 4.14.0 to 4.14.11 (all-in-one, Ubuntu 24.04, exit 0 at the first run; 4.14.0 and 4.14.11 with the tool before B2); import checked from 4.14.0, 4.14.5 and 4.14.11. 4.13 and older, 4.14.12 and newer, 4.15+ and 5.x are refused in one plain line.",
   "source_max_version": "4.14.11",
-  "stock_references": "converter/refs/stock-4.14.N-ubuntu24: the manager files of a real all-in-one right after the 4.14.N assistant's install (V1-matrix stock/4.14.N/manager), picked by the installed version",
+  "stock_references": "converter/refs/stock-4.14.N-ubuntu24.txt, one file per release (converter/refpack.py): the manager files of a real all-in-one right after the 4.14.N assistant's install, picked by the installed version",
   "target_5x": ["5.0.0"],
   "target_5x_note": "5.0.0 release candidate and nightlies of 2026-11-22 to 2026-11-24; the nightly manifest hash changes daily and is recorded, not pinned",
   "setup_status": {
@@ -18,7 +18,7 @@
   "field_map": {"file": "history-loader-map.json", "sha256": "8ec6d6b8883c1003560a70958e8077182f0a54fe962e0ba00d47519023bc3d0a", "from": "RD2-fieldmap-live/tool/m3"},
   "identity_tool": {"repository": "wazuh/wazuh", "path": "tools/migration/wazuh-migrate-identity.py", "commit": "f3da36e4fda342bab5949897fe1b7ef2eec1c58b", "sha256": "dff28a0fa5f58bf23c5a57baf4a9d1e7c333b6c0cbe2322c459d103a5174c0b0", "note": "the last commit that changed the file on the 5.0.0 branch (2026-11-20); the same bytes the end-to-end runs used. The one-file build embeds it."},
   "fleet_upgrade": "0.8-merge (A5 0.7 + A6 0.6-a6 + MAC1)",
-  "ruleset_tool": {"source": "wazuh/intelligence-data tools/ruleset-migration (rmig), main with the review before activate", "commit": "7976ef5422cdf677b702bf774645b0f6f4be9218", "previous": "1c2e672a94", "windows_map": "rmig/data/windows-map-5.0.json unchanged since 1c2e672a94 (blob dc5360bf3aea)", "rmig_tests": "555 run, OK (10 skipped), 2026-11-25"},
+  "ruleset_tool": {"source": "wazuh/intelligence-data tools/ruleset-migration (rmig), branch main", "embedded": "taken at build time (RMIG_REF, default main; or RMIG_SRC_DIR), so the file carries the current one; no commit is pinned here. The commit embedded is printed by the build, by wazuh-migrate.sh --version and in the reports.", "checked": "the build workflow runs the ruleset tool's own tests and this tool's tests before each build", "lab_runs": "the end-to-end labs of 2026-11 ran 7976ef5422 (main of 2026-11-25; its tests: 555 run, OK (10 skipped), 2026-11-25)", "windows_map": "rmig/data/windows-map-5.0.json unchanged since 1c2e672a94 (blob dc5360bf3aea)"},
   "ruleset_engine_helpers": {"alpha": "5.0-rc1", "beta": "5.0-rc1", "rc1": "5.0-rc1", "rc2": "5.0-rc1", "default": "5.0"},
   "python_min": [3, 8]
 }

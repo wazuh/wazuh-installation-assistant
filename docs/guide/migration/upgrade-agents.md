@@ -1,0 +1,158 @@
+# Upgrade the agents
+
+After the import, your agents connect to Wazuh 5.x as Wazuh 4.x agents. This step upgrades them to Wazuh 5.x. You can
+also upgrade an agent yourself, without the tool: see [Upgrade an agent by hand](upgrade-agents-by-hand.md).
+
+## Run it
+
+Once your agents show as connected to Wazuh 5.x, run on the Wazuh 5.x machine (the master on a cluster):
+
+```
+sudo ./wazuh-migrate.sh import --upgrade-agents
+```
+
+For a Wazuh 5.x that is not a published release, say where its agent upgrade packages are (see
+[Agent upgrade packages](#agent-upgrade-packages)):
+
+```
+sudo ./wazuh-migrate.sh import --upgrade-agents --packages https://ADDRESS/wpk/
+```
+
+Agents that connect to Wazuh 5.x from a new IP address need nothing more: the tool sees that they are connected.
+
+On a cluster, run it on the 5.x master. It upgrades the agents of every manager.
+
+## What happens
+
+- It upgrades the agents in waves, the Windows agents first.
+- It reports each agent: upgraded, failed (with why), or still on Wazuh 4.x and why (for example, not connected).
+- It ends with how many agents were upgraded.
+- When none was upgraded, or one failed, it says so and exits with code 1. An agent that failed keeps working as a
+  Wazuh 4.x agent.
+- Run it again later for the agents that were not connected.
+
+### The wait
+
+A Wazuh 4.x agent gets its upgrade when it next checks in with the manager, every 15 minutes by default. So a run can
+wait that long for an agent. The screen says so, with the time this run stops waiting at the latest: six hours after
+it starts. The time is in UTC, as all the times on the screen, with the day when it is not today.
+
+- The wait's line is said again only when it changes (an agent upgraded, another agent waited for), or after ten
+  minutes. In a terminal it is updated in place.
+- The wait names the agents of a later wave too, for example "waiting for 002, 004, then 003".
+- An agent that fails is said when it fails, with why. The agent's own upgrade log, `/var/ossec/logs/upgrade.log` on
+  the agent, has the details.
+- While it waits, an import refuses to start and says that the agent upgrade is running.
+
+### The counts
+
+The count on each line is the same as on the last line. It counts every agent, those already on Wazuh 5.x included,
+but not those that never connected:
+
+- "Agents on Wazuh 5.x: 3 of 4 (2 of them before this run)" when some were already on Wazuh 5.x when the run began.
+- "Agents upgraded: 1 of 4" when none was.
+
+### Stop it
+
+Ctrl-C stops it:
+
+- Agents already upgraded stay on Wazuh 5.x.
+- Agents not asked yet keep working as Wazuh 4.x agents.
+- An agent already asked may still upgrade in the next minutes.
+- The same command goes on later.
+
+### When nothing is upgraded
+
+A run that upgrades nothing says so. An agent already on Wazuh 5.x (upgraded by an earlier run or by hand) is "already
+on Wazuh 5.x". The last line says how many were so before this run, for example "4 of 4 agent(s) on Wazuh 5.x (3 of
+them before this run)", or that all were already on Wazuh 5.x.
+
+### The end of the run
+
+After the counts comes one "To do later" list, with each agent left on Wazuh 4.x and what to do. Most often: change
+its manager address, then run the command with `--agents-moved` and its ID. When some agents use a name, one line
+says that you can also upgrade them by hand.
+
+Each agent's line is also:
+
+- in the report, `/root/wazuh-migrate/import/report.md`, section "Agent upgrade", with its own "To do later" for the
+  agents. The import's "Point your agents ..." line gives way to it.
+- in `/root/wazuh-migrate/import/fleet/report.json`, which every run refreshes. For an agent upgraded by hand it shows
+  the address the agent uses now, when Wazuh 5.x can read it, never its 4.x one. The 4.x address is kept apart as
+  `dialed_4x`. At the end of each run, every agent on Wazuh 5.x gets what the run's check read from it: the address it
+  uses now under `dialed` (also for an agent this run upgraded), and a line `now` with its version, its status and the
+  address it uses.
+
+### Manager restarts
+
+On a cluster, every 5.x manager is set to the package location, over SSH. The import sets it before the agents come
+in. When it was not set then (a location given or found only later), setting it restarts each manager once, and the
+screen says so. Connected agents reconnect within seconds, and the events they sent just before the restart may be
+lost.
+
+A later import with nothing changed restarts no manager, also after `--upgrade-agents`: the group files the upgrade
+set for Wazuh 5.x agents stay as they are while the Wazuh 4.x file is the same. When an import does restart a manager,
+its last lines say that the agents it cut off a moment ago are reconnecting by themselves. There is nothing to point
+anywhere.
+
+## Agents that reach the manager by a name
+
+If your agents use a name to reach the manager (for example `manager.example.com`) and you point that name to the
+Wazuh 5.x machine, they connect. But their upgrade to Wazuh 5.x works only through an address that is in the Wazuh 5.x
+certificate. The certificate is what agents check to trust the manager.
+
+The way that works on an installed Wazuh 5.x:
+
+1. Change each such agent's manager address to the Wazuh 5.x manager's IP address. It is the `<address>` inside
+   `<client><server>` in the agent's `ossec.conf`. Then restart the agent.
+2. Run the upgrade with the IDs of the agents you changed:
+
+   ```
+   sudo ./wazuh-migrate.sh import --upgrade-agents --agents-moved 003
+   ```
+
+   Several IDs go together, separated by commas, for example `--agents-moved 003,005`. Only the agents you name are
+   asked.
+
+The other way is only at install time: put the name in the `config.yml` of the Wazuh 5.x installation files before you
+install Wazuh 5.x. Changing the certificate of a Wazuh 5.x that is already installed is not covered here.
+
+The tool never asks such an agent on a guess. Wazuh 5.x cannot see which address a Wazuh 4.x agent uses now, and an
+agent asked while it still uses the name fails about 15 minutes later (a Windows agent installs Wazuh 5.x and then
+cannot connect). So `--upgrade-agents` says, per agent, when it still uses a name the certificate does not carry. Its
+line says what to do first and ends with the command, alone at the end of the line, for example:
+
+```
+003 (acme-w-01) uses the name mgr2.acme.lab: change its manager address to 192.0.2.51, then run: sudo ./wazuh-migrate.sh import --upgrade-agents --agents-moved 003
+```
+
+After those lines, one line says that you can also upgrade them by hand later (see
+[Upgrade an agent by hand](upgrade-agents-by-hand.md)).
+
+A later export, taken after the agents moved, knows no address for them. The import keeps the ones the earlier file
+had.
+
+## Agent upgrade packages
+
+The agent upgrade packages of a published Wazuh 5.x release come from packages.wazuh.com. You do not need to say
+anything.
+
+For a Wazuh 5.x installed from development packages, give their location with `--packages`: a URL, or the
+`artifact_urls.yaml` that Wazuh 5.x was installed with. An `artifact_urls.yaml` in the current folder or in `/root` is
+found by itself, already by the import, which sets it before the agents come in.
+
+The location is kept. Later runs use it without `--packages`. Give `--packages` again to change it. The kept location
+is said with where it came from: "read from the 5.x package list on an earlier run" or "given on an earlier run". The
+same location written another way (with or without `https://`, with or without a trailing `/`, in capital letters) is
+the same, and nothing is changed.
+
+A development build (nightly or pre-release) keeps its agent upgrade packages in the `wpk/` folder next to its other
+packages. When its `artifact_urls.yaml` lists `https://ADDRESS/nightly/5.0.0/yum/...`, they are in
+`https://ADDRESS/nightly/5.0.0/wpk/`.
+
+A nightly list sometimes comes out without them. The tool then stops before it changes anything and says so in plain
+words ("the list you gave", for a list given with `--packages`). It gives that folder as the likely place, with the
+command to use it. The folder is the one of the build, `nightly/5.0.0/`, also when the list has other files there,
+such as the OVA under `vm/`.
+
+A run with no agent on Wazuh 4.x restarts no manager.

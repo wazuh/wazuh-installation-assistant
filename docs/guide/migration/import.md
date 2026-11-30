@@ -1,0 +1,141 @@
+# Import into Wazuh 5.x
+
+Run the import as root on the Wazuh 5.x all-in-one machine, or on the **master** of the 5.x cluster (see
+[Clusters](clusterized.md)). Wazuh 5.x must be installed and running.
+
+## Run it
+
+Copy the export file and `wazuh-migrate.sh` to the Wazuh 5.x machine. Go to their folder, then run:
+
+```
+sudo ./wazuh-migrate.sh import wazuh-export-<machine>-<time>.tar.gz.gpg
+```
+
+Use the name of your file. To load only some parts, add `--only`:
+
+```
+sudo ./wazuh-migrate.sh import wazuh-export-<machine>-<time>.tar.gz.gpg --only alerts,dashboards
+```
+
+## What happens
+
+1. It asks the passphrase and checks the file.
+2. It does not ask anything else it can decide. For each of these it takes its recommended answer:
+   - a Wazuh 4.x setting that Wazuh 5.x cannot use as it is,
+   - a custom rule that maps to Wazuh 5.x in another way,
+   - the ruleset tool's review of your rules,
+   - whether to switch your rules on.
+
+   It asks only what it cannot guess: on a cluster, the SSH access to the other nodes.
+3. It loads each part, one line each.
+4. It ends with one "To do later" list: what it could not migrate, and what to do, one plain line each.
+
+The "To do later" list keeps to what needs you. The settings to set up again take one line. A setting that Wazuh 5.x
+sets by itself, or new events no longer archived, asks nothing of you and is in the report only.
+
+## What you see
+
+```
+Passphrase of the export file:
+Importing Wazuh 4.14.11 from wazuh-aio (exported 2026-11-30 10:23)
+  Users         done
+  Settings      done
+  Your rules    done (2, switched on)
+  Agents        done (3)
+  Dashboards    done (2)
+  Old alerts    done (5)
+  Archives      done (4)
+Import finished.
+To do later:
+  1. Email alerts, syslog output, the integration (custom-webhook) and active response were not migrated: set them up again in Wazuh 5.x if you need them.
+  2. Wazuh 5.x does not watch its own machine as 4.x did (agent 000). To keep watching it, install a Wazuh agent on it.
+  3. Point your agents to this machine (192.0.2.51), then run: sudo ./wazuh-migrate.sh import --upgrade-agents
+Details: /root/wazuh-migrate/import/report.md
+```
+
+Everything else is in one report, `/root/wazuh-migrate/import/report.md`: what was loaded in detail, what the tool
+decided for you, where to look in the dashboard, the copies kept to go back, and what Wazuh 4.x watched on its own
+machine. It links the settings and ruleset reports. See
+[Troubleshooting and exit codes](troubleshooting.md#the-screen-the-reports-and-the-logs).
+
+## The agents come in last
+
+**The agents come in last, so the events they kept are not lost.** Your agents send the events they kept during the stop within seconds of reaching Wazuh 5.x. A Wazuh 5.x manager
+restart drops what it received in its last seconds. So the import works in this order:
+
+1. It loads the users, the settings and your rules first. Each of them may restart the manager, before any agent can
+   connect.
+2. It waits until the manager uses your rules. Wazuh 5.x starts using rules about 2 minutes after they are switched
+   on; until then, it drops the events that only your rules read. The wait shows one line, and only when it lasts
+   more than a few seconds:
+
+   ```
+   Waiting until Wazuh 5.x uses your rules, before your agents come in (at most 4 min)
+   ```
+
+   If the manager does not confirm in time, the import goes on, and its report says that your rules may start a few
+   minutes late.
+3. It registers the agents last. No manager restarts after them, on an all-in-one and on every manager of a cluster.
+
+When the agent upgrade packages do not come from packages.wazuh.com, the import also sets their location before the
+agents come in, so that the later `--upgrade-agents` restarts no manager. This happens when there is an
+`artifact_urls.yaml` in the current folder or in `/root`, or when you give `--packages` (see
+[Agent upgrade packages](upgrade-agents.md#agent-upgrade-packages)).
+
+## Windows agents
+
+Wazuh 5.x does not analyse the Windows event logs of a Wazuh 4.x Windows agent until that agent is upgraded. When the
+file has Windows agents, the "To do later" list says so in one line:
+
+```
+Windows event logs from your Windows agents are not analysed until those agents are upgraded: run sudo ./wazuh-migrate.sh import --upgrade-agents right after the import.
+```
+
+`--upgrade-agents` upgrades the Windows agents first.
+
+In its first seconds on Wazuh 5.x, a Windows agent may log "Duplicate agent name ... Unable to add agent (from
+manager)": it then connects as itself, with its own ID. There is nothing to do.
+
+## Point your agents to Wazuh 5.x
+
+Your agents still connect to the address they used for Wazuh 4.x. Either point that address (or its DNS name) to the
+Wazuh 5.x machine, or change the manager address on the agents. Until they are upgraded, they keep working as Wazuh
+4.x agents.
+
+How you point them matters for the events they kept while Wazuh 4.x was stopped:
+
+- **Move the name or address they already use** to the Wazuh 5.x machine (a DNS name, a hosts file entry, or the IP
+  address itself). Nothing changes on the agents: they reconnect by themselves and send the events they kept.
+- **Change the manager address in each agent's `ossec.conf`.** The agent must then be restarted, and a restart drops
+  the events it kept. (This follows from how a Wazuh 4.x agent keeps them; it was not measured.)
+
+So, when you can, move the name or address. On the same machine there is nothing to point: the address stays.
+
+If your agents reach the manager by a name (for example `manager.example.com`), read
+[Agents that reach the manager by a name](upgrade-agents.md#agents-that-reach-the-manager-by-a-name) before you
+upgrade them.
+
+## Answer the questions yourself
+
+To answer the questions yourself, run the import with `--ask`:
+
+```
+sudo ./wazuh-migrate.sh import wazuh-export-<machine>-<time>.tar.gz.gpg --ask
+```
+
+It asks them one at a time, in plain words. Enter takes the recommended answer. The answers stay in
+`/root/wazuh-migrate/import/decisions.json` for the next runs.
+
+A recommended answer can be "stop here", for example when indexer roles would lose access to your old alerts. Then
+the run stops with one line that says what to fix.
+
+## Stop and go on
+
+Ctrl-C at a question changes nothing. Once parts are loaded, what is loaded stays. One line says which parts are
+loaded (rules that are loaded and checked but not switched on are said as such) and gives the command to go on. Run
+that command: what is loaded is not loaded again.
+
+## Next steps
+
+- [Upgrade the agents](upgrade-agents.md), once they show as connected to Wazuh 5.x.
+- Do what the "To do later" list says. For agent 000, see [The manager's own machine (agent 000)](agent-000.md).

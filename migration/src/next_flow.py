@@ -172,7 +172,7 @@ def open_questions(d):
                             "add techniques in \"mitre\", or set \"action\" to \"finding\" or \"telemetry\""))
         if rs.get("review") != "accepted":
             out.append(("ruleset", "review", "read the ruleset tool's review (the block \"Review before activate\" of its report.md, "
-                        "printed above in the run's output and kept in ruleset-migration/report.md)",
+                        "in the import folder's work/ruleset-build/report.md)",
                         "set \"review\" to \"accepted\""))
     for sec in ("node-match", "ruleset-activate", "history-roles"):
         for e in flow_entries(d, sec):
@@ -681,15 +681,33 @@ def indexer_hosts5(conf):
     return out
 
 
-def cmd_nodes5(out, managers_json, conf, dashboard=""):
-    """nodes5 OUT MANAGERS CONF [DASHBOARD-ADDRESS]: the 5.x cluster's nodes: the managers from its cluster API, the
-    indexers this master's <indexer><hosts> names, the dashboard when its address is known."""
+def names5(install_tar):
+    """B12 (E23-cluster-deb D8): address -> node name, from the 5.x install files' config.yml on this master ({} without)."""
+    names = {}
+    try:
+        conf, _ = install_files(install_tar) if install_tar and os.path.isfile(install_tar) else (None, None)
+    except (OSError, tarfile.TarError):
+        conf = None
+    for role in ("indexer", "dashboard"):
+        for n in (parse_config_yml(conf).get(role) or []) if conf else []:
+            ip = n.get("ip")
+            for x in (ip if isinstance(ip, list) else [ip]):
+                if x and n.get("name") and re.match(r"^[A-Za-z0-9_.-]+$", str(n["name"])):
+                    names.setdefault(str(x), str(n["name"]))
+    return names
+
+
+def cmd_nodes5(out, managers_json, conf, dashboard="", install_tar=""):
+    """nodes5 OUT MANAGERS CONF [DASHBOARD-ADDRESS [INSTALL-FILES-TAR]]: the 5.x cluster's nodes: the managers from its
+    cluster API, the indexers this master's <indexer><hosts> names, the dashboard when its address is known; an indexer or
+    dashboard the install files' config.yml names gets that name (else its address)."""
     managers = json.loads(open(managers_json).read())
-    idx = [{"name": h, "address": h} for h in indexer_hosts5(conf)]
+    nm = names5(install_tar)
+    idx = [{"name": nm.get(h, h), "address": h} for h in indexer_hosts5(conf)]
     if not idx:
         print("REFUSED: %s names no indexer in <indexer><hosts>" % conf)
         return 2
-    dash = [{"name": dashboard, "address": dashboard}] if dashboard else []
+    dash = [{"name": nm.get(dashboard, dashboard), "address": dashboard}] if dashboard else []
     keep_ssh(out, node_list(managers, idx, dash, "managers from the cluster API; indexers from <indexer><hosts>"))
     return 0
 

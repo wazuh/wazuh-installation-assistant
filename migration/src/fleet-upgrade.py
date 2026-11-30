@@ -809,7 +809,7 @@ def preflight(api, a, facts_4x):
                          "re-run when it reports again (--include-stale to request it anyway)")
         if not e["skip"] and ag.get("status") == "pending" and not a.include_disconnected:
             e["skip"] = (f"agent is pending after {waited}s of waiting (connected, but its session with this manager is not complete; "
-                         "right after the opening it may still be applying the new shared configuration): run the agents phase "
+                         "right after the opening it may still be applying the new shared configuration): run the agent upgrade "
                          "again once it is active")
         if not e["skip"] and ag.get("status") != "active":
             if not a.include_disconnected:
@@ -869,8 +869,8 @@ def preflight(api, a, facts_4x):
                         e["skip_detail"] = msg
                     elif why == "here":
                         e["skip"] = ("it reaches this manager at %s, which the Wazuh 5.x certificate does not carry, so its upgrade "
-                                     "would fail: add that address to the Wazuh 5.x certificate (README, \"Agents that reach the "
-                                     "manager by a name\"), then run again" % addr)
+                                     "would fail: add that address to the Wazuh 5.x certificate (migration guide, "
+                                     "\"Agents that reach the manager by a name\"), then run again" % addr)
                         e["skip_detail"] = msg
                     else:
                         # E14-old A: in plain words, with what to do (the address is the one the agent used on 4.x)
@@ -914,22 +914,34 @@ def preflight(api, a, facts_4x):
             problems.append(msg + f"; {len(need)} agent(s) below 5.0 cannot be upgraded (error 1828)")
         else:
             notes.append(msg + "; no agent on record needs the legacy channel")
-    # waves: step-1 for old agents first, then one canary per operating system, then batches
-    eligible = [i for i, e in plan.items() if not e["skip"]]
-    canaries, seen = [], set()
-    for i in sorted(eligible, key=lambda i: (plan[i]["status"] != "active", len(plan[i]["steps"]) > 1, i)):
-        key = plan[i]["platform"] if a.canary_key == "platform" else f"{plan[i]['platform']}-{plan[i]['arch']}"
-        if key not in seen:
-            seen.add(key)
-            canaries.append(i)
-    rest = [i for i in sorted(eligible) if i not in canaries]
-    for i in canaries:
-        plan[i]["wave"] = 0
-    for n, i in enumerate(rest):
-        plan[i]["wave"] = 1 + n // a.batch_size
+    assign_waves(plan, a.canary_key, a.batch_size)
     return {"target": target, "manager": mf, "poll_interval": poll, "task_ttl": ttl, "repo5": repo5, "repo4": repo4,
             "problems": problems, "warnings": warnings, "notes": notes, "plan": plan, "dialed": dialed_all,
             "sans": sans_by_node}
+
+
+def windows_first(e):
+    """B12 (E24-events): a 4.x Windows agent's event-log events are not analysed by Wazuh 5.x until the agent runs 5.x, so
+    the Windows agents go first: their canary first, then their batches before the others' (a lane per operating system
+    still runs side by side), and the requests of a pass in that order."""
+    return 0 if (e.get("platform") or "").lower() == "windows" else 1
+
+
+def assign_waves(plan, canary_key="platform", batch_size=20):
+    """The waves: one canary per operating system (wave 0), then batches; the Windows agents first in each."""
+    eligible = [i for i, e in plan.items() if not e["skip"]]
+    canaries, seen = [], set()
+    for i in sorted(eligible, key=lambda i: (plan[i]["status"] != "active", len(plan[i]["steps"]) > 1, windows_first(plan[i]), i)):
+        key = plan[i]["platform"] if canary_key == "platform" else f"{plan[i]['platform']}-{plan[i]['arch']}"
+        if key not in seen:
+            seen.add(key)
+            canaries.append(i)
+    rest = [i for i in sorted(eligible, key=lambda i: (windows_first(plan[i]), i)) if i not in canaries]
+    for i in canaries:
+        plan[i]["wave"] = 0
+    for n, i in enumerate(rest):
+        plan[i]["wave"] = 1 + n // batch_size
+    return plan
 
 
 def print_preflight(p):
@@ -1623,7 +1635,7 @@ def run(api, a, facts_4x):
             st["silent_agents"] = len(fresh_silent)
         db_pending = pending_tasks_from_db(a.tasks_db) if a.tasks_db else None
         todo = []
-        for i in sorted(play, key=lambda i: (agents[i]["wave"], i)):
+        for i in sorted(play, key=lambda i: (agents[i]["wave"], windows_first(agents[i]), i)):
             s = agents[i]
             if s["state"] != "planned":
                 continue

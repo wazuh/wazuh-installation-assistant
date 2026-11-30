@@ -1,0 +1,1570 @@
+"""The agents: their move to 5.x, --upgrade-agents and its waves (Windows first), the package location, the wait lines
+and the upgrade report."""
+from unittest import mock
+import contextlib
+import fakehost
+import helpers
+import io
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import types
+import unittest
+import unittest.mock
+
+from cases import (_ScreensLab, _Lab, _Lab_2, _Screen, _Upgrade, CLEAN, CON, CON_3, CONSOLE, DEFAULT, FU, FU_13, FU_2,
+    FU_4, FU_5, FU_6, FU_7, FU_8, H_6 as H, IS, IS_5, IS_6, MH_2 as MH, MH_3, NIGHTLY, NOWPK, PCI, quiet, quiet_3, RAW,
+    rbac_touch, README, guide, REPORT, SAMPLE_2 as SAMPLE, screen_lines, SHORT, SRC, SS)
+
+
+class AnHonestAgentUpgrade(_Lab):
+    def setUp(self):
+        super().setUp()
+        f, _ = self.export()
+        self.import_(f)
+        self.lab.set_world(lambda w: w["v5"].__setitem__("connected", ["001", "002"]))
+
+    def test_no_package_asks_where_they_are_once_and_then_upgrades(self):
+        """The packages' place is asked once in plain words (no URL, no hidden variable); answered, it runs."""
+        rc, out = self.lab.import_("--upgrade-agents", FAKE_NO_PACKAGES="1")
+        self.assertEqual(rc, 3, out)
+        self.assertNotIn("Agents upgraded", out)
+        self.assertNotIn("HTTP 403", out)
+        self.assertIn("The Wazuh 5.x agent packages could not be downloaded from packages.wazuh.com", out)
+        self.assertIn('section "agent-packages", "packages"', out)
+        self.assertEqual(self.v5()["agents"]["001"][2], "4.14.11")
+        dec = os.path.join(self.lab.home(self.lab.v5root), "import", "decisions.json")
+        d = json.load(open(dec))
+        d["agent-packages"][0]["location"] = "https://packages-dev.example/wpk/"
+        json.dump(d, open(dec, "w"))
+        rc, out = self.lab.import_("--upgrade-agents", FAKE_NO_PACKAGES="1")
+        self.assertEqual(rc, 0, out)
+        self.assertIn("Agent upgrade finished: 2 of 3 agent(s) upgraded.", out)
+
+    def test_no_agent_upgraded_is_never_a_success(self):
+        self.lab.set_world(lambda w: w["v5"].__setitem__("connected", []))
+        rc, out = self.lab.import_("--upgrade-agents")
+        self.assertEqual(rc, 1, out)
+        self.assertIn("No agent was upgraded (3 agent(s) checked)", out)
+
+    def test_packages_given_or_found_upgrade_and_leave_no_copy_of_the_configuration(self):
+        rc, out = self.lab.import_("--upgrade-agents", "--packages", "https://packages-dev.example/wpk/", FAKE_NO_PACKAGES="1")
+        self.assertEqual(rc, 0, out)
+        self.assertIn("The agent packages: https://packages-dev.example/wpk/.", out)
+        self.assertIn("Agent upgrade finished: 2 of 3 agent(s) upgraded.", out)
+        self.assertFalse(os.path.exists(os.path.join(self.lab.v5root, "etc/wazuh-manager/wazuh-manager.conf.pre-wpk")))
+        self.assertIn("<wpk_repository>https://packages-dev.example/wpk/</wpk_repository>",
+                      open(os.path.join(self.lab.v5root, "etc/wazuh-manager/wazuh-manager.conf")).read())
+
+    def test_an_artifact_urls_file_in_root_is_found(self):
+        fakehost.write(os.path.join(self.lab.v5root, "root", "artifact_urls.yaml"),
+                       'wazuh_wpk_deb_amd64: "https://packages-dev.example/x/wpk/linux/deb/amd64/a.wpk"\n'
+                       'wazuh_wpk_windows: "https://packages-dev.example/x/wpk/windows/b.wpk"\n')
+        rc, out = self.lab.import_("--upgrade-agents", FAKE_NO_PACKAGES="1")
+        self.assertEqual(rc, 0, out)
+        self.assertIn("The agent packages: packages-dev.example/x/wpk/ (read from", out)
+
+
+class UpgradeWordsAndArchitecture(unittest.TestCase):
+    def test_a_windows_agent_without_architecture_gets_the_one_windows_package(self):
+        self.assertEqual(FU.no_arch("windows"), (None, "x86_64"))
+        why, arch = FU.no_arch("ubuntu")
+        self.assertEqual(arch, "")
+        self.assertIn("upgrade it by hand", why)
+
+    def test_the_moved_address_is_said_in_plain_words_with_a_documented_option(self):
+        text = open(os.path.join(SRC, "fleet-upgrade.py")).read()
+        self.assertIn("which the Wazuh 5.x certificate does not carry", text)     # Words per case (moved, name, here)
+        self.assertIn("--agents-moved", text)
+        m = open(os.path.join(SRC, "migrate.sh")).read()
+        self.assertIn("--agents-moved)", m)      # With the IDs of the agents moved (--moved), not --allow-cert-mismatch
+        import subprocess
+        h = subprocess.run(["bash", os.path.join(SRC, "migrate.sh"), "--help"], stdout=subprocess.PIPE, timeout=60).stdout.decode()
+        self.assertIn("--agents-moved", h)
+
+
+class PlainUpgradeWords(unittest.TestCase):
+    def test_no_address_or_http_code_in_the_reason_on_screen(self):
+        t = open(os.path.join(SRC, "fleet-upgrade.py")).read()
+        self.assertIn('e["skip"] = f"could not download the Wazuh {target} agent package for {platform}/{arch}"', t)
+
+
+class UpgradeScreen(_ScreensLab):
+    """J-C for --upgrade-agents: the wait keeps its line a minute; its end: the counts, then one "To do later" list for the
+    agents left on Wazuh 4.x with what to do, and the by-hand option in one line."""
+
+    def setUp(self):
+        super().setUp()
+        f, _ = self.export()
+        self.import_(f)
+
+    def test_the_end_is_counts_then_to_do_then_the_report(self):
+        self.lab.set_world(lambda w: w["v5"].__setitem__("connected", ["001", "002"]))
+        rc, out = self.lab.import_("--upgrade-agents", "--quiet", FAKE_NEVER="003", FAKE_NAME_AGENTS="001:mgr2.acme.lab")
+        self.assertEqual(rc, 0, out)
+        lines = screen_lines(out)
+        self.assertEqual(lines[0], "Upgrading your agents to Wazuh 5.x")
+        i = next(k for k, l in enumerate(lines) if l.startswith("Agent upgrade finished:"))
+        self.assertEqual(lines[i], "Agent upgrade finished: 1 of 2 agent(s) upgraded.")
+        self.assertEqual(lines[i + 1], "To do later:")
+        # The action first, the command alone at the end of the line, no "certificate"
+        self.assertRegex(lines[i + 2], r"^  1\. 001 \(web-01\) uses the name mgr2\.acme\.lab: change its manager address to \S+, "
+                                       r"then run: sudo \S+ import --upgrade-agents --agents-moved 001$")
+        self.assertEqual(lines[i + 3], '  You can also upgrade 001 by hand, without this tool (migration guide, "Upgrade an agent by hand").')
+        self.assertEqual(lines[i + 4], "Details: %s" % self.home5("report.md"))
+        self.assertEqual(len(lines), i + 5)
+        self.assertNotIn("Agents:", out)
+        self.assertNotIn("002 (db-01): upgraded", out)
+        rep = open(self.home5("report.md")).read()
+        self.assertIn("## Agent upgrade", rep)
+        self.assertIn("- 002 (db-01): upgraded to Wazuh 5.x and connected securely to your manager", rep)
+        self.assertIn("# Wazuh 4.x import: report", rep)         # one file: the import's section stays
+
+
+class Agent000(_ScreensLab):
+    """Wazuh 5.x does not watch its own machine as 4.x did (agent 000): a "To do later" line, and the report lists
+    the 4.x manager's own monitoring settings that differ from what the package sets."""
+
+    def test_the_to_do_line_and_the_report_section(self):
+        f, _ = self.export()
+        rc, out = self.lab.import_(f, "--passphrase-file", self.pf, **DEFAULT)
+        self.assertEqual(rc, 0, out)
+        self.assertIn("Wazuh 5.x does not watch its own machine as 4.x did (agent 000). To keep watching it, install a Wazuh agent on it.", out)
+        rep = open(self.home5("report.md")).read()
+        self.assertIn("## Wazuh 4.x watched its own machine (agent 000)", rep)
+        self.assertIn("<command>df -P</command>", rep)               # the fixture's own localfile, not in the 4.x package's
+        sec = rep.split("## Wazuh 4.x watched its own machine (agent 000)")[1].split("\n## ")[0]
+        self.assertNotIn("<location>/var/ossec/logs/active-responses.log</location>", sec)   # one the package sets
+
+    def test_unit_nothing_differs_and_nothing_watched(self):
+        R = helpers.load(os.path.join(SRC, "report.py"), "b10_report", extra_path=SRC)
+        conf = "<ossec_config><syscheck><disabled>no</disabled><frequency>43200</frequency></syscheck>" \
+               "<localfile><log_format>syslog</log_format><location>/var/log/x</location></localfile></ossec_config>"
+        self.assertEqual(R.own_settings(conf, conf), [])
+        own = R.own_settings(conf.replace("43200", "3600"), conf)
+        self.assertEqual([k for k, _ in own], ["syscheck"])
+        self.assertIn("<frequency>3600</frequency>", own[0][1])
+        off = "<ossec_config><syscheck><disabled>yes</disabled></syscheck><rootcheck><disabled>yes</disabled></rootcheck>" \
+              "<sca><enabled>no</enabled></sca></ossec_config>"
+        self.assertFalse(R.watched(off))
+        self.assertTrue(R.watched(conf))
+
+
+class HandUpgradeAndWaitCounts(unittest.TestCase):
+    def test_an_agent_upgraded_by_hand_shows_what_it_dials_now(self):
+        FU = helpers.load(os.path.join(SRC, "fleet-upgrade.py"), "b10_fu", extra_path=SRC)
+        self.assertEqual(FU.dialed_on_target(["mgr2.acme.lab"], None), ([], ["mgr2.acme.lab"]))
+        self.assertEqual(FU.dialed_on_target(["mgr2.acme.lab"], ["198.51.100.18"]), (["198.51.100.18"], ["mgr2.acme.lab"]))
+        self.assertEqual(FU.dialed_on_target(["198.51.100.18"], ["198.51.100.18"]), (["198.51.100.18"], None))
+        st = {"agents": {"004": {"name": "acme-w-02", "state": "already-target", "dialed": ["mgr2.acme.lab"], "step": 0,
+                                 "requests": [], "evidence": {}}}, "events": []}
+        plan = {"target": "v5.0.0", "poll_interval": 900, "task_ttl": 3600,
+                "plan": {"004": {"name": "acme-w-02", "platform": "rhel", "arch": "x86_64", "os": "Red Hat 9.9", "dialed": [],
+                                 "dialed_4x": ["mgr2.acme.lab"], "warn": [], "skip": "already-target", "version": "v5.0.0", "steps": []}}}
+        with contextlib.redirect_stdout(io.StringIO()):
+            FU.merge_plan(st, plan)
+        self.assertEqual((st["agents"]["004"]["dialed"], st["agents"]["004"]["dialed_4x"]), ([], ["mgr2.acme.lab"]))
+
+    def test_the_wait_counts_agents_on_5x_as_the_last_line_does(self):
+        C = helpers.load(os.path.join(SRC, "console.py"), "b10_console", extra_path=SRC)
+
+        class S:
+            lines = []
+
+            def say(self, t, *a, **k):
+                self.lines.append(t)
+        s = S()
+        s.lines = []
+        a = C.Agents(s)
+        a.line("upgrade plan: 1 agent(s) to upgrade in this run; 4 in all, 2 already on 5.x, 1 never connected")
+        a.line("2026-11-30T10:00:00Z [004] upgraded: reports v5.0.0, active")
+        self.assertEqual(s.lines[0], "   Agents on Wazuh 5.x: 3 of 4 (2 of them before this run; 1 that never connected is not counted)")
+        s.lines = []
+        a = C.Agents(s)
+        a.line("upgrade plan: 2 agent(s) to upgrade in this run; 2 in all, 0 already on 5.x, 0 never connected")
+        a.line("2026-11-30T10:00:00Z [001] upgraded: reports v5.0.0, active")
+        self.assertEqual(s.lines[0], "   Agents upgraded: 1 of 2")    # none before: the words as before
+
+    def test_the_guide_hand_upgrade(self):
+        sec = guide("upgrade-agents-by-hand")
+        self.assertIn("curl -fsSLO URL", sec)                                    # A download command
+        self.assertIn("Invoke-WebRequest -Uri URL -OutFile C:\\wazuh-agent-5.0.0.msi", sec)
+        self.assertIn("in the folder where the file is", sec)
+        self.assertIn('Get-Content "C:\\Program Files (x86)\\ossec-agent\\VERSION.json"', sec)   # Checks on Windows
+        self.assertIn('Select-String -Path $f -Pattern "<address>"', sec)
+        self.assertIn('"credential: no"', sec)                                  # The token's details are expected
+        self.assertIn("delete both copies of the token", sec)                   # Both copies
+        self.assertIn("the one on the manager (`/root/agent.token`)", sec)
+
+    def test_the_guide_says_what_the_fold_changed(self):
+        t = guide()
+        self.assertRegex(t, r"It stops the\s+Wazuh 4\.x manager and\s+Filebeat")
+        self.assertTrue(guide("agent-000").startswith("# The manager's own machine (agent 000)"))
+        self.assertIn("run the import with `--ask`", t)
+        self.assertIn("a Wazuh 4.x Linux agent keeps about its last 1,000 events", t)      # Measured since
+
+
+class UpgradeAgents(_Lab_2):
+    def test_connected_agents_are_upgraded_and_each_one_is_reported(self):
+        f, _ = self.export()
+        self.import_ok(f)
+        self.lab.set_world(lambda w: w["v5"].__setitem__("connected", ["001"]))
+        rc, out = self.lab.import_("--upgrade-agents")
+        self.assertEqual(rc, 0, out)
+        self.assertIn("001 (web-01): upgraded", out)
+        self.assertIn("002 (db-01): not connected, still on 4.x", out)
+        self.assertRegex(out, r"once they are connected, run: sudo \S+ import --upgrade-agents")
+        self.assertEqual(self.v5()["agents"]["001"][2], "5.0.0")
+        self.assertEqual(self.v5()["agents"]["002"][2], "4.14.11")
+        self.assertEqual(self.v5()["group_passes"], ["pre-upgrade", "post-upgrade"])
+        # later, the others connected: a second run upgrades them, the first is not asked again
+        self.lab.set_world(lambda w: w["v5"].__setitem__("connected", ["001", "002", "003"]))
+        rc, out = self.lab.import_("--upgrade-agents")
+        self.assertEqual(rc, 0, out)
+        self.assertEqual({i: a[2] for i, a in self.v5()["agents"].items()}, {"001": "5.0.0", "002": "5.0.0", "003": "5.0.0"})
+        self.assertIn("wave 1 (canary): 002, 003", open(sorted(
+            os.path.join(r, x) for r, _, fs in os.walk(os.path.join(self.lab.home(self.lab.v5root), "import", "logs")) for x in fs if x.startswith("run-"))[-1]).read())
+
+    def test_before_any_import_it_is_refused(self):
+        rc, out = self.lab.import_("--upgrade-agents")
+        self.assertEqual(rc, 2)
+        self.assertIn("no import of agents was done on this machine", out)
+
+
+class UnchangedImportAfterTheUpgradeRestartsNothing(unittest.TestCase):
+    """An unchanged second import (after --upgrade-agents) restarted the 5.x master: the upgrade's
+    post-upgrade pass had set pci-scope for Wazuh 5.x agents (its labels taken out, the real cleaner's output); the
+    identity stage found that file "different" from the 4.x one, sent the 4.x one back and restarted ("manager restart
+    (apply agent.conf of pci-scope)"); the pre-upgrade pass then found it "already as cleaned" (the lab read the
+    difference as indentation: the restart had already put the 4.x text back)."""
+
+    def setUp(self):
+        self.t = tempfile.mkdtemp(prefix="e18-d1-")
+        self.addCleanup(shutil.rmtree, self.t, True)
+        self.groups = os.path.join(self.t, "groups4")
+        os.makedirs(os.path.join(self.groups, "pci-scope"))
+        open(os.path.join(self.groups, "pci-scope", "agent.conf"), "w").write(PCI)
+        self.shared = os.path.join(self.t, "shared")
+        os.makedirs(os.path.join(self.shared, "pci-scope"))
+        open(os.path.join(self.shared, "pci-scope", "agent.conf"), "w").write(PCI)     # what import 1 left
+        self.dec = os.path.join(self.t, "decisions.json")
+        self.post = os.path.join(self.t, "groups-post")
+        self.uploads = []
+
+    def groups_pass(self, phase, *extra):
+        work = os.path.join(self.t, "w-" + phase)
+
+        def up(g, data):        # the 5.x API writes the file it is sent
+            self.uploads.append((phase, g))
+            open(os.path.join(self.shared, g, "agent.conf"), "wb").write(data)
+            return 200, {"error": 0}
+        argv = ["groups", "--phase", phase, "--groups", self.groups, "--decisions", self.dec, "--work",
+                self.post if phase == "post-upgrade" else work, "--shared", self.shared] + list(extra)
+        if phase == "post-upgrade":
+            argv += ["--versions", json.dumps({"pci-scope": {"002": "Wazuh v5.0.0"}})]
+        with mock.patch.object(SS, "upload_group_conf", up):
+            rc, out = quiet(SS.main, argv)
+        self.assertEqual(rc, 0, out)
+        return out, work
+
+    def upgrade(self):
+        self.groups_pass("post-upgrade")
+        held = open(os.path.join(self.shared, "pci-scope", "agent.conf")).read()
+        self.assertNotIn("<labels>", held)            # the real cleaner takes them out for Wazuh 5.x agents
+        return held
+
+    def identity_uploads(self, record_pre=None, conf=PCI):
+        m = {"groups": [{"name": "pci-scope", "agent_conf": conf}]}
+        a = types.SimpleNamespace(expected_conf=record_pre, expected_conf_post=os.path.join(self.post, "uploaded.json"),
+                                  state=os.path.join(self.t, "identity-stage"))
+        exp = IS.expected_for(a, m)
+        calls = []
+
+        class Api:
+            def call(self, method, path, *x, **k):
+                calls.append((method, path))
+                return 200, {"error": 0}
+        st = types.SimpleNamespace(will_write=lambda what: calls.append(("will_write", what)), journal=lambda **k: None)
+        with mock.patch.object(IS, "SHARED", self.shared):
+            IS.do_groups(Api(), st, self.t, m, {"pci-scope"}, set(), __import__("collections").Counter(), exp)
+        return [c for c in calls if c[0] == "PUT"]
+
+    def test_the_identity_stage_keeps_what_the_upgrade_set(self):
+        self.upgrade()
+        self.assertEqual(self.identity_uploads(), [])
+
+    def test_the_pre_upgrade_pass_keeps_it_too_and_the_check_after_agrees(self):
+        held = self.upgrade()
+        out, work = self.groups_pass("pre-upgrade", "--post-record", os.path.join(self.post, "uploaded.json"))
+        self.assertEqual([u for u in self.uploads if u[0] == "pre-upgrade"], [], out)
+        self.assertEqual(open(os.path.join(self.shared, "pci-scope", "agent.conf")).read(), held)
+        self.assertIn("as the agent upgrade left it", out)
+        self.assertEqual(self.identity_uploads(record_pre=os.path.join(work, "uploaded.json")), [])    # the verify after
+
+    def test_a_changed_4x_group_file_is_still_sent(self):
+        """guard"""
+        self.upgrade()
+        self.assertTrue(self.identity_uploads(conf=PCI.replace("3600", "7200")))
+
+
+class ThePackageRestartIsSaid(_Lab):
+    """--upgrade-agents restarted both 5.x managers once to set the package location; the screen said
+    only "The agent packages: ... (read from /root/artifact_urls.yaml)"."""
+
+    def test_the_restart_is_said(self):
+        f, _ = self.export()
+        self.import_(f)
+        self.lab.set_world(lambda w: w["v5"].__setitem__("connected", ["001", "002"]))
+        rc, out = self.lab.import_("--upgrade-agents", "--quiet", "--packages", "https://packages-dev.example/wpk/", FAKE_NO_PACKAGES="1")
+        self.assertEqual(rc, 0, out)
+        self.assertIn("The manager restarted once to use this package location (connected agents reconnect within seconds).", out)
+        rc, out = self.lab.import_("--upgrade-agents", "--quiet", "--packages", "https://packages-dev.example/wpk/", FAKE_NO_PACKAGES="1")
+        self.assertNotIn("restarted once to use this package location", out)        # set already: no restart, nothing said
+
+
+class TheFirstWaitLineNamesEveryAgent(unittest.TestCase):
+    """The first wait line said "waiting for 002, 004" while 003 waited its turn (a later wave); 003
+    appeared from the fourth line on."""
+
+    def test_the_agents_of_a_later_wave_are_named(self):
+        a = CON.Agents(_Screen())
+        a.line("  wave 0 (one canary per operating system): 002, 004")
+        a.line("  wave 1: 003")
+        a.line("upgrade plan: 3 agent(s) to upgrade in this run; 3 in all, 0 already on 5.x, 0 never connected")
+        a.last = 0
+        a.line("2026-11-27T23:31:49Z waiting for 2 agent(s): 002 (acme-m-01) requested, requested 60s ago, due by "
+               "2026-11-27T23:50:49Z; 004 (acme-win-01) requested, requested 60s ago, due by 2026-11-27T23:50:49Z; the manager "
+               "offers an upgrade to a 4.x agent on its poll, every 900s")
+        self.assertIn("waiting for 002, 004, then 003: a Wazuh 4.x agent gets its upgrade", a.screen.lines[-1])
+
+
+class AnAgentARestartCutOffIsNotToldToMove(_Lab):
+    """Import 2's last lines told the person to point 004 at this machine; 004 was only cut off by
+    that import's own restart (the restart itself is D1, item 2)."""
+
+    def test_an_agent_heard_from_a_moment_ago_is_said_as_reconnecting(self):
+        f, _ = self.export()
+        rc, out = self.import_(f, FAKE_BACK="001 002 003")       # The long output (the short screen: its To do list)
+        self.assertIn("3 reconnecting by themselves (they were connected to Wazuh 5.x a moment ago)", out)
+        self.assertNotIn("point the address", out)
+        self.assertIn("Next: upgrade the connected agents to Wazuh 5.x", out)
+
+
+class TheUpgradeWords(unittest.TestCase):
+    """"its log on the agent (ossec.log) says why": the reason is in the agent's upgrade.log; "(error
+    2)" on the last per-agent line. R3: the name line led with the state, 279 characters."""
+
+    def test_a_failed_agent_names_the_upgrade_log(self):
+        w = CON.failed_words("failed", "the agent reported upgrade result error 2: Upgrade failed; still on v4.14.11")
+        self.assertIn("/var/ossec/logs/upgrade.log", w)
+        self.assertNotIn("ossec.log)", w)
+
+    def test_the_name_line_leads_with_the_action_and_is_short(self):
+        FU = helpers.load(os.path.join(SRC, "fleet-upgrade.py"), "e18_fleet_upgrade", extra_path=SRC)
+        line = "003 (acme-w-01): " + FU.NAME_WORDS % ("198.51.100.10", "003", "mgr2.acme.lab")
+        self.assertLess(len(line), 200, line)
+        self.assertNotIn("cannot see", line)
+
+
+class TheAgentLinesEndWithTheCommand(unittest.TestCase):
+    """"...then run: sudo ... --agents-moved 003 (mgr2.acme.lab is not in the certificate); it stays on 4.x until then":
+    the command mid-sentence, and a word the person does not need."""
+
+    def test_unit_every_agent_line_ends_with_its_command(self):
+        R = helpers.load(os.path.join(SRC, "report.py"), "b11_report_f8", extra_path=SRC)
+        t = R.todo_agent("003", "acme-w-01", "change its manager address to 198.51.100.13 and run again with --agents-moved 003 "
+                         "(mgr2.acme.lab is not in the certificate); it stays on 4.x until then", "./wazuh-migrate.sh")
+        self.assertEqual(t, "003 (acme-w-01) uses the name mgr2.acme.lab: change its manager address to 198.51.100.13, then run: "
+                            "sudo ./wazuh-migrate.sh import --upgrade-agents --agents-moved 003")
+        for words in ("not upgraded, still on Wazuh 4.x: it did not check in before the request ran out; run the upgrade again once it is connected",
+                      "not connected, still on 4.x: its upgrade waits for it to connect (run again once it is back)",
+                      "not upgraded, still on Wazuh 4.x: its installer stopped; most often the address it uses for the manager is not in the "
+                      "Wazuh 5.x certificate; its upgrade log on the agent says why (x). Next: fix what that log says (most often: point it "
+                      "at an address in the Wazuh 5.x certificate), then run again with --agents-moved 002"):
+            t = R.todo_agent("002", "db-01", words, "./wazuh-migrate.sh")
+            self.assertRegex(t, r"run: sudo \./wazuh-migrate\.sh import --upgrade-agents( --agents-moved 002)?$")
+            self.assertNotIn("certificate", t)
+
+
+class ReportJsonRefreshed(unittest.TestCase):
+    """An agent upgraded by this run kept its 4.x address under "dialed" in import/fleet/report.json."""
+
+    def test_unit_dialed_from_the_trust_audit(self):
+        R = helpers.load(os.path.join(SRC, "report.py"), "b11_report_f7", extra_path=SRC)
+        d = tempfile.mkdtemp(prefix="b11-f7-")
+        self.addCleanup(shutil.rmtree, d, True)
+        rj, tr = os.path.join(d, "report.json"), os.path.join(d, "trust-audit.txt")
+        json.dump({"agents": {"002": {"name": "acme-m-01", "state": "upgraded", "dialed": ["198.51.100.14"]},
+                              "003": {"name": "acme-w-01", "state": "skipped", "dialed": ["mgr2.acme.lab"]}}, "totals": {}}, open(rj, "w"))
+        open(tr, "w").write("002 acme-m-01              v5.0.0    active        verification_mode=full, CA /var/ossec/etc/certs/root-ca.pem, "
+                            "dials 198.51.100.13\n003 acme-w-01              v4.14.11  active        4.x agent: verifies nothing by design "
+                            "(legacy channel)\n0 agent(s) on 5.x accept any manager certificate\n")
+        R.cmd_fleet_refresh(rj, tr)
+        a = json.load(open(rj))["agents"]
+        self.assertEqual((a["002"]["dialed"], a["002"]["dialed_4x"]), (["198.51.100.13"], ["198.51.100.14"]))
+        self.assertIn("on Wazuh 5.0.0, active", a["002"]["now"])
+        self.assertEqual(a["003"], {"name": "acme-w-01", "state": "skipped", "dialed": ["mgr2.acme.lab"]})   # a 4.x agent: as it was
+
+    def test_the_upgrade_step_refreshes_it(self):
+        src = open(os.path.join(SRC, "migrate.sh")).read()
+        body = re.search(r"\nag_trust\(\) \{.*?\n  cat \"\$IMPORT_HOME/fleet/trust-audit\.txt\"; \}", src, re.S).group(0)
+        self.assertIn('report.py" fleet-refresh "$IMPORT_HOME/fleet/report.json" "$IMPORT_HOME/fleet/trust-audit.txt"', body)
+
+
+class Agent000WithoutPackageLogs(unittest.TestCase):
+    """On a Red Hat manager the report listed audit.log, which the 4.x rpm package sets (the stock reference is the
+    Ubuntu one): pasting it gave "Log file '/var/log/audit/audit.log' is duplicated"."""
+
+    def test_unit_a_log_some_4x_package_sets_is_not_listed(self):
+        R = helpers.load(os.path.join(SRC, "report.py"), "b11_report_f6", extra_path=SRC)
+        stock = "<ossec_config><localfile><log_format>syslog</log_format><location>/var/ossec/logs/active-responses.log</location></localfile></ossec_config>"
+        conf = stock.replace("</ossec_config>", "<localfile><log_format>audit</log_format><location>/var/log/audit/audit.log</location></localfile>"
+                             "<localfile><log_format>syslog</log_format><location>/var/log/secure</location></localfile>"
+                             "<localfile><log_format>syslog</log_format><location>/opt/app/app.log</location></localfile></ossec_config>")
+        own = R.own_settings(conf, stock)
+        self.assertEqual(len(own), 1, own)
+        self.assertIn("/opt/app/app.log", own[0][1])
+
+
+class TheUpgradeWaitSaysAChangeOnce(unittest.TestCase):
+    """The upgrade wait repeated "Agents upgraded: 2 of 3; waiting for 004 ..." 14 times."""
+    W = ("2026-11-30T07:%02d:00Z waiting for 1 agent(s): 004 (acme-w-02) requested, due by 2026-11-30T08:02:00Z; the manager offers "
+         "an upgrade to a 4.x agent on its poll, every 900s")
+
+    def screen(self, tty):
+        class Out:
+            def isatty(self):
+                return tty
+
+        class S:
+            stamp, out, lines, placed, logged = False, Out(), [], [], []
+
+            def say(self, t, *a, **k):
+                self.lines.append(t)
+
+            def inplace(self, t):
+                self.placed.append(t)
+
+            def note(self, t):
+                self.logged.append(t)
+        s = S()
+        s.lines, s.placed, s.logged = [], [], []
+        return s
+
+    def test_without_a_terminal_the_same_line_once_then_after_ten_minutes(self):
+        C = helpers.load(CONSOLE, "b11_console_d3", extra_path=SRC)
+        s = self.screen(False)
+        a = C.Agents(s)
+        a.line("upgrade plan: 1 agent(s) to upgrade in this run; 3 in all, 2 already on 5.x, 0 never connected")
+        for m in range(5):
+            a.last = 0
+            a.line(self.W % m)
+        self.assertEqual(len(s.lines), 2, s.lines)            # the first line (with the reason), then the short one once
+        a.said_t -= 601
+        a.last = 0
+        a.line(self.W % 30)
+        self.assertEqual(len(s.lines), 3, s.lines)            # again after ten minutes
+
+    def test_in_a_terminal_in_place(self):
+        C = helpers.load(CONSOLE, "b11_console_d3t", extra_path=SRC)
+        s = self.screen(True)
+        a = C.Agents(s)
+        for m in range(5):
+            a.last = 0
+            a.line(self.W % m)
+        self.assertEqual(s.lines, [])
+        self.assertEqual(len(s.placed), 2, s.placed)
+        self.assertIn("waiting for 004", s.placed[-1])
+
+
+class TheReportToDoAfterTheUpgrade(_ScreensLab):
+    """After --upgrade-agents, import/report.md still said "Point your agents ..., then run --upgrade-agents"."""
+
+    def setUp(self):
+        super().setUp()
+        f, _ = self.export()
+        self.import_(f)
+
+    def test_the_import_s_agent_line_gives_way_to_the_upgrade_s_list(self):
+        rep = open(self.home5("report.md")).read()
+        self.assertRegex(rep, r"\d\. Point your agents to ")
+        self.lab.set_world(lambda w: w["v5"].__setitem__("connected", ["001", "002"]))
+        rc, out = self.lab.import_("--upgrade-agents", "--quiet", FAKE_NEVER="003", FAKE_NAME_AGENTS="001:mgr2.acme.lab")
+        self.assertEqual(rc, 0, out)
+        rep = open(self.home5("report.md")).read()
+        self.assertNotRegex(rep, r"\d\. Point your agents to ")
+        self.assertIn('The agents: see "Agent upgrade" below.', rep)
+        self.assertRegex(rep, r"### To do later \(agents\)\n\n1\. 001 \(web-01\) uses the name mgr2\.acme\.lab: ")
+
+
+class TheWindowsAgentsFirst(unittest.TestCase):
+    """A 4.x Windows agent's event-log events are dropped by Wazuh 5.x until the agent runs 5.x: the upgrade
+    takes the Windows agents first."""
+
+    def plan(self):
+        e = lambda p: {"skip": None, "status": "active", "steps": [{"version": "5.0.0"}], "platform": p, "arch": "x86_64"}
+        return {"001": e("ubuntu"), "002": e("ubuntu"), "003": e("windows"), "004": e("windows"), "005": e("ubuntu")}
+
+    def test_unit_the_windows_batches_before_the_others(self):
+        p = FU_2.assign_waves(self.plan(), "platform", 1)
+        self.assertEqual(p["003"]["wave"], 0)                     # each system's canary in wave 0
+        self.assertEqual(p["001"]["wave"], 0)
+        self.assertEqual(p["004"]["wave"], 1)                     # then the Windows agent before the Linux ones
+        self.assertEqual(sorted((p[i]["wave"], i) for i in ("002", "005")), [(2, "002"), (3, "005")])
+        self.assertEqual(FU_2.windows_first({"platform": "windows"}), 0)
+
+
+class TheWindowsToDoLine(_ScreensLab):
+    def test_unit_one_line_when_the_file_has_windows_agents(self):
+        d = tempfile.mkdtemp(prefix="b12-todo-")
+        self.addCleanup(lambda: __import__("shutil").rmtree(d, ignore_errors=True))
+        facts = os.path.join(d, "facts.json")
+        json.dump({"agents": {"001": {"os": {"platform": "windows"}, "status": "active"},
+                              "002": {"os": {"platform": "ubuntu"}, "status": "active"}}}, open(facts, "w"))
+        st = os.path.join(d, "state"); os.makedirs(st)
+        json.dump({"on5": [], "on4": ["001", "002"], "disconnected": [], "never": [], "off5": [], "back": []}, open(os.path.join(st, "agents.now"), "w"))
+        out = REPORT.agents_todo("./wazuh-migrate.sh", False, "", "192.0.2.51", st, facts)
+        self.assertEqual(out, ["Windows event logs from your Windows agents are not analysed until those agents are upgraded: run "
+                               "sudo ./wazuh-migrate.sh import --upgrade-agents right after the import."])
+        json.dump({"on5": ["001"], "on4": ["002"], "disconnected": [], "never": [], "off5": [], "back": []}, open(os.path.join(st, "agents.now"), "w"))
+        self.assertEqual(REPORT.agents_todo("./wazuh-migrate.sh", False, "", "", st, facts),
+                         ["Upgrade your agents to Wazuh 5.x: sudo ./wazuh-migrate.sh import --upgrade-agents"])   # on 5.x already
+
+    def test_the_import_says_it_and_the_upgrade_takes_the_line_away(self):
+        self.lab.set_world(lambda w: w["v4"].__setitem__("platforms", {"002": "windows"}))
+        f, _ = self.export()
+        rc, out = self.lab.import_(f, "--passphrase-file", self.pf, **SHORT)
+        self.assertEqual(rc, 0, out)
+        self.assertRegex(out, r"(?m)^  \d\. Windows event logs from your Windows agents are not analysed until those agents are "
+                              r"upgraded: run sudo \S+ import --upgrade-agents right after the import\.$")
+        self.lab.set_world(lambda w: w["v5"].__setitem__("connected", ["001", "002"]))
+        rc, out = self.lab.import_("--upgrade-agents", FAKE_NEVER="003", **SHORT)
+        self.assertNotIn("Windows event logs", open(self.home5("report.md")).read().split("## Agent upgrade")[0])
+
+
+class AgentsWaitForABrieflyDisconnectedAgent(unittest.TestCase):
+    FU = helpers.load(os.path.join(SRC, "fleet-upgrade.py"), "cl1_fleet")
+
+    def settle(self, mod):
+        reads = [[{"id": "004", "status": "disconnected", "lastKeepAlive": "2026-11-25T10:03:20+00:00"}],
+                 [{"id": "004", "status": "active", "lastKeepAlive": "2026-11-25T10:04:15+00:00"}]]
+        clock = {"t": 0}
+        a = mock.Mock(agents=None, groups=None, pending_wait=120)
+        kw = {"_now": lambda: 1795600000 + 0} if "_now" in mod.fleet_settled.__code__.co_varnames else {}
+        import datetime
+        now = datetime.datetime(2026, 11, 25, 10, 3, 42, tzinfo=datetime.timezone.utc).timestamp()
+        if kw:
+            kw["_now"] = lambda: now
+        with mock.patch.object(mod, "fleet", lambda *x: reads.pop(0) if len(reads) > 1 else reads[0]), mock.patch.object(mod, "log", lambda *x: None):
+            return mod.fleet_settled(None, a, _sleep=lambda s: clock.__setitem__("t", clock["t"] + s), _clock=lambda: clock["t"], **kw)
+
+    def test_an_agent_disconnected_with_a_recent_keepalive_is_waited_for(self):
+        agents, left, waited = self.settle(self.FU)
+        self.assertEqual(agents[0]["status"], "active")
+        self.assertEqual((left, waited), ([], 10))
+
+
+
+class WindowsReportKeys(unittest.TestCase):
+    def test_removed_blocks_are_named(self):
+        txt = open(os.path.join(SRC, "agent", "agent-conf-5x.ps1")).read()
+        self.assertNotIn("$rx -replace '[^a-z_ -]'", txt)
+        for k in ("'client_buffer'", "'wodle cis-cat'", "'wodle osquery'"):
+            self.assertIn(k, txt)
+
+
+class AgentAddresses(unittest.TestCase):
+    """The 4.x address an agent dialled is not in the 5.x certificate. A connected agent that dialled an IP address
+    of another host was moved: requested with no option. One that dials a name pointed to 5.x keeps dialling it: the
+    certificate must carry it, said in plain words, and --agents-moved is not offered as the way for that."""
+
+    def preflight(self, dialed, status="active", allow=False, local="198.51.100.7"):
+        mf = {"version": "v5.0.0", "nodes": {"node01": {
+            "type": "master", "ip": "198.51.100.7", "poll_interval": 900, "task_manager": {},
+            "remote": {"legacy": {"enabled": True}, "https": {"bind_addr": "0.0.0.0", "port": 1517, "verification_mode": "none"}},
+            "tls": {"available": True, "listener": {"sans": ["new5", "198.51.100.7"], "seconds_until_expiry": 10 ** 9},
+                    "ca_bundle": {"chain_valid": True, "matches_active_leaf": True}}}}}
+        ka = time.strftime("%Y-%m-%dT%H:%M:%S+00:00", time.gmtime())
+        agents = [{"id": "003", "name": "ag2", "version": "Wazuh v4.14.11", "status": status, "lastKeepAlive": ka,
+                   "os": {"platform": "rhel", "arch": "x86_64", "major": "9", "name": "Red Hat", "version": "9.4"}}]
+        facts = {"003": {"dialed": [dialed], "openssl": "3.0", "curl": "8.0"}}
+        a = types.SimpleNamespace(target="v5.0.0", poll_interval=None, wpk_repo="repo", step_wpk_repo=None, agents=None, groups=None,
+                                  package_type=None, step_version=None, include_stale=False, include_disconnected=status != "active",
+                                  allow_cert_mismatch=allow, listener_host="h", api="https://localhost:55000", canary_key="platform",
+                                  batch_size=50, macos_anchor_placed=False, node_address=None)
+        with mock.patch.dict(os.environ, {"FLEET_LOCAL_ADDRESSES": local}), \
+                mock.patch.object(FU_4, "manager_facts", lambda api: mf), mock.patch.object(FU_4, "fleet", lambda api, *x: agents), \
+                mock.patch.object(FU_4, "repo_has", lambda *x, **k: (True, "")), mock.patch.object(FU_4, "probe_listener", lambda *x: (True, "ok", "TLSv1.3")), \
+                mock.patch.object(FU_4, "socket", types.SimpleNamespace(getaddrinfo=lambda *x: [], create_connection=None, gethostname=lambda: "new5")):
+            return FU_4.preflight(None, a, facts)["plan"]["003"]
+
+    def test_a_connected_agent_that_dialled_another_hosts_address_needs_no_option(self):
+        e = self.preflight("203.0.113.40")
+        self.assertIsNone(e["skip"])
+        self.assertTrue(any("connected to Wazuh 5.x" in w for w in e["warn"]))
+
+    def test_a_name_pointed_to_5x_must_be_in_the_certificate_and_says_how(self):
+        e = self.preflight("mgr2.acme.example")
+        # The way that works on an installed 5.x leads, with one or two usable addresses
+        self.assertIn("(mgr2.acme.example is not in the certificate)", e["skip"])   # the plain words (shorter)
+        self.assertIn("change its manager address to 198.51.100.7 and run again with --agents-moved 003", e["skip"])
+
+    def test_an_address_of_this_host_the_certificate_lacks_is_refused_even_with_the_option(self):
+        e = self.preflight("192.0.2.9", allow=True, local="192.0.2.9 198.51.100.7")
+        self.assertIn("it reaches this manager at 192.0.2.9", e["skip"])
+        self.assertNotIn("--agents-moved", e["skip"])
+
+
+class FailedAgentsAreVerdicts(_Lab):
+    def test_a_failed_agent_ends_with_one_line_per_agent_and_no_source(self):
+        f, _ = self.export()
+        self.import_(f)
+        self.lab.set_world(lambda w: w["v5"].__setitem__("connected", ["001", "002"]))
+        rc, out = self.lab.import_("--upgrade-agents", FAKE_UPGRADE_FAIL="002", FAKE_NEVER="003")      # The long output (the short screen leaves these words to the report)
+        self.assertEqual(rc, 1, out)
+        self.assertIn("001 (web-01): upgraded to Wazuh 5.x", out)
+        self.assertIn("002 (db-01): not upgraded, still on Wazuh 4.x: its installer stopped;", out)   # the plain words
+        self.assertIn("003 (never-01): never connected, so there is nothing to upgrade", out)    # item 9
+        self.assertIn("Agent upgrade finished: 1 of 2 agent(s) upgraded, 1 failed", out)     # 003 never connected, not counted
+        for x in ("Stopped: something went wrong", "sys.exit", "print(", "Its last lines", "its own report says so", "skipped, still on 4.x"):
+            self.assertNotIn(x, out)
+
+    def test_a_failing_step_never_shows_program_source(self):
+        text = open(os.path.join(fakehost.SRC, "migrate.sh")).read()
+        self.assertIn("${BASH_COMMAND%%$", text)
+        self.assertIn("^Traceback |^  File ", text)
+
+
+class AgentWithoutGroup(_Lab):
+    def test_an_agent_with_no_group_on_4x_is_said_in_one_line(self):
+        f, _ = self.export()
+        rc, out = self.import_(f)      # The long output (the short screen leaves these words to the report)
+        self.assertIn('003 had no group on Wazuh 4.x: Wazuh 5.x puts every agent in a group, so it is in the group default', out)
+
+
+class CtrlCDuringTheUpgrade(_Lab):
+    def test_ctrl_c_says_where_the_agents_are_and_what_to_run(self):
+        import subprocess, signal, time
+        f, _ = self.export()
+        self.import_(f)
+        self.lab.set_world(lambda w: w["v5"].__setitem__("connected", ["001"]))
+        p = subprocess.Popen(["bash", os.path.join(fakehost.SRC, "migrate.sh"), "import", "--upgrade-agents", "--quiet"],
+                             env=self.lab.env(self.lab.v5root, FAKE_UPGRADE_SLEEP="30"), stdin=subprocess.DEVNULL,
+                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True, cwd=self.lab.tmp)
+        log = os.path.join(self.lab.home(self.lab.v5root), "import", "fleet")
+        for _ in range(100):
+            time.sleep(0.3)
+            if os.path.isfile(os.path.join(self.lab.v5root, "fake", "calls.log")) and "upgrade" in open(os.path.join(self.lab.v5root, "fake", "calls.log")).read() or _ > 40:
+                break
+        time.sleep(2)
+        os.killpg(p.pid, signal.SIGINT)
+        out = p.communicate(timeout=120)[0].decode(errors="replace")
+        self.assertEqual(p.returncode, 130, out)
+        self.assertIn("Stopped (Ctrl-C). Agents already upgraded stay on Wazuh 5.x", out)
+        self.assertIn("import --upgrade-agents", out.split("Stopped (Ctrl-C)")[-1])
+
+
+class NoRestartForUnchangedAgents(unittest.TestCase):
+    """A second import restarted the 5.x manager twice in the agents part (the API limit raised
+    and put back) although every agent was already registered as in the file."""
+
+    def run_stage(self, missing):
+        d = tempfile.mkdtemp(prefix="e16-is-")
+        self.addCleanup(shutil.rmtree, d, True)
+        calls = []
+        diff = {k: [] for k in ("groups_missing", "conf_differs", "policies_missing", "agents_missing", "agents_extra", "renamed",
+                                "keys_differ", "membership_differs", "conf_cleaned")}
+        d0 = dict(diff, agents_missing=list(missing))
+        seq = [d0, dict(diff), dict(diff)]
+
+        class Api:
+            stats = {}
+
+            def __init__(self, *a):
+                pass
+
+            def set_budget(self, *a):
+                calls.append("budget")
+        args = types.SimpleNamespace(state=d, limit_mode="raise", raised_value=0, workers=1, with_password=False, with_rbac=False,
+                                     bundle=d, expected_conf=None, keep_others=True, chunk=500, max_passes=1, cooldown_wait=0)
+        p = [mock.patch.object(IS_5, "Api", Api), mock.patch.object(IS_5, "read_api_yaml_limit", lambda: (300, None)),
+             mock.patch.object(IS_5, "load_bundle", lambda b: ({"groups": []}, {"001": []}, {"001": {"name": "a", "key": "k"}})),
+             mock.patch.object(IS_5, "preflight", lambda *a: {"blockers": [], "conf_refused": []}),
+             mock.patch.object(IS_5, "raise_limit", lambda *a: calls.append("raise")),
+             mock.patch.object(IS_5, "restart_manager", lambda st, why: calls.append("restart " + why)),
+             mock.patch.object(IS_5, "read_registry", lambda api: ({}, set())), mock.patch.object(IS_5, "registry_keys", lambda: {}),
+             mock.patch.object(IS_5, "cut_import_check", lambda *a: (["001"], [], [], [])),
+             mock.patch.object(IS_5, "compare", lambda *a, **k: (seq.pop(0) if seq else dict(diff), {}, set())),
+             mock.patch.object(IS_5, "do_groups", lambda *a, **k: (0, 0)), mock.patch.object(IS_5, "do_inserts", lambda *a, **k: 0),
+             mock.patch.object(IS_5, "do_memberships", lambda *a, **k: 0), mock.patch.object(IS_5, "plan_memberships", lambda *a: {}),
+             mock.patch.object(IS_5, "put_back_yaml", lambda st: False)]
+        for x in p:
+            x.start()
+            self.addCleanup(x.stop)
+        _, out = quiet(IS_5.cmd_run, args)
+        return calls, out
+
+    def test_an_unchanged_registry_raises_no_limit_and_restarts_nothing(self):
+        calls, out = self.run_stage([])
+        self.assertNotIn("raise", calls)
+        self.assertFalse([c for c in calls if c.startswith("restart")], out)
+
+    def test_many_agents_to_add_still_raise_the_limit(self):         # guard: the raise stays for a big first import
+        calls, _ = self.run_stage(["%03d" % i for i in range(1, 200)])
+        self.assertIn("raise", calls)
+
+
+class SecondImportRestartsNothing(_Lab):
+    def test_a_newer_file_with_nothing_changed_restarts_no_manager_and_says_no_applied(self):
+        f, _ = self.export()
+        self.import_(f)
+        rbac_touch(self.lab)
+        f2, _ = self.export()
+        calls = os.path.join(self.lab.v5root, "fake", "calls.log")
+        open(calls, "w").close()
+        rc, out = self.import_(f2, "--quiet")
+        self.assertNotIn("restart wazuh-manager", open(calls).read())
+        for x in ("Server API users and roles created", "Settings converted and applied", "Agents registered with their IDs and keys"):
+            self.assertNotIn(x, out)
+        # The short screen's part lines claim no work that was not done; the report has the part's words
+        for x in ("  Agents        unchanged (3)", "  Users         unchanged", "  Settings      unchanged"):
+            self.assertIn(x, out)
+        self.assertIn("already registered as in the file: nothing written",
+                      open(os.path.join(self.lab.home(self.lab.v5root), "import", "report.md")).read())
+
+    def test_the_first_import_says_the_restart_in_one_line(self):
+        f, _ = self.export()
+        rc, out = self.import_(f)      # The long output (and the report)
+        # no agent can be connected before the first import registers them: the restart is said without them
+        self.assertIn("the manager restarted once to take them", out)
+        self.assertNotIn("reconnect within seconds", out)
+
+
+class LastLinesSayWhereTheAgentsAre(_Lab):
+    """A later import ended with "They show as disconnected until they reach this
+    manager" and "Next: once your agents show as connected, upgrade them" with every agent connected and on 5.x."""
+
+    def test_agents_connected_and_upgraded_are_said_so_and_no_upgrade_is_proposed(self):
+        f, _ = self.export()
+        self.import_(f)
+        self.lab.set_world(lambda w: w["v5"].__setitem__("connected", ["001", "002"]))
+        rc, out = self.lab.import_("--upgrade-agents", "--quiet", FAKE_NEVER="003")
+        self.lab.set_world(lambda w: w["v4"]["indices"]["wazuh-alerts-4.x-2026.11.26"].append("e16-a5"))
+        f2, _ = self.export()
+        rc, out = self.import_(f2, FAKE_NEVER="003")      # The long output (and the report)
+        self.assertIn("Agents: Agents management > Summary. 2 are connected and on Wazuh 5.x; 1 never connected.", out)
+        for x in ("show as disconnected", "Next: once your agents", "upgrade them to Wazuh 5.x", "Until then they keep working"):
+            self.assertNotIn(x, out)
+
+    def test_connected_4x_agents_get_the_upgrade_line(self):
+        f, _ = self.export()
+        self.lab.set_world(lambda w: w["v5"].__setitem__("connected", ["001"]))
+        rc, out = self.import_(f)       # The long output; the To do list says it in its own line
+        self.assertIn("1 connected, still on Wazuh 4.x; 2 disconnected until they reach this manager", out)
+        self.assertRegex(out, r"  \d\. Point the 2 agents not connected yet to this machine[^,]*, then run: sudo \S+ import --upgrade-agents "
+                              r"\(it upgrades the connected ones too\)")
+        self.assertIn("Next: upgrade the connected agents to Wazuh 5.x: sudo", out)
+
+
+class AgentsOnAName(unittest.TestCase):
+    """R1 the name line led with a certificate change no README step covers on an installed 5.x, and
+    listed 127.0.0.1, ::1 and localhost; R2 --agents-moved requested an agent still dialling the name, which failed with
+    "error 2" 14 minutes later."""
+
+    def preflight(self, dials_now, allow=False):
+        mf = {"version": "v5.0.0", "nodes": {"node01": {
+            "type": "master", "ip": "198.51.100.17", "poll_interval": 900, "task_manager": {},
+            "remote": {"legacy": {"enabled": True}, "https": {"bind_addr": "0.0.0.0", "port": 1517, "verification_mode": "none"}},
+            "tls": {"available": True, "listener": {"sans": ["127.0.0.1", "198.51.100.17", "::1", "ip-198-51-100-17", "localhost"],
+                                                    "seconds_until_expiry": 10 ** 9},
+                    "ca_bundle": {"chain_valid": True, "matches_active_leaf": True}}}}}
+        ka = time.strftime("%Y-%m-%dT%H:%M:%S+00:00", time.gmtime())
+        agents = [{"id": "004", "name": "acme-w-02", "version": "Wazuh v4.14.11", "status": "active", "lastKeepAlive": ka,
+                   "os": {"platform": "rhel", "arch": "x86_64", "major": "9", "name": "Red Hat", "version": "9.4"}}]
+        facts = {"004": {"dialed": ["mgr2.acme.lab"], "openssl": "3.0", "curl": "8.0"}}
+        a = types.SimpleNamespace(target="v5.0.0", poll_interval=None, wpk_repo="repo", step_wpk_repo=None, agents=None, groups=None,
+                                  package_type=None, step_version=None, include_stale=False, include_disconnected=False,
+                                  allow_cert_mismatch=allow, listener_host="h", api="https://localhost:55000", canary_key="platform",
+                                  batch_size=50, macos_anchor_placed=False, node_address=None)
+
+        class Api:   # As the real 5.x, GET /agents/{id}/config/... answers 404 (dials_now is not used)
+            def call(self, method, path, *x, **k):
+                return 404, {"title": "Not Found", "detail": "404: Not Found"}
+        with mock.patch.dict(os.environ, {"FLEET_LOCAL_ADDRESSES": "198.51.100.17"}), \
+                mock.patch.object(FU_5, "manager_facts", lambda api: mf), mock.patch.object(FU_5, "fleet", lambda api, *x: agents), \
+                mock.patch.object(FU_5, "repo_has", lambda *x, **k: (True, "")), mock.patch.object(FU_5, "probe_listener", lambda *x: (True, "ok", "TLSv1.3")), \
+                mock.patch.object(FU_5, "socket", types.SimpleNamespace(getaddrinfo=lambda *x: [], create_connection=None, gethostname=lambda: "n")):
+            return FU_5.preflight(Api(), a, facts)["plan"]["004"]
+
+    def test_the_line_leads_with_the_address_change_and_names_no_loopback(self):
+        e = self.preflight(None)
+        self.assertIn("change its manager address to 198.51.100.17", e["skip"])     # the plain words
+        self.assertIn("--agents-moved", e["skip"])
+        for x in ("127.0.0.1", "::1", "localhost", "add the name to"):
+            self.assertNotIn(x, e["skip"])
+        self.assertLess(len(e["skip"]), 330)
+
+    def test_an_agent_still_on_the_name_is_not_requested_even_with_agents_moved(self):
+        e = self.preflight(["mgr2.acme.lab"], allow=True)
+        self.assertIsNotNone(e["skip"])        # What it dials cannot be read on 5.x: never requested on a bare option
+
+
+class ImportDuringTheUpgrade(_Lab):
+    """"[time] REFUSED: another run of this tool (pid 39455) is working in /root/wazuh-migrate/import:
+    wait for it to end" while the agent upgrade waited (six hours at most)."""
+
+    def test_the_refusal_names_the_agent_upgrade_its_limit_and_what_to_do(self):
+        import subprocess
+        f, _ = self.export()
+        self.import_(f)
+        self.lab.set_world(lambda w: w["v5"].__setitem__("connected", ["001"]))
+        p = subprocess.Popen(["bash", os.path.join(SRC, "migrate.sh"), "import", "--upgrade-agents", "--quiet"],
+                             env=self.lab.env(self.lab.v5root, FAKE_UPGRADE_SLEEP="25"), stdin=subprocess.DEVNULL,
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, cwd=self.lab.tmp)
+        self.addCleanup(p.wait)
+        time.sleep(8)
+        rc, out = self.lab.import_(f, "--passphrase-file", self.pf, "--quiet")
+        self.assertEqual(rc, 2, out)
+        self.assertRegex(out, r"Not started: the agent upgrade \(\S+ import --upgrade-agents\) is still running\. It waits for "
+                              r"agents to check in, until (tomorrow at )?\d\d:\d\d UTC at the latest\.")   # UTC, and the day
+        self.assertIn("stop it with Ctrl-C in its terminal", out)
+        self.assertNotIn("pid", out)
+
+
+class NameAgentsAreNeverRequestedBlind(unittest.TestCase):
+    """--agents-moved requested 003, 004 and the Windows 005 still on their names: Wazuh 5.x answers 404
+    to GET /agents/{id}/config/agent/client, so the earlier check never ran; 005 upgraded and then refused the manager."""
+
+    def preflight(self, platform="rhel", allow=False, moved=None):
+        mf = {"version": "v5.0.0", "nodes": {"node01": {
+            "type": "master", "ip": "198.51.100.11", "poll_interval": 900, "task_manager": {},
+            "remote": {"legacy": {"enabled": True}, "https": {"bind_addr": "0.0.0.0", "port": 1517, "verification_mode": "none"}},
+            "tls": {"available": True, "listener": {"sans": ["127.0.0.1", "198.51.100.11", "::1", "ip-198-51-100-11", "localhost"],
+                                                    "seconds_until_expiry": 10 ** 9},
+                    "ca_bundle": {"chain_valid": True, "matches_active_leaf": True}}}}}
+        ka = time.strftime("%Y-%m-%dT%H:%M:%S+00:00", time.gmtime())
+        agents = [{"id": "005", "name": "acme-win-01", "version": "Wazuh v4.14.11", "status": "active", "lastKeepAlive": ka, "os": (
+            {"platform": "windows", "arch": "x86_64", "major": "10", "name": "Windows", "version": "10"} if platform == "windows" else
+            {"platform": "rhel", "arch": "x86_64", "major": "9", "name": "Red Hat", "version": "9.4"})}]
+        facts = {"005": {"dialed": ["mgr1.acme.lab"], "openssl": "3.0", "curl": "8.0"}}
+        a = types.SimpleNamespace(target="v5.0.0", poll_interval=None, wpk_repo="repo", step_wpk_repo=None, agents=None, groups=None,
+                                  package_type=None, step_version=None, include_stale=False, include_disconnected=False,
+                                  allow_cert_mismatch=allow, listener_host="h", api="https://localhost:55000", canary_key="platform",
+                                  batch_size=50, macos_anchor_placed=False, node_address=None, moved=moved)
+
+        class Api:   # the real 5.x: the agent's own configuration cannot be read
+            def call(self, method, path, *x, **k):
+                return 404, {"title": "Not Found", "detail": "404: Not Found"}
+        with mock.patch.dict(os.environ, {"FLEET_LOCAL_ADDRESSES": "198.51.100.11"}), \
+                mock.patch.object(FU_6, "manager_facts", lambda api: mf), mock.patch.object(FU_6, "fleet", lambda api, *x: agents), \
+                mock.patch.object(FU_6, "repo_has", lambda *x, **k: (True, "")), mock.patch.object(FU_6, "probe_listener", lambda *x: (True, "ok", "TLSv1.3")), \
+                mock.patch.object(FU_6, "socket", types.SimpleNamespace(getaddrinfo=lambda *x: [], create_connection=None, gethostname=lambda: "n")):
+            return FU_6.preflight(Api(), a, facts)["plan"]["005"]
+
+    def test_a_bare_agents_moved_requests_no_agent_on_a_name(self):
+        for platform in ("rhel", "windows"):
+            e = self.preflight(platform, allow=True)
+            self.assertIsNotNone(e["skip"], platform)
+
+    def test_the_line_gives_one_address_and_the_command_with_the_agent(self):
+        e = self.preflight()
+        self.assertTrue(e["skip"].startswith("change its manager address to 198.51.100.11 and run again with --agents-moved 005"), e["skip"])   # the plain words
+        self.assertNotIn(" or ip-172", e["skip"])
+        self.assertLess(len(e["skip"]), 240)
+
+    def test_an_agent_the_person_names_as_moved_is_requested(self):
+        e = self.preflight("windows", moved="005,007")
+        self.assertIsNone(e["skip"])
+        self.assertTrue(any("you said its manager address was changed" in w for w in e["warn"]))
+
+
+class AddressesOfAnEarlierFileAreKept(_Lab):
+    """An export taken after the agents moved records no address; the import replaced the first file's
+    record, and a plain --upgrade-agents then requested 004, still on its name."""
+
+    def test_a_later_file_without_addresses_keeps_the_earlier_ones(self):
+        self.lab.set_world(lambda w: w["v4"].__setitem__("dials", {i: ["mgr2.acme.lab"] for i in w["v4"]["agents"]}))
+        f, _ = self.export()
+        self.import_(f)
+        self.lab.set_world(lambda w: w["v4"].__setitem__("dials", {}))
+        self.lab.set_world(lambda w: w["v4"]["indices"]["wazuh-alerts-4.x-2026.11.26"].append("e17-p2"))
+        f2, _ = self.export()
+        self.import_(f2)
+        kept = json.load(open(os.path.join(self.lab.home(self.lab.v5root), "import", "preflight", "fleet-facts.json")))["agents"]
+        self.assertTrue(kept)
+        self.assertEqual({i: e.get("dialed") for i, e in kept.items()}, {i: ["mgr2.acme.lab"] for i in kept})
+
+
+class UnchangedGroupFilesAreNotSentAgain(unittest.TestCase):
+    """Every later import with nothing changed restarted the manager once: the first
+    identity run of a newer file got no record of the group files the pre-upgrade pass had cleaned, found acme-audit's
+    cleaned file "different" from the 4.x one, sent the 4.x file again and restarted ("apply agent.conf of acme-audit")."""
+
+    def setUp(self):
+        self.t = tempfile.mkdtemp(prefix="e17-is-")
+        self.addCleanup(shutil.rmtree, self.t, True)
+        self.shared = os.path.join(self.t, "shared")
+        os.makedirs(os.path.join(self.shared, "acme-audit"))
+        open(os.path.join(self.shared, "acme-audit", "agent.conf"), "w").write(CLEAN)      # what the pass left on 5.x
+        work = os.path.join(self.t, "groups-pre")
+        os.makedirs(os.path.join(work, "out"))
+        open(os.path.join(work, "out", "agent.conf"), "w").write(CLEAN)
+        json.dump({"acme-audit": {"agent_conf": "out/agent.conf"}}, open(os.path.join(work, "uploaded.json"), "w"))
+        self.record = os.path.join(work, "uploaded.json")
+        self.state = os.path.join(self.t, "identity-stage")
+
+    def expected(self, conf_record, raw=RAW):
+        m = {"groups": [{"name": "acme-audit", "agent_conf": raw}]}
+        a = types.SimpleNamespace(expected_conf=conf_record, state=self.state)
+        f = getattr(IS_6, "expected_for", None) or (lambda a_, m_: IS_6.load_expected(a_.expected_conf))
+        return m, f(a, m)
+
+    def uploads(self, m, exp):
+        calls = []
+
+        class Api:
+            def call(self, method, path, *x, **k):
+                calls.append((method, path))
+                return 200, {"error": 0}
+        st = types.SimpleNamespace(will_write=lambda what: calls.append(("will_write", what)), journal=lambda **k: None)
+        res = __import__("collections").Counter()
+        with mock.patch.object(IS_6, "SHARED", self.shared):
+            IS_6.do_groups(Api(), st, self.t, m, {"acme-audit"}, set(), res, exp)
+        return calls
+
+    def test_a_newer_file_with_the_same_group_files_sends_nothing(self):
+        self.expected(self.record)                         # the earlier import: the pass's record given
+        m, exp = self.expected(None)                       # the newer file's first identity run: no record in its folder
+        self.assertEqual(self.uploads(m, exp), [])
+
+    def test_a_changed_4x_group_file_is_still_sent(self):
+        self.expected(self.record)
+        m, exp = self.expected(None, raw=RAW.replace("/etc/acme-audit", "/etc/acme-audit2"))
+        self.assertTrue(any(c[0] == "PUT" for c in self.uploads(m, exp)))
+
+
+class TheFirstImportSaysWhereToPointTheAgents(_Lab):
+    """Import 1 ended with "Agents: Agents management > Summary. 3 never connected." while the three
+    agents were connected to Wazuh 4.x: no line on pointing them to the 5.x managers, no next command."""
+
+    def test_agents_still_on_4x_get_where_to_point_and_the_next_command(self):
+        f, _ = self.export()
+        rc, out = self.import_(f, FAKE_NEVER="001 002 003")      # The long output (the short screen: its To do list)
+        self.assertRegex(out, r"Agents: Agents management > Summary\. 2 still report to Wazuh 4\.x: point the address they use to this "
+                              r"machine[^;]*; 1 never connected\.")       # never-01 never connected on 4.x either
+        self.assertIn("Next: once they show as connected in Wazuh 5.x, upgrade them to Wazuh 5.x: sudo", out)
+
+
+class PlainAgentWords(_Lab):
+    """"upgraded to Wazuh 5.x, and it checks it talks to the real manager"; "error 2:
+    Upgrade failed" with no reason."""
+
+    def test_the_last_lines_per_agent_are_plain(self):
+        f, _ = self.export()
+        self.import_(f)
+        self.lab.set_world(lambda w: w["v5"].__setitem__("connected", ["001", "002"]))
+        rc, out = self.lab.import_("--upgrade-agents", "--quiet", FAKE_UPGRADE_FAIL="002", FAKE_NEVER="003")
+        # Each agent's line is in the report (and the long output); the short screen has the failed one in its list
+        self.assertIn("  1. 002 (db-01): not upgraded, still on Wazuh 4.x: its installer stopped", out)
+        out += open(os.path.join(self.lab.home(self.lab.v5root), "import", "report.md")).read()
+        self.assertIn("001 (web-01): upgraded to Wazuh 5.x and connected securely to your manager", out)    # the plain words
+        self.assertIn("002 (db-01): not upgraded, still on Wazuh 4.x: its installer stopped; most often the address", out)
+        self.assertNotIn("Upgrade failed", out)
+        self.assertNotIn("real manager", out)
+
+
+class AnAgentOn5xThatDoesNotConnectIsNotToldToMove(_Lab):
+    """Import 2 told the person to point the Windows agent to 5.x: it was on 5.0.0 already, refusing
+    the manager's certificate."""
+
+    def test_the_last_lines_say_it_apart(self):
+        f, _ = self.export()
+        self.import_(f)
+        self.lab.set_world(lambda w: w["v5"].__setitem__("connected", ["001", "002"]))
+        self.lab.import_("--upgrade-agents", "--quiet", FAKE_NEVER="003")
+        self.lab.set_world(lambda w: w["v5"].__setitem__("connected", ["002"]))
+        self.lab.set_world(lambda w: w["v4"]["indices"]["wazuh-alerts-4.x-2026.11.26"].append("e17-p4"))
+        f2, _ = self.export()
+        rc, out = self.import_(f2, FAKE_NEVER="003")    # The long output; the short screen says it in its To do list
+        self.assertIn("Agent 001 is on Wazuh 5.x but does not connect: the log on the agent (ossec.log) says why", out)
+        where = out.split("Where to look")[-1]
+        self.assertIn("1 on Wazuh 5.x but not connecting (001)", where)
+        self.assertNotIn("disconnected until", where)
+
+
+class ARunThatUpgradesNothingClaimsNoAgent(_Upgrade):
+    """A run with every agent on Wazuh 5.x (0 requests) said "upgraded to Wazuh 5.x" for each and "4 of
+    4 agent(s) upgraded": the upgrade's state keeps "upgraded" from the earlier run."""
+
+    def test_agents_an_earlier_run_upgraded_are_already_on_5x(self):
+        self.connect("001", "002")
+        rc, out = self.upgrade_long()
+        self.assertEqual(rc, 0, out)
+        self.assertIn("001 (web-01): upgraded to Wazuh 5.x", out)
+        rc, out = self.upgrade_long()
+        self.assertEqual(rc, 0, out)
+        self.assertIn("001 (web-01): already on Wazuh 5.x and connected securely to your manager", out)
+        self.assertIn("002 (db-01): already on Wazuh 5.x and connected securely to your manager", out)
+        self.assertNotIn("upgraded to Wazuh 5.x", out)
+        self.assertIn("Agent upgrade finished: the 2 agent(s) were already on Wazuh 5.x, so this run had nothing to upgrade.", out)
+
+    def test_a_run_that_upgrades_some_says_how_many_an_earlier_run_did(self):
+        self.connect("001")
+        rc, out = self.upgrade()
+        self.assertIn("Agent upgrade finished: 1 of 2 agent(s) upgraded.", out)        # the first run: no earlier one
+        self.connect("001", "002")
+        rc, out = self.upgrade_long()
+        self.assertEqual(rc, 0, out)
+        self.assertIn("001 (web-01): already on Wazuh 5.x", out)
+        self.assertIn("002 (db-01): upgraded to Wazuh 5.x and connected securely to your manager", out)
+        self.assertIn("Agent upgrade finished: 2 of 2 agent(s) on Wazuh 5.x (1 of them before this run).", out)   # the plain words
+
+
+class ThePackagesLocationIsKept(_Upgrade):
+    """After a run with --packages set the location on the manager, the next run without it stopped
+    again ("names no single place for the agent packages")."""
+
+    def test_a_later_run_uses_the_location_an_earlier_run_was_given(self):
+        self.connect("001")
+        rc, out = self.upgrade("--packages", "https://packages-dev.example/wpk/", FAKE_NO_PACKAGES="1")
+        self.assertEqual(rc, 0, out)
+        self.connect("001", "002")
+        rc, out = self.upgrade_long(FAKE_NO_PACKAGES="1")
+        self.assertEqual(rc, 0, out)
+        self.assertIn("The agent packages: https://packages-dev.example/wpk/ (given on an earlier run).", out)   # the plain words
+        self.assertIn("002 (db-01): upgraded to Wazuh 5.x", out)
+        self.assertNotIn("PACKAGES RESTARTED", out)      # the manager has it already (the short screen's "restarted once" line)
+
+    def test_a_new_location_replaces_the_kept_one(self):
+        """guard"""
+        self.connect("001")
+        self.upgrade("--packages", "https://packages-dev.example/wpk/", FAKE_NO_PACKAGES="1")
+        self.connect("001", "002")
+        rc, out = self.upgrade_long("--packages", "https://other-dev.example/wpk/", FAKE_NO_PACKAGES="1")
+        self.assertIn("The agent packages: https://other-dev.example/wpk/.", out)
+        self.assertIn("<wpk_repository>https://other-dev.example/wpk/</wpk_repository>",
+                      open(os.path.join(self.lab.v5root, "etc/wazuh-manager/wazuh-manager.conf")).read())
+
+
+class NoUpgradePackagesInTheList(_Upgrade):
+    """Tonight's nightly list had no agent upgrade package: --upgrade-agents stopped
+    with "(wazuh_wpk_* lines): give it with --packages URL", with no address on screen or in the README."""
+
+    def list_(self, text):
+        p = os.path.join(self.lab.v5root, "root", "artifact_urls.yaml")
+        open(p, "w").write(text)
+        return p
+
+    def test_the_stop_is_plain_and_proposes_the_wpk_folder_next_to_the_packages(self):
+        p = self.list_(NIGHTLY)
+        self.connect("001")
+        rc, out = self.upgrade("--agents-moved", "002")
+        self.assertEqual(rc, 2, out)
+        self.assertNotIn("wazuh_wpk", out)
+        self.assertIn("Not started: %s, the list Wazuh 5.x was installed from, does not say where the agent upgrade packages are." % p, out)
+        self.assertIn("most likely in https://packages-dev.example/nightly/5.0.0/wpk/. To use that: sudo ", out)
+        self.assertRegex(out, r"sudo \S+ import --upgrade-agents --packages https://packages-dev\.example/nightly/5\.0\.0/wpk/ --agents-moved 002")
+        self.assertEqual(self.lab.world_()["v5"]["agents"]["001"][2], "4.14.11")      # nothing was asked
+
+    def test_without_one_place_it_asks_for_the_address(self):
+        """a list whose packages are in several places proposes no folder"""
+        self.list_(NIGHTLY + "wazuh_dashboard_x86_64_rpm: \"https://elsewhere.example/yum/wazuh-dashboard.rpm\"\n")
+        rc, out = self.upgrade()
+        self.assertEqual(rc, 2, out)
+        self.assertIn("Give their web address: sudo ", out)
+        self.assertNotIn("most likely", out)
+        self.assertNotIn("wazuh_wpk", out)
+
+
+class TheLikelyPlace(unittest.TestCase):
+    def guess(self, text):
+        d = tempfile.mkdtemp(prefix="e19-wpk-")
+        self.addCleanup(shutil.rmtree, d, True)
+        p = os.path.join(d, "artifact_urls.yaml")
+        open(p, "w").write(text)
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(io.StringIO()):
+            rc = MH.wpk_guess(p)
+        return rc, buf.getvalue().strip()
+
+    def test_nightly_and_pre_release_lists(self):
+        self.assertEqual(self.guess(NIGHTLY), (0, "https://packages-dev.example/nightly/5.0.0/wpk/"))
+        self.assertEqual(self.guess('a: "https://h.example/pre-release/5.x/apt/pool/x.deb"\nwazuh_b: "https://h.example/pre-release/5.x/yum/y.rpm"\n'
+                                    .replace("a:", "wazuh_a:")), (0, "https://h.example/pre-release/5.x/wpk/"))
+
+    def test_the_published_place_is_never_guessed(self):
+        self.assertEqual(self.guess('wazuh_a: "https://packages.wazuh.com/5.x/yum/wazuh-agent.rpm"\n')[0], 1)
+        self.assertEqual(self.guess('wazuh_a: "https://h.example/somewhere/wazuh-agent.rpm"\n')[0], 1)
+
+
+class TheAgentLines(unittest.TestCase):
+    """The name line was 214 characters; "waiting for 003, 004, 005 (it checks in every 15 min)"."""
+
+    def test_the_name_line_is_shorter(self):
+        line = "003 (acme-w-01): " + FU_7.NAME_WORDS % ("198.51.100.7", "003", "mgr2.acme.lab") + "; until then it stays on Wazuh 4.x"
+        self.assertLessEqual(len(line), 180, line)
+        self.assertTrue(line.startswith("003 (acme-w-01): change its manager address to 198.51.100.7"))
+        self.assertIn("mgr2.acme.lab", line)
+
+    def wait_line(self, ids):
+        a = CON_3.Agents(_Screen())
+        a.line("upgrade plan: %d agent(s) to upgrade in this run; %d in all, 0 already on 5.x, 0 never connected" % (len(ids), len(ids)))
+        a.why, a.last = True, 0          # the first line, with the long reason, was said already
+        a.line("2026-11-28T02:30:11Z waiting for %d agent(s): %s; the manager offers an upgrade to a 4.x agent on its poll, every 900s"
+               % (len(ids), "; ".join("%s (x) requested, requested 60s ago, due by 2026-11-28T02:50:11Z" % i for i in ids)))
+        return a.screen.lines[-1]
+
+    def test_they_for_several_agents(self):
+        self.assertIn("waiting for 003, 004, 005 (they check in every 15 min)", self.wait_line(["003", "004", "005"]))
+
+    def test_it_for_one(self):
+        """guard"""
+        self.assertIn("waiting for 004 (it checks in every 15 min)", self.wait_line(["004"]))
+
+    def test_the_address_the_certificate_carries_is_kept_for_the_last_line(self):
+        st = {"agents": {}}
+        p = {"target": "5.0.0", "poll_interval": 900, "task_ttl": 3600,
+             "plan": {"004": {"name": "acme-w-02", "platform": "rhel", "arch": "x86_64", "os": {}, "dialed": ["mgr2.acme.lab"],
+                              "warn": [], "skip": "", "steps": [], "wave": 1, "give": "198.51.100.7"}}}
+        with contextlib.redirect_stdout(io.StringIO()):
+            FU_7.merge_plan(st, p)
+        self.assertEqual(st["agents"]["004"].get("give"), "198.51.100.7")
+
+
+class AFailedAgentSaysWhatToDoNext(_Upgrade):
+    """The failed agent's last line said why and where to read it, not what to do next."""
+
+    def test_the_last_line_says_what_to_do_next(self):
+        self.connect("001", "002")
+        rc, scr = self.upgrade(FAKE_UPGRADE_FAIL="002")
+        # On the short screen, in the To do list, with the whole command
+        self.assertRegex(scr, r"  1\. 002 \(db-01\): not upgraded, still on Wazuh 4\.x: its installer stopped; .*Next: fix what that log "
+                              r"says \(most often: point it at the manager's IP address\), then run: sudo \S+ import "
+                              r"--upgrade-agents --agents-moved 002\n")
+        rc, out = self.upgrade_long(FAKE_UPGRADE_FAIL="002")
+        self.assertEqual(rc, 1, out)
+        line = [l for l in out.splitlines() if "002 (db-01): not upgraded" in l and "  1. 002" not in l]
+        self.assertEqual(len(line), 1, out)
+        self.assertRegex(line[0], r"Next: fix what that log says \(most often: point it at an address in the Wazuh 5\.x certificate\), "
+                                  r"then run again with --agents-moved 002$")
+        self.assertIn("/var/ossec/logs/upgrade.log", line[0])
+
+
+class ThePackageLocationComparedNormalised(unittest.TestCase):
+    """--packages https://X/ after a run that set X without the scheme (as read from the list) restarted
+    the manager on a run with nothing to upgrade."""
+
+    def conf(self, repo):
+        d = tempfile.mkdtemp(prefix="e20-tm-")
+        self.addCleanup(shutil.rmtree, d, True)
+        p = os.path.join(d, "wazuh-manager.conf")
+        open(p, "w").write("<ossec_config>\n  <task-manager>\n    <wpk_repository>%s</wpk_repository>\n  </task-manager>\n</ossec_config>\n" % repo)
+        return p
+
+    def test_the_same_place_written_another_way_is_not_written_again(self):
+        p = self.conf("packages-dev.example/nightly/5.0.0/wpk/")
+        before = open(p).read()
+        for r in ("https://packages-dev.example/nightly/5.0.0/wpk/", "https://Packages-Dev.example/nightly/5.0.0/wpk",
+                  "packages-dev.example/nightly/5.0.0/wpk"):
+            rc, _ = quiet_3(MH_3.task_manager_repo, p, r)
+            self.assertEqual(rc, 0, r)
+        self.assertEqual(open(p).read(), before)
+
+    def test_another_place_is_written(self):
+        """guard"""
+        for r in ("https://other-dev.example/nightly/5.0.0/wpk/", "http://packages-dev.example/nightly/5.0.0/wpk/"):
+            p = self.conf("packages-dev.example/nightly/5.0.0/wpk/")
+            rc, _ = quiet_3(MH_3.task_manager_repo, p, r)
+            self.assertEqual(rc, 10, r)
+
+
+class NoRestartWithNothingToUpgrade(_Upgrade):
+    def restarts(self):
+        try:
+            return open(os.path.join(self.lab.v5root, "fake", "calls.log")).read().count("systemctl restart wazuh-manager")
+        except OSError:
+            return 0
+
+    def list_(self, text):
+        open(os.path.join(self.lab.v5root, "root", "artifact_urls.yaml"), "w").write(text)
+
+    def test_the_lab_case_the_location_with_its_scheme_after_the_list(self):
+        self.list_(NIGHTLY + 'wazuh_wpk_agent_x86_64_rpm: "https://packages-dev.example/nightly/5.0.0/wpk/linux/rpm/x86_64/a.wpk"\n')
+        self.connect("001", "002")
+        rc, out = self.upgrade()
+        self.assertEqual(rc, 0, out)
+        self.assertIn("The agent packages: packages-dev.example/nightly/5.0.0/wpk/ (read from ", out)
+        n = self.restarts()
+        rc, out = self.upgrade("--packages", "https://packages-dev.example/nightly/5.0.0/wpk/")
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(self.restarts(), n, out)
+        self.assertNotIn("restarted", out)
+        self.assertIn("this run had nothing to upgrade", out)
+
+    def test_a_new_location_with_no_agent_to_upgrade_restarts_nothing_and_is_kept(self):
+        self.connect("001", "002")
+        rc, out = self.upgrade("--packages", "https://packages-dev.example/wpk/", FAKE_NO_PACKAGES="1")
+        self.assertEqual(rc, 0, out)
+        n = self.restarts()
+        rc, out = self.upgrade("--packages", "https://other-dev.example/wpk/", FAKE_NO_PACKAGES="1")
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(self.restarts(), n, out)
+        self.assertNotIn("restarted", out)
+        kept = open(os.path.join(self.lab.home(self.lab.v5root), "import", "fleet", "packages-location")).read()
+        self.assertEqual(kept.splitlines()[0], "https://other-dev.example/wpk/")
+
+    def test_a_run_with_an_agent_to_upgrade_still_sets_it(self):
+        """guard"""
+        self.connect("001")
+        rc, out = self.upgrade("--packages", "https://packages-dev.example/wpk/", FAKE_NO_PACKAGES="1")
+        self.assertEqual(rc, 0, out)
+        self.assertIn("restarted once to use this package location", out)
+
+
+class TheWpkGuessWithOvaLines(unittest.TestCase):
+    """Tonight's list with its wpk lines removed: no wpk/ address proposed, because two OVA lines
+    sit under nightly/5.0.0/vm/ ("an address in no known package folder")."""
+
+    def guess(self, text):
+        d = tempfile.mkdtemp(prefix="e20-wpk-")
+        self.addCleanup(shutil.rmtree, d, True)
+        p = os.path.join(d, "artifact_urls.yaml")
+        open(p, "w").write(text)
+        return quiet_3(MH_3.wpk_guess, p)[0], quiet_3(MH_3.wpk_guess, p)[1].strip()
+
+    def test_tonights_list_shape_gives_the_wpk_folder_of_its_build(self):
+        self.assertEqual(len(NOWPK.splitlines()), 33)
+        self.assertEqual(self.guess(NOWPK), (0, H + "/wpk/"))
+
+    def test_never_packages_wazuh_com_nor_two_places(self):
+        """guard"""
+        self.assertEqual(self.guess(NOWPK.replace("https://packages-dev.example/nightly/5.0.0", "https://packages.wazuh.com/5.x"))[0], 1)
+        self.assertEqual(self.guess(NOWPK + 'wazuh_x: "https://elsewhere.example/nightly/5.0.0/yum/x.rpm"\n')[0], 1)
+        self.assertEqual(self.guess(NOWPK + 'wazuh_x: "https://packages-dev.example/nightly/5.0.1/yum/x.rpm"\n')[0], 1)
+        self.assertEqual(TheLikelyPlace.guess(self, NIGHTLY), (0, "https://packages-dev.example/nightly/5.0.0/wpk/"))
+
+
+class TheStopProposesTheFolder(_Upgrade):
+    def test_the_stop_proposes_it_with_tonights_list(self):
+        p = os.path.join(self.lab.v5root, "root", "artifact_urls.yaml")
+        open(p, "w").write(NOWPK)
+        self.connect("001")
+        rc, out = self.upgrade()
+        self.assertEqual(rc, 2, out)
+        self.assertIn("most likely in %s/wpk/. To use that: sudo " % H, out)
+
+
+class WhereTheKeptLocationCameFrom(_Upgrade):
+    """"(the location given on an earlier run)" when the earlier run had read it from the list."""
+
+    def home(self):
+        return os.path.join(self.lab.home(self.lab.v5root), "import")
+
+    def test_read_from_the_list(self):
+        open(os.path.join(self.lab.v5root, "root", "artifact_urls.yaml"), "w").write(
+            NIGHTLY + 'wazuh_wpk_agent_x86_64_rpm: "https://packages-dev.example/nightly/5.0.0/wpk/linux/rpm/x86_64/a.wpk"\n')
+        self.connect("001")
+        self.upgrade()
+        self.connect("001", "002")
+        rc, out = self.upgrade()
+        self.assertIn("The agent packages: packages-dev.example/nightly/5.0.0/wpk/ (read from the 5.x package list on an earlier run).", out)
+
+    def test_given(self):
+        self.connect("001")
+        self.upgrade("--packages", "https://packages-dev.example/wpk/", FAKE_NO_PACKAGES="1")
+        self.connect("001", "002")
+        rc, out = self.upgrade(FAKE_NO_PACKAGES="1")
+        self.assertIn("The agent packages: https://packages-dev.example/wpk/ (given on an earlier run).", out)
+
+    def test_kept_by_an_earlier_tool(self):
+        os.makedirs(os.path.join(self.home(), "fleet"), exist_ok=True)
+        open(os.path.join(self.home(), "fleet", "packages-location"), "w").write("https://packages-dev.example/wpk/\n")
+        self.connect("001")
+        rc, out = self.upgrade(FAKE_NO_PACKAGES="1")
+        self.assertIn("The agent packages: https://packages-dev.example/wpk/ (found on an earlier run).", out)
+
+
+class TheNameLine(unittest.TestCase):
+    """180-182 characters with the "ID (name): " prefix."""
+
+    def line(self, prefix, ip, name):
+        return prefix + FU_8.NAME_WORDS % (ip, prefix[:3], name) + "; it stays on 4.x until then"
+
+    def test_under_180_for_the_lab_and_for_long_addresses_and_names(self):
+        for prefix, ip, name in (("002 (acme-w-02): ", "198.51.100.12", "mgr2.acme.lab"),
+                                 ("003 (acme-win-01): ", "198.51.100.12", "mgr2.acme.lab"),
+                                 ("003 (acme-win-01): ", "255.255.255.255", "mgr2.acme.lab"),
+                                 ("004 (acme-db-0004): ", "255.255.255.255", "manager2.acme.lab")):
+            ln = self.line(prefix, ip, name)
+            self.assertLess(len(ln), 180, (len(ln), ln))
+            self.assertTrue(ln.startswith(prefix + "change its manager address to " + ip))
+
+    def test_the_gate_says_it(self):
+        import subprocess
+        st = {"agents": {"002": {"name": "acme-w-02", "state": "skipped",
+                                 "reason": FU_8.NAME_WORDS % ("198.51.100.12", "002", "mgr2.acme.lab")}}}
+        d = tempfile.mkdtemp(prefix="e20-gate-")
+        self.addCleanup(shutil.rmtree, d, True)
+        src = open(os.path.join(SRC, "migrate.sh")).read()
+        py = re.search(r"ag_gate\(\) \{.*?<<'EOF'\n(.*?)\nEOF\n", src, re.S).group(1)
+        for n, c in (("st", json.dumps(st)), ("trust", ""), ("facts", "{}"), ("pre", "")):
+            open(os.path.join(d, n), "w").write(c)
+        r = subprocess.run([sys.executable, "-I", "-", *(os.path.join(d, n) for n in ("st", "trust", "facts")), "./wazuh-migrate.sh",
+                            os.path.join(d, "pre")], input=py, capture_output=True, text=True)
+        line = [l for l in r.stdout.splitlines() if l.startswith("agent 002")][0]
+        shown = "002 (acme-w-02): " + re.sub(r"^agent 002 +acme-w-02 +", "", line)
+        self.assertLess(len(shown), 180, shown)
+        self.assertTrue(shown.endswith("; it stays on 4.x until then"), shown)
+
+
+class NameAgentsMayBeUpgradedByHand(_Upgrade):
+    """design decision, 2026-11-29: agents that use a name stay as now (upgraded only with --agents-moved IDs), but the
+    person may instead upgrade them by hand later, without the tool: one short line says so, and a later run reports
+    such an agent as already on Wazuh 5.x, never asks it and never names it in the to-do lines."""
+
+    def test_one_line_after_the_name_lines(self):
+        self.connect("001", "002")
+        # The short screen: the agent in the To do list, then the by-hand line once
+        rc, scr = self.upgrade(FAKE_NAME_AGENTS="002:mgr2.acme.lab")
+        self.assertEqual(rc, 0, scr)
+        self.assertEqual(scr.count('\n  You can also upgrade 002 by hand, without this tool (migration guide, "Upgrade an agent by hand").\n'), 1, scr)
+        # "002 (db-01) uses the name ...: change its manager address ..., then run: COMMAND"
+        self.assertRegex(scr, r"To do later:\n  1\. 002 \(db-01\) uses the name mgr2\.acme\.lab: change its manager address [^\n]*"
+                              r"--agents-moved 002\n  You can also upgrade 002 by hand")
+        # the long output keeps each agent's line and its by-hand line after them
+        rc, out = self.upgrade_long(FAKE_NAME_AGENTS="002:mgr2.acme.lab")
+        self.assertEqual(rc, 0, out)
+        lines = [re.sub(r"^\[[^]]*\] ?", "", l) for l in out.splitlines()]
+        k = [i for i, l in enumerate(lines) if l.startswith("   002 (db-01): change its manager address")]
+        self.assertEqual(len(k), 1, out)
+        self.assertLess(len(lines[k[0]].strip()), 180, lines[k[0]])
+        self.assertTrue(lines[k[0]].endswith("; it stays on 4.x until then"), lines[k[0]])
+        h = [i for i, l in enumerate(lines) if l == "   You can also upgrade 002 by hand later, without this tool (migration guide, \"Upgrade an agent by hand\")."]
+        self.assertEqual(len(h), 1, out)
+        self.assertGreater(h[0], k[0], out)          # right after the agents' lines
+        self.assertTrue(all(re.match(r"^   \d{3} \(", l) for l in lines[k[0]:h[0]]), out)
+        self.assertEqual(sum("by hand" in l for l in lines), 1, out)
+
+    def test_no_line_without_such_an_agent(self):
+        """guard"""
+        self.connect("001", "002")
+        rc, out = self.upgrade()
+        self.assertNotIn("by hand", out)
+
+    def test_an_agent_upgraded_by_hand_is_already_on_5x_and_never_asked(self):
+        """guard (the preflight already skips an agent on 5.x; the fake now does as the real one)"""
+        self.connect("001", "002")
+        self.upgrade(FAKE_NAME_AGENTS="002:mgr2.acme.lab")
+        self.lab.set_world(lambda w: w["v5"]["agents"]["002"].__setitem__(2, "5.0.0"))     # upgraded by hand
+        rc, out = self.upgrade_long(FAKE_NAME_AGENTS="002:mgr2.acme.lab")       # The long output keeps each agent's line
+        self.assertEqual(rc, 0, out)
+        self.assertIn("002 (db-01): already on Wazuh 5.x and connected securely to your manager", out)
+        self.assertNotIn("change its manager address", out)
+        self.assertNotIn("by hand", out)
+        self.assertNotIn("waiting for", out)
+        home = os.path.join(self.lab.home(self.lab.v5root), "import")
+        st = json.load(open(os.path.join(home, "fleet", "upgrade-state.json")))["agents"]["002"]
+        self.assertEqual(st["state"], "already-target")
+        logs = sorted(x for x in os.listdir(os.path.join(home, "logs")) if re.match(r"run-\d+\.log$", x))
+        self.assertNotIn("[002] upgraded", open(os.path.join(home, "logs", logs[-1])).read())
+
+
+class TheHandUpgradeSteps(unittest.TestCase):
+    """The hand upgrade steps gave the Windows CA as etc/certs/root-ca.pem, did not say where
+    the package comes from, gave commands not on the PATH and no order, and kept "not checked on a lab yet" marks the lab
+    settled."""
+
+    def section(self):
+        return guide("upgrade-agents-by-hand")
+
+    def test_the_steps_that_worked_in_their_order(self):
+        s = self.section()
+        order = ["Get the Wazuh 5.x agent package", "Install it over the Wazuh 4.x agent", "Set its manager address",
+                 "Make an enrollment token on the Wazuh 5.x manager", "Install the manager's CA on the agent"]
+        at = [s.index(x) for x in order]
+        self.assertEqual(at, sorted(at), s)
+        for x in ("/var/wazuh-manager/bin/wazuh-manager-authd --create-enrollment-token --address IP --no-credential > /root/agent.token",
+                  "/var/ossec/bin/wazuh-agent-auth --token-file /root/agent.token --certs-only",
+                  "systemctl stop wazuh-agent", "systemctl start wazuh-agent",
+                  "Stop-Service WazuhSvc", "Start-Service WazuhSvc",
+                  '& "C:\\Program Files (x86)\\ossec-agent\\wazuh-agent-auth.exe" --token-file C:\\agent.token --certs-only',
+                  "C:\\Program Files (x86)\\ossec-agent\\ossec.conf",
+                  "`certs\\root-ca.pem` in\n   the agent's folder",
+                  "packages.wazuh.com", "artifact_urls.yaml", "wazuh_agent_windows",
+                  "a Wazuh 4.x agent does not have it yet", "on a cluster, on the master",
+                  "Step 5 is needed: Wazuh 5.x does not send its CA to an agent upgraded by hand"):
+            self.assertIn(x, s)
+
+    def test_the_wrong_and_settled_words_are_gone_and_the_untested_said(self):
+        s = self.section()
+        self.assertNotIn("etc/certs/root-ca.pem` in the agent's folder", s)     # wrong for Windows
+        self.assertNotIn("Not checked on a lab yet", s)
+        self.assertNotIn("as far as this tool knows", s)
+        self.assertNotIn("`wazuh-manager-authd --create", s)                    # not on the PATH
+        self.assertIn("Not tried yet: macOS", s)
+        self.assertIn("`WAZUH_ENROLLMENT_TOKEN` setting the package mentions", s)
+        self.assertNotIn("WAZUH_ENROLLMENT_TOKEN=", s)                          # not documented as a way: untested
+        self.assertNotRegex(s, r"[A-Za-z0-9_-]{60,}")                           # no token in the examples
+
+
+class AlreadyOn5xNotByAnEarlierRun(_Upgrade):
+    """Agents upgraded by hand were counted "by an earlier run" ("3 of 4 agent(s) upgraded (by an
+    earlier run)", "4 of 4 ... (3 of them by an earlier run)")."""
+
+    def hand(self, i):
+        self.lab.set_world(lambda w: w["v5"]["agents"][i].__setitem__(2, "5.0.0"))
+
+    def test_one_upgraded_by_hand_and_one_by_this_run(self):
+        self.hand("002")
+        self.connect("001", "002")
+        rc, out = self.upgrade_long()     # The long output keeps each agent's line (the short screen: the report)
+        self.assertEqual(rc, 0, out)
+        self.assertIn("002 (db-01): already on Wazuh 5.x and connected securely to your manager", out)
+        self.assertIn("001 (web-01): upgraded to Wazuh 5.x", out)
+        self.assertIn("Agent upgrade finished: 2 of 2 agent(s) on Wazuh 5.x (1 of them before this run).", out)
+        self.assertNotIn("earlier run", out)
+
+    def test_only_agents_upgraded_by_hand_and_one_still_on_a_name(self):
+        self.hand("002")
+        self.connect("001", "002")
+        rc, out = self.upgrade(FAKE_NAME_AGENTS="001:mgr2.acme.lab")
+        self.assertEqual(rc, 0, out)
+        self.assertIn("Agent upgrade finished: 1 of 2 agent(s) on Wazuh 5.x (already before this run).", out)
+        self.assertNotIn("earlier run", out)
+
+    def test_a_run_with_none_before_still_says_upgraded(self):
+        """guard"""
+        self.connect("001", "002")
+        rc, out = self.upgrade()
+        self.assertIn("Agent upgrade finished: 2 of 2 agent(s) upgraded.", out)
+
+
+class TheListYouGave(_Upgrade):
+    """The no-WPK stop called a list given with --packages FILE "the list Wazuh 5.x was installed from"."""
+
+    def test_a_list_given_with_packages(self):
+        p = os.path.join(self.lab.v5root, "root", "artifact_urls-nowpk.yaml")
+        open(p, "w").write(NOWPK)
+        self.connect("001")
+        rc, out = self.upgrade("--packages", p)
+        self.assertEqual(rc, 2, out)
+        self.assertIn("Not started: %s, the list you gave, does not say where the agent upgrade packages are." % p, out)
+        self.assertNotIn("the list Wazuh 5.x was installed from", out)
+        self.assertIn("most likely in %s/wpk/" % H, out)
+
+    def test_the_list_found_by_itself(self):
+        """guard"""
+        p = os.path.join(self.lab.v5root, "root", "artifact_urls.yaml")
+        open(p, "w").write(NOWPK)
+        self.connect("001")
+        rc, out = self.upgrade()
+        self.assertEqual(rc, 2, out)
+        self.assertIn(", the list Wazuh 5.x was installed from, does not say where", out)
+
+
+class AgentUpgradeProgressOnTheConsole(unittest.TestCase):
+    """28 minutes of silence on the console during the agent upgrade (the log had a line a minute)."""
+
+    def test_a_line_per_upgraded_agent_and_the_wait_at_most_every_two_minutes(self):
+        lines = ["wait limit: 13:08 (--max-wait 21600s)", "  wave 0 (one canary per operating system): 002, 004", "  wave 1: 003"]   # The run's own limit
+        for i in range(5):
+            lines.append("2026-11-26T12:%02d:12Z waiting for 2 agent(s): 002 (acme-m-01) requested, requested %ds ago, due by "
+                         "2026-11-26T13:08:11Z; 004 (acme-win-01) requested, due by 2026-11-26T13:08:11Z; the manager offers an "
+                         "upgrade to a 4.x agent on its poll, every 900s" % (49 + i, 60 * i))
+        lines.append("2026-11-26T12:59:44Z [002] upgraded: reports v5.0.0, active")
+        log = os.path.join(tempfile.mkdtemp(prefix="f11-con-"), "run.log")
+        self.addCleanup(shutil.rmtree, os.path.dirname(log), True)
+        p = subprocess.run([sys.executable, os.path.join(SRC, "console.py"), log], input="\n".join(lines) + "\n",
+                           stdout=subprocess.PIPE, universal_newlines=True)
+        self.assertEqual([re.sub(r"^\d\d:\d\d:\d\d ", "", l) for l in p.stdout.splitlines()],   # the plain words, with the time
+                         ["   Agents upgraded: 0 of 3; waiting for 002, 004, then 003: a Wazuh 4.x agent "
+                          "gets its upgrade when it next checks in, every 15 min; this run stops waiting at 13:08 at the latest",
+                          "   Agents upgraded: 1 of 3"])
+        self.assertIn("waiting for 2 agent(s)", open(log).read())
+
+
+class FleetUpgradeRequests(unittest.TestCase):
+    def _st(self):
+        return {"poll_interval": 900, "task_ttl": 3600, "agents": {}}
+
+    def test_retry_list_clock_guards_a_new_request(self):
+        n = time.time()
+        st = self._st()
+        st["agents"]["005"] = {"requests": [{"t": n - 7000, "version": "v5.0.0", "first_push": n - 3000}]}
+        a = types.SimpleNamespace(sweep_allowance=300)
+        self.assertIsNotNone(FU_13.guard(st, "005", a, None))
+
+    def test_states_from_both_arms_are_open_and_parked(self):
+        for s in ("host-gone", "no-answer-stale", "no-answer"):
+            self.assertIn(s, FU_13.OPEN)
+            self.assertNotIn(s, FU_13.LANE_BUSY)
+        self.assertIn("dropped", FU_13.TERMINAL_BAD)
+        self.assertEqual(FU_13.TOOL_VERSION, "0.10-e3")
+
+    def test_refusal_line_of_a_silent_agent_is_read(self):
+        m = FU_13.RX["refused_stale"].search("2026/11/24 07:00:00 wazuh-manager-remoted: ERROR: req_send_and_wait(): cannot send request to agent '017'")
+        self.assertEqual(m.group(1), "017")
+
+    def test_cycles_from_push_lines_one_implementation(self):
+        st = {}
+        FU_13.record_cycles(st, [1000, 0, 100, 200, 1100])
+        self.assertEqual((st["longest_cycle"], st["thread_busy_until"]), (200 + FU_13.RESPONSE_TIMEOUT, 1100))
+        src = open(os.path.join(SRC, "fleet-upgrade.py")).read()
+        self.assertEqual(src.count('st["longest_cycle"] = max('), 1)
+        self.assertIn('if not st.get("busy_note"):', src)       # the busy line has its own note (A6-D7, merge)
+
+    def test_batch_is_never_requested_while_the_delivery_thread_is_busy(self):
+        src = open(os.path.join(SRC, "fleet-upgrade.py")).read()
+        self.assertIn("thread_busy = now() - st.get(\"thread_busy_until\", 0) < RESPONSE_TIMEOUT + 60", src)
+        self.assertIn("if s[\"state\"] in LANE_BUSY and not is_canary(i_)", src)
+
+
+class AgentConfPythonAndShell(unittest.TestCase):
+    def test_python_and_sh_converters_give_the_same_file(self):
+        d = tempfile.mkdtemp()
+        try:
+            src = os.path.join(d, "ossec.conf")
+            open(src, "w").write(SAMPLE)
+            r1 = subprocess.run(["python3", os.path.join(SRC, "agent", "agent-conf-5x.py"), "--file", src, "--out", os.path.join(d, "py.conf"),
+                                 "--assume-5x"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+            r2 = subprocess.run(["sh", os.path.join(SRC, "agent", "agent-conf-5x.sh"), "--file", src, "--out", os.path.join(d, "sh.conf"),
+                                 "--assume-5x"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+            self.assertEqual((r1.returncode, r2.returncode), (0, 0), r1.stdout.decode() + r2.stdout.decode())
+            py, sh = open(os.path.join(d, "py.conf")).read(), open(os.path.join(d, "sh.conf")).read()
+            self.assertEqual(py, sh)
+            self.assertIn("<notify_time>20</notify_time>", py)
+            self.assertIn("<config-profile>ubuntu, ubuntu24</config-profile>", py)
+            self.assertNotIn("<client>", py)
+        finally:
+            shutil.rmtree(d, ignore_errors=True)
+
+
+class ADisconnectedAgentsLineIsPlain(_ScreensLab):
+    """A disconnected agent's "To do later" line gave the planner's own words ("agent is disconnected: a task waits at most
+    task_ttl (3600s) and then expires; re-run when it is back") and no command; the report's line had no sudo."""
+
+    def test_plain_words_and_the_command_at_the_end(self):
+        f, _ = self.export()
+        self.import_(f)
+        self.lab.set_world(lambda w: w["v5"].__setitem__("connected", ["001"]))
+        rc, out = self.lab.import_("--upgrade-agents", "--quiet", FAKE_DISCONNECTED="002", FAKE_NEVER="003")
+        self.assertEqual(rc, 0, out)
+        lines = screen_lines(out)
+        todo = [l for l in lines if re.match(r"^  \d+\. 002 ", l)]
+        self.assertEqual(len(todo), 1, out)
+        self.assertRegex(todo[0], r"^  \d+\. 002 \(db-01\): not connected to Wazuh 5\.x now, still on Wazuh 4\.x; once it is "
+                                  r"connected again, run: sudo \S+ import --upgrade-agents$")
+        rep = open(self.home5("report.md")).read()
+        for text in (out, rep):
+            self.assertNotIn("task_ttl", text)
+            self.assertNotIn("re-run when it is back", text)
+        self.assertRegex(rep, r"not active, still on 4\.x: 002: once they are connected, run: sudo \S+ import --upgrade-agents")
+
+
+if __name__ == "__main__":
+    unittest.main()

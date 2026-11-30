@@ -1,0 +1,255 @@
+run-name: Build Migration Tool ${{ inputs.id }} - Branch ${{ github.ref_name }} - Launched by @${{ github.actor }}
+name: (5.x) Build Migration Tool
+
+# Builds wazuh-migrate.sh, the Wazuh 4.x to 5.x migration tool as one file (migration/), with the ruleset migration tool
+# (rmig, tools/ruleset-migration of wazuh/intelligence-data) embedded at the reference given, so every build carries the
+# current one. Before the build it runs the ruleset tool's own tests and the migration unit tests: a broken ruleset tool
+# fails the build, not a user's import. The ruleset tool's repository is private: the repository secret GH_CLONE_TOKEN
+# (the token the other workflows clone private repositories with) must be able to read it.
+
+on:
+  workflow_dispatch:
+    inputs:
+      wazuh_installation_assistant_reference:
+        description: "Branch or tag of the wazuh-installation-assistant repository."
+        required: true
+        default: '5.0.0'
+      ruleset_tool_reference:
+        description: "Branch, tag or commit of the ruleset migration tool (tools/ruleset-migration) to embed."
+        required: false
+        default: 'main'
+      is_stage:
+        description: "Is stage?"
+        type: boolean
+        default: false
+      file_revision:
+        description: "Version revision (only when is stage, else it will use the commit SHA)."
+        type: string
+        required: false
+        default: "1"
+      checksum:
+        description: "Add checksum"
+        type: boolean
+        default: false
+      id:
+        description: "ID used to identify the workflow uniquely."
+        type: string
+        required: false
+  workflow_call:
+    inputs:
+      wazuh_installation_assistant_reference:
+        description: "Branch or tag of the wazuh-installation-assistant repository."
+        type: string
+        required: true
+        default: '5.0.0'
+      ruleset_tool_reference:
+        description: "Branch, tag or commit of the ruleset migration tool (tools/ruleset-migration) to embed."
+        type: string
+        required: false
+        default: 'main'
+      is_stage:
+        description: "Is stage?"
+        type: boolean
+        default: false
+      file_revision:
+        description: "Version revision (only when is stage, else it will use the commit SHA)."
+        type: string
+        required: false
+        default: "1"
+      checksum:
+        description: "Add checksum"
+        type: boolean
+        default: false
+      id:
+        type: string
+        required: false
+
+env:
+  S3_BUCKET: ${{ vars.AWS_S3_BUCKET }}
+  WAZUH_MIGRATE_NAME: "wazuh-migrate"
+  RULESET_TOOL_PATH: "rmig-checkout/tools/ruleset-migration"
+  STOCK_RULESET_VERSION: "v4.14.10"
+
+permissions:
+  id-token: write
+  contents: read
+
+jobs:
+  setup:
+    runs-on: codebuild-github-actions-codebuild-runner-devops-amd-${{ github.run_id }}-${{ github.run_attempt }}
+    outputs:
+      suffix: ${{ steps.set-matrix.outputs.suffix }}
+    steps:
+      - name: Checkout wazuh-installation-assistant repository
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ inputs.wazuh_installation_assistant_reference }}
+
+      - name: Set matrix based on is_stage
+        id: set-matrix
+        run: |
+          WAZUH_VERSION=$(jq -r '.version' VERSION.json)
+          if [[ "${{ inputs.is_stage }}" == "false" ]]; then
+            # non-stage: generate with commit sha and latest
+            COMMIT_SHORT_SHA=$(git rev-parse --short ${{ github.sha }})
+            COMMIT_SUFFIX=${WAZUH_VERSION}-${{ inputs.file_revision }}_${COMMIT_SHORT_SHA}
+            LATEST_SUFFIX=${WAZUH_VERSION}-latest
+            SUFFIX='["'$COMMIT_SUFFIX'", "'$LATEST_SUFFIX'"]'
+          else
+            # Stage: generate with file_revision
+            STAGE_SUFFIX=${WAZUH_VERSION}-${{ inputs.file_revision }}
+            SUFFIX='["'$STAGE_SUFFIX'"]'
+          fi
+          echo "suffix=$SUFFIX" >> $GITHUB_OUTPUT
+
+  Build_Migration_Tool:
+    runs-on: codebuild-github-actions-codebuild-runner-devops-amd-${{ github.run_id }}-${{ github.run_attempt }}
+    needs: setup
+    strategy:
+      matrix:
+        suffix: ${{ fromJson(needs.setup.outputs.suffix) }}
+
+    steps:
+      - name: View parameters
+        run: echo "${{ toJson(inputs) }}"
+
+      - name: Checkout wazuh-installation-assistant repository
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ inputs.wazuh_installation_assistant_reference }}
+
+      # The token is used for this checkout only and is not kept in the checkout's git settings.
+      - name: Checkout the ruleset migration tool (wazuh/intelligence-data, tools/ruleset-migration)
+        uses: actions/checkout@v6
+        with:
+          repository: wazuh/intelligence-data          # tools/ruleset-migration only (sparse checkout)
+          ref: ${{ inputs.ruleset_tool_reference || 'main' }}
+          token: ${{ secrets.GH_CLONE_TOKEN }}
+          path: rmig-checkout
+          sparse-checkout: tools/ruleset-migration
+          persist-credentials: false
+
+      - name: Checkout the Wazuh 4.x stock ruleset (for the ruleset test cases)
+        uses: actions/checkout@v6
+        with:
+          repository: wazuh/wazuh
+          ref: ${{ env.STOCK_RULESET_VERSION }}
+          path: wazuh-4x
+          sparse-checkout: ruleset
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+
+      - name: Run the ruleset migration tool tests
+        working-directory: ${{ env.RULESET_TOOL_PATH }}/tests
+        run: python3 -m unittest discover -s . -q
+
+      - name: Run the migration tool unit tests
+        env:
+          MIG_TEST_RMIG_DIR: ${{ github.workspace }}/${{ env.RULESET_TOOL_PATH }}
+          MIG_TEST_STOCK_RULESET: ${{ github.workspace }}/wazuh-4x/ruleset
+        run: bash migration/tests/run_tests.sh
+
+      - name: Configure aws credentials
+        uses: aws-actions/configure-aws-credentials@v6
+        with:
+          role-to-assume: ${{ secrets.AWS_IAM_ROLE }}
+          aws-region: us-east-1
+
+      - name: Get version from VERSION.json and set dynamic paths
+        run: |
+          WAZUH_VERSION=$(jq -r '.version' VERSION.json)
+          MAJOR=$(echo $WAZUH_VERSION | cut -d '.' -f 1)
+          MINOR=$(echo $WAZUH_VERSION | cut -d '.' -f 2)
+          PATCH=$(echo $WAZUH_VERSION | cut -d '.' -f 3)
+
+          S3_REPOSITORY_PATH="development/wazuh/${MAJOR}.x/secondary/installation-assistant/${MAJOR}.${MINOR}.${PATCH}"
+
+          echo "WAZUH_VERSION=$WAZUH_VERSION" >> $GITHUB_ENV
+          echo "MAJOR=$MAJOR" >> $GITHUB_ENV
+          echo "MINOR=$MINOR" >> $GITHUB_ENV
+          echo "PATCH=$PATCH" >> $GITHUB_ENV
+          echo "S3_REPOSITORY_PATH=$S3_REPOSITORY_PATH" >> $GITHUB_ENV
+
+          echo "Version: $WAZUH_VERSION"
+          echo "S3 Path: $S3_REPOSITORY_PATH"
+
+      - name: Build the migration tool
+        env:
+          RMIG_SRC_DIR: ${{ github.workspace }}/${{ env.RULESET_TOOL_PATH }}
+        run: bash builder.sh -m
+
+      - name: Check the built file
+        run: |
+          bash wazuh-migrate.sh --self-test
+          bash wazuh-migrate.sh --version | tee version.txt
+
+      - name: Prepare files
+        run: |
+          WAZUH_MIGRATE_NAME_WITH_SUFFIX="${{ env.WAZUH_MIGRATE_NAME }}-${{ matrix.suffix }}.sh"
+          mkdir -p ${{ github.workspace }}/${{ env.WAZUH_VERSION }}
+          mv wazuh-migrate.sh ${{ github.workspace }}/${{ env.WAZUH_VERSION }}/${WAZUH_MIGRATE_NAME_WITH_SUFFIX}
+          echo "WAZUH_MIGRATE_NAME=${WAZUH_MIGRATE_NAME_WITH_SUFFIX}" >> $GITHUB_ENV
+
+      - name: Build packages checksum
+        if: ${{ inputs.checksum == true }}
+        run: |
+          sha512sum ${{ github.workspace }}/${{ env.WAZUH_VERSION }}/${{ env.WAZUH_MIGRATE_NAME }} > ${{ github.workspace }}/${{ env.WAZUH_VERSION }}/${{ env.WAZUH_MIGRATE_NAME }}.sha512
+
+      - name: Upload files to S3
+        run: |
+          aws s3 cp ${{ github.workspace }}/${{ env.WAZUH_VERSION }}/${{ env.WAZUH_MIGRATE_NAME }} s3://${{ env.S3_BUCKET }}/${{ env.S3_REPOSITORY_PATH }}/
+          s3uri="s3://${{ env.S3_BUCKET }}/${{ env.S3_REPOSITORY_PATH }}/${{ env.WAZUH_MIGRATE_NAME }}"
+          echo "S3 wazuh-migrate URI: ${s3uri}"
+
+      - name: Upload checksum files to S3
+        if: ${{ inputs.checksum == true }}
+        run: |
+          aws s3 cp ${{ github.workspace }}/${{ env.WAZUH_VERSION }}/${{ env.WAZUH_MIGRATE_NAME }}.sha512 s3://${{ env.S3_BUCKET }}/${{ env.S3_REPOSITORY_PATH }}/
+          s3uri="s3://${{ env.S3_BUCKET }}/${{ env.S3_REPOSITORY_PATH }}/${{ env.WAZUH_MIGRATE_NAME }}.sha512"
+          echo "S3 sha512 wazuh-migrate checksum URI: ${s3uri}"
+
+      - name: Generate Job Summary
+        if: always()
+        run: |
+          echo "## 📦 Build Migration Tool - Summary" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "### Build Information" >> $GITHUB_STEP_SUMMARY
+          echo "| Parameter | Value |" >> $GITHUB_STEP_SUMMARY
+          echo "|-----------|-------|" >> $GITHUB_STEP_SUMMARY
+          echo "| **Wazuh Version** | ${{ env.WAZUH_VERSION }} |" >> $GITHUB_STEP_SUMMARY
+          echo "| **Reference** | ${{ inputs.wazuh_installation_assistant_reference }} |" >> $GITHUB_STEP_SUMMARY
+          echo "| **Commit SHA** | $(git rev-parse --short ${{ github.sha }}) |" >> $GITHUB_STEP_SUMMARY
+          echo "| **Ruleset tool reference** | ${{ inputs.ruleset_tool_reference || 'main' }} |" >> $GITHUB_STEP_SUMMARY
+          echo "| **Ruleset tool commit** | $(git -C rmig-checkout rev-parse HEAD 2>/dev/null || echo 'not fetched') |" >> $GITHUB_STEP_SUMMARY
+          echo "| **Is Stage** | ${{ inputs.is_stage }} |" >> $GITHUB_STEP_SUMMARY
+          echo "| **Checksum Generated** | ${{ inputs.checksum }} |" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          if [ -f version.txt ]; then
+            echo "### wazuh-migrate.sh --version" >> $GITHUB_STEP_SUMMARY
+            echo '```' >> $GITHUB_STEP_SUMMARY
+            cat version.txt >> $GITHUB_STEP_SUMMARY
+            echo '```' >> $GITHUB_STEP_SUMMARY
+            echo "" >> $GITHUB_STEP_SUMMARY
+          fi
+          echo "### 📁 Generated Files" >> $GITHUB_STEP_SUMMARY
+          echo "| File | Name |" >> $GITHUB_STEP_SUMMARY
+          echo "|------|------|" >> $GITHUB_STEP_SUMMARY
+          echo "| Migration Tool | \`${{ env.WAZUH_MIGRATE_NAME }}\` |" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "### 🗂️ S3 Repository Path" >> $GITHUB_STEP_SUMMARY
+          echo "\`\`\`" >> $GITHUB_STEP_SUMMARY
+          echo "s3://${{ env.S3_BUCKET }}/${{ env.S3_REPOSITORY_PATH }}/" >> $GITHUB_STEP_SUMMARY
+          echo "\`\`\`" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "### 🔗 S3 URIs" >> $GITHUB_STEP_SUMMARY
+          echo "- \`s3://${{ env.S3_BUCKET }}/${{ env.S3_REPOSITORY_PATH }}/${{ env.WAZUH_MIGRATE_NAME }}\`" >> $GITHUB_STEP_SUMMARY
+          if [ "${{ inputs.checksum }}" == "true" ]; then
+            echo "- \`s3://${{ env.S3_BUCKET }}/${{ env.S3_REPOSITORY_PATH }}/${{ env.WAZUH_MIGRATE_NAME }}.sha512\`" >> $GITHUB_STEP_SUMMARY
+          fi
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "---" >> $GITHUB_STEP_SUMMARY
+          echo "✅ Build completed successfully!" >> $GITHUB_STEP_SUMMARY

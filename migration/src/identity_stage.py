@@ -131,8 +131,12 @@ class State:
         durable_write(self.file, json.dumps(self.data, indent=1, sort_keys=True))
 
     def will_write(self, what):
-        """E3 fold: recorded before the first write a restart must follow (a secret, a group, its files, an
-        agent, a membership), so a killed run's writes are still restarted for by the rerun. Cleared by a restart."""
+        """E3 fold: recorded before the first write a restart must follow, so a killed run's writes are still restarted
+        for by the rerun. Cleared by a restart. Only the carried secrets (authd.pass, rbac.db) need one: the agents, the
+        groups, their files and the memberships go through the API or into the shared folder, and take effect without a
+        restart (as in the identity tool's own import)."""
+        if what not in RESTART_FOR:
+            return
         if self.data.get("restart_pending"):
             return
         with self.lock:
@@ -598,6 +602,7 @@ def restart_manager(st, why):
 
 
 RAISED_MARK = "# raised for the identity import by identity_stage.py"
+RESTART_FOR = ("authd.pass", "rbac.db")      # the writes that take effect only at a manager restart
 
 
 def check_saved_original(st):
@@ -706,7 +711,79 @@ def install_policy(bundle, group, name):
         pass
 
 
-def do_groups(api, st, bundle, m, groups_present, refused, res, expected=None):
+def put_shared_bytes(st, groups4, m, groups_present, refused, expected, res):
+    """Each group's shared files, written byte for byte as the 4.x group folder had them (merged.mg aside; the 5.x
+    manager builds its own from them). The 5.x API re-indents an agent.conf it is given: same settings, another checksum,
+    and a returning 4.x agent that sees another checksum reloads at once and drops the events it kept while no manager
+    took them. A file already equal is not written; the agent.conf of a group the pre-upgrade pass cleaned goes through
+    the API (its content changes anyway). The default group keeps the identity tool's way (5.x's file plus the carried
+    part). Returns the groups written."""
+    written = []
+    for g in m["groups"]:
+        name = g["name"]
+        d = os.path.join(groups4, name)
+        if name == DEFAULT or name not in groups_present or name in refused or not os.path.isdir(d):
+            continue
+        for f in sorted(os.listdir(d)):
+            src = os.path.join(d, f)
+            if f == "merged.mg" or not os.path.isfile(src) or (f == "agent.conf" and name in (expected or {})):
+                continue
+            data = open(src, "rb").read()
+            dst = os.path.join(SHARED, name, f)
+            try:
+                if open(dst, "rb").read() == data:
+                    continue
+            except OSError:
+                pass
+            will_write(st, "shared file %s/%s" % (name[:80], f))
+            durable_write(dst, data)
+            os.chmod(dst, 0o660)
+            try:
+                os.chown(dst, pwd.getpwnam("wazuh-manager").pw_uid, grp.getgrnam("wazuh-manager").gr_gid)
+            except KeyError:
+                pass
+            st.journal(action="shared_bytes", group=name[:80], file=f, bytes=len(data))
+            res["shared_file_written"] += 1
+            if name not in written:
+                written.append(name)
+    return written
+
+
+def wait_merged(api, merged4, timeout=180, step=5):
+    """Wait until Wazuh 5.x reports, for every group the 4.x file names, the merged sum the 4.x agents hold (the manager
+    rebuilds merged.mg from the shared files within seconds). Said per group; a group still different at the end is
+    said with what it means. Returns the seconds waited."""
+    t0 = time.time()
+    try:
+        want = json.load(open(merged4))
+    except (OSError, ValueError):
+        log("shared files: the 4.x merged sums are not in the file: not checked")
+        return 0
+    have = {}
+    while True:
+        try:
+            have = {i.get("name"): i.get("mergedSum") for i in api.all_items("/groups?select=name,mergedSum")}
+        except SystemExit as e:
+            log("shared files: the merged sums could not be read (%s): not checked" % str(e)[:200])
+            return round(time.time() - t0, 1)
+        if not any(v for v in have.values()):
+            log("shared files: Wazuh 5.x reports no merged sum: not checked")
+            return round(time.time() - t0, 1)
+        diff = sorted(g for g, s in want.items() if g in have and have[g] != s)
+        if not diff or time.time() - t0 >= timeout:
+            break
+        time.sleep(step)
+    same = sorted(g for g, s in want.items() if have.get(g) == s)
+    if same:
+        log("shared files: %d group(s) as on Wazuh 4.x (%s): their 4.x agents keep their settings and the events they kept"
+            % (len(same), ", ".join(same[:20])))
+    for g in diff:
+        log("shared files: MERGED-DIFF group %s: Wazuh 5.x reports %s, Wazuh 4.x had %s: its 4.x agents reload their "
+            "settings when they connect, and drop the events they kept while no manager took them" % (g, have.get(g), want[g]))
+    return round(time.time() - t0, 1)
+
+
+def do_groups(api, st, bundle, m, groups_present, refused, res, expected=None, groups4=None):
     t = time.time()
     for g in m["groups"]:
         if g["name"] in groups_present:
@@ -735,6 +812,8 @@ def do_groups(api, st, bundle, m, groups_present, refused, res, expected=None):
         text = (expected or {}).get(g["name"], g.get("agent_conf") or "")   # the pass's output where it cleaned the group
         if g["name"] not in groups_present or g["name"] in refused:
             continue
+        if groups4 and g["name"] not in (expected or {}) and os.path.isfile(os.path.join(groups4, g["name"], "agent.conf")):
+            continue          # written byte for byte below (put_shared_bytes), never re-indented by the API
         cur = read_file(os.path.join(SHARED, g["name"], "agent.conf"))
         if cur is not None and conf_equal(text, cur):
             continue
@@ -755,6 +834,8 @@ def do_groups(api, st, bundle, m, groups_present, refused, res, expected=None):
             s, p = api.call("PUT", "/groups/%s/configuration" % DEFAULT, merged, ctype="application/xml", timeout=300)
             st.journal(action="default_merge", status=s, ok=Api.ok(s, p), detail=(p.get("detail") or "")[:300])
             res["default_merged" if Api.ok(s, p) else "default_merge_failed"] += 1
+    if groups4:
+        put_shared_bytes(st, groups4, m, groups_present, refused, expected, res)
     return t_groups, time.time() - t
 
 
@@ -1036,6 +1117,16 @@ def cmd_run(args):
         return 2
     refused = set(rep["conf_refused"])
 
+    # The carried secrets first: they take effect only at a restart, and a restart once the agents are registered came
+    # just after the manager loaded their keys (an agent connecting in that gap lost its first events). So they are
+    # installed, and restarted for, before any agent is written.
+    secrets = {}
+    if args.with_password and os.path.isfile(os.path.join(args.bundle, "authd.pass")):
+        secrets["authd.pass"] = install_secret(st, args.bundle, "authd.pass")
+    if args.with_rbac and os.path.isfile(os.path.join(args.bundle, "rbac.db")):
+        secrets["rbac.db"] = install_secret(st, args.bundle, "rbac.db")
+    run["secrets"] = secrets
+
     # E16 (all three labs): a second import of unchanged agents restarted the manager twice to raise and restore the
     # API limit (connected agents dropped each time). The limit is raised only when the writes this run needs do not fit
     # comfortably in the stock limit: an equal registry, or a few new agents, keep the stock limit and no restart
@@ -1055,6 +1146,15 @@ def cmd_run(args):
     elif left_raised:
         log("limit: an earlier run raised it and did not restore it; it is restored at the end of this run")
         api.set_budget(read_api_yaml_limit()[0])
+
+    if st.data.get("restart_pending"):      # the secrets (or a killed run's), when no limit raise restarted already
+        t = time.time()
+        restart_manager(st, "apply %s, before the agents" % (",".join(k for k, v in secrets.items() if v == "installed")
+                                                             or st.data["restart_pending"]))
+        done("restart_before_agents", time.time() - t)
+    if secrets.get("rbac.db") == "installed":
+        done("service_passwords_reset", reset_service_passwords(st))
+        api = Api(args.raised_value if need_raise else read_api_yaml_limit()[0])   # a fresh login, the published password
 
     t_import = time.time()
     t = time.time()
@@ -1077,9 +1177,12 @@ def cmd_run(args):
     if eq:
         log("cut import: %d agent(s) already on 5.0, every one equal to the bundle by id, name and key; resuming" % len(eq))
     expected = expected_for(args, m)
-    tg, tc = do_groups(api, st, args.bundle, m, groups, refused, res, expected)
+    g4 = getattr(args, "groups4", None)
+    tg, tc = do_groups(api, st, args.bundle, m, groups, refused, res, expected, groups4=g4)
     done("groups_create", tg)
     done("groups_conf_and_policies", tc)
+    if getattr(args, "merged4", None):     # before any agent is written: the sums its 4.x agents will compare
+        done("merged_sums", wait_merged(api, args.merged4))
     log("groups: %s" % {k: v for k, v in res.items() if k.startswith(("group", "conf", "policy", "default"))})
     missing = [a for a in sorted(want) if a not in have]
     log("inserts: %d agents to insert, %d workers" % (len(missing), args.workers))
@@ -1102,7 +1205,7 @@ def cmd_run(args):
         log("verify pass %d: %s" % (n, summary(d)))
         if not repairable(d):
             break
-        do_groups(api, st, args.bundle, m, groups, refused, res, expected)
+        do_groups(api, st, args.bundle, m, groups, refused, res, expected, groups4=g4)
         if d["agents_missing"]:
             do_inserts(api, st, by_id, d["agents_missing"], 1, res, args.cooldown_wait)
             have, _ = read_registry(api)
@@ -1111,16 +1214,10 @@ def cmd_run(args):
     run["verify_passes"] = passes
     done("verify_and_repair", time.time() - t)
 
-    # secrets, the limit back, one clean restart for all of them
+    # the API limit back (a restart only when it was raised: the secrets were applied before the agents)
     t = time.time()
-    secrets = {}
-    if args.with_password and os.path.isfile(os.path.join(args.bundle, "authd.pass")):
-        secrets["authd.pass"] = install_secret(st, args.bundle, "authd.pass")
-    if args.with_rbac and os.path.isfile(os.path.join(args.bundle, "rbac.db")):
-        secrets["rbac.db"] = install_secret(st, args.bundle, "rbac.db")
     restored = put_back_yaml(st)
-    run["secrets"] = secrets
-    done("secrets_and_limit_files", time.time() - t)
+    done("limit_file", time.time() - t)
     t = time.time()
     # a run that wrote nothing since the last restart (a repair that found the target equal, a
     # rerun after the gate) does not restart: a restart drops every connected agent and throws away a vulnerability
@@ -1128,19 +1225,16 @@ def cmd_run(args):
     pending = st.data.get("restart_pending")
     limit_pending = restored or (st.data.get("limit") or {}).get("state") == "restored-pending-restart"
     if pending or limit_pending:
-        restart_manager(st, "apply %s%s" % (",".join(k for k, v in secrets.items() if v == "installed") or pending or "nothing",
-                                             " and the original API limit" if limit_pending else ""))
+        restart_manager(st, "apply %s%s" % (pending or "nothing", " and the original API limit" if limit_pending else ""))
     else:
         st.journal(action="restart_skipped", why="nothing written since the last restart")
-        log("manager restart skipped: this run wrote nothing since the last restart (no secret, group, file, agent, "
-            "membership or API limit), so the connected agents are not dropped")
+        log("manager restart skipped: nothing written since the last restart needs one (the agents, groups and "
+            "memberships take effect without it; no secret or API limit), so the connected agents are not dropped")
     if os.path.isfile(st.saved_yaml):
         st.data["limit"]["state"] = "restored"
         st.data["limit"]["restored_at"] = time.strftime("%Y-%m-%dT%H:%M:%S%z")
         st.save()
     done("restart", time.time() - t)
-    if "rbac.db" in secrets:
-        done("service_passwords_reset", reset_service_passwords(st))
     limit_now, _ = read_api_yaml_limit()
     api = Api(limit_now)        # the restored limit paces the rest; a fresh login with the published password
 
@@ -1153,7 +1247,7 @@ def cmd_run(args):
         log("after restart, pass %d: %s" % (n, summary(d)))
         if not repairable(d):
             break
-        do_groups(api, st, args.bundle, m, groups, refused, res, expected)
+        do_groups(api, st, args.bundle, m, groups, refused, res, expected, groups4=g4)
         if d["agents_missing"]:
             do_inserts(api, st, by_id, d["agents_missing"], 1, res, args.cooldown_wait)
             have, _ = read_registry(api)
@@ -1217,6 +1311,8 @@ def main():
         p.add_argument("--expected-conf-post", help="E18: groups-post/uploaded.json: agent.conf files the agent upgrade's "
                        "post-upgrade pass uploaded, each with the digest of the 4.x file it was made from")
         p.add_argument("--keep-others", action="store_true", help="B1: agents on 5.x that the bundle does not carry are left as they are")
+        p.add_argument("--groups4", help="the 4.x group folders: every group's shared files are written byte for byte as 4.x had them")
+        p.add_argument("--merged4", help="the 4.x merged.mg sums (groups4-merged.json): waited for before any agent is written")
         if name == "run":
             p.add_argument("--limit-mode", choices=("stock", "raise"), default="stock")
             p.add_argument("--raised-value", type=int, default=0, help="max_request_per_minute while raised (0 = off)")

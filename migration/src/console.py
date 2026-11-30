@@ -72,13 +72,14 @@ STEPS = (
     (r"^settings: what was loaded", None, "noting what was loaded"),
     (r"^ruleset: load and check", "Your rules loaded and checked against your old alerts", "checking your rules against your old alerts"),
     (r"^ruleset: activate", None, "activating your rules"),
+    (r"^ruleset: wait until", None, "waiting until Wazuh 5.x uses your rules"),
     (r"^alerts: load", "Old alerts loaded", "loading your old alerts"),
     (r"^alerts: count", None, "counting the loaded alerts"),
     (r"^alerts: check who can read", "Old alerts visible in the dashboard", "checking who can read your old alerts"),
     (r"^archives: load", "Archives loaded", "loading your archives"),
     (r"^dashboards: load", None, "loading your dashboards"),
     # --upgrade-agents
-    (r"^agents: (the manager|every manager) uses", None, "pointing the manager to the agent packages"),
+    (r"^agents: (the manager|every manager) uses", None, "setting where your agents get their upgrade"),
     (r"^agents: preflight", None, "checking your agents"),
     (r"^agents: upgrade", None, "upgrading your agents"),     # E14: the count comes from the verdicts, never from the step
     (r"^agents: trust audit", None, "checking your agents"),
@@ -231,6 +232,7 @@ SHOW_AS_IS = (
 TOTAL = re.compile(r"(?:run \d+: )?(\d+) (?:file\(s\)|files) to (write|load)")
 ITEM = re.compile(r"\b(dump|load|history): (wrote|loaded) ")
 WAVE = re.compile(r"\bwave \d+[^:]*: ([0-9, ]+)$")
+ASKED = re.compile(r"\[(\d{3,})\] requested\b")
 UPGRADED = re.compile(r"\[(\d{3,})\] upgraded: ")
 WAITING = re.compile(r"waiting for \d+ agent\(s\): (.*?); the manager offers an upgrade to a 4\.x agent on its poll(?:, every (\d+)s)?")
 LIMIT = re.compile(r"^wait limit: (\d\d:\d\d)(?: at (\d+))?")
@@ -244,6 +246,15 @@ SHORT_HIDE = (re.compile(r"^=== PHASE "), re.compile(r"^done  "), re.compile(r"^
               re.compile(r"^decided by the tool: "), re.compile(r"^left for after the migration: "),
               re.compile(r"^FAIL\s+.*\(exit \d+\); see \S+$"))     # the run's own "Stopped: ..." line says it, once
 PART = re.compile(r"^PART ([^:]+): (.*)$")
+# B12 (E24-events): the wait before the agents come in, until the manager uses the person's rules: one line once it has
+# lasted SYNC_AFTER seconds (nothing for a quick one), in place in a terminal and cleared at its end; no "Still ..." line
+# meanwhile
+SYNC = re.compile(r"^ruleset sync: waiting up to (\d+) s until the manager uses your rules")
+
+
+def sync_words(secs):
+    m = max(1, (int(secs) + 59) // 60)
+    return "   Waiting until Wazuh 5.x uses your rules, before your agents come in (at most %d min)" % m
 
 
 def part_line(label, status):
@@ -299,6 +310,7 @@ class Screen:
     def __init__(self, out, log, log_path, stamp=True):
         self.out, self.log, self.last, self.stamp = out, log, time.time(), stamp
         self.open = False           # a line updated in place is on the screen (B11, F3)
+        self.transient = False      # B12: that line goes when the next line comes ("Still ...")
         self.seen_path = (log_path + ".shown") if log_path and log_path != os.devnull else None
         self.seen = set()
         if self.seen_path:
@@ -307,12 +319,15 @@ class Screen:
             except OSError:
                 pass
 
-    def inplace(self, text):
+    def inplace(self, text, transient=False):
         """B11 (F3): a line updated in place (a terminal only): erase() clears it (the copy's or load's end); the next say()
-        keeps it and goes to the next line."""
+        keeps it and goes to the next line. B12 (E25-aio-same G1): a transient one (a "Still ..." line) is cleared by the
+        next say() instead, and never overwrites a kept one."""
+        if self.open and transient and not self.transient:
+            self.out.write("\n")
         self.out.write("\r" + text + "\x1b[K")
         self.out.flush()
-        self.open = True
+        self.open, self.transient = True, transient
         self.last = time.time()
 
     def erase(self):
@@ -328,7 +343,9 @@ class Screen:
             self.log.flush()
 
     def say(self, text, kind="line", to_log=True):
-        if self.open:       # a line in place stays (where a copy, a load or a wait was) when another line comes: Ctrl-C, a note
+        if self.open and self.transient:     # B12 (G1): a "Still ..." line in place gives way to the next line
+            self.erase()
+        elif self.open:     # a line in place stays (where a copy, a load or a wait was) when another line comes: Ctrl-C, a note
             self.out.write("\n")
             self.open = False
         if kind == "once":
@@ -361,6 +378,7 @@ class Agents:
         self.screen, self.planned, self.done, self.last, self.first, self.limit = screen, set(), set(), 0.0, True, None
         self.total, self.why, self.already, self.never, self.at, self.failed = None, False, 0, 0, None, set()
         self.wave = {}              # agent id -> its wave (E18 D4: the agents of a later wave are named in the wait)
+        self.asked = {}             # agent id -> the order its upgrade was asked in (the Windows agents first)
         self.said, self.said_t = None, 0.0      # the last wait line said, and when (B11, D3)
 
     AGAIN = 600     # B11 (E23-cluster-deb D3): the same wait line again only after 10 minutes
@@ -399,6 +417,9 @@ class Agents:
         self.screen.say(line)
 
     def line(self, line):
+        r = ASKED.search(line)
+        if r:
+            self.asked.setdefault(r.group(1), len(self.asked))
         m = PLAN.search(line)
         if m:
             if m.group(2) is not None:
@@ -434,6 +455,7 @@ class Agents:
         if m:
             if time.time() - self.last >= self.EVERY:
                 ids = re.findall(r"(?:^|; )(\d{3,}) \(", m.group(1))
+                ids.sort(key=lambda x: (self.asked.get(x, len(self.asked)), x))    # in the order they were asked
                 # E16-cluster-deb D4: why it waits (a 4.x agent gets its upgrade when it next checks in), and the run's
                 # limit read as one (A7: "until 22:54 at most" read like an estimate)
                 poll = int(m.group(2) or 0)
@@ -554,14 +576,33 @@ class Waits:
     def __init__(self, screen, words, prog=None, agents=None):
         self.screen, self.words, self.since, self.step, self.prog, self.agents = screen, words, time.time(), None, prog, agents
         self.phase, self.phase_since = None, time.time()
+        self.quiet = False          # B12: a wait that has its own one line (the rules' synchronization)
+        self.sync = None            # B12: [its line, since, shown]
+
+    SYNC_AFTER = float(os.environ.get("WM_CONSOLE_SYNC_AFTER") or 5)     # (a test sets it shorter)
+
+    def sync_tick(self):
+        """B12: the rules' wait line, once, when the wait has lasted SYNC_AFTER seconds. True while that wait runs."""
+        if not self.sync:
+            return False
+        if not self.sync[2] and time.time() - self.sync[1] >= self.SYNC_AFTER:
+            self.sync[2] = True
+            if self.prog and self.prog.tty:
+                self.screen.note(self.sync[0])
+                self.screen.inplace(self.sync[0])
+            else:
+                self.screen.say(self.sync[0])
+        return True
 
     def started(self, desc):
         self.step, self.since = desc, time.time()
 
     def tick(self):
+        if self.sync_tick():
+            return
         if self.words.phase != self.phase:
             self.phase, self.phase_since = self.words.phase, time.time()
-        if not self.step or time.time() - self.screen.last < self.WAIT:
+        if not self.step or self.quiet or time.time() - self.screen.last < self.WAIT:
             return
         if self.prog and self.prog.short:    # B11 (F3): in place in a terminal, rarely without one
             if self.prog.tick():
@@ -580,7 +621,15 @@ class Waits:
             t = self.words.phases.get(self.words.phase or "", "the migration")
             doing = "working on: %s" % (t[:1].lower() + t[1:])
             since = min(self.since, self.phase_since)
-        self.screen.say("   Still %s (%s so far)" % (doing, took(time.time() - since)))
+        if time.time() - since < self.WAIT:     # a step that began a moment ago is not said as "Still ..." yet
+            return
+        line = "   Still %s (%s so far)" % (doing, took(time.time() - since))
+        if self.prog and self.prog.tty:      # B12 (E25-aio-same G1): in a terminal, one line updated in place
+            self.screen.note(line)
+            self.screen.inplace(line, transient=True)
+            self.screen.last = time.time()
+            return
+        self.screen.say(line)
 
 
 def say_main(argv):
@@ -665,6 +714,11 @@ def main(argv):
             if agents.line(line):
                 continue
             b = bare(line)
+            m = SYNC.match(b)
+            if m:
+                waits.quiet = True
+                waits.sync = [sync_words(m.group(1)), time.time(), False]
+                continue
             m = PART.match(b)
             if m:          # B10 (J-C): a part ended; shown in the short screen only (the long one has its own lines)
                 if short:
@@ -675,6 +729,9 @@ def main(argv):
                 waits.started(words.step)
             elif re.search(r"\bdone  |\bFAIL  ", line):
                 waits.step = None
+                if waits.quiet:               # B12: the wait's own line is cleared (in a terminal) when the wait ends
+                    waits.quiet, waits.sync = False, None
+                    screen.erase()
                 if prog.total and short:      # B11: a step's end ends its copy or load (its line in place is cleared)
                     prog.total = 0
                     screen.erase()

@@ -1,13 +1,32 @@
 #!/usr/bin/env bash
-# run_tests.sh - every unit test of the merged tool, standard library unittest, output kept in tests/OUTPUT.txt.
-# Temporary files go under tests/.tmp (removed at the end); nothing is written outside migration/.
+# run_tests.sh [--serial | -j N] - every unit test of the migration tool (standard library unittest); the output is kept
+# in tests/OUTPUT.txt.
+#   (default)   the test classes run in parallel, one process per class, as many at a time as there are CPUs
+#               (run_parallel.py); each class's output is printed whole when it ends
+#   -j N        at most N classes at a time
+#   --serial    one process, every test one after the other (python3 -m unittest -v)
+# Both ways run the same tests and end with unittest's own summary: "Ran N tests in Xs", then OK or FAILED.
+# Temporary files go under tests/.tmp (removed at the end); nothing is written outside the tests folder.
 set -uo pipefail
 T="$(cd "$(dirname "$0")" && pwd)"
+MODULES=(test_export test_import test_settings test_ruleset test_alerts_archives test_clusters test_agents_upgrade test_screens_reports test_tool)
+MODE=parallel; JOBS=()
+while [ $# -gt 0 ]; do case "$1" in
+  --serial) MODE=serial;;
+  -j) JOBS=(-j "${2:?-j needs a number}"); shift;;
+  -h|--help) sed -n '2,9p' "$0"; exit 0;;
+  *) echo "unknown option $1 (--serial or -j N)" >&2; exit 2;;
+esac; shift; done
 mkdir -p "$T/.tmp"
 export TMPDIR="$T/.tmp" PYTHONDONTWRITEBYTECODE=1
 {
-  echo "# unit tests of the merged migration tool, $(date -u +%Y-%m-%dT%H:%M:%SZ), $(python3 -V), $(bash --version | head -n1)"
-  cd "$T" && python3 -W ignore::ResourceWarning -m unittest -v test_b1_export_import test_b2_cluster test_e14_fold test_e15_fold test_e16_fold test_e17_fold test_e18_fold test_e19_fold test_e20_fold test_e21_fold test_b10_fold test_b11_fold test_helper test_history test_identity_guard_fleet test_settings_rule20 test_e2_fold test_of1 test_e3_fold test_cl1_cluster test_e5_fold test_r1_rmig test_compact_map test_f6_fold test_f7_fold test_f8_fold test_f9_ux test_f10_robust test_f11_fold 2>&1
+  echo "# unit tests of the migration tool, $(date -u +%Y-%m-%dT%H:%M:%SZ), $(python3 -V), $(bash --version | head -n1), $MODE"
+  cd "$T" || exit 1
+  if [ "$MODE" = serial ]; then
+    python3 -W ignore::ResourceWarning -m unittest -v "${MODULES[@]}" 2>&1
+  else
+    python3 -W ignore::ResourceWarning run_parallel.py "${JOBS[@]}" "${MODULES[@]}" 2>&1
+  fi
   rc=$?
   echo "# exit $rc"
   exit $rc

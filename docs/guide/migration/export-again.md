@@ -1,0 +1,31 @@
+# Export again before you switch Wazuh 4.x off
+
+This page is for new machines: Wazuh 5.x runs on other machines than Wazuh 4.x. On the same machine there is no
+"later": the one export is the last step before the removal (see [Install Wazuh 5.x](install-5x.md#on-the-same-machine)).
+
+If you started Wazuh 4.x again after the export (with the command its last lines give), Wazuh 4.x keeps receiving
+alerts while you install Wazuh 5.x and import. Just before you switch Wazuh 4.x off:
+
+1. Run the export again on Wazuh 4.x. It stops Wazuh 4.x again.
+
+   ```
+   sudo ./wazuh-migrate.sh export
+   ```
+
+2. Import the new file on Wazuh 5.x.
+
+   ```
+   sudo ./wazuh-migrate.sh import wazuh-export-<machine>-<time>.tar.gz.gpg
+   ```
+
+The import adds the alerts written in between and any new agent, and duplicates nothing.
+
+- Parts that did not change since the first import are not loaded again.
+- The answers you gave the first time still stand.
+- Your rules, when they did not change, are left as they are. When they did change, the rules already switched on are
+  updated in place.
+- A manager whose settings did not change is not touched and not restarted.
+- Agents, their group files (compared by content) and Server API users that did not change are not written again, so
+  there is no manager restart for them.
+- When a part does need a restart (new agents, changed users), its line on the screen says so. Connected agents
+  reconnect within seconds.
