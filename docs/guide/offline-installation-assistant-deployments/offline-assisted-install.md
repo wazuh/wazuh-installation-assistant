@@ -8,6 +8,8 @@ Install and configure the single-node server on a 64-bit (**x86_64/AMD64** or **
 
 > **Note:** You need root user privileges to run all the commands described below. Please make sure that a copy of the `wazuh-offline.tar.gz` file, created during the initial configuration step, is placed in your working directory.
 
+> **Note:** On Red Hat Enterprise Linux hosts registered with `subscription-manager`, or using RHUI on a cloud provider, the `dnf` plugins of those services try to reach the internet on every `yum` call. Without internet access each call waits about two minutes, so the dependency check of `--offline-installation` can take more than 20 minutes. Disable the plugin on the offline host before the installation, for example by setting `enabled=0` in `/etc/dnf/plugins/subscription-manager.conf`.
+
 #### Required dependencies
 
 The following dependencies must be installed on the Wazuh single node:
@@ -100,6 +102,8 @@ Access the Wazuh web interface with your admin user credentials. This is the def
 
 > **Note:** You need root user privileges to run all the commands described below. Please make sure that a copy of the `wazuh-install-files.tar` and `wazuh-offline.tar.gz` files, created during the initial configuration step, is placed in the working directory of every node.
 
+> **Note:** On Red Hat Enterprise Linux hosts registered with `subscription-manager`, or using RHUI on a cloud provider, the `dnf` plugins of those services try to reach the internet on every `yum` call. Without internet access each call waits about two minutes, so the dependency check of `--offline-installation` can take more than 20 minutes. Disable the plugin on the offline host before the installation, for example by setting `enabled=0` in `/etc/dnf/plugins/subscription-manager.conf`.
+
 ### Installing the Wazuh indexer
 
 Install and configure the Wazuh indexer nodes on a 64-bit (**x86_64/AMD64** or **AARCH64/ARM64**) architecture.
@@ -151,6 +155,8 @@ The following dependencies must be installed on the Wazuh indexer nodes, besides
     ```
 
     Repeat this step for every Wazuh indexer node in your cluster. Then proceed with initializing your multi-node cluster in the next step.
+
+    To change the index settings or the retention policies of the Wazuh indexer, follow [Custom index settings and retention policies](../installation-assistant-deployments/clusterized.md#custom-index-settings-and-retention-policies) while you install the nodes, adding `--offline-installation` to the assistant commands.
 
 2. Run the Wazuh assisted installation option `--start-cluster` on any Wazuh indexer node to load the new certificates information and start the cluster.
 
@@ -241,6 +247,19 @@ bash wazuh-install-5.0.0.sh --offline-installation --wazuh-manager manager
 ```
 
 Your Wazuh manager is now successfully installed. Repeat this step on every Wazuh manager node.
+
+In the `<cluster>` block of `/etc/wazuh-manager/wazuh-manager.conf`, the assistant sets `<bind_addr>` on each Wazuh manager node of a cluster:
+
+- On the master node, the address of the master node in `config.yml` (its first `ip`, or its first `dns` if it has no `ip`), so the cluster port 1516 only listens on that address. A DNS name is used when, on the master node, it resolves to an address of the host other than loopback, and to no address outside the host.
+- On worker nodes, `0.0.0.0`. Only the master node listens on the cluster port.
+
+If the address of the master node in `config.yml` is not an address of the host, such as a NAT address, the master node keeps `0.0.0.0`, so the cluster still starts, and the assistant prints a warning:
+
+```
+WARNING: The address of the master node in config.yml, <ADDRESS>, is not an address of this host, so the Wazuh manager cluster listens on all IPv4 interfaces (0.0.0.0). [...]
+```
+
+In that case, on the master node, set `<bind_addr>` in the `<cluster>` block of `/etc/wazuh-manager/wazuh-manager.conf` to the address of the node on the network between the Wazuh manager nodes, and restart the Wazuh manager with `systemctl restart wazuh-manager`.
 
 ### Installing the Wazuh dashboard
 
