@@ -47,8 +47,8 @@ Keep this passphrase safe: the file cannot be opened without it.
   Old alerts    done (5)
   Archives      done (4)
 Export finished. The file: /root/wazuh-export-wazuh-aio-20261130-102355.tar.gz.gpg (36K).
-Wazuh 4.x is stopped, so nothing arrives after the copy. Your agents keep only their last few minutes of events while it is stopped: install Wazuh 5.x and import soon. To start it again meanwhile, sudo systemctl start wazuh-manager filebeat (then export again just before you switch).
-Next: copy the file to the Wazuh 5.x machine (keep it safe: it holds your agents' keys), then run there: sudo ./wazuh-migrate.sh import wazuh-export-wazuh-aio-20261130-102355.tar.gz.gpg
+Wazuh 4.x is stopped, so nothing arrives after the copy. Your agents keep only their last few minutes of events while it is stopped: install Wazuh 5.0.0 and import soon. To start it again meanwhile, sudo systemctl start wazuh-manager filebeat (then export again just before you switch).
+Next: copy the file to the Wazuh 5.0.0 machine (keep it safe: it holds your agents' keys), then run there: sudo ./wazuh-migrate.sh import wazuh-export-wazuh-aio-20261130-102355.tar.gz.gpg
 Details: /root/wazuh-migrate/export-20261130-102355/report.md
 ```
 
@@ -61,7 +61,7 @@ The screen ends with:
 
 ## Start Wazuh 4.x again, if you need it
 
-If you install Wazuh 5.x on new machines and need Wazuh 4.x running meanwhile, start it again with the command the
+If you install Wazuh 5.0.0 on new machines and need Wazuh 4.x running meanwhile, start it again with the command the
 screen gives:
 
 ```
@@ -75,8 +75,8 @@ export read of your agents while the manager ran. See
 **Keep the stop short.** While the manager is stopped, your agents keep their events and send them once they reach a
 manager again, but only their last few minutes: a Wazuh 4.x Linux agent keeps about its last 1,000 events (about 10
 minutes at a normal rate) and drops the older ones. Windows event logs wait in the Windows event log. Even so, each
-Wazuh 4.x agent reloads its settings once when it first connects to Wazuh 5.x, and the events it kept can be lost then
-(see [The agents come in last](import.md#the-agents-come-in-last)). So install Wazuh 5.x and import soon after the
+Wazuh 4.x agent reloads its settings once when it first connects to Wazuh 5.0.0, and the events it kept can be lost then
+(see [The agents come in last](import.md#the-agents-come-in-last)). So install Wazuh 5.0.0 and import soon after the
 export.
 
 ## The installation files
@@ -86,5 +86,5 @@ passwords. It looks in the current folder and in `/root`. When it cannot find it
 
 ## Next step
 
-Copy the file to the Wazuh 5.x machine and keep it safe: it holds your agents' keys. Then
-[install Wazuh 5.x](install-5x.md), if you have not yet, and [import](import.md).
+Copy the file to the Wazuh 5.0.0 machine and keep it safe: it holds your agents' keys. Then
+[install Wazuh 5.0.0](install-5x.md), if you have not yet, and [import](import.md).

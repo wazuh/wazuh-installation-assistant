@@ -1,13 +1,13 @@
 # Run the migration tool tests
 
 The migration tool's unit tests are in `migration/tests`. They use Python's standard library `unittest`. They run the
-export and the import on fake Wazuh 4.x and 5.x machines and clusters: every system command the tool would call is a
+export and the import on fake Wazuh 4.x and Wazuh 5.0.0 machines and clusters: every system command the tool would call is a
 stand-in that records its arguments (ssh included).
 
 The tests are grouped by topic: `test_export.py`, `test_import.py`, `test_settings.py`, `test_ruleset.py`,
 `test_alerts_archives.py`, `test_clusters.py`, `test_agents_upgrade.py`, `test_screens_reports.py` and `test_tool.py`
 (the one-file build, its launcher and the test runner). What they share is in `cases.py`, `fakehost.py` (a fake 4.x and
-a fake 5.x machine) and `fakecluster.py` (a fake 4.x and 5.x cluster; ssh stands in).
+a fake Wazuh 5.0.0 machine) and `fakecluster.py` (a fake 4.x and Wazuh 5.0.0 cluster; ssh stands in).
 
 ## Requirements
 

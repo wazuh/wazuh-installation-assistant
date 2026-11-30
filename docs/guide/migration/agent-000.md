@@ -1,20 +1,20 @@
 # The manager's own machine (agent 000)
 
 On Wazuh 4.x, the manager also watched the machine it ran on, as agent 000: file integrity (syscheck), log collection
-(localfile), rootcheck and SCA. The Wazuh 5.x manager does not: its configuration has none of these.
+(localfile), rootcheck and SCA. The Wazuh 5.0.0 manager does not: its configuration has none of these.
 
 The import installs nothing for this. Its "To do later" list says so; on a cluster it names the 4.x manager machines.
 Its report (`/root/wazuh-migrate/import/report.md`) lists the settings of the 4.x manager's own monitoring that differ
 from what the Wazuh 4.x package sets (a file you added to watch, a log, a command), as XML you can paste. A log file that
-a Wazuh 4.x package sets by itself (such as `audit.log` on Red Hat) is not listed, because the Wazuh 5.x agent reads it
+a Wazuh 4.x package sets by itself (such as `audit.log` on Red Hat) is not listed, because the Wazuh 5.0.0 agent reads it
 already. The alerts of agent 000 stay in the old alerts.
 
-To keep watching that machine, install a Wazuh 5.x agent on it. This worked in a lab, on a Red Hat 9 Wazuh 5.x
+To keep watching that machine, install a Wazuh 5.0.0 agent on it. This worked in a lab, on a Red Hat 9 Wazuh 5.0.0
 manager. Do these steps as root on that machine.
 
-## 1. Install the Wazuh 5.x agent
+## 1. Install the Wazuh 5.0.0 agent
 
-Install it beside the manager. Get the package from packages.wazuh.com, or from the `artifact_urls.yaml` that Wazuh 5.x
+Install it beside the manager. Get the package from packages.wazuh.com, or from the `artifact_urls.yaml` that Wazuh 5.0.0
 was installed from (`wazuh_agent_x86_64_rpm`, `wazuh_agent_amd64_deb`). The first line below shows the package's
 address in that file; the second downloads it into the current folder. Then install it, as root.
 
@@ -34,15 +34,15 @@ curl -fLO <the address it shows, without the quotes>
 apt-get install -y ./wazuh-agent_5.0.0-1_amd64.deb
 ```
 
-Use the file name of the package you downloaded. It does not start yet. The Wazuh 5.x agent ignores `WAZUH_MANAGER` and
+Use the file name of the package you downloaded. It does not start yet. The Wazuh 5.0.0 agent ignores `WAZUH_MANAGER` and
 needs a token (step 2).
 
 ## 2. Enroll it with a token
 
-The token is made on the Wazuh 5.x manager (only it has `wazuh-manager-authd`), with the Wazuh 5.x manager's IP
+The token is made on the Wazuh 5.0.0 manager (only it has `wazuh-manager-authd`), with the Wazuh 5.0.0 manager's IP
 address as `IP`. The token file is written for root only and deleted right after.
 
-When the machine to watch is the Wazuh 5.x manager itself:
+When the machine to watch is the Wazuh 5.0.0 manager itself:
 
 ```
 umask 077
@@ -53,15 +53,15 @@ systemctl enable --now wazuh-agent
 ```
 
 When it is another machine (for example a Wazuh 4.x manager machine you keep, as the "To do later" list names on a
-cluster), make the token on the Wazuh 5.x manager and copy it over with a user who can log in to that machine with SSH
+cluster), make the token on the Wazuh 5.0.0 manager and copy it over with a user who can log in to that machine with SSH
 and use `sudo` there. Many systems do not let root log in with SSH (Ubuntu, for example). Replace `MACHINE` with that
 machine's address and `USER` with that user.
 
-First, once: let root on the Wazuh 5.x manager log in to that machine as `USER` with an SSH key. Skip this if
+First, once: let root on the Wazuh 5.0.0 manager log in to that machine as `USER` with an SSH key. Skip this if
 `sudo ssh USER@MACHINE true` already works without a password:
 
 ```
-# on the Wazuh 5.x manager
+# on the Wazuh 5.0.0 manager
 sudo ssh-keygen -t ed25519 -N "" -f /root/.ssh/id_ed25519      # only if /root/.ssh/id_ed25519 does not exist
 sudo ssh-copy-id -i /root/.ssh/id_ed25519.pub USER@MACHINE     # asks for USER's password on that machine once
 ```
@@ -75,7 +75,7 @@ If `USER` has no password there (a cloud image with keys only), add the line of 
 Then make the token and copy it:
 
 ```
-# on the Wazuh 5.x manager, as root
+# on the Wazuh 5.0.0 manager, as root
 umask 077
 /var/wazuh-manager/bin/wazuh-manager-authd --create-enrollment-token --address IP > /root/own.token
 scp /root/own.token USER@MACHINE:own.token && rm -f /root/own.token

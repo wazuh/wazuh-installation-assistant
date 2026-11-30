@@ -1,11 +1,11 @@
-# Import into Wazuh 5.x
+# Import into Wazuh 5.0.0
 
-Run the import as root on the Wazuh 5.x all-in-one machine, or on the **master** of the 5.x cluster (see
-[Clusters](clusterized.md)). Wazuh 5.x must be installed and running.
+Run the import as root on the Wazuh 5.0.0 all-in-one machine, or on the **master** of the Wazuh 5.0.0 cluster (see
+[Clusters](clusterized.md)). Wazuh 5.0.0 must be installed and running.
 
 ## Run it
 
-Copy the export file and `wazuh-migrate.sh` to the Wazuh 5.x machine. Go to their folder, then run:
+Copy the export file and `wazuh-migrate.sh` to the Wazuh 5.0.0 machine. Go to their folder, then run:
 
 ```
 sudo ./wazuh-migrate.sh import wazuh-export-<machine>-<time>.tar.gz.gpg
@@ -21,8 +21,8 @@ sudo ./wazuh-migrate.sh import wazuh-export-<machine>-<time>.tar.gz.gpg --only a
 
 1. It asks the passphrase and checks the file.
 2. It does not ask anything else it can decide. For each of these it takes its recommended answer:
-   - a Wazuh 4.x setting that Wazuh 5.x cannot use as it is,
-   - a custom rule that maps to Wazuh 5.x in another way,
+   - a Wazuh 4.x setting that Wazuh 5.0.0 cannot use as it is,
+   - a custom rule that maps to Wazuh 5.0.0 in another way,
    - the ruleset tool's review of your rules,
    - whether to switch your rules on.
 
@@ -30,7 +30,7 @@ sudo ./wazuh-migrate.sh import wazuh-export-<machine>-<time>.tar.gz.gpg --only a
 3. It loads each part, one line each.
 4. It ends with one "To do later" list: what it could not migrate, and what to do, one plain line each.
 
-The "To do later" list keeps to what needs you. The settings to set up again take one line. A setting that Wazuh 5.x
+The "To do later" list keeps to what needs you. The settings to set up again take one line. A setting that Wazuh 5.0.0
 sets by itself, or new events no longer archived, asks nothing of you and is in the report only.
 
 ## What you see
@@ -48,8 +48,8 @@ Importing Wazuh 4.14.11 from wazuh-aio (exported 2026-11-30 10:23)
 Import finished.
 Each Wazuh 4.x agent reloads once when it first connects, and can lose the events it kept during the stop.
 To do later:
-  1. Email alerts, syslog output, the integration (custom-webhook) and active response were not migrated: set them up again in Wazuh 5.x if you need them.
-  2. Wazuh 5.x does not watch its own machine as 4.x did (agent 000). To keep watching it, install a Wazuh agent on it.
+  1. Email alerts, syslog output, the integration (custom-webhook) and active response were not migrated: set them up again in Wazuh 5.0.0 if you need them.
+  2. Wazuh 5.0.0 does not watch its own machine as 4.x did (agent 000). To keep watching it, install a Wazuh agent on it.
   3. Point your agents to this machine (192.0.2.51), then run: sudo ./wazuh-migrate.sh import --upgrade-agents
 Details: /root/wazuh-migrate/import/report.md
 ```
@@ -61,31 +61,31 @@ machine. It links the settings and ruleset reports. See
 
 ## The agents come in last
 
-**The agents come in last.** A Wazuh 5.x manager restart drops what it received in its last seconds, and Wazuh 5.x
+**The agents come in last.** A Wazuh 5.0.0 manager restart drops what it received in its last seconds, and Wazuh 5.0.0
 drops the events that only your rules read until it uses them. So the import works in this order:
 
 1. It loads the users, the settings and your rules first. Each of them may restart the manager, before any agent can
    connect.
-2. It waits until the manager uses your rules. Wazuh 5.x starts using rules about 2 minutes after they are switched
+2. It waits until the manager uses your rules. Wazuh 5.0.0 starts using rules about 2 minutes after they are switched
    on; until then, it drops the events that only your rules read. The wait shows one line, and only when it lasts
    more than a few seconds:
 
    ```
-   Waiting until Wazuh 5.x uses your rules, before your agents come in (at most 4 min)
+   Waiting until Wazuh 5.0.0 uses your rules, before your agents come in (at most 4 min)
    ```
 
    If the manager does not confirm in time, the import goes on, and its report says that your rules may start a few
    minutes late.
 3. It registers the agents last. No manager restarts after them, on an all-in-one and on every manager of a cluster.
 4. It puts the Wazuh 4.x enrollment password in place after the agents, never before. Before that, a Wazuh 4.x agent
-   that reaches Wazuh 5.x is refused, and cannot enroll again and take a new ID. Wazuh 5.x agents can enroll with the
+   that reaches Wazuh 5.0.0 is refused, and cannot enroll again and take a new ID. Wazuh 5.0.0 agents can enroll with the
    password at once. On an all-in-one, and on the master of a cluster, Wazuh 4.x agents that enroll are checked
-   against it from the manager's next restart; until then, against the password Wazuh 5.x made when it was
+   against it from the manager's next restart; until then, against the password Wazuh 5.0.0 made when it was
    installed. The agents of the file are not affected: they are already registered.
 
 **The first connection reloads the agents' settings, and the events they kept can be lost.** A Wazuh 4.x manager adds
-its active-response list to each group's files, and Wazuh 5.x does not. So each Wazuh 4.x agent gets its group's files
-once when it reaches Wazuh 5.x, and reloads its settings. Events it kept while no manager took them can be lost then,
+its active-response list to each group's files, and Wazuh 5.0.0 does not. So each Wazuh 4.x agent gets its group's files
+once when it reaches Wazuh 5.0.0, and reloads its settings. Events it kept while no manager took them can be lost then,
 on Linux and on Windows. The import cannot avoid this. The import's screen says it in one line ("Each Wazuh 4.x
 agent reloads once ..."), and its report in the agents' line. Keep the stop short (see
 [Export from Wazuh 4.x](export.md)).
@@ -97,7 +97,7 @@ agents come in, so that the later `--upgrade-agents` restarts no manager. This h
 
 ## Windows agents
 
-Wazuh 5.x does not analyse the Windows event logs of a Wazuh 4.x Windows agent until that agent is upgraded. When the
+Wazuh 5.0.0 does not analyse the Windows event logs of a Wazuh 4.x Windows agent until that agent is upgraded. When the
 file has Windows agents, the "To do later" list says so in one line:
 
 ```
@@ -106,18 +106,18 @@ Windows event logs from your Windows agents are not analysed until those agents 
 
 `--upgrade-agents` upgrades the Windows agents first.
 
-In its first seconds on Wazuh 5.x, a Windows agent may log "Duplicate agent name ... Unable to add agent (from
+In its first seconds on Wazuh 5.0.0, a Windows agent may log "Duplicate agent name ... Unable to add agent (from
 manager)": it then connects as itself, with its own ID. There is nothing to do.
 
-## Point your agents to Wazuh 5.x
+## Point your agents to Wazuh 5.0.0
 
 Your agents still connect to the address they used for Wazuh 4.x. Either point that address (or its DNS name) to the
-Wazuh 5.x machine, or change the manager address on the agents. Until they are upgraded, they keep working as Wazuh
+Wazuh 5.0.0 machine, or change the manager address on the agents. Until they are upgraded, they keep working as Wazuh
 4.x agents.
 
 How you point them matters for the events they kept while Wazuh 4.x was stopped:
 
-- **Move the name or address they already use** to the Wazuh 5.x machine (a DNS name, a hosts file entry, or the IP
+- **Move the name or address they already use** to the Wazuh 5.0.0 machine (a DNS name, a hosts file entry, or the IP
   address itself). Nothing changes on the agents: they reconnect by themselves, without a restart. They still reload
   their settings once on that first connection (see [The agents come in last](#the-agents-come-in-last)).
 - **Change the manager address in each agent's `ossec.conf`.** The agent must then be restarted, and a restart drops
@@ -152,5 +152,5 @@ that command: what is loaded is not loaded again.
 
 ## Next steps
 
-- [Upgrade the agents](upgrade-agents.md), once they show as connected to Wazuh 5.x.
+- [Upgrade the agents](upgrade-agents.md), once they show as connected to Wazuh 5.0.0.
 - Do what the "To do later" list says. For agent 000, see [The manager's own machine (agent 000)](agent-000.md).

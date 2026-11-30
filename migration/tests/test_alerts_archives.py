@@ -88,7 +88,7 @@ class ArchivesRetentionSaid(_Lab):
         self.lab.set_world(lambda w: w["v4"]["retention"].__setitem__("archives", None))
         f, _ = self.export()
         rc, out = self.import_(f)
-        self.assertIn("Archives: 4 archived event(s), kept 365 days (Wazuh 4.x deleted none; Wazuh 5.x deletes them after that: to "
+        self.assertIn("Archives: 4 archived event(s), kept 365 days (Wazuh 4.x deleted none; Wazuh 5.0.0 deletes them after that: to "
                       "keep them longer, run the same command again with --archives-retention", out)
 
 
@@ -405,7 +405,7 @@ class RetentionWords(unittest.TestCase):
     def test_no_comma_before_the_parenthesis(self):
         src = open(os.path.join(SRC, "migrate.sh")).read()
         self.assertNotIn('kept="(Wazuh 4.x deleted none', src)
-        self.assertIn('kept="as Wazuh 5.x does by default (Wazuh 4.x deleted none', src)
+        self.assertIn('kept="as Wazuh 5.0.0 does by default (Wazuh 4.x deleted none', src)
 
 
 class LoaderBacksOffBeforeTheBreakerDecision(_LoaderBundle):

@@ -2,7 +2,7 @@
 """ask_terminal.py - the one command's questions asked at the terminal, in plain words. Python 3.8+, standard library.
 
 The migration keeps every question in its decisions file (JSON), as before: this module reads the open ones, asks each
-at the prompt one at a time (what the setting is, what it does, what 5.x needs, the choices and the recommended one,
+at the prompt one at a time (what the setting is, what it does, what Wazuh 5.0.0 needs, the choices and the recommended one,
 taken with Enter), and writes the answers into the same entries a person would edit by hand. Nothing is written until
 the last question is answered: Ctrl-C (or the end of input) leaves every file as it was.
 
@@ -32,7 +32,7 @@ def _next_flow():
         sys.path.insert(0, HERE)
     import next_flow
     return next_flow
-INTEGRATION = ("Wazuh 5.x groups events by the source they come from (for example \"system-auth\" for login events)")
+INTEGRATION = ("Wazuh 5.0.0 groups events by the source they come from (for example \"system-auth\" for login events)")
 STOP, BACK = "stop", "back"
 
 
@@ -109,7 +109,7 @@ def check_port(s):
 
 def check_field(s):
     s = s.strip()
-    return (True, s) if re.match(r"^[a-z0-9_@]+(\.[a-z0-9_@]+)+$", s) else (False, "a 5.x field name such as rule.name")
+    return (True, s) if re.match(r"^[a-z0-9_@]+(\.[a-z0-9_@]+)+$", s) else (False, "a Wazuh 5.0.0 field name such as rule.name")
 
 
 def check_selection(s):
@@ -130,9 +130,9 @@ def plain_option(q, ident):
 
 
 def on_5(asks, q):
-    """What 5.x needs, from the converter's text, without its instructions to the reader."""
+    """What Wazuh 5.0.0 needs, from the converter's text, without its instructions to the reader."""
     out = []
-    # E15: the 5.x name of a renamed setting is not said here (a name like wazuh_modules.manager_task_log_day_wait means
+    # E15: the Wazuh 5.0.0 name of a renamed setting is not said here (a name like wazuh_modules.manager_task_log_day_wait means
     # nothing to the person); the converter's report and the run's log keep it
     m = re.search(r"from (-?[0-9]+) to (-?[0-9]+)", q.get("allowed") or "")
     if m:
@@ -141,12 +141,12 @@ def on_5(asks, q):
         out.append("%s would stop the manager from starting" % (q.get("value_4x") if q.get("value_4x") is not None else "the 4.x value"))
     if not out:
         keep = [s for s in re.split(r"(?<=\.)\s+", asks or "") if s and not re.search(r"\b(Answer|Replace|omit|Select|reconcile)\b", s)]
-        out.append(" ".join(keep) or "5.x cannot use it as it is")
+        out.append(" ".join(keep) or "Wazuh 5.0.0 cannot use it as it is")
     return "; ".join(out)
 
 
 # what an option does, in plain words, where the 4.x package's own comment reads wrong out of its file; checked against
-# the 5.x source (task_manager.h: day_wait, "Seconds past local midnight for the daily slot"; read as std::chrono::seconds)
+# the Wazuh 5.0.0 source (task_manager.h: day_wait, "Seconds past local midnight for the daily slot"; read as std::chrono::seconds)
 PLAIN = {
     "monitord.day_wait": ("how many seconds after midnight the manager waits before it closes the day's log files "
                           "(it packs them away and starts new ones)", "seconds"),
@@ -177,7 +177,7 @@ def settings_q(e, ident, group, where):
         facts.append(("What it does", re.sub(r"^[A-Z][a-z]+ [a-z_]+\.\s*", "", q["what"]) or q["what"]))
     facts.append(("Setting", "%s%s, in %s" % (name, " = %s%s" % (q["value_4x"], u) if q.get("value_4x") is not None else "",
                                             ("the agent.conf of group %s" % group) if group else "4.x's " + os.path.basename(src or "") if src else "4.x")))
-    facts.append(("On 5.x", re.sub(r"(it must be between -?[0-9]+ and -?[0-9]+)", r"\1" + u, on_5(q.get("asks"), q))))
+    facts.append(("On Wazuh 5.0.0", re.sub(r"(it must be between -?[0-9]+ and -?[0-9]+)", r"\1" + u, on_5(q.get("asks"), q))))
 
     def put(action, value=None):
         def f(*_):
@@ -197,12 +197,12 @@ def settings_q(e, ident, group, where):
     if "replace" in ans:
         choices.append(choice("set another value", lambda vals: put_value(vals[0]), ask=[(("New value, in %s: " % unit) if unit else "New value: ", None, chk)]))
     if "omit" in ans:
-        choices.append(choice("leave it out (%s)" % ("the group's agent.conf goes without it" if group else "5.x uses its default"), put("omit")))
+        choices.append(choice("leave it out (%s)" % ("the group's agent.conf goes without it" if group else "Wazuh 5.0.0 uses its default"), put("omit")))
         if default is None and ("would stop" in (q.get("asks") or "") or "keep" not in ans or not rng):
             default = len(choices)
     if "keep" in ans and "would stop" not in (q.get("asks") or ""):
         choices.append(choice("keep the 4.x value", put("keep")))
-    title = "an agent group setting 5.x cannot use as it is" if group else "a manager setting 5.x cannot use as it is"
+    title = "an agent group setting Wazuh 5.0.0 cannot use as it is" if group else "a manager setting Wazuh 5.0.0 cannot use as it is"
     q_ = Q(title, facts, choices, default, where)
     q_.entry, q_.name = e, name
     return q_
@@ -250,12 +250,12 @@ def check_location(s):
 
 
 def packages_q(e, where):
-    """E14-new I: where the Wazuh 5.x agent upgrade packages are, for a 5.x that is no published release."""
+    """E14-new I: where the Wazuh 5.0.0 agent upgrade packages are, for a Wazuh 5.0.0 that is no published release."""
     def put(vals):
         e["location"] = vals[0]
-    return Q("where the Wazuh 5.x agent packages are", [
-        ("Why", "they could not be downloaded from packages.wazuh.com: this Wazuh 5.x is not a published release"),
-        ("Needed", "their web address, or the artifact_urls.yaml Wazuh 5.x was installed with")],
+    return Q("where the Wazuh 5.0.0 agent packages are", [
+        ("Why", "they could not be downloaded from packages.wazuh.com: this Wazuh 5.0.0 is not a published release"),
+        ("Needed", "their web address, or the artifact_urls.yaml Wazuh 5.0.0 was installed with")],
         [choice("give their place", put, ask=[("Web address or file", None, check_location)])], 1, where)
 
 
@@ -277,9 +277,9 @@ def stock_q(rs, key, e, h, where):
     # E17-aio-same S8: what the person's own rule does, in its own description
     facts = [("Your rule", "%s%s adds to the Wazuh 4.x %s %s%s" % (rules, " (%s)" % does if does else "", what, name,
                                                                  " (%s)" % "; ".join(on4) if on4 else "")),
-             ("On 5.x", (INTEGRATION + ". The tool needs to know which source%s stand for this 4.x %s"
+             ("On Wazuh 5.0.0", (INTEGRATION + ". The tool needs to know which source%s stand for this 4.x %s"
                          % ("" if kind == "decoder" else " and which of its events", what)) if prop else
-              "Wazuh 5.x sorts events in another way, and the tool cannot tell which of them match the 4.x %s %s" % (what, name))]
+              "Wazuh 5.0.0 sorts events in another way, and the tool cannot tell which of them match the 4.x %s %s" % (what, name))]
     cands = h.get("candidates") or []
     if prop:
         facts.append(("Proposal", "%s: %s" % (prop["integration"], prop.get("why", ""))))
@@ -301,12 +301,12 @@ def stock_q(rs, key, e, h, where):
     out = []
     if prop:
         out.append(choice("use the integration %s, all of its events (recommended)" % prop["integration"], use(prop["integration"], prop["selection"])))
-    out.append(choice("leave rule %s out for now: it is listed at the end, to set up again on Wazuh 5.x%s" % (rules, "" if prop else " (recommended)"), leave))
-    # naming a 5.x integration and its fields needs 5.x knowledge a 4.x user does not have: not typed at the prompt; who
-    # knows 5.x stops here and writes them in the answers file (its entry says how), then runs the same command again
-    out.append(choice("stop here, so someone who knows Wazuh 5.x can say which events match, then run the same command again",
+    out.append(choice("leave rule %s out for now: it is listed at the end, to set up again on Wazuh 5.0.0%s" % (rules, "" if prop else " (recommended)"), leave))
+    # naming a Wazuh 5.0.0 integration and its fields needs Wazuh 5.0.0 knowledge a 4.x user does not have: not typed at the prompt; who
+    # knows Wazuh 5.0.0 stops here and writes them in the answers file (its entry says how), then runs the same command again
+    out.append(choice("stop here, so someone who knows Wazuh 5.0.0 can say which events match, then run the same command again",
                       lambda *_: None, result=STOP))
-    q = Q("one of your rules depends on a Wazuh 4.x %s that Wazuh 5.x does not have" % ("rule" if kind == "rule" else "event format"),
+    q = Q("one of your rules depends on a Wazuh 4.x %s that Wazuh 5.0.0 does not have" % ("rule" if kind == "rule" else "event format"),
           facts, out, 1, where)
     q.entry = e        # B11 (E23-cluster-rpm F1): a rule the tool left out is marked as the tool's ("decided_by")
     return q
@@ -315,25 +315,25 @@ def stock_q(rs, key, e, h, where):
 def field_q(e, name, where):
     used = ", ".join(u.replace("rule:", "rule ") for u in (e.get("used_by") or [])) or "a custom rule"
     facts = [("Field", "%s, used by %s" % (name, used)),
-             ("On 5.x", "events use a fixed list of field names; this 4.x field is not one of them")]
+             ("On Wazuh 5.0.0", "events use a fixed list of field names; this 4.x field is not one of them")]
 
     def drop(*_):
         e["action"], e["wcs"] = "drop", None
 
     def keep(vals):
         e["action"], e["wcs"] = "map", vals[0]
-    return Q("a 4.x field 5.x has no place for", facts, [
-        choice("drop it: 5.x does not keep its value; a rule that needs it is left for after the migration, with a written "
+    return Q("a 4.x field Wazuh 5.0.0 has no place for", facts, [
+        choice("drop it: Wazuh 5.0.0 does not keep its value; a rule that needs it is left for after the migration, with a written "
                "recipe (recommended)", drop),
-        choice("keep its value in a 5.x field you name", keep, ask=[("5.x field", None, check_field)])], 1, where)
+        choice("keep its value in a Wazuh 5.0.0 field you name", keep, ask=[("Wazuh 5.0.0 field", None, check_field)])], 1, where)
 
 
 def feed_q(e, rid, where):
     def put(vals):
         e["selector"] = vals[0]
     return Q("a custom rule that needs a check to pick its events",
-             [("Custom rule", "%s is tied to its events in a way 5.x cannot copy (%s)" % (rid, e.get("kind") or "location")),
-              ("On 5.x", INTEGRATION + "; the rule needs a decoder check that picks its events")],
+             [("Custom rule", "%s is tied to its events in a way Wazuh 5.0.0 cannot copy (%s)" % (rid, e.get("kind") or "location")),
+              ("On Wazuh 5.0.0", INTEGRATION + "; the rule needs a decoder check that picks its events")],
              [choice("write the check", put, ask=[("Check: ", e.get("default_selector"), check_text)])], 1, where)
 
 
@@ -359,17 +359,17 @@ def review_q(rs, hints, where):
     if s:
         # a line whose count is 0 is not printed
         if s.get("migrate"):
-            facts.append(("Migrated", "%s custom rule(s): loaded on Wazuh 5.x and checked against your 4.x alerts; the tool activates them when every check passes, else it asks you" % s["migrate"]))
+            facts.append(("Migrated", "%s custom rule(s): loaded on Wazuh 5.0.0 and checked against your 4.x alerts; the tool activates them when every check passes, else it asks you" % s["migrate"]))
         cov = s.get("covered_rules") or {}
         if s.get("covered", len(cov)):
-            facts.append(("Covered by 5.x", "%s custom rule(s), not migrated: a 5.x rule of the same source detects the same "
+            facts.append(("Covered by Wazuh 5.0.0", "%s custom rule(s), not migrated: a Wazuh 5.0.0 rule of the same source detects the same "
                           "MITRE technique%s" % (s.get("covered", len(cov)), "".join(
                               "; rule %s by %s" % (r, re.sub(r"\s*\([0-9a-f-]{8,}\)", "", st).replace(" (exact)", ""))
                               for r, st in list(cov.items())[:5]))))
         later = s.get("recipe", 0)
         if later or left:
             facts.append(("For after it", "; ".join(x for x in (
-                ("%s rule(s) 5.x cannot express (a written recipe each, in %s)" % (later, s.get("recipes"))) if later else "",
+                ("%s rule(s) Wazuh 5.0.0 cannot express (a written recipe each, in %s)" % (later, s.get("recipes"))) if later else "",
                 ("%d left out by your answers" % left) if left else "") if x)))
         if s.get("not_applicable"):
             items = s.get("not_applicable_items") or []
@@ -390,7 +390,7 @@ def review_q(rs, hints, where):
                 e["action"] = "migrate"
     ch = [choice("yes, accept it (recommended)", accept)]
     if (s.get("covered_rules") or rs.get("covered")):
-        ch.append(choice("yes, and migrate the rules 5.x covers as well", accept_all))
+        ch.append(choice("yes, and migrate the rules Wazuh 5.0.0 covers as well", accept_all))
     ch.append(choice("no, stop here to read the full report first", lambda *_: None, result=STOP))
     return Q("the ruleset review: accept it?", facts, ch, 1, where)
 
@@ -403,19 +403,19 @@ def flow_q(sec, e, d, path, where):
 
 def _flow_q(sec, e, d, path, where):
     act = lambda a: (lambda *_: e.__setitem__("action", a))
-    if sec == "node-match":     # B2: a 5.x worker when the two clusters have different numbers of workers
+    if sec == "node-match":     # B2: a Wazuh 5.0.0 worker when the two clusters have different numbers of workers
         w4, m4, rec = e.get("workers4") or [], e.get("master4") or "", e.get("recommended")
         ch = [(w, "the settings of the Wazuh 4.x worker %s" % w) for w in w4] + [(m4, "the settings of the Wazuh 4.x master %s" % m4),
-              ("keep", "keep the settings Wazuh 5.x installed on it")]
+              ("keep", "keep the settings Wazuh 5.0.0 installed on it")]
         default = next((k for k, (v, _) in enumerate(ch, 1) if v == rec), 1)
-        return Q("which settings go to the Wazuh 5.x worker %s" % e.get("id"), [
-            ("Why", "Wazuh 4.x had %d worker(s) (%s); this Wazuh 5.x has another number, so the tool cannot pair them in order"
+        return Q("which settings go to the Wazuh 5.0.0 worker %s" % e.get("id"), [
+            ("Why", "Wazuh 4.x had %d worker(s) (%s); this Wazuh 5.0.0 has another number, so the tool cannot pair them in order"
              % (len(w4), ", ".join(w4) or "none")),
             ("Proposal", "in order: %s" % (rec if rec != "keep" else "keep its installed settings"))],
             [choice(label + (" (recommended)" if k == default else ""), act(v)) for k, (v, label) in enumerate(ch, 1)], default, where)
     if sec == "ruleset-activate":
         rec = 1 if e.get("recommended", "activate") == "activate" else 2
-        facts = [("Now", "your rules are loaded in Wazuh 5.x, not active yet, and were checked against your old alerts"),
+        facts = [("Now", "your rules are loaded in Wazuh 5.0.0, not active yet, and were checked against your old alerts"),
                  ("Result", plain_verify(e.get("summary") or "")),
                  ("Details", e.get("report") or "the ruleset report")]
         return Q("your rules: activate them now?", facts, [
@@ -426,7 +426,7 @@ def _flow_q(sec, e, d, path, where):
         roles = ", ".join(map(str, (e.get("roles") or [])[:10])) or "see the audit"
         return Q("indexer roles that lose access to the old alerts", [
             ("Roles", roles), ("Why", "they name the finding streams exactly; when the old alerts are switched on they lose every module")], [
-            choice("stop here: fix these roles on the 5.x indexer, then run the same command again (recommended)", lambda *_: None, result=STOP),
+            choice("stop here: fix these roles on the Wazuh 5.0.0 indexer, then run the same command again (recommended)", lambda *_: None, result=STOP),
             choice("switch the old alerts on anyway; these roles lose access", act("accept"))], 1, where)
     ch = e.get("choices") or []
     return Q(sec.replace("-", " "), [("Question", e.get("question", ""))],
@@ -633,7 +633,7 @@ def stop_words(q):
     roles = next((t for l, t in q.facts if l == "Roles"), "")
     if q.title.startswith("indexer roles"):
         return ("Stopped: your old alerts are loaded but not shown yet: the indexer roles %s would lose access to them. Fix "
-                "these roles on the Wazuh 5.x indexer, then run the same command again (or run it with --ask to show them "
+                "these roles on the Wazuh 5.0.0 indexer, then run the same command again (or run it with --ask to show them "
                 "anyway)." % roles)
     return "Stopped: %s. Run the same command again with --ask to answer it yourself." % q.title
 

@@ -722,7 +722,7 @@ def import_settings(a, conn, st, state, state_path, rep):
     stock_heap = {"-Xms1g", "-Xmx1g", "-Xms1024m", "-Xmx1024m"}
     if heap and not set(heap) <= stock_heap:
         rep.add("jvm", "heap", "left to the user", f"4.x ran with {heap} (jvm.options says {filed or 'nothing'}, the last argument wins); "
-                "Wazuh 5.x sizes its own heap: set it in /etc/wazuh-indexer/jvm.options if the host is the same")
+                "Wazuh 5.0.0 sizes its own heap: set it in /etc/wazuh-indexer/jvm.options if the host is the same")
     else:
         rep.add("jvm", "heap", "stock", f"4.x ran with the package's own heap ({heap or 'its default'}): nothing to carry")
     # keystore

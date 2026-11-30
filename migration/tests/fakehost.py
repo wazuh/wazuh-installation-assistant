@@ -331,7 +331,7 @@ st_p = arg("--state")
 st = json.load(open(st_p)) if os.path.exists(st_p) else {"agents": {}}
 if cmd == "preflight":
     print("preflight: %d agent(s), %d connected" % (len(reg), sum(1 for a in w["v5"].get("connected", []))))
-    # E19-cluster-rpm R1: as the real one, the plan names the agents Wazuh 5.x already lists on 5.x (read before any request)
+    # E19-cluster-rpm R1: as the real one, the plan names the agents Wazuh 5.0.0 already lists on 5.x (read before any request)
     print("  skipped: none; already on target: %s" % (", ".join(i for i in sorted(reg) if reg[i][2] == "5.0.0") or "none"))
 elif cmd == "run":
     if os.environ.get("FAKE_UPGRADE_SLEEP"):
@@ -341,7 +341,7 @@ elif cmd == "run":
     up = [i for i in todo if i in conn and not str(reg[i][2]).startswith("5")
           and i not in [x.split(":", 1)[0] for x in os.environ.get("FAKE_NAME_AGENTS", "").split()]]
     nv = [i for i in reg if i in os.environ.get("FAKE_NEVER", "").split()]
-    print("upgrade plan: %d agent(s) to upgrade in this run; %d in all, %d already on 5.x, %d never connected" % (   # as the real one (E17)
+    print("upgrade plan: %d agent(s) to upgrade in this run; %d in all, %d already on Wazuh 5.0.0, %d never connected" % (   # as the real one (E17)
         len(up), len(reg) - len(nv), sum(1 for i in reg if st["agents"].get(i, {}).get("state") == "upgraded"), len(nv)))
     print("wave 1 (canary): %s" % ", ".join(up or ["none"]))
     if os.environ.get("FAKE_NO_PACKAGES") and not arg("--wpk-repo"):   # a 5.x that is no published release: no package
@@ -370,7 +370,7 @@ elif cmd == "run":
         else:
             st["agents"][i] = {"name": reg[i][0], "state": "waiting-for-agent", "reason": "agent is disconnected"}
     json.dump(st, open(st_p, "w")); save(w)
-elif cmd == "trust-audit":       # as the real one: every agent Wazuh 5.x lists on 5.x (E20: one upgraded by hand too)
+elif cmd == "trust-audit":       # as the real one: every agent Wazuh 5.0.0 lists on 5.x (E20: one upgraded by hand too)
     for i in sorted(reg):
         if str(reg[i][2]).startswith("5") and i in w["v5"].get("connected", []):
             print("%s %s 5.0.0 trust verification_mode=full" % (i, reg[i][0]))

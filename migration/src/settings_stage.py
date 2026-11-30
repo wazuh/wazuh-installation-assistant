@@ -85,7 +85,7 @@ def section(d, name, group=None):
 ANSWERS = {
     "settings": {"keep": "carry the 4.x value as it is; it must satisfy what 'asks' and 'allowed' say, else the answer is refused",
                  "replace": "write the value given in \"value\" instead; it must satisfy the same constraint",
-                 "omit": "do not carry this option: the installed 5.x file keeps its own value or default"},
+                 "omit": "do not carry this option: the installed Wazuh 5.0.0 file keeps its own value or default"},
     "groups": {"keep": "keep the option in the group's agent.conf as it is",
                "replace": "write the value given in \"value\" instead",
                "omit": "remove the option from the group's agent.conf"},
@@ -154,24 +154,24 @@ def tool_decides(e, key, q, group=None):
     name = re.sub(r"\[[0-9]+\]", "", opt.replace("/ossec_config/", "", 1)).strip("/")
     where = ("group %s, " % group) if group else ""
     if (q or {}).get("rule") == "xml.duplicate" or "accepts the option once" in ((q or {}).get("allowed") or ""):
-        DECIDED.append("%s%s in %s is set more than once; 5.x accepts it once, so 5.x keeps its own value. Set your value "
-                       "again on 5.x after the migration if you need it" % (where, name, src))
+        DECIDED.append("%s%s in %s is set more than once; Wazuh 5.0.0 accepts it once, so Wazuh 5.0.0 keeps its own value. Set your value "
+                       "again on Wazuh 5.0.0 after the migration if you need it" % (where, name, src))
     elif "has no such section" in ((q or {}).get("allowed") or "") and name.rsplit("/", 1)[-1] == "agent-upgrade":
-        DECIDED.append("%sagent-upgrade in %s: 5.x has no such section; its repository and on/off setting are carried to "
+        DECIDED.append("%sagent-upgrade in %s: Wazuh 5.0.0 has no such section; its repository and on/off setting are carried to "
                        "<task-manager> (wpk_repository, upgrade_enabled), the rest is left out" % (where, src))
     elif "has no such section" in ((q or {}).get("allowed") or ""):
-        DECIDED.append("%s%s output in %s: 5.x has none; it is left out. Set it up again on 5.x if you need it"
+        DECIDED.append("%s%s output in %s: Wazuh 5.0.0 has none; it is left out. Set it up again on Wazuh 5.0.0 if you need it"
                        % (where, re.sub(r"_output$", "", name.rsplit("/", 1)[-1]), src) if name.endswith("_output") else
-                       "%s%s in %s: 5.x has no such section; it is left out. Set it up again on 5.x if you need it" % (where, name, src))
+                       "%s%s in %s: Wazuh 5.0.0 has no such section; it is left out. Set it up again on Wazuh 5.0.0 if you need it" % (where, name, src))
     else:
-        DECIDED.append("%s%s in %s: 5.x cannot use it; it is left out (5.x uses its own value)" % (where, name, src))
+        DECIDED.append("%s%s in %s: Wazuh 5.0.0 cannot use it; it is left out (Wazuh 5.0.0 uses its own value)" % (where, name, src))
     return True
 
 
 def question(name, row):
     """OF1: the question an entry asks, from the converter's report row: the option, what is asked (the
     converter's own text, e.g. "Read by wazuh-manager-modulesd with range 1..600: this value would stop ..."), the
-    answers allowed and what each does, and for an internal option the 5.x build's range. The 4.x value itself is not
+    answers allowed and what each does, and for an internal option the Wazuh 5.0.0 build's range. The 4.x value itself is not
     repeated: the converter masks every value, which may hold a credential."""
     if not row:
         return {"asks": "see the converter's report (no report row for this id)", "answers": ANSWERS["groups" if name.startswith("groups") else "settings"]}
@@ -182,16 +182,16 @@ def question(name, row):
         ans = {"omit": ans["omit"]}
         q["allowed"] = "omit only: reconcile the 4.x file by hand if the option must stay"
     import re
-    m = re.search(r"range (-?[0-9]+)\.\.(-?[0-9]+)", row.get("action") or "")   # the converter's text names the 5.x range of the renamed key
+    m = re.search(r"range (-?[0-9]+)\.\.(-?[0-9]+)", row.get("action") or "")   # the converter's text names the Wazuh 5.0.0 range of the renamed key
     if m:
-        q["allowed"] = "an integer from %s to %s (the 5.x build's range table)" % m.groups()
+        q["allowed"] = "an integer from %s to %s (the Wazuh 5.0.0 build's range table)" % m.groups()
     q["answers"] = ans
     return q
 
 
 def removed_section(i, row):
     """The one entry a row is asked under, or None. A removed-section row belongs to its section
-    ("ossec.conf:/ossec_config[3]/syslog_output[1]"): 5.x removed the whole section and only "omit" is accepted for each of
+    ("ossec.conf:/ossec_config[3]/syslog_output[1]"): Wazuh 5.0.0 removed the whole section and only "omit" is accepted for each of
     its options, so the section is asked once, not once per option (syslog_output asked format, level, port and server
     separately). A duplicate-option row belongs to the option without its positions ("ossec.conf:/ossec_config/remote/
     queue_size"): every copy takes the same one answer, omit, so the duplicate is asked once, not once per copy."""
@@ -216,18 +216,18 @@ def section_question(name, key, row, n):
     src = (row or {}).get("source") or (key.split(":", 1)[0] if ":" in key else "ossec.conf")
     if (row or {}).get("rule") == "xml.duplicate":
         opt = q["option"].replace("/ossec_config/", "", 1).strip("/")
-        q["asks"] = ("The 4.x %s sets %s %d times where 5.x accepts it once, so none of the copies is carried: the 5.x "
+        q["asks"] = ("The 4.x %s sets %s %d times where Wazuh 5.0.0 accepts it once, so none of the copies is carried: the Wazuh 5.0.0 "
                      "file keeps its own value. Answer \"omit\" to go on that way; if you need your own value, set it again "
-                     "on 5.x after the migration. One answer covers every copy." % (src, opt, n))
-        q["allowed"] = "omit only: 5.x accepts the option once"
-        q["answers"] = {"omit": "do not carry the option; the 5.x file keeps its own value"}
+                     "on Wazuh 5.0.0 after the migration. One answer covers every copy." % (src, opt, n))
+        q["allowed"] = "omit only: Wazuh 5.0.0 accepts the option once"
+        q["answers"] = {"omit": "do not carry the option; the Wazuh 5.0.0 file keeps its own value"}
         return q
     sec = re.sub(r"\[[0-9]+\]$", "", q["option"].rsplit("/", 1)[-1])
-    q["asks"] = ("5.x has no %s section: the 4.x %s sets it (%d option(s) that differ from the 4.x defaults), and it cannot be "
-                 "carried. Answer \"omit\" to go on without it; if you need what it did, set it up again on 5.x after the "
+    q["asks"] = ("Wazuh 5.0.0 has no %s section: the 4.x %s sets it (%d option(s) that differ from the 4.x defaults), and it cannot be "
+                 "carried. Answer \"omit\" to go on without it; if you need what it did, set it up again on Wazuh 5.0.0 after the "
                  "migration. One answer covers the whole section." % (sec, src, n))
-    q["allowed"] = "omit only: 5.x has no such section"
-    q["answers"] = {"omit": "do not carry this section; 5.x removed it"}
+    q["allowed"] = "omit only: Wazuh 5.0.0 has no such section"
+    q["answers"] = {"omit": "do not carry this section; Wazuh 5.0.0 removed it"}
     return q
 
 
@@ -730,8 +730,8 @@ def cmd_groups(a):
         if e is not None:
             pconf = os.path.join(os.path.dirname(os.path.abspath(post)), e["agent_conf"]) if e.get("agent_conf") else None
             if pconf is None or same_conf(os.path.join(a.shared, g, "agent.conf"), pconf):
-                # E18-cluster-deb D1: the agent upgrade set this group for Wazuh 5.x agents, from the same 4.x file
-                print("group %s: as the agent upgrade left it for Wazuh 5.x agents: not changed" % g)
+                # E18-cluster-deb D1: the agent upgrade set this group for Wazuh 5.0.0 agents, from the same 4.x file
+                print("group %s: as the agent upgrade left it for Wazuh 5.0.0 agents: not changed" % g)
                 if pconf and not a.dry_run:
                     record_upload(a.work, g, pconf, src, a.phase)
                 result["applied"].append({"group": g, "actions": [], "kept": "post-upgrade"})
@@ -752,7 +752,7 @@ def cmd_groups(a):
         for kind, v in actions:
             if kind == "upload":
                 if same_conf(os.path.join(a.shared, g, "agent.conf"), v):
-                    # E17 (S4): 5.x holds this file already: not sent again (by content); recorded as the expected one
+                    # E17 (S4): Wazuh 5.0.0 holds this file already: not sent again (by content); recorded as the expected one
                     print("group %s: agent.conf already as cleaned: not sent again" % g)
                     record_upload(a.work, g, v, src, a.phase)
                     continue
@@ -803,10 +803,10 @@ def conf_digest(path):
 
 
 def post_done(record, groups, g):
-    """E18-cluster-deb D1: the post-upgrade pass's record of group g (its agents all run Wazuh 5.x) when it was made from
+    """E18-cluster-deb D1: the post-upgrade pass's record of group g (its agents all run Wazuh 5.0.0) when it was made from
     the same 4.x file as this one; else None. An unchanged later import leaves such a group as the agent upgrade left it:
     before, the pre-upgrade pass carried the 4.x files back, and the identity stage sent the 4.x agent.conf back and
-    restarted the manager (pci-scope: the upgrade had taken out its labels, which Wazuh 5.x agents do not use)."""
+    restarted the manager (pci-scope: the upgrade had taken out its labels, which Wazuh 5.0.0 agents do not use)."""
     if not record:
         return None
     try:

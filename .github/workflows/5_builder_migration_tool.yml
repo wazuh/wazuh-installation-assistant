@@ -1,7 +1,7 @@
 run-name: Build Migration Tool ${{ inputs.id }} - Branch ${{ github.ref_name }} - Launched by @${{ github.actor }}
 name: (5.x) Build Migration Tool
 
-# Builds wazuh-migrate.sh, the Wazuh 4.x to 5.x migration tool as one file (migration/), with the ruleset migration tool
+# Builds wazuh-migrate.sh, the Wazuh 4.14.x to Wazuh 5.0.0 migration tool as one file (migration/), with the ruleset tool
 # (rmig, tools/ruleset-migration of wazuh/intelligence-data) embedded at the reference given, so every build carries the
 # current one. Before the build it runs the ruleset tool's own tests and the migration unit tests: a broken ruleset tool
 # fails the build, not a user's import. The ruleset tool's repository is private: the repository secret GH_CLONE_TOKEN

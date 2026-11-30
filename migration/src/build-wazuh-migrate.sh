@@ -101,9 +101,9 @@ SHA=$(sha256sum "$STAGE/payload.tgz" | cut -d' ' -f1)
 {
 cat <<'LAUNCHER' | sed -e "s|@FP@|$FP|" -e "s|@RMIG@|$RMIG|" -e "s|@RMIGC@|$RMIG_COMMIT|" -e "s|@RMIGFP@|$RMIG_FP|" -e "s|@SHA@|$SHA|" -e "s|@IDENTITY@|$IDENTITY|" -e "s|@IDSHA@|$ID_SHA|"
 #!/usr/bin/env bash
-# wazuh-migrate.sh - Wazuh 4.14.x to 5.x as one file, in two steps. As root on the Wazuh 4.x all-in-one, while it keeps
-# running: `wazuh-migrate.sh export` writes one encrypted file (it asks for a passphrase). Install Wazuh 5.x your own
-# way, then as root on it: `wazuh-migrate.sh import FILE` loads it (it asks the passphrase, and in a terminal every
+# wazuh-migrate.sh - any Wazuh 4.14.x to Wazuh 5.0.0 only, as one file, in two steps. As root on the
+# Wazuh 4.14.x all-in-one, while it keeps running: `wazuh-migrate.sh export` writes one encrypted file (it asks for a
+# passphrase). Install Wazuh 5.0.0 your own way, then as root on it: `wazuh-migrate.sh import FILE` loads it (it asks the passphrase, and in a terminal every
 # question, Enter taking the recommended answer). Later, `wazuh-migrate.sh import --upgrade-agents` upgrades the agents.
 #   --version     the tool fingerprint, the ruleset tool commit and the identity tool it carries
 #   --self-test   checks the embedded tool (sha256, fingerprints, syntax); changes nothing

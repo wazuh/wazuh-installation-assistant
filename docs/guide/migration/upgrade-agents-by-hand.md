@@ -3,16 +3,16 @@
 You can upgrade an agent yourself, without the migration tool. This worked in a lab for a Linux agent (Red Hat 9,
 `.rpm` package) and for a Windows agent (Windows Server 2022), in about two minutes each.
 
-Do the steps in this order. The program of step 5 comes with the Wazuh 5.x package, so a Wazuh 4.x agent does not have
+Do the steps in this order. The program of step 5 comes with the Wazuh 5.0.0 package, so a Wazuh 4.x agent does not have
 it yet. Run the commands as root on Linux, and in PowerShell as Administrator on Windows.
 
-## 1. Get the Wazuh 5.x agent package
+## 1. Get the Wazuh 5.0.0 agent package
 
 Get the package for the agent's system:
 
-- For a published release: packages.wazuh.com. The last lines of the Wazuh 5.x installation point to the agent
+- For a published release: packages.wazuh.com. The last lines of the Wazuh 5.0.0 installation point to the agent
   installation guide.
-- For a development build: the `artifact_urls.yaml` that Wazuh 5.x was installed from lists it
+- For a development build: the `artifact_urls.yaml` that Wazuh 5.0.0 was installed from lists it
   (`wazuh_agent_x86_64_rpm`, `wazuh_agent_amd64_deb`, `wazuh_agent_windows`, ...).
 
 Download it on the agent's machine, for example into `/root` or `C:\`, with its address (URL) and file name:
@@ -33,7 +33,7 @@ In the commands below, use the file name of your package.
 
 ## 2. Install it over the Wazuh 4.x agent
 
-Run this in the folder where the file is. The agent keeps its ID and key, and restarts on Wazuh 5.x by itself, still
+Run this in the folder where the file is. The agent keeps its ID and key, and restarts on Wazuh 5.0.0 by itself, still
 on its old manager address. Until step 5 it does not check that it talks to your manager: its log says "TLS
 verification is DISABLED".
 
@@ -63,11 +63,11 @@ verification is DISABLED".
 
 ## 3. Set its manager address
 
-Set the agent's manager address to an address in the Wazuh 5.x certificate. Most often it is the manager's IP
+Set the agent's manager address to an address in the Wazuh 5.0.0 certificate. Most often it is the manager's IP
 address, the one the tool's line names. It is the `<address>` inside `<client><server>` in the agent's `ossec.conf`:
 
 - Linux: `/var/ossec/etc/ossec.conf`
-- Windows: `C:\Program Files (x86)\ossec-agent\ossec.conf` (the Wazuh 5.x package keeps that folder).
+- Windows: `C:\Program Files (x86)\ossec-agent\ossec.conf` (the Wazuh 5.0.0 package keeps that folder).
 
 Change it with a text editor, or with these commands. Replace `OLD` with the address it has now and `IP` with the new
 one:
@@ -90,9 +90,9 @@ one:
   Select-String -Path $f -Pattern "<address>"
   ```
 
-## 4. Make an enrollment token on the Wazuh 5.x manager
+## 4. Make an enrollment token on the Wazuh 5.0.0 manager
 
-On the Wazuh 5.x manager (on a cluster, on the master), with `IP` the address of step 3:
+On the Wazuh 5.0.0 manager (on a cluster, on the master), with `IP` the address of step 3:
 
 ```
 umask 077
@@ -133,11 +133,11 @@ on the manager (`/root/agent.token`).
 
 ## After the upgrade
 
-Step 5 is needed: Wazuh 5.x does not send its CA to an agent upgraded by hand.
+Step 5 is needed: Wazuh 5.0.0 does not send its CA to an agent upgraded by hand.
 
 The agent's settings end as after the tool's upgrade: its `ossec.conf` stays the Wazuh 4.x one, with the new address.
-A later `--upgrade-agents` shows the agent as "already on Wazuh 5.x and connected securely to your manager" and never
+A later `--upgrade-agents` shows the agent as "already on Wazuh 5.0.0 and connected securely to your manager" and never
 asks it again.
 
-Not tried yet: macOS (its Wazuh 5.x installer stops when the CA is missing, so these steps do not apply as they are),
+Not tried yet: macOS (its Wazuh 5.0.0 installer stops when the CA is missing, so these steps do not apply as they are),
 `.deb` packages, and the `WAZUH_ENROLLMENT_TOKEN` setting the package mentions while it installs.

@@ -31,13 +31,13 @@ import time
 # ------------------------------------------------------------------------------------------------ the words
 PHASES = {
     "export": "Copying from Wazuh 4.x (it keeps running; nothing on it changes)",
-    "plan": "Comparing your settings and rules with this Wazuh 5.x",
-    "import": "Loading into Wazuh 5.x",
-    "agents": "Upgrading your agents to Wazuh 5.x",
+    "plan": "Comparing your settings and rules with this Wazuh 5.0.0",
+    "import": "Loading into Wazuh 5.0.0",
+    "agents": "Upgrading your agents to Wazuh 5.0.0",
 }
 PHASES_CLUSTER = dict(PHASES, export="Copying from your Wazuh 4.x cluster (it keeps running; nothing on any node changes)",
-                      plan="Comparing your settings and rules with this Wazuh 5.x cluster",
-                      **{"import": "Loading into your Wazuh 5.x cluster"})
+                      plan="Comparing your settings and rules with this Wazuh 5.0.0 cluster",
+                      **{"import": "Loading into your Wazuh 5.0.0 cluster"})
 
 # (description of the step, as the step lines name it) -> (shown when it ends, or None; what it does, for the waits)
 STEPS = (
@@ -55,9 +55,9 @@ STEPS = (
     (r"^agents: what Wazuh 4\.x knows", None, "reading what Wazuh 4.x knows of your agents"),
     (r"^stop Wazuh 4\.x", None, "stopping Wazuh 4.x"),
     # import: the questions
-    (r"^settings: which Wazuh 4.x settings go", None, "pairing the Wazuh 4.x managers with the Wazuh 5.x ones"),
-    (r"^settings: compare with", None, "comparing your settings with Wazuh 5.x"),
-    (r"^ruleset: convert your rules", "Your rules converted for Wazuh 5.x", "converting your rules"),
+    (r"^settings: which Wazuh 4.x settings go", None, "pairing the Wazuh 4.x managers with the Wazuh 5.0.0 ones"),
+    (r"^settings: compare with", None, "comparing your settings with Wazuh 5.0.0"),
+    (r"^ruleset: convert your rules", "Your rules converted for Wazuh 5.0.0", "converting your rules"),
     # import: the parts
     (r"^agents: register", "Agents registered with their IDs and keys", "registering your agents"),
     (r"^agents: groups of", None, "creating your agent groups"),
@@ -72,7 +72,7 @@ STEPS = (
     (r"^settings: what was loaded", None, "noting what was loaded"),
     (r"^ruleset: load and check", "Your rules loaded and checked against your old alerts", "checking your rules against your old alerts"),
     (r"^ruleset: activate", None, "activating your rules"),
-    (r"^ruleset: wait until", None, "waiting until Wazuh 5.x uses your rules"),
+    (r"^ruleset: wait until", None, "waiting until Wazuh 5.0.0 uses your rules"),
     (r"^alerts: load", "Old alerts loaded", "loading your old alerts"),
     (r"^alerts: count", None, "counting the loaded alerts"),
     (r"^alerts: check who can read", "Old alerts visible in the dashboard", "checking who can read your old alerts"),
@@ -197,8 +197,8 @@ class Words:
             return ("once", "   The tool decided%s: %s" % (" (on %s)" % node if node else "", m.group(1)))
         m = re.match(r"^left for after the migration: (.*?) \(it builds on the 4\.x stock (\S+) (\S+)\); it is not migrated", b)
         if m:
-            return ("once", "   %s is left out (it builds on the 4.x %s %s, which Wazuh 5.x does not have): set it up again "
-                            "on Wazuh 5.x after the import." % (m.group(1)[:1].upper() + m.group(1)[1:], m.group(2), m.group(3)))
+            return ("once", "   %s is left out (it builds on the 4.x %s %s, which Wazuh 5.0.0 does not have): set it up again "
+                            "on Wazuh 5.0.0 after the import." % (m.group(1)[:1].upper() + m.group(1)[1:], m.group(2), m.group(3)))
         m = re.match(r"^=== FAILED: (.*?)\. Its (?:log|output): (\S+)$", b)
         if m:
             _, doing = step_words(m.group(1))
@@ -236,7 +236,7 @@ ASKED = re.compile(r"\[(\d{3,})\] requested\b")
 UPGRADED = re.compile(r"\[(\d{3,})\] upgraded: ")
 WAITING = re.compile(r"waiting for \d+ agent\(s\): (.*?); the manager offers an upgrade to a 4\.x agent on its poll(?:, every (\d+)s)?")
 LIMIT = re.compile(r"^wait limit: (\d\d:\d\d)(?: at (\d+))?")
-PLAN = re.compile(r"^upgrade plan: (\d+) agent\(s\)[^;]*(?:; (\d+) in all, (\d+) already on 5\.x, (\d+) never connected)?")
+PLAN = re.compile(r"^upgrade plan: (\d+) agent\(s\)[^;]*(?:; (\d+) in all, (\d+) already on Wazuh 5\.0\.0, (\d+) never connected)?")
 CLOSED = re.compile(r"\[(\d{3,})\] (failed|expired|refused|upgraded-not-connecting): (.*)$")
 
 
@@ -254,7 +254,7 @@ SYNC = re.compile(r"^ruleset sync: waiting up to (\d+) s until the manager uses 
 
 def sync_words(secs):
     m = max(1, (int(secs) + 59) // 60)
-    return "   Waiting until Wazuh 5.x uses your rules, before your agents come in (at most %d min)" % m
+    return "   Waiting until Wazuh 5.0.0 uses your rules, before your agents come in (at most %d min)" % m
 
 
 def part_line(label, status):
@@ -285,14 +285,14 @@ def at_words(hhmm, epoch):
 def failed_words(state, reason):
     """E17-cluster-rpm P4: an agent that did not upgrade, said when it happens, in plain words (the log keeps the rest)."""
     if state == "upgraded-not-connecting":
-        return ("it installed Wazuh 5.x but does not connect: its log on the agent (ossec.log) says why; most often the "
-                "address it uses for the manager is not one the Wazuh 5.x certificate carries")
+        return ("it installed Wazuh 5.0.0 but does not connect: its log on the agent (ossec.log) says why; most often the "
+                "address it uses for the manager is not one the Wazuh 5.0.0 certificate carries")
     if state == "expired":
         return "it did not check in before the request ran out: run the upgrade again once it is connected"
     m = re.search(r"upgrade result error (\d+)", reason or "")
     if m and m.group(1) == "2":
         return ("its installer stopped and it stays on Wazuh 4.x: most often the address it uses for the manager is not "
-                "one the Wazuh 5.x certificate carries; its upgrade log on the agent says why (/var/ossec/logs/upgrade.log; "
+                "one the Wazuh 5.0.0 certificate carries; its upgrade log on the agent says why (/var/ossec/logs/upgrade.log; "
                 "on Windows, upgrade\\upgrade.log in the agent's folder)")      # E18-cluster-rpm R2: not ossec.log
     return "it stays on Wazuh 4.x: %s" % re.sub(r";\s*still on \S+$", "", reason or "no reason given")
 
@@ -387,8 +387,8 @@ class Agents:
         # E15-cluster-deb: one count rule throughout (those that never connected are left out of every line, said once
         # and only when there are some, E17 C4). E17-cluster-rpm P5: every agent is counted, those an earlier run
         # upgraded too, as the last line counts them ("1 of 1" then "1 of 4" before)
-        # B10 (E22 item 6): with agents already on Wazuh 5.x when the run began (an earlier run, or by hand), the line
-        # counts agents on Wazuh 5.x, as the last line does, and says how many were so before ("Agents upgraded: 3 of 4"
+        # B10 (E22 item 6): with agents already on Wazuh 5.0.0 when the run began (an earlier run, or by hand), the line
+        # counts agents on Wazuh 5.0.0, as the last line does, and says how many were so before ("Agents upgraded: 3 of 4"
         # counted them as upgraded by this run)
         note = ""
         if self.first:
@@ -398,7 +398,7 @@ class Agents:
             self.first = False
         tot = self.total if self.total is not None else len(self.planned | self.done)
         n = self.already + len(self.done)
-        line = "   %s: %d of %d%s%s" % ("Agents on Wazuh 5.x" if self.already else "Agents upgraded", n, max(tot, n), note, text)
+        line = "   %s: %d of %d%s%s" % ("Agents on Wazuh 5.0.0" if self.already else "Agents upgraded", n, max(tot, n), note, text)
         self.last = time.time()
         if wait:
             # B11 (E23-cluster-deb D3: the same wait line 14 times): a wait line is said again only when it changes, or

@@ -1,6 +1,6 @@
 # All in one
 
-Migrate an all-in-one deployment (every Wazuh 4.x component on one machine) to 5.0 with the migration tool. Read
+Migrate an all-in-one deployment (every Wazuh 4.x component on one machine) to Wazuh 5.0.0 with the migration tool. Read
 [Migration from 4.x](./migration.md) first: it says what is carried and the differences between the two paths. Each
 step links the page that explains it.
 
@@ -14,7 +14,7 @@ Wazuh 4.x stays on its host. The export stops only its Wazuh manager and Filebea
 1. **Get ready.** Read [Before you start](./before-you-start.md): what each machine needs, the passphrase, and how to
    get `wazuh-migrate.sh` on both hosts and check it with `--self-test`.
 
-2. **Install 5.0 on the new host.** Follow [All in one](../installation-assistant-deployments/all-in-one.md). If the
+2. **Install Wazuh 5.0.0 on the new host.** Follow [All in one](../installation-assistant-deployments/all-in-one.md). If the
    agents will reach the new host through a DNS name, or through an address that is not on its network interfaces, add
    it with `-as|--agent-san`:
 
@@ -24,7 +24,7 @@ Wazuh 4.x stays on its host. The export stops only its Wazuh manager and Filebea
 
     Do not point any agent to the new host yet: the Wazuh manager does not know them until the import. The 4.x agents
     that reach it before try to enroll again, and an agent that enrolls in that time, such as a new agent, takes an ID
-    that the import needs. See [Install Wazuh 5.x](./install-5x.md).
+    that the import needs. See [Install Wazuh 5.0.0](./install-5x.md).
 
 3. **Export, on the 4.x host.**
 
@@ -34,7 +34,8 @@ Wazuh 4.x stays on its host. The export stops only its Wazuh manager and Filebea
 
     It asks for a passphrase, stops the Wazuh manager and Filebeat, copies everything into one file and says where the
     file is. The Wazuh indexer and the Wazuh dashboard keep running, so you can still consult the 4.x data. From now on,
-    the agents keep their events until they reach 5.x. See [Export from Wazuh 4.x](./export.md).
+    the agents keep their events, up to a limit, until they reach Wazuh 5.0.0, and can lose them when they first
+    connect. See [Export from Wazuh 4.x](./export.md).
 
 4. **Copy the file to the new host**, next to `wazuh-migrate.sh`. It holds your agents' keys: handle it like a
    password.
@@ -46,7 +47,7 @@ Wazuh 4.x stays on its host. The export stops only its Wazuh manager and Filebea
     ```
 
     It asks the passphrase, loads every part, registers the agents last and ends with a "To do later" list. See
-    [Import into Wazuh 5.x](./import.md).
+    [Import into Wazuh 5.0.0](./import.md).
 
 6. **Point the agents to the new host.** Move the DNS name or the address the agents use to the new host: they
    reconnect by themselves, without a restart. Editing `<client><server><address>` in the `ossec.conf` of each agent
@@ -54,7 +55,7 @@ Wazuh 4.x stays on its host. The export stops only its Wazuh manager and Filebea
    settings once on its first connection, and can lose the events it kept then (see
    [The agents come in last](./import.md#the-agents-come-in-last)). Do not remove `client.keys`
    on the agents: each agent connects on port `1514` with its key, without enrolling again. See
-   [Point your agents to Wazuh 5.x](./import.md#point-your-agents-to-wazuh-5x).
+   [Point your agents to Wazuh 5.0.0](./import.md#point-your-agents-to-wazuh-500).
 
 7. **Upgrade the agents**, once they show as connected and you no longer need the rollback:
 
@@ -70,7 +71,7 @@ If Wazuh 4.x has to run while you install and import, start it again with the co
 (`sudo systemctl start wazuh-manager filebeat`), and export again just before you switch. See
 [Export again before you switch Wazuh 4.x off](./export-again.md).
 
-To roll back, stop the Wazuh manager 5.0, start the 4.x one again with `sudo systemctl start wazuh-manager filebeat`,
+To roll back, stop the Wazuh manager 5.0.0, start the 4.x one again with `sudo systemctl start wazuh-manager filebeat`,
 and point the agents back to the 4.x host. This works only for agents that still run 4.x.
 
 When you no longer need the 4.x deployment or the rollback, remove it with the 4.x installation assistant:
@@ -78,13 +79,13 @@ When you no longer need the 4.x deployment or the rollback, remove it with the 4
 
 ## Same host
 
-On the same host, 4.x is removed before 5.0 is installed. Before you choose this path, check its costs:
+On the same host, 4.x is removed before Wazuh 5.0.0 is installed. Before you choose this path, check its costs:
 
 - The downtime lasts from the export's stop of the 4.x Wazuh manager until the import is done.
 - There is no simple rollback: removing 4.x removes its configuration and its data. To go back, you install 4.x again
   and restore your backups.
-- The host must already run an operating system that 5.0 supports. See
-  [Before you start](./before-you-start.md#the-wazuh-5x-machines).
+- The host must already run an operating system that Wazuh 5.0.0 supports. See
+  [Before you start](./before-you-start.md#the-wazuh-500-machines).
 - Once 4.x is removed, the export file is your only copy of the 4.x data.
 
 1. **Get ready and back up.** Read [Before you start](./before-you-start.md) and back up the 4.x deployment.
@@ -108,14 +109,14 @@ On the same host, 4.x is removed before 5.0 is installed. Before you choose this
     sudo bash wazuh-install.sh -u
     ```
 
-    The Wazuh manager 5.0 package refuses to install while a 4.x Wazuh manager is on the host. The export file stays:
+    The Wazuh manager 5.0.0 package refuses to install while a 4.x Wazuh manager is on the host. The export file stays:
     the export never writes it where the removal deletes files.
 
-5. **Install 5.0.** Follow [All in one](../installation-assistant-deployments/all-in-one.md). Run it in another folder
+5. **Install Wazuh 5.0.0.** Follow [All in one](../installation-assistant-deployments/all-in-one.md). Run it in another folder
    than `/root`, or keep your copy of `wazuh-install-files.tar`: `-a` deletes any `wazuh-install-files.tar` in the
-   folder where it runs. Your agents can reach Wazuh 5.x before the import: Wazuh 5.x refuses them until the import
+   folder where it runs. Your agents can reach Wazuh 5.0.0 before the import: Wazuh 5.0.0 refuses them until the import
    registers them, and they cannot enroll again with a new ID (see
-   [Install Wazuh 5.x](./install-5x.md#on-the-same-machine)).
+   [Install Wazuh 5.0.0](./install-5x.md#on-the-same-machine)).
 
 6. **Import.** Copy the file back if you moved it, then:
 
@@ -133,11 +134,11 @@ On the same host, 4.x is removed before 5.0 is installed. Before you choose this
 ## After the migration
 
 - **The "To do later" list.** Each line says what to do. The details are in `/root/wazuh-migrate/import/report.md`.
-- **Agent 000.** Wazuh 5.0 has no agent `000`: to keep watching the host of the Wazuh manager, install a 5.0 agent on
+- **Agent 000.** Wazuh 5.0.0 has no agent `000`: to keep watching the host of the Wazuh manager, install a Wazuh 5.0.0 agent on
   it. See [The manager's own machine (agent 000)](./agent-000.md).
 - **Rootcheck files of the `default` group.** If the 4.x agents log `No rootcheck_files file`, copy the `*.txt` files of
   the 4.x `default` group (`/var/ossec/etc/shared/default/` on a 4.x host you kept) to
-  `/etc/wazuh-manager/shared/default/` on 5.0, with owner `wazuh-manager:wazuh-manager` and mode `0660`. A change to a
+  `/etc/wazuh-manager/shared/default/` on Wazuh 5.0.0, with owner `wazuh-manager:wazuh-manager` and mode `0660`. A change to a
   group's files makes its 4.x agents reload their settings: do it once they have sent what they kept.
 - **The legacy ports.** Once no 4.x agent is left, retire the legacy channel and close ports `1514` and `1515`, as
   described in [Close the legacy ports 1514 and 1515](../security.md#close-the-legacy-ports-1514-and-1515).

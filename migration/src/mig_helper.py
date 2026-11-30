@@ -6,10 +6,10 @@
   source-version <node> <component> <version> ...   every 4.14.x is a source; exit 1 otherwise
   retention-4x <out.json> [alerts|archives]   ISM policies covering the alert (or archive) indices and their delete age;
                                  every policy's body and each index's policy into ism-4x.json beside it
-5.x side (import)
+Wazuh 5.0.0 side (import)
   import-saved-objects <ndjson> custom dashboards as a view of the migrated history
   group-versions, feed-status, feed-wait, sync-seen, task-manager-repo, wpk-repo, wpk-guess, repo-norm   the agent upgrade
-  agents-state [OUT]            where the agents are now: connected on 5.x or 4.x, disconnected, never connected
+  agents-state [OUT]            where the agents are now: connected on Wazuh 5.0.0 or 4.x, disconnected, never connected
   decisions-section, ruleset-review, ruleset-answers-differ, ruleset-open, ruleset-merge, ruleset-hints, rmig-check,
   rmig-outcome                  the ruleset tool's questions and outcomes
 Clusters (B2)
@@ -19,7 +19,7 @@ Both
   bundle-settle <dump dir>      a dump of a running 4.x made consistent: the files' own documents counted, the cut said
 
 Credentials come from the environment, never from the command line:
-  V4_API_PASSWORD, V4_INDEXER_ADMIN_PASSWORD (4.x);  the 5.x ones are read from the export/credentials.env files.
+  V4_API_PASSWORD, V4_INDEXER_ADMIN_PASSWORD (4.x);  the Wazuh 5.0.0 ones are read from the export/credentials.env files.
 """
 import base64, glob, gzip, shutil, hashlib, json, os, re, socket, sqlite3, ssl, subprocess, sys, time, urllib.error, urllib.parse, urllib.request
 
@@ -583,45 +583,41 @@ def _vtuple(v):
 
 
 def source_policy(manifest=None):
-    """(series, minimum) from the build manifest shipped with the tool (manifest/builds.json); no network lookup."""
+    """(series, minimum) from the build manifest shipped with the tool (manifest/builds.json); no network lookup. Any
+    release of the series from the minimum up is a source; the releases it was tested on are only a note there."""
     p = manifest or os.path.join(os.path.dirname(os.path.abspath(__file__)), "manifest", "builds.json")
     with open(p) as f:
         d = json.load(f)
-    return d.get("source_series", "4.14"), d.get("source_min_version") or (d.get("source_4x") or ["4.14.11"])[-1], \
-        d.get("source_max_version") or (d.get("source_4x") or ["4.14.11"])[-1]
+    return d.get("source_series", "4.14"), d.get("source_min_version") or "4.14.0"
 
 
-def source_versions_check(rows, series, minimum, maximum=None):
-    """The supported sources: every 4.14.x from `minimum` to `maximum` (V1-matrix: 4.14.0 to 4.14.11, each tested).
+def source_versions_check(rows, series, minimum):
+    """The supported sources: every release of `series` (4.14.x) from `minimum` (4.14.0) up, 4.14.12 and later included.
     rows: (node, component, version); an empty version is a component not installed on that node (skipped). Returns
     (refusals, accepted lines)."""
     want, low = tuple(int(x) for x in series.split(".")), _vtuple(minimum)
-    high = _vtuple(maximum) if maximum else None
     bad, good = [], []
     for node, comp, ver in rows:
         if not ver:
             continue
         t = _vtuple(ver)
         if t is None:
-            bad.append("%s on %s: version %r cannot be read: not a 4.14 source the tool knows" % (comp, node, ver))
+            bad.append("%s on %s: version %r cannot be read: not a Wazuh %s.x source" % (comp, node, ver, series))
         elif t[:2] != want:
-            bad.append("%s %s on %s is not a %s source: this tool migrates only %s.x (from %s) to 5.0" % (comp, ver, node, series, series, minimum))
+            bad.append("%s %s on %s is not a Wazuh %s.x source: this tool migrates only Wazuh %s.x to Wazuh 5.0.0" % (comp, ver, node, series, series))
         elif t < low:
-            bad.append("%s %s on %s is older than %s, the oldest release this tool supports: upgrade every node to %s first, "
-                       "then run the export again" % (comp, ver, node, minimum, maximum or minimum))
-        elif high and t[:3] > high:
-            bad.append("%s %s on %s is newer than %s, the newest release this tool supports: use a newer version of this "
-                       "tool" % (comp, ver, node, maximum))
+            bad.append("%s %s on %s is older than %s, the oldest release this tool takes: upgrade every node to Wazuh %s.x "
+                       "first, then run the export again" % (comp, ver, node, minimum, series))
         else:
-            good.append("%s %s on %s (supported: %s to %s, each tested)" % (comp, ver, node, minimum, maximum or minimum))
+            good.append("%s %s on %s (any Wazuh %s.x from %s)" % (comp, ver, node, series, minimum))
     return bad, good
 
 
 def source_version(node, *pairs):
     """source-version <node> <component> <version> [...]: the check for one node's installed packages."""
-    series, minimum, maximum = source_policy()
+    series, minimum = source_policy()
     rows = [(node, pairs[i], pairs[i + 1] if i + 1 < len(pairs) else "") for i in range(0, len(pairs), 2)]
-    bad, good = source_versions_check(rows, series, minimum, maximum)
+    bad, good = source_versions_check(rows, series, minimum)
     for g in good:
         print("source version: %s" % g)
     for b_ in bad:
@@ -774,16 +770,16 @@ REVIEW_ROWS = {"covered by 5.0 stock": "covered", "migrate": "migrate", "needs y
 PERSON_REPORT = "report-for-you.md"
 
 
-PLAIN_ROWS = (   # (count key of review_summary, row name, what it means) in the words of a person with no Wazuh 5.x knowledge
-    ("covered", "Covered by Wazuh 5.x", "Not migrated: a rule Wazuh 5.x ships for the same source detects the same kind of "
+PLAIN_ROWS = (   # (count key of review_summary, row name, what it means) in the words of a person with no Wazuh 5.0.0 knowledge
+    ("covered", "Covered by Wazuh 5.0.0", "Not migrated: a rule Wazuh 5.0.0 ships for the same source detects the same kind of "
      "attack. To migrate them anyway, choose so at the review question."),
     # E21-aio-same 1: at the review question (before loading) the row said the import "switches them on" and "asks you
     # about these" after the person had answered: the words now hold before and after the answers of that round
-    ("migrate", "Migrated", "Converted for Wazuh 5.x. The import loads them and checks them against your old alerts, "
+    ("migrate", "Migrated", "Converted for Wazuh 5.0.0. The import loads them and checks them against your old alerts, "
      "then switches them on if every check passes, or asks you first."),
     ("decision", "Your answers", "Your answers in the terminal decide what happens to them."),
-    ("recipe", "To set up by hand", "Wazuh 5.x cannot express them as rules: the written steps for each one are in %(recipes)s."),
-    ("not_applicable", "Not needed", "Nothing in them changes what Wazuh 5.x detects (they only group or adjust other "
+    ("recipe", "To set up by hand", "Wazuh 5.0.0 cannot express them as rules: the written steps for each one are in %(recipes)s."),
+    ("not_applicable", "Not needed", "Nothing in them changes what Wazuh 5.0.0 detects (they only group or adjust other "
      "rules, or Wazuh 4.x never loaded them)."),
 )
 
@@ -825,8 +821,8 @@ def _decision_rows(rwork, flow, n):
     for label, lo in (("Left out by the tool (recommended)", [r for r in named if r in left and r in by_tool]),
                       ("Left out, as you chose", [r for r in named if r in left and r not in by_tool])):
         if lo:
-            rows.append((label, len(lo), "Each builds on a Wazuh 4.x rule that Wazuh 5.x does not have: %s. "
-                         "Set them up again on Wazuh 5.x if you need them." % "; ".join("%s (on the 4.x %s)" % (r, left[r]) for r in lo[:20])))
+            rows.append((label, len(lo), "Each builds on a Wazuh 4.x rule that Wazuh 5.0.0 does not have: %s. "
+                         "Set them up again on Wazuh 5.0.0 if you need them." % "; ".join("%s (on the 4.x %s)" % (r, left[r]) for r in lo[:20])))
     an = [r for r in named if r in answered and r not in left]
     if an:
         rows.append(("Your answers", len(an), "Answered in the terminal: %s." % ", ".join(an[:20])))
@@ -838,16 +834,16 @@ def _decision_rows(rwork, flow, n):
 
 # E20-aio-same: the Migrated row at the activation question said the import "switches them on" while the person could
 # still keep them off: until the answer it says "if you say yes", then the result
-MIGRATED_WORDS = {"pending": "Converted for Wazuh 5.x, loaded and checked against your old alerts; switched on if you say yes.",
-                  "on": "Converted for Wazuh 5.x, checked against your old alerts and switched on.",
-                  "off": "Converted for Wazuh 5.x and checked against your old alerts; not switched on, as you chose."}
+MIGRATED_WORDS = {"pending": "Converted for Wazuh 5.0.0, loaded and checked against your old alerts; switched on if you say yes.",
+                  "on": "Converted for Wazuh 5.0.0, checked against your old alerts and switched on.",
+                  "off": "Converted for Wazuh 5.0.0 and checked against your old alerts; not switched on, as you chose."}
 
 
 def person_report(rwork, flow=None, activation=None):
     """E17-cluster-deb C8, E18 (A2, D2): the report the review and activation questions point to, in plain words. The
     ruleset tool's own report.md speaks of its codes, files and commands; this one is built from its counts only: what
     happened to the person's rules, what each count means, the rules left out and why, and the full report named for
-    someone who knows Wazuh 5.x. It never asks the person to edit a file (the import asks in the terminal), never lists an
+    someone who knows Wazuh 5.0.0. It never asks the person to edit a file (the import asks in the terminal), never lists an
     answered question as waiting, and names each path once. Returns its path (the full report's when it cannot be
     written)."""
     rep = os.path.join(rwork, "report.md")
@@ -862,8 +858,8 @@ def person_report(rwork, flow=None, activation=None):
     na = not_applicable_items(rwork)
     if counts.get("not_applicable"):
         counts["not_applicable"] = max(0, counts["not_applicable"] - len(not_applicable_items(rwork, stock_too=True)))
-    lines = ["# Your rules on Wazuh 5.x", "",
-             "What the import does with your own rules, decoders and lists. Wazuh 5.x already detects most attacks on the "
+    lines = ["# Your rules on Wazuh 5.0.0", "",
+             "What the import does with your own rules, decoders and lists. Wazuh 5.0.0 already detects most attacks on the "
              "usual sources with its own rules: the import migrates only those of yours it does not cover, after you accept "
              "this review.", ""]
     flow = flow or os.environ.get("MIGRATION_DECISIONS") or ""
@@ -882,7 +878,7 @@ def person_report(rwork, flow=None, activation=None):
         if k == "recipe":       # E19-aio-same A5: which rules
             named = _named_items(rwork, "RECIPE")
             if named:
-                what = what.replace("Wazuh 5.x cannot express them as rules:", "Wazuh 5.x cannot express them as rules (%s):" % ", ".join(named[:20]))
+                what = what.replace("Wazuh 5.0.0 cannot express them as rules:", "Wazuh 5.0.0 cannot express them as rules (%s):" % ", ".join(named[:20]))
         rows.append((name, counts[k], what))
     if rows:
         lines += ["| Your rules | How many | What it means |", "|---|---:|---|"] + ["| %s | %d | %s |" % r for r in rows] + [""]
@@ -893,11 +889,11 @@ def person_report(rwork, flow=None, activation=None):
     except Exception:
         cov = []
     if cov:
-        lines += ["Covered by Wazuh 5.x: " + "; ".join("rule %s by %s" % (r, re.sub(r"\s*\([0-9a-f-]{8,}\)", "", str(st)).replace(" (exact)", ""))
+        lines += ["Covered by Wazuh 5.0.0: " + "; ".join("rule %s by %s" % (r, re.sub(r"\s*\([0-9a-f-]{8,}\)", "", str(st)).replace(" (exact)", ""))
                                                     for r, st in cov[:20]) + ".", ""]
     if na:
-        lines += ["Not needed on Wazuh 5.x: " + "; ".join(na) + ".", ""]
-    lines += ["For someone who knows Wazuh 5.x, the ruleset tool's full report: %s" % rep, ""]
+        lines += ["Not needed on Wazuh 5.0.0: " + "; ".join(na) + ".", ""]
+    lines += ["For someone who knows Wazuh 5.0.0, the ruleset tool's full report: %s" % rep, ""]
     out = os.path.join(rwork, PERSON_REPORT)
     try:
         with open(out, "w") as h:
@@ -989,7 +985,7 @@ def not_applicable_items(rwork, stock_too=False):
         if bool(kind == "list" and STOCK_LISTS.search(ref)) != stock_too:
             continue
         why = next((NOT_APPLICABLE_WHY[c.get("code")] for c in it.get("codes") or [] if c.get("code") in NOT_APPLICABLE_WHY),
-                   "nothing in it changes how Wazuh 5.x works")
+                   "nothing in it changes how Wazuh 5.0.0 works")
         out.append("%s %s (%s)" % (kind, ref, why))
     return out[:20]
 
@@ -1674,7 +1670,7 @@ def wpk_guess(manifest):
 def cluster_nodes(side, out):
     """cluster-nodes 4|5 OUT: the managers of the cluster this master runs, from its Server API (/cluster/nodes on
     loopback): [{"name", "role", "address", "version"}] into OUT, the master first. 4: the 4.x API password
-    (V4_API_PASSWORD); 5: the one the 5.x install published. Unreadable: exit 1 with the reason (rule 19)."""
+    (V4_API_PASSWORD); 5: the one the Wazuh 5.0.0 install published. Unreadable: exit 1 with the reason (rule 19)."""
     pw = os.environ.get("V4_API_PASSWORD") if side == "4" else api_password5()
     if not pw:
         print("cluster-nodes: no Server API password for Wazuh %s.x" % side)
@@ -1755,7 +1751,7 @@ def _seen_lately(ts, within=900):
 
 def agents_state(out=None):
     """E16 (D7, A5): where the agents are now, for the last lines of an import: one JSON object with the IDs that are
-    connected on 5.x, connected on 4.x, disconnected, and never connected (the manager itself left out). Exit 1 when
+    connected on Wazuh 5.0.0, connected on 4.x, disconnected, and never connected (the manager itself left out). Exit 1 when
     the Server API does not answer (the import then keeps its general words)."""
     try:
         api = Api(api_password5())
@@ -1776,10 +1772,10 @@ def agents_state(out=None):
             s["on5" if re.search(r"v?5\.", v) else "on4"].append(i)
         elif st == "never_connected" or not v:
             s["never"].append(i)
-        elif re.search(r"v?5\.", v):     # E17-cluster-rpm P4: on 5.x and not connecting (pointing it again is not the fix)
+        elif re.search(r"v?5\.", v):     # E17-cluster-rpm P4: on Wazuh 5.0.0 and not connecting (pointing it again is not the fix)
             s["off5"].append(i)
         elif _seen_lately(a.get("lastKeepAlive")):
-            # E18-cluster-rpm R1: a 4.x agent this Wazuh 5.x heard from already (a restart of this run cut it off a moment
+            # E18-cluster-rpm R1: a 4.x agent this Wazuh 5.0.0 heard from already (a restart of this run cut it off a moment
             # ago): it points here and comes back by itself; telling the person to point it here was wrong
             s["back"].append(i)
         else:

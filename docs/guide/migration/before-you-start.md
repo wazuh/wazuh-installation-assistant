@@ -4,7 +4,10 @@ Read this page before the export. It lists what each machine needs, how to get t
 
 ## What you need
 
-On the Wazuh 4.x machine and on the Wazuh 5.x machine:
+The versions: any Wazuh 4.14.x on the Wazuh 4.x machine (tested on 4.14.0 to 4.14.11), and Wazuh 5.0.0 on the new one.
+The tool migrates to Wazuh 5.0.0 only. See [Supported versions](migration.md#supported-versions).
+
+On the Wazuh 4.x machine and on the Wazuh 5.0.0 machine:
 
 - bash, Python 3.8 or later (its standard library is enough) and gpg. Ubuntu 22.04 and 24.04, Red Hat Enterprise
   Linux 9 and Amazon Linux 2023 have them by default.
@@ -20,30 +23,30 @@ On a cluster, also:
 
 - On the master: ssh (OpenSSH 7.6 or later), and an SSH user and key that reach the other nodes (root, or a user who
   can use sudo without a password).
-- On the other nodes: bash and base64. On the 5.x workers, Python 3 (when there is none, the tool uses the one Wazuh
-  5.x includes).
+- On the other nodes: bash and base64. On the Wazuh 5.0.0 workers, Python 3 (when there is none, the tool uses the one
+  Wazuh 5.0.0 includes).
 
 The tool carries what else it needs inside its one file:
 
-- The identity tool of Wazuh 5.0 (`wazuh-migrate-identity.py`, from `tools/migration` in `wazuh/wazuh`). It carries
+- The identity tool of Wazuh 5.0.0 (`wazuh-migrate-identity.py`, from `tools/migration` in `wazuh/wazuh`). It carries
   the agents. The file carries it at the commit its build manifest names (`migration/src/manifest/builds.json`).
 - The ruleset migration tool (`rmig`). It converts your own rules, decoders and lists. It is taken when the file is
   built, so each file carries the current one. `./wazuh-migrate.sh --version` names its commit.
 
-## The Wazuh 5.x machines
+## The Wazuh 5.0.0 machines
 
-- **Operating system and hardware.** The recommended operating systems for 5.0 are Amazon Linux 2023, Ubuntu 24.04
+- **Operating system and hardware.** The recommended operating systems for Wazuh 5.0.0 are Amazon Linux 2023, Ubuntu 24.04
   and 26.04, and Red Hat Enterprise Linux 9 and 10. An all-in-one host needs 8 GB of RAM, 4 CPU cores and 20 GB of
   free disk space. See [Requirements](../../ref/getting-started/requirements.md).
-- **Ports.** The 4.x agents connect on `1514/tcp`, and enroll on `1515/tcp`. The agents upgraded to 5.0 connect and
-  enroll on `1517/tcp`. Open the three ports to the agents on the 5.0 Wazuh manager nodes, once the import is done
-  (see [Install Wazuh 5.x](./install-5x.md)).
+- **Ports.** The 4.x agents connect on `1514/tcp`, and enroll on `1515/tcp`. The agents upgraded to Wazuh 5.0.0 connect and
+  enroll on `1517/tcp`. Open the three ports to the agents on the Wazuh manager 5.0.0 nodes, once the import is done
+  (see [Install Wazuh 5.0.0](./install-5x.md)).
 - **Agent address.** Every 4.x agent connects to the address in `<client><server><address>` of its `ossec.conf`. The
-  Wazuh manager 5.0 must be reachable at that address, or you change it on every agent. Once upgraded, a 5.0 agent also
+  Wazuh manager 5.0.0 must be reachable at that address, or you change it on every agent. Once upgraded, a Wazuh 5.0.0 agent also
   checks that this address is in the certificate of the Wazuh manager. On an all-in-one host, the certificate has the
   addresses of the network interfaces of the host. On a cluster, it has the `ip` and `dns` values of each Wazuh manager
   node in `config.yml`. Add a DNS name, a public or NAT address, or a load balancer with `-as|--agent-san` when you
-  install 5.0. See [The address agents dial](../../ref/configuration/command-line-options.md#the-address-agents-dial)
+  install Wazuh 5.0.0. See [The address agents dial](../../ref/configuration/command-line-options.md#the-address-agents-dial)
   and [Agents that reach the manager by a name](./upgrade-agents.md#agents-that-reach-the-manager-by-a-name).
 - **Backup.** Back up the 4.x deployment as described in the 4.x
   [Backup guide](https://documentation.wazuh.com/4.14/migration-guide/creating/wazuh-central-components.html). If the
@@ -58,7 +61,7 @@ The tool is one file, `wazuh-migrate.sh`. Get it in one of these ways:
 - **Build it yourself** from this repository with `bash builder.sh -m`. It writes `wazuh-migrate.sh` at the
   repository root. See [Build the migration tool](../../dev/migration/build.md).
 
-You need the same file on the Wazuh 4.x machine and on the Wazuh 5.x machine. Put it in a folder of root, for example
+You need the same file on the Wazuh 4.x machine and on the Wazuh 5.0.0 machine. Put it in a folder of root, for example
 `/root`, and let root run it:
 
 ```
@@ -94,16 +97,16 @@ It checks that the file is complete and unchanged (its checksum and fingerprints
 read. The last line is `self-test passed`. If it says `self-test FAILED`, or that the file "is damaged or was
 changed", get the file again.
 
-## Choose where Wazuh 5.x goes
+## Choose where Wazuh 5.0.0 goes
 
-You can install Wazuh 5.x in two ways. The tool works with both.
+You can install Wazuh 5.0.0 in two ways. The tool works with both.
 
 - **New machines.** Wazuh 4.x stays on its machines. You can start it again after the export, and export again just
   before you switch it off (see [Export again before you switch Wazuh 4.x off](export-again.md)). Plan how the agents
   will reach the new machines: moving the name or address they already use spares them a restart (see
-  [Point your agents to Wazuh 5.x](import.md#point-your-agents-to-wazuh-5x)).
-- **The same machine.** You export, remove Wazuh 4.x, install Wazuh 5.x and import. The export file is then your only
-  copy of the 4.x data. Read [Install Wazuh 5.x](install-5x.md) before the export: it lists what to copy off the
+  [Point your agents to Wazuh 5.0.0](import.md#point-your-agents-to-wazuh-500)).
+- **The same machine.** You export, remove Wazuh 4.x, install Wazuh 5.0.0 and import. The export file is then your only
+  copy of the 4.x data. Read [Install Wazuh 5.0.0](install-5x.md) before the export: it lists what to copy off the
   machine first.
 
 ## Keep the stop short
@@ -114,9 +117,9 @@ reach a manager again, but only their last few minutes:
 - A Wazuh 4.x Linux agent keeps about its last 1,000 events (about 10 minutes at a normal rate) and drops the older ones.
 - Windows event logs wait in the Windows event log.
 
-Even so, each Wazuh 4.x agent reloads its settings once when it first connects to Wazuh 5.x, and the events it kept can
+Even so, each Wazuh 4.x agent reloads its settings once when it first connects to Wazuh 5.0.0, and the events it kept can
 be lost then, on Linux and on Windows (see [The agents come in last](import.md#the-agents-come-in-last)). So plan to
-install Wazuh 5.x and import soon after the export.
+install Wazuh 5.0.0 and import soon after the export.
 
 ## Choose a passphrase
 

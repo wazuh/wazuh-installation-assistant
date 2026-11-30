@@ -388,7 +388,7 @@ def retention(c, a, targets):
         if pid != a.retention_policy:
             other.append(t)
             print("FOREIGN %s %s" % (t, pid), flush=True)
-            log("retention: %s follows a retention rule set on Wazuh 5.x by someone else (%s): left as it is" % (t, pid))
+            log("retention: %s follows a retention rule set on Wazuh 5.0.0 by someone else (%s): left as it is" % (t, pid))
             continue
         have = e.get("policy_seq_no")
         if have is None and settled:

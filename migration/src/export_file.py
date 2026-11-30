@@ -383,7 +383,7 @@ def check_format(fmt):
     v = fmt.get("format_version")
     if v not in FORMATS_READ:
         raise Refused("this file has export format %s, which this version of the tool does not read (it reads format %s): "
-                      "use the same version of wazuh-migrate that wrote it, or a newer one" % (
+                      "use the wazuh-migrate.sh file that wrote it" % (
                           v, ", ".join(str(x) for x in FORMATS_READ)))
     src = (fmt.get("source") or {}).get("version")
     ok, series = supported_source(src)

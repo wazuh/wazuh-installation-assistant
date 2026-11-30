@@ -7,12 +7,12 @@
 #                            its manager configuration, "python3 yes|no", "host NAME"
 #   remote.sh settings4      a 4.x manager's settings as a tar on standard output (ossec.conf, the internal options,
 #                            api.yaml, the framework's cluster.json, /etc/os-release); reads only
-#   remote.sh idx-creds      a 5.x (or 4.x) indexer node's admin certificate, CA and published passwords as a tar on
+#   remote.sh idx-creds      a Wazuh 5.0.0 (or 4.x) indexer node's admin certificate, CA and published passwords as a tar on
 #                            standard output; reads only
 #   remote.sh stop4          B10 (J-B): a 4.x manager's wazuh-manager and filebeat stopped before the export copies
 #                            (left stopped; the only thing the export changes on a 4.x node)
 #   remote.sh push           the tool's own folder (a tar on standard input) into the node's work folder (700): the
-#                            import's work on a 5.x worker (its settings) runs from there
+#                            import's work on a Wazuh 5.0.0 worker (its settings) runs from there
 #   remote.sh run OP ARGS    the tool's own command on the node (migrate.sh __node OP ARGS), from that folder
 #   remote.sh clean          the node's work folder, overwritten and removed (its parent too when empty)
 set -uo pipefail
@@ -24,7 +24,7 @@ if command -v apt-get >/dev/null 2>&1 && command -v dpkg-query >/dev/null 2>&1; 
 else
   pkgver() { rpm -q --qf '%{VERSION}-%{RELEASE}\n' "$1" 2>/dev/null | grep -v 'not installed' | head -n1 || true; }
 fi
-role_of() { # role_of <conf> <4|5>: single, master or worker, from the <cluster> section (5.x has no <disabled>: always on)
+role_of() { # role_of <conf> <4|5>: single, master or worker, from the <cluster> section (Wazuh 5.0.0 has no <disabled>: always on)
   local t; t=$(sed 's/<!--.*-->//' "$1" 2>/dev/null | tr '\n' ' ' | sed -n 's/.*<cluster>\(.*\)<\/cluster>.*/\1/p')
   [ -n "$t" ] || { echo single; return; }
   if [ "$2" = 4 ] && ! grep -q '<disabled>[[:space:]]*no[[:space:]]*</disabled>' <<<"$t"; then echo single; return; fi

@@ -103,7 +103,7 @@ class ShortScreens(_ScreensLab):
                                        "lose the events it kept during the stop.", "To do later:"])
         # Every setting the settings report says to set up again, in one line (syslog alone before)
         self.assertEqual(lines[11], "  1. %s" % REDO_LINE)
-        self.assertEqual(lines[12], "  2. Wazuh 5.x does not watch its own machine as 4.x did (agent 000). To keep watching it, install a Wazuh agent on it.")
+        self.assertEqual(lines[12], "  2. Wazuh 5.0.0 does not watch its own machine as 4.x did (agent 000). To keep watching it, install a Wazuh agent on it.")
         self.assertRegex(lines[13], r"^  3\. Point your agents to this machine( \(\S+\))?, then run: sudo \S+ import --upgrade-agents$")
         self.assertEqual(lines[14], "Details: %s" % self.home5("report.md"))
         self.assertEqual(len(lines), 15)
@@ -114,7 +114,7 @@ class ShortScreens(_ScreensLab):
         f, _ = self.export()
         rc, out = self.lab.import_(f, "--passphrase-file", self.pf, **SHORT)
         rep = open(self.home5("report.md")).read()
-        for h in ("# Wazuh 4.x import: report", "## To do later", "## What was loaded", "## Where to look in the Wazuh 5.x dashboard",
+        for h in ("# Wazuh 4.x import: report", "## To do later", "## What was loaded", "## Where to look in the Wazuh 5.0.0 dashboard",
                   "## What the tool decided for you", "## Copies kept to go back", "## The other reports"):
             self.assertIn(h, rep)
         self.assertIn("- Old alerts: 5 alert(s), kept 90 days", rep)
@@ -128,7 +128,7 @@ class ShortScreens(_ScreensLab):
     def test_the_long_output_keeps_its_lines(self):   # guard: without a terminal, every line as before
         f, _ = self.export()
         rc, out = self.import_(f)
-        for w in ("Loaded:", "   Old alerts: 5 alert(s), kept 90 days", "Where to look in the Wazuh 5.x dashboard:", "Import finished.",
+        for w in ("Loaded:", "   Old alerts: 5 alert(s), kept 90 days", "Where to look in the Wazuh 5.0.0 dashboard:", "Import finished.",
                   "Kept to go back, root only:"):
             self.assertIn(w, out)
 
@@ -144,7 +144,7 @@ class ShortScreens(_ScreensLab):
         # The short stop in one sentence
         self.assertEqual(lines[9], "Wazuh 4.x is stopped, so nothing arrives after the copy. %sTo start it again meanwhile, sudo "
                                    "systemctl start wazuh-manager filebeat (then export again just before you switch)." % KEEP_LINE)
-        self.assertRegex(lines[10], r"^Next: copy the file to the Wazuh 5\.x machine \(keep it safe: it holds your agents' keys\), "
+        self.assertRegex(lines[10], r"^Next: copy the file to the Wazuh 5\.0\.0 machine \(keep it safe: it holds your agents' keys\), "
                                     r"then run there: sudo \S+ import wazuh-export-\S+\.tar\.gz\.gpg$")
         self.assertRegex(lines[11], r"^Details: \S+/export-\d{8}-\d{6}/report\.md$")
         self.assertEqual(len(lines), 12)
@@ -265,7 +265,7 @@ class ToDoOnlyWhatAPersonDoes(unittest.TestCase):
     def test_the_import_end(self):
         src = open(os.path.join(SRC, "report.py")).read()
         self.assertNotIn('todo.append("New events are not archived', src)
-        self.assertIn("Wazuh 5.x does not watch its manager machines as 4.x did (agent 000 on %s)", src)
+        self.assertIn("Wazuh 5.0.0 does not watch its manager machines as 4.x did (agent 000 on %s)", src)
 
 
 class GuideAgent000AndHandUpgradeToken(unittest.TestCase):
@@ -297,7 +297,7 @@ class GuideImportOrderAndWindows(unittest.TestCase):
         t = guide()
         for w in ("**Keep the stop short.**", "about its last 1,000 events", "Windows event logs wait in the",
                   "**The agents come in last.**",
-                  "Waiting until Wazuh 5.x uses your rules, before\nyour agents come in", "your rules may start a few minutes late",
+                  "Waiting until Wazuh 5.0.0 uses your rules, before\nyour agents come in", "your rules may start a few minutes late",
                   "Windows event logs from your\nWindows agents are not analysed until those agents are upgraded",
                   "in waves, the Windows agents first", "Your agents keep only their last few minutes of events while it is stopped"):
             self.assertIn(w, t)
@@ -358,7 +358,7 @@ class AnImportThatStoppedAtTheAgentsSaysSo(_ScreensLab):
         self.assertNotEqual(todo, "Nothing.")
         self.assertIn("Your agents are not loaded yet", todo)
         self.assertIn("--only agents", todo)
-        self.assertIn("were not migrated: set them up again in Wazuh 5.x", todo)     # the settings line of the first run
+        self.assertIn("were not migrated: set them up again in Wazuh 5.0.0", todo)     # the settings line of the first run
 
     def test_upgrade_agents_refuses_in_plain_words(self):
         rc, out = self.lab.import_("--upgrade-agents")
@@ -382,7 +382,7 @@ class GuideTokenUpgradeReportAndRefusedApi(unittest.TestCase):
         self.addCleanup(lambda: __import__("shutil").rmtree(d, ignore_errors=True))
         os.makedirs(os.path.join(d, "reports"))
         open(os.path.join(d, "reports", "import-section.md"), "w").write(
-            "# Wazuh 4.x import: report\n\n## Where to look in the Wazuh 5.x dashboard\n\n- Agents: Agents management > Summary. "
+            "# Wazuh 4.x import: report\n\n## Where to look in the Wazuh 5.0.0 dashboard\n\n- Agents: Agents management > Summary. "
             "4 still report to Wazuh 4.x: point the address they use to this machine; 1 never connected.\n- Old alerts: Discover.\n")
         REPORT.where_after_upgrade(d)
         t = open(os.path.join(d, "reports", "import-section.md")).read()
@@ -467,7 +467,7 @@ class TheStopSaysWhatThisFileLoaded(_Lab):
         self.assertRegex(out, r"Loaded from this file: users, settings[^.]*\. Not loaded yet: your rules, agents, dashboards, old alerts, archives\.")   # The agents after the rules
         # a refusal a rerun meets again: no rerun proposed, what helps instead; the request stays in the log only
         self.assertNotIn("Run the same command again: it goes on", out)
-        self.assertIn("Wazuh 5.x refused to switch on your rules", out)
+        self.assertIn("Wazuh 5.0.0 refused to switch on your rules", out)
         self.assertIn("--only agents,dashboards,alerts,archives", out)
         self.assertNotIn("/_plugins/", out)
         self.assertIn("/_plugins/_content_manager/promote", open(os.path.join(self.lab.home(self.lab.v5root), "import", "results", "ruleset.activate.log")).read())
@@ -486,7 +486,7 @@ class WordsAndSmall(_Lab):
         t = open(os.path.join(self.lab.home(self.lab.v5root), "import", "reports", "settings-report.md")).read()
         self.assertNotIn("candidate_requires_lab_validation", t)
         self.assertNotIn("No runtime validation was run", t)
-        self.assertIn("Your settings were converted, checked by Wazuh 5.x and applied", t)
+        self.assertIn("Your settings were converted, checked by Wazuh 5.0.0 and applied", t)
         self.assertNotIn(" lab", t)          # No notes to the converter's developers
 
     def test_a_refused_export_says_nothing_about_deleting(self):
@@ -507,7 +507,7 @@ class WordsAndSmall(_Lab):
         open(c, "w").write(t.replace("<logall_json>no</logall_json>", "<logall_json>yes</logall_json>"))
         f, _ = self.export()
         rc, out = self.import_(f)      # The long output (the short screen leaves these words to the report)
-        self.assertIn("Wazuh 4.x kept a copy of every event (archives); Wazuh 5.x has no setting for that, so new events are not archived", out)
+        self.assertIn("Wazuh 4.x kept a copy of every event (archives); Wazuh 5.0.0 has no setting for that, so new events are not archived", out)
         # Nothing to do, so not in the To do list; the report's settings line says it
         self.assertNotRegex(out, r"  \d\. New events are not archived")
         rep = open(os.path.join(self.lab.home(self.lab.v5root), "import", "report.md")).read()
@@ -642,7 +642,7 @@ class PlainWordsInTheSettingsReportAndQuestion(_Lab):
         spec.loader.exec_module(A)
         q = A.stock_q({}, "rule:5716", {"used_by": ["rule:100300"]}, {"groups_4x": ["authentication_failed", "sshd"], "proposal": None}, "")
         text = q.title + "\n" + "\n".join("%s: %s" % f for f in q.facts) + "\n" + "\n".join(c["label"] for c in q.choices)
-        self.assertIn("one of your rules depends on a Wazuh 4.x rule that Wazuh 5.x does not have", text)
+        self.assertIn("one of your rules depends on a Wazuh 4.x rule that Wazuh 5.0.0 does not have", text)
         self.assertIn("100300 adds to the Wazuh 4.x rule 5716 (events of authentication failed)", text)   # No "sshd, syslog"
         for x in ("that Wazuh ships", "decisions file", "builds on", "Proposal"):
             self.assertNotIn(x, text)
@@ -733,31 +733,31 @@ class TheWaitSaysWhyAndWhen(unittest.TestCase):
 
     def test_every_wait_line_says_why_and_the_day(self):
         a = self.agents()
-        a.line("upgrade plan: 1 agent(s) to upgrade in this run; 3 in all, 2 already on 5.x, 0 never connected")
+        a.line("upgrade plan: 1 agent(s) to upgrade in this run; 3 in all, 2 already on Wazuh 5.0.0, 0 never connected")
         self.wait(a)
         self.wait(a)
         first, second = a.screen.lines
-        # With agents already on Wazuh 5.x, the line counts agents on Wazuh 5.x, as the last line does
-        self.assertEqual(first, "   Agents on Wazuh 5.x: 2 of 3 (2 of them before this run); waiting for 003: a Wazuh 4.x agent gets "
+        # With agents already on Wazuh 5.0.0, the line counts agents on Wazuh 5.0.0, as the last line does
+        self.assertEqual(first, "   Agents on Wazuh 5.0.0: 2 of 3 (2 of them before this run); waiting for 003: a Wazuh 4.x agent gets "
                                 "its upgrade when it next checks in, every 15 min; this run stops waiting tomorrow at 02:22 UTC at the latest")
-        self.assertEqual(second, "   Agents on Wazuh 5.x: 2 of 3; waiting for 003 (it checks in every 15 min); this run stops waiting "
+        self.assertEqual(second, "   Agents on Wazuh 5.0.0: 2 of 3; waiting for 003 (it checks in every 15 min); this run stops waiting "
                                  "tomorrow at 02:22 UTC at the latest")
 
     def test_never_connected_is_said_only_when_there_are_some(self):
         a = self.agents()
-        a.line("upgrade plan: 3 agent(s) to upgrade in this run; 3 in all, 0 already on 5.x, 1 never connected")
+        a.line("upgrade plan: 3 agent(s) to upgrade in this run; 3 in all, 0 already on Wazuh 5.0.0, 1 never connected")
         self.wait(a)
         self.assertIn("Agents upgraded: 0 of 3 (1 that never connected is not counted)", a.screen.lines[0])
 
     def test_one_count_with_the_agents_an_earlier_run_upgraded(self):
         a = self.agents()
-        a.line("upgrade plan: 1 agent(s) to upgrade in this run; 4 in all, 3 already on 5.x, 1 never connected")
+        a.line("upgrade plan: 1 agent(s) to upgrade in this run; 4 in all, 3 already on Wazuh 5.0.0, 1 never connected")
         a.line("2026-11-27T21:18:00Z [004] upgraded: reports v5.0.0, active")
-        self.assertTrue(a.screen.lines[-1].startswith("   Agents on Wazuh 5.x: 4 of 4"), a.screen.lines)
+        self.assertTrue(a.screen.lines[-1].startswith("   Agents on Wazuh 5.0.0: 4 of 4"), a.screen.lines)
 
     def test_a_failed_agent_is_said_when_it_fails_in_plain_words(self):
         a = self.agents()
-        a.line("upgrade plan: 2 agent(s) to upgrade in this run; 2 in all, 0 already on 5.x, 0 never connected")
+        a.line("upgrade plan: 2 agent(s) to upgrade in this run; 2 in all, 0 already on Wazuh 5.0.0, 0 never connected")
         a.line("2026-11-27T20:47:54Z [004] failed: the agent reported upgrade result error 2: Upgrade failed; still on v4.14.11")
         self.assertIn("004 did not upgrade: its installer stopped and it stays on Wazuh 4.x", a.screen.lines[-1])
         self.assertNotIn("Upgrade failed", a.screen.lines[-1])
@@ -870,7 +870,7 @@ class TheFirstRoundReportWords(unittest.TestCase):
     def test_words_that_hold_before_and_after_the_rounds_answers(self):
         t = self.report()
         self.assertNotIn("switches them on.", t)
-        self.assertIn("| Migrated | 5 | Converted for Wazuh 5.x. The import loads them and checks them against your old alerts, "
+        self.assertIn("| Migrated | 5 | Converted for Wazuh 5.0.0. The import loads them and checks them against your old alerts, "
                       "then switches them on if every check passes, or asks you first. |", t)
         self.assertNotIn("asks you about these", t)
         self.assertIn("| Your answers | 1 | Your answers in the terminal decide these: rule 100300. |", t)
@@ -901,7 +901,7 @@ class AnswersInTheRunsLog(Tmp):
             rc = ask_module().run("./wazuh-migrate.sh", [dec], inp=Lines("2", "30"), out=out)
         self.assertEqual(rc, 0, out.getvalue())
         log = open(logf).read()
-        self.assertIn("Question 1 of 1: a manager setting 5.x cannot use as it is", log)
+        self.assertIn("Question 1 of 1: a manager setting Wazuh 5.0.0 cannot use as it is", log)
         self.assertIn("Your choice [1]: 2\n", log)
         self.assertIn("New value, in seconds: 30\n", log)
         self.assertIn("Answers saved in", log)
@@ -931,7 +931,7 @@ class Wording(Tmp):
         q = A.stock_q({}, "rule:5716", e, {"candidates": ["system-auth"], "proposal": None}, "")
         labels = [c["label"] for c in q.choices]
         self.assertFalse(any("yourself" in l and not l.startswith("stop here") for l in labels), labels)
-        self.assertTrue(labels[-1].startswith("stop here, so someone who knows Wazuh 5.x can say which events match"))   # the plain words
+        self.assertTrue(labels[-1].startswith("stop here, so someone who knows Wazuh 5.0.0 can say which events match"))   # the plain words
         self.assertEqual(q.choices[-1]["result"], A.STOP)
         self.assertFalse(any(c["ask"] for c in q.choices))
 
@@ -1026,7 +1026,7 @@ class EarlierPartsStayInTheReport(_ScreensLab):
         for part in ("Agents:", "Users:", "Settings:", "Old alerts:", "Archives:", "Dashboards:"):
             self.assertIn("- " + part, loaded, rep)
         self.assertNotIn("import the alerts part", loaded)
-        look = rep.split("## Where to look in the Wazuh 5.x dashboard", 1)[1].split("\n## ", 1)[0]
+        look = rep.split("## Where to look in the Wazuh 5.0.0 dashboard", 1)[1].split("\n## ", 1)[0]
         for where in ("Agents:", "Old alerts:", "Your dashboards:"):
             self.assertIn("- " + where, look, rep)
 
@@ -1091,7 +1091,7 @@ def _short_host():
 
 
 class TheSameMachineHasNothingToPoint(_ScreensLab):
-    """Wazuh 5.x on the same machine as Wazuh 4.x: the To-do said "Point your agents to this machine (IP)" though the
+    """Wazuh 5.0.0 on the same machine as Wazuh 4.x: the To-do said "Point your agents to this machine (IP)" though the
     agents already use that address. Agents whose Wazuh 4.x addresses are all this machine's are told there is nothing
     to change on them; the report's agents line says the same."""
 
@@ -1166,9 +1166,9 @@ class AnAgentIdUnderAnotherNameIsSaidPlainly(_ScreensLab):
         f, _ = self.export()
         rc, out = self.lab.import_(f, "--passphrase-file", self.pf, FAKE_IDENTITY_RENAMED="002", **SHORT)
         self.assertEqual(rc, 4, out)
-        self.assertIn("Wazuh 5.x already has an agent with ID 002 under another name: an agent that is not in this file "
-                      "enrolled on Wazuh 5.x before the import", out)
-        self.assertIn("Remove agent 002 in Wazuh 5.x (Agents management > Summary), then run the same command again.", out)
+        self.assertIn("Wazuh 5.0.0 already has an agent with ID 002 under another name: an agent that is not in this file "
+                      "enrolled on Wazuh 5.0.0 before the import", out)
+        self.assertIn("Remove agent 002 in Wazuh 5.0.0 (Agents management > Summary), then run the same command again.", out)
         self.assertNotIn("it goes on from the part that failed", out)
         self.assertNotIn("BLOCKER", out)
 
@@ -1176,12 +1176,12 @@ class AnAgentIdUnderAnotherNameIsSaidPlainly(_ScreensLab):
         f, _ = self.export()
         rc, out = self.lab.import_(f, "--passphrase-file", self.pf, FAKE_IDENTITY_RENAMED="002,003", **SHORT)
         self.assertEqual(rc, 4, out)
-        self.assertIn("Wazuh 5.x already has agents with IDs 002, 003 under other names", out)
-        self.assertIn("Remove agents 002, 003 in Wazuh 5.x", out)
+        self.assertIn("Wazuh 5.0.0 already has agents with IDs 002, 003 under other names", out)
+        self.assertIn("Remove agents 002, 003 in Wazuh 5.0.0", out)
 
 
 class TheReloadOnFirstConnectionIsSaid(_ScreensLab):
-    """Each Wazuh 4.x agent reloads its settings when it first connects to Wazuh 5.x (the group sums differ), and the
+    """Each Wazuh 4.x agent reloads its settings when it first connects to Wazuh 5.0.0 (the group sums differ), and the
     events it kept are lost then; only the docs and the agents log said so. The import screen says it in one line after
     "Import finished.", and the agents' line of report.md says it; only the run that writes the agents."""
 
@@ -1194,7 +1194,7 @@ class TheReloadOnFirstConnectionIsSaid(_ScreensLab):
         self.assertEqual(lines[i + 1], "Each Wazuh 4.x agent reloads once when it first connects, and can lose the "
                                        "events it kept during the stop.")
         rep = open(self.home5("report.md")).read()
-        self.assertIn("each Wazuh 4.x agent reloads its settings once when it first connects to Wazuh 5.x, and the events it "
+        self.assertIn("each Wazuh 4.x agent reloads its settings once when it first connects to Wazuh 5.0.0, and the events it "
                       "kept during the stop can be lost then", rep)
         rc, out = self.lab.import_(f, "--passphrase-file", self.pf, **SHORT)       # a rerun writes no agent: not said
         self.assertEqual(rc, 0, out)
@@ -1209,7 +1209,7 @@ class TheReloadOnFirstConnectionIsSaid(_ScreensLab):
 
 class TheGuideSaysWhatTheImportDoesNow(unittest.TestCase):
     """The guide promised that the events the agents kept are not lost, told to import before the agents can reach
-    Wazuh 5.x (they can, now), said that Windows event logs are kept, had no entry for an agent ID under another name,
+    Wazuh 5.0.0 (they can, now), said that Windows event logs are kept, had no entry for an agent ID under another name,
     and its --version example named only a build fetched from GitHub."""
 
     def test_no_promise_about_the_kept_events(self):
@@ -1225,14 +1225,14 @@ class TheGuideSaysWhatTheImportDoesNow(unittest.TestCase):
 
     def test_agents_may_reach_5x_before_the_import(self):
         t = guide()
-        self.assertNotIn("Import before the agents can reach Wazuh 5.x", t)
-        self.assertIn("**Your agents may reach Wazuh 5.x before the import.**", guide("install-5x"))
-        self.assertIn("Your agents can reach Wazuh 5.x before the import", guide("all-in-one"))
+        self.assertNotIn("Import before the agents can reach Wazuh 5.0.0", t)
+        self.assertIn("**Your agents may reach Wazuh 5.0.0 before the import.**", guide("install-5x"))
+        self.assertIn("Your agents can reach Wazuh 5.0.0 before the import", guide("all-in-one"))
 
     def test_troubleshooting_names_the_other_name_stop(self):
         t = guide("troubleshooting")
-        self.assertIn("Wazuh 5.x already has an agent with ID ... under another name", t)
-        self.assertIn("Remove that agent in Wazuh 5.x (Agents management > Summary), then run the same command again", t)
+        self.assertIn("Wazuh 5.0.0 already has an agent with ID ... under another name", t)
+        self.assertIn("Remove that agent in Wazuh 5.0.0 (Agents management > Summary), then run the same command again", t)
         self.assertIn("There is nothing to run again: the same command goes on and ends", t)
 
     def test_the_version_example_says_both_sources(self):
@@ -1277,3 +1277,87 @@ class TheGuideSaysTheSameAboutKeptEventsAndAgent000(unittest.TestCase):
 
     def test_the_waves_are_explained(self):
         self.assertIn("The first wave takes one agent of each operating system", guide("upgrade-agents"))
+
+
+from cases import DOCS as _DOCS     # noqa: E402  (the guide folder the other cases read)
+
+
+def _target_5x(text):
+    """Where text names "5.x" (the target as a series), leaving out package locations such as
+    packages.wazuh.com/production/5.x/: a URL is not a target the person reads."""
+    t = re.sub(r"\S*/5\.x/\S*", "", text)
+    return [t[max(0, m.start() - 60):m.end() + 20] for m in re.finditer(r"(?<![\w.])5\.x\b", t)]
+
+
+NEWER_TOOL = re.compile(r"newer (version of (this|the) tool|wazuh-migrate)|or a newer one|use a newer version", re.I)
+
+
+class TheTargetIsWazuh500(_ScreensLab):
+    """The tool migrates to Wazuh 5.0.0 only: everything a person reads (the screens, report.md, the export report, the
+    other reports, --help, the one file's header, the README and the guide, reference and development pages) names
+    the target as Wazuh 5.0.0, never as "5.x", and nothing sends the person to a newer version of the tool."""
+
+    def test_the_guide_and_the_readme(self):
+        pages = [README] + [os.path.join(_DOCS, s, "migration", n) for s in ("guide", "ref", "dev")
+                            for n in sorted(os.listdir(os.path.join(_DOCS, s, "migration"))) if n.endswith(".md")]
+        self.assertGreater(len(pages), 15)
+        for p in pages:
+            text = open(p).read()
+            self.assertEqual(_target_5x(text), [], p)
+            self.assertIsNone(NEWER_TOOL.search(text), p)
+        readme = re.sub(r"\s+", " ", open(README).read())
+        self.assertIn("any Wazuh 4.14.x (tested on 4.14.0 to 4.14.11)", readme)
+        self.assertIn("It migrates to Wazuh 5.0.0 only", readme)
+        self.assertIn("**Wazuh 4.x:** any Wazuh 4.14.x. Tested on 4.14.0 to 4.14.11", guide("migration"))
+        self.assertIn("install Wazuh 5.0.0, import, then upgrade Wazuh as usual", guide("migration"))
+        self.assertIn("any Wazuh 4.14.x on the Wazuh 4.x machine (tested on 4.14.0 to 4.14.11)", guide("before-you-start"))
+
+    def test_help_and_the_one_files_header(self):
+        p = subprocess.run(["bash", os.path.join(SRC, "migrate.sh"), "--help"], capture_output=True, text=True)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn("It migrates to Wazuh 5.0.0 only", p.stdout)
+        self.assertEqual(_target_5x(p.stdout), [])
+        self.assertIsNone(NEWER_TOOL.search(p.stdout))
+        b = open(os.path.join(SRC, "build-wazuh-migrate.sh")).read()
+        head = b[b.index("cat <<'LAUNCHER'"):b.index("set -euo pipefail", b.index("cat <<'LAUNCHER'"))]
+        self.assertIn("any Wazuh 4.14.x to Wazuh 5.0.0 only", head)
+        self.assertEqual(_target_5x(head), [])
+
+    def test_no_message_of_the_tool(self):
+        """Every quoted string of the shipped bash and Python (not comments; the agent lab helpers and the converter,
+        whose reports the tool rewrites, are left out)."""
+        found = []
+        for root, _, files in os.walk(SRC):
+            rel = os.path.relpath(root, SRC)
+            if "__pycache__" in root or rel.split(os.sep)[0] in ("converter", "agent"):
+                continue
+            for fn in files:
+                if not fn.endswith((".sh", ".py")):
+                    continue
+                for n, l in enumerate(open(os.path.join(root, fn), errors="replace"), 1):
+                    if l.strip().startswith("#"):
+                        continue
+                    code = re.sub(r"\s#\s.*$", "", l)
+                    for q in re.findall(r'"((?:[^"\\]|\\.)*)"', code) + re.findall(r"'((?:[^'\\]|\\.)*)'", code):
+                        if _target_5x(q) or NEWER_TOOL.search(q):
+                            found.append((os.path.join(rel, fn), n, q[:120]))
+        self.assertEqual(found, [])
+
+    def test_a_whole_run(self):
+        rc, out_e = self.lab.export("--passphrase-file", self.pf, **SHORT)
+        self.assertEqual(rc, 0, out_e)
+        f = self.lab.export_file(out_e)
+        rc, out_i = self.lab.import_(f, "--passphrase-file", self.pf, **SHORT)
+        self.assertEqual(rc, 0, out_i)
+        texts = {"export screen": out_e, "import screen": out_i}
+        exp_rep = re.search(r"Details: (\S+/report\.md)", out_e).group(1)
+        texts["export report"] = open(exp_rep).read()
+        texts["report.md"] = open(self.home5("report.md")).read()
+        for n in sorted(os.listdir(self.home5("reports"))):
+            if n.endswith(".md"):
+                texts["reports/" + n] = open(self.home5("reports", n)).read()
+        self.assertIn("reports/settings-report.md", texts)
+        for k, t in texts.items():
+            self.assertEqual(_target_5x(t), [], k)
+            self.assertIsNone(NEWER_TOOL.search(t), k)
+        self.assertIn("Wazuh 5.0.0", out_i)

@@ -129,7 +129,7 @@ class ARuleTheToolLeftOutIsTheTools(unittest.TestCase):
         from unittest import mock
         with mock.patch.object(self.MH, "ruleset_kinds", lambda w: {"covered": {}}):
             t = open(self.MH.person_report(d, flow)).read()
-        self.assertIn("| Left out by the tool (recommended) | 1 | Each builds on a Wazuh 4.x rule that Wazuh 5.x does not have: rule "
+        self.assertIn("| Left out by the tool (recommended) | 1 | Each builds on a Wazuh 4.x rule that Wazuh 5.0.0 does not have: rule "
                       "100300 (on the 4.x rule 5716).", t)
         self.assertNotIn("as you chose", t)
 
@@ -145,10 +145,10 @@ class TheRulesWaitBeforeTheAgents(_ScreensLab):
                                    WM_CONSOLE_WAIT_S="1", WM_CONSOLE_SYNC_AFTER="0", **SHORT)
         self.assertEqual(rc, 0, out)
         self.assertLess(time.time() - t0, 200)
-        waits = [l for l in out.splitlines() if "Waiting until Wazuh 5.x uses your rules" in l]
+        waits = [l for l in out.splitlines() if "Waiting until Wazuh 5.0.0 uses your rules" in l]
         self.assertEqual(len(waits), 1, out)
         # the wait has its one line, never a "Still ..." one (another step, slow on a loaded machine, may say Still)
-        self.assertNotRegex(out, r"(?m)^ *Still waiting until Wazuh 5\.x uses your rules")
+        self.assertNotRegex(out, r"(?m)^ *Still waiting until Wazuh 5\.0\.0 uses your rules")
         self.assertNotIn("start a few minutes late", out)              # not on the short screen: the report says it
         rep = open(self.home5("report.md")).read()
         self.assertIn("Your rules may start a few minutes late", rep)
@@ -245,15 +245,15 @@ class TheSyncWaitIsOneLine(unittest.TestCase):
     def test_in_a_terminal_one_line_in_place_then_cleared(self):
         raw, log = self.run_console(True)
         self.assertNotIn("Still", raw)
-        self.assertIn("Waiting until Wazuh 5.x uses your rules, before your agents come in (at most 4 min)", raw)
+        self.assertIn("Waiting until Wazuh 5.0.0 uses your rules, before your agents come in (at most 4 min)", raw)
         seen = [l.split("\r")[-1].replace("\x1b[K", "") for l in raw.replace("\r\n", "\n").split("\n")]
         self.assertEqual([l for l in seen if l.strip()], ["  Agents        done (3)"], raw)
-        self.assertIn("Waiting until Wazuh 5.x uses your rules", log)
+        self.assertIn("Waiting until Wazuh 5.0.0 uses your rules", log)
 
     def test_without_a_terminal_one_line(self):
         raw, _ = self.run_console(False)
         self.assertNotIn("Still", raw)
-        self.assertEqual(raw.count("Waiting until Wazuh 5.x uses your rules"), 1, raw)
+        self.assertEqual(raw.count("Waiting until Wazuh 5.0.0 uses your rules"), 1, raw)
 
 
 class SecondImportKeepsTheRulesActive(_Lab):
@@ -346,8 +346,9 @@ class PackageExamplesAndStockLists(_Lab):
         self.assertEqual(s["not_applicable_items"], ["rule 100200 (it only groups other rules, which keep its conditions)"])
         self.assertEqual(s["not_applicable"], 1)
         text = "".join(open(os.path.join(fakehost.SRC, x)).read() for x in ("next_flow.py", "mig_helper.py", "ask_terminal.py"))
-        for gone in ("Not needed on Wazuh 5.0", "which Wazuh 5.0 does not have", "how 5.0 works", '"it is called %s"'):
-            self.assertNotIn(gone, text)
+        # "Wazuh 5.0" alone was the old wording; the target is now named Wazuh 5.0.0
+        for gone in (r"Not needed on Wazuh 5\.0(?!\.0)", r"which Wazuh 5\.0 does not have", r"how 5\.0 works", r'"it is called %s"'):
+            self.assertNotRegex(text, gone)
 
 
 class Question2SaysWhatTheRulesDo(unittest.TestCase):
@@ -396,8 +397,9 @@ class TheRulesetReportReadsPlainly(unittest.TestCase):
         with mock.patch.object(mh, "ruleset_kinds", lambda w: {"covered": {}}):
             s = mh.review_summary(d)
         text = open(s["report"]).read()
-        for x in ("RM-P-REVIEW-PENDING", "decisions.json", "rmig", "`", "5.0"):
+        for x in ("RM-P-REVIEW-PENDING", "decisions.json", "rmig", "`"):
             self.assertNotIn(x, text)
+        self.assertNotRegex(text, r"(?<![\d.])5\.0(?!\.\d)")      # the ruleset tool's "5.0": the report says Wazuh 5.0.0
         self.assertIn("| Migrated | 5 |", text)
         self.assertIn("the ruleset tool's full report: %s" % os.path.join(d, "report.md"), text)
 
@@ -422,7 +424,7 @@ class TheRulesetReportNamesTheRules(unittest.TestCase):
     def test_the_rules_are_named_and_an_answer_is_said_as_given(self):
         t = self.report(True)
         self.assertIn("rule 100203", t)
-        self.assertIn("| Left out, as you chose | 1 | Each builds on a Wazuh 4.x rule that Wazuh 5.x does not have: rule 100300 "
+        self.assertIn("| Left out, as you chose | 1 | Each builds on a Wazuh 4.x rule that Wazuh 5.0.0 does not have: rule 100300 "
                       "(on the 4.x rule 5716).", t)
         self.assertNotIn("asks you about these", t)
         for x in ("decisions", "stock", "Waiting", "`"):

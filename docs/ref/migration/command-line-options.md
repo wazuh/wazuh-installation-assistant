@@ -15,8 +15,8 @@ wazuh-migrate.sh --version | --self-test | --help
 | Command | Where | What it does |
 | - | - | - |
 | `export` | The Wazuh 4.x all-in-one, or the master of a 4.x cluster. | Stops the Wazuh 4.x manager and Filebeat (every manager of a cluster) and leaves them stopped. Writes one encrypted file with every part, or the parts named. See [Export from Wazuh 4.x](../../guide/migration/export.md). |
-| `import FILE` | The Wazuh 5.x all-in-one, or the master of a 5.x cluster. | Loads the file. Takes its recommended answer for each question and asks only what it cannot guess. Ends with one "To do later" list. A newer export of the same 4.x adds what is new and duplicates nothing. See [Import into Wazuh 5.x](../../guide/migration/import.md). |
-| `import --upgrade-agents` | The same machine as the import. | A separate run, once your agents are connected to Wazuh 5.x: upgrades them in waves (the Windows agents first) and reports each one. See [Upgrade the agents](../../guide/migration/upgrade-agents.md). |
+| `import FILE` | The Wazuh 5.0.0 all-in-one, or the master of a Wazuh 5.0.0 cluster. | Loads the file. Takes its recommended answer for each question and asks only what it cannot guess. Ends with one "To do later" list. A newer export of the same 4.x adds what is new and duplicates nothing. See [Import into Wazuh 5.0.0](../../guide/migration/import.md). |
+| `import --upgrade-agents` | The same machine as the import. | A separate run, once your agents are connected to Wazuh 5.0.0: upgrades them in waves (the Windows agents first) and reports each one. See [Upgrade the agents](../../guide/migration/upgrade-agents.md). |
 
 ## Options
 
@@ -28,8 +28,8 @@ wazuh-migrate.sh --version | --self-test | --help
 | `--alerts-retention TIME` | import | How long the old alerts are kept, counted from the newest day of each month, for example `400d` or `12h`. Default: what you set on an earlier import, else what Wazuh 4.x had (365 days when Wazuh 4.x deleted none). It applies to every old month already loaded too. A longer time on a later run loads the months an earlier run left out as too old. See [Old alerts and archives](../../guide/migration/old-alerts.md). |
 | `--archives-retention TIME` | import | The same, for the old archives. |
 | `--upgrade-agents` | import | Upgrade the agents instead of importing a file. Exit code 1 when no agent was upgraded, or one failed. |
-| `--packages LOCATION` | import | Where the Wazuh 5.x agent upgrade packages are, for a Wazuh 5.x that is not a published release: a URL, or the `artifact_urls.yaml` it was installed with. An `artifact_urls.yaml` in the current folder or in `/root` is found by itself. Kept for later runs. See [Agent upgrade packages](../../guide/migration/upgrade-agents.md#agent-upgrade-packages). |
-| `--agents-moved ID,ID` | import `--upgrade-agents` | The agents whose manager address you changed from a name to an address in the Wazuh 5.x certificate. Only these agents, of those that used a name, are asked. See [Agents that reach the manager by a name](../../guide/migration/upgrade-agents.md#agents-that-reach-the-manager-by-a-name). |
+| `--packages LOCATION` | import | Where the Wazuh 5.0.0 agent upgrade packages are, for a Wazuh 5.0.0 that is not a published release: a URL, or the `artifact_urls.yaml` it was installed with. An `artifact_urls.yaml` in the current folder or in `/root` is found by itself. Kept for later runs. See [Agent upgrade packages](../../guide/migration/upgrade-agents.md#agent-upgrade-packages). |
+| `--agents-moved ID,ID` | import `--upgrade-agents` | The agents whose manager address you changed from a name to an address in the Wazuh 5.0.0 certificate. Only these agents, of those that used a name, are asked. See [Agents that reach the manager by a name](../../guide/migration/upgrade-agents.md#agents-that-reach-the-manager-by-a-name). |
 | `--ask` | export, import | Ask every question at the terminal, one at a time, with the recommended answer on Enter. By default the tool takes that answer by itself and asks only what it cannot guess. |
 | `--no-prompt` | export, import | Ask no question at the terminal: open questions go into the decisions file and the run stops with exit code 3. Run the same command again after answering. |
 | `--decisions FILE` | export, import | The decisions file (JSON) that holds the answers. Default: `/root/wazuh-migrate/import/decisions.json` for the import, `/root/wazuh-migrate/export-decisions.json` for the export. |
@@ -47,7 +47,7 @@ You do not need any of these for a normal run. Each is given before the command,
 | Variable | Meaning |
 | - | - |
 | `DASHBOARD4_URL=https://ADDRESS` | Export: the 4.x dashboard's address, when the 4.x installation files hold no `config.yml` (on a cluster). |
-| `DASHBOARD5_URL=https://ADDRESS` | Import: the 5.x dashboard's address, when the tool cannot find it. Kept for the next runs. |
+| `DASHBOARD5_URL=https://ADDRESS` | Import: the Wazuh 5.0.0 dashboard's address, when the tool cannot find it. Kept for the next runs. |
 | `V4_INSTALL_FILES_TAR=PATH` | Export: where `wazuh-install-files.tar` is, when it is not in the current folder or in `/root`. |
 | `WAZUH_MIGRATE_TMP=DIR` | The folder where the file unpacks the tool while it runs. Default: `/root` (never `/tmp`: a reboot cleans `/tmp` while the tool runs). |
 | `RMIG_DIR=DIR` | Use another copy of the ruleset migration tool instead of the one the file carries (a copy of its `tools/ruleset-migration` folder, with `rmig/` inside). |

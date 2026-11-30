@@ -1,7 +1,8 @@
-# Wazuh 4.x to 5.x migration tool
+# Wazuh 4.14.x to Wazuh 5.0.0 migration tool
 
 This folder holds the migration tool that carries a Wazuh 4.14.x deployment (an all-in-one or a cluster, installed
-with packages) to Wazuh 5.x, in two steps: `export` on Wazuh 4.x, `import` on Wazuh 5.x.
+with packages) to Wazuh 5.0.0, in two steps: `export` on any Wazuh 4.14.x (tested on 4.14.0 to 4.14.11), `import` on
+Wazuh 5.0.0. It migrates to Wazuh 5.0.0 only: the import refuses any other version.
 
 The tool is a work in progress and is **not ready for production use**.
 
@@ -10,7 +11,7 @@ The tool is a work in progress and is **not ready for production use**.
 The documentation is in the repository's `docs/` (an mdBook):
 
 - User guide: [Migration from 4.x](../docs/guide/migration/migration.md): before you start, export,
-  install Wazuh 5.x, import, upgrade the agents (with the tool or by hand), agent 000, clusters, exporting again, old
+  install Wazuh 5.0.0, import, upgrade the agents (with the tool or by hand), agent 000, clusters, exporting again, old
   alerts, troubleshooting and exit codes.
 - Reference: [Migration tool command line options](../docs/ref/migration/command-line-options.md).
 - Development: [Build the migration tool](../docs/dev/migration/build.md) (with `builder.sh -m` or the

@@ -48,7 +48,7 @@ DEB_PLATFORMS = {"debian", "ubuntu"}
 RPM_PLATFORMS = {"amzn", "centos", "fedora", "ol", "opensuse", "opensuse-leap", "opensuse-tumbleweed",
                  "rhel", "sles", "suse", "rocky", "almalinux"}
 END_OF_LIFE = {("sles", "11"), ("suse", "11"), ("ol", "5"), ("rhel", "5"), ("centos", "5")}
-MIN_DIRECT = (4, 14, 0)          # below this the manager answers 1819 for a 5.x target
+MIN_DIRECT = (4, 14, 0)          # below this the manager answers 1819 for a Wazuh 5.0.0 target
 # remoted/src/legacy_task_delivery.c
 RETRY_LIST_MAX = 100             # in-memory retry list for pushes that got no answer
 ACK_LIST_MAX = 1024              # agents that can be owed a clear_upgrade_result at once
@@ -488,7 +488,7 @@ def no_arch(platform):
     if platform == "windows":
         return None, "x86_64"        # one Windows package (wazuh_agent_<v>_windows.wpk) whatever the architecture
     return ("the agent never reported its architecture, so no package can be chosen for it: upgrade it by hand (install "
-            "the Wazuh 5.x agent package on that machine)"), ""
+            "the Wazuh 5.0.0 agent package on that machine)"), ""
 
 
 def repo_has(repo, platform, arch, family, version, timeout=20):
@@ -610,9 +610,9 @@ def is_ip(addr):
 
 
 def moved_or_named(addr, active, here, sans):
-    """E15-cluster: what a 4.x address the 5.x certificate does not carry means for an agent now.
+    """E15-cluster: what a 4.x address the Wazuh 5.0.0 certificate does not carry means for an agent now.
     "moved": an IP address that is not this host's, of an agent connected here: it dials another address now (the
-    connection proves it reaches 5.x), so its upgrade is requested without any option.
+    connection proves it reaches Wazuh 5.0.0), so its upgrade is requested without any option.
     "name": a name: the agent still dials it when the name was pointed to this host (DNS), so the certificate must carry
     it (the installer refuses otherwise, error 2); said with what to do.
     "here": an address of this host the certificate does not carry. None: not connected (the earlier words)."""
@@ -713,7 +713,7 @@ def preflight(api, a, facts_4x):
             problems.append(f"node {name}: the HTTPS agent listener is bound to {https.get('bind_addr')}; upgraded agents cannot reach port {https.get('port')}")
         vm = https.get("verification_mode")
         if (vm and vm != "none") or (https.get("ca") and not vm):
-            problems.append(f"node {name}: <remote><https><verification_mode> resolves to '{vm or 'certificate'}'; upgrades to 5.x are refused (task manager error 16)")
+            problems.append(f"node {name}: <remote><https><verification_mode> resolves to '{vm or 'certificate'}'; upgrades to Wazuh 5.0.0 are refused (task manager error 16)")
         if leg.get("ca_delivery") is False:
             ca_off.append(name)
             warnings.append(f"node {name}: <legacy><ca_delivery> is off; every upgraded agent comes up without a trust anchor unless one is already on the host")
@@ -740,7 +740,7 @@ def preflight(api, a, facts_4x):
         (notes if ok else problems).append(f"node {name}: port {https.get('port', 1517)} liveness from this host: {'ok' if ok else 'FAILED'} ({detail}{', ' + tlsv if tlsv else ''})")
     poll = a.poll_interval or (max(polls) if polls else 900)
     ttl = min(ttls) if ttls else 3600
-    # E15-cluster: this host's and the 5.x managers' own addresses (an IP that is one of them is not "moved")
+    # E15-cluster: this host's and the Wazuh 5.0.0 managers' own addresses (an IP that is one of them is not "moved")
     here = local_addresses() | {str(n.get("ip") or "").lower() for n in mf["nodes"].values()} | \
         {x.lower() for v in parse_node_addresses(getattr(a, "node_address", None)).values() for x in v}
     if poll * 2 > ttl:
@@ -835,7 +835,7 @@ def preflight(api, a, facts_4x):
                     give = (plain_names(names, mf["nodes"]) or ["an address in the certificate"])[0]   # P6: one address
                     own = (mf["nodes"].get(fx.get("node5") or "") or {}).get("ip")
                     if own and own in names:
-                        give = own      # the Wazuh 5.x manager that took the settings of the 4.x manager it reported to
+                        give = own      # the Wazuh 5.0.0 manager that took the settings of the 4.x manager it reported to
                     if names:
                         e["give"] = give        # E19-cluster-rpm R3: a failed agent's last line says what to change it to
                     now_ = dials_now(api, aid) if why == "name" and ag.get("status") == "active" else None
@@ -851,7 +851,7 @@ def preflight(api, a, facts_4x):
                         continue
                     moved_ids = {x.strip().lstrip("0") or "0" for x in (getattr(a, "moved", None) or "").split(",") if x.strip()}
                     if why == "name" and ag.get("status") == "active":
-                        # E17-cluster-rpm P1: Wazuh 5.x cannot read what a 4.x agent dials now (GET /agents/{id}/config/...
+                        # E17-cluster-rpm P1: Wazuh 5.0.0 cannot read what a 4.x agent dials now (GET /agents/{id}/config/...
                         # answers 404, as fleet-facts-4x.py already said), so an agent that used a name is "unknown",
                         # never "moved": requested only when the person names it as changed (--agents-moved ID), never by
                         # --allow-cert-mismatch or a bare --agents-moved (a Windows agent upgraded and was cut off)
@@ -859,25 +859,25 @@ def preflight(api, a, facts_4x):
                             e["warn"].append(msg + " [requested: you said its manager address was changed (--agents-moved %s)]" % aid)
                         else:
                             e["skip"] = NAME_WORDS % (give, aid, addr)
-                            e["skip_detail"] = msg + "; what it dials now cannot be read on Wazuh 5.x"
+                            e["skip_detail"] = msg + "; what it dials now cannot be read on Wazuh 5.0.0"
                         continue
                     if a.allow_cert_mismatch and why != "here":
                         e["warn"].append(msg + " [requested anyway: --allow-cert-mismatch]")
                     elif why == "moved":
-                        # E15-cluster: connected to 5.x from another address than 4.x knew: it was moved, no option needed
-                        e["warn"].append(msg + " [requested: the agent is connected to Wazuh 5.x, so it dials another address now]")
+                        # E15-cluster: connected to Wazuh 5.0.0 from another address than 4.x knew: it was moved, no option needed
+                        e["warn"].append(msg + " [requested: the agent is connected to Wazuh 5.0.0, so it dials another address now]")
                     elif why == "name":
-                        # E15-cluster: a name pointed to 5.x (DNS) stays the agent's address: the certificate must carry it
+                        # E15-cluster: a name pointed to Wazuh 5.0.0 (DNS) stays the agent's address: the certificate must carry it
                         e["skip"] = NAME_WORDS % (give, aid, addr)
                         e["skip_detail"] = msg
                     elif why == "here":
-                        e["skip"] = ("it reaches this manager at %s, which the Wazuh 5.x certificate does not carry, so its upgrade "
-                                     "would fail: add that address to the Wazuh 5.x certificate (migration guide, "
+                        e["skip"] = ("it reaches this manager at %s, which the Wazuh 5.0.0 certificate does not carry, so its upgrade "
+                                     "would fail: add that address to the Wazuh 5.0.0 certificate (migration guide, "
                                      "\"Agents that reach the manager by a name\"), then run again" % addr)
                         e["skip_detail"] = msg
                     else:
                         # E14-old A: in plain words, with what to do (the address is the one the agent used on 4.x)
-                        e["skip"] = ("not connected to Wazuh 5.x; on Wazuh 4.x it reached the manager at %s, which the Wazuh 5.x "
+                        e["skip"] = ("not connected to Wazuh 5.0.0; on Wazuh 4.x it reached the manager at %s, which the Wazuh 5.0.0 "
                                      "certificate does not carry: point the agent to %s, then run again" % (addr, give))
                         e["skip_detail"] = msg
             if len(e["dialed"]) > 1 and not e["skip"]:
@@ -924,7 +924,7 @@ def preflight(api, a, facts_4x):
 
 
 def windows_first(e):
-    """B12 (E24-events): a 4.x Windows agent's event-log events are not analysed by Wazuh 5.x until the agent runs 5.x, so
+    """B12 (E24-events): a 4.x Windows agent's event-log events are not analysed by Wazuh 5.0.0 until the agent runs Wazuh 5.0.0, so
     the Windows agents go first: their canary first, then their batches before the others' (a lane per operating system
     still runs side by side), and the requests of a pass in that order."""
     return 0 if (e.get("platform") or "").lower() == "windows" else 1
@@ -1320,7 +1320,7 @@ def verify(api, st, a, only=None):
                 first_seen = req.setdefault("target_seen", now())
                 if not idx_error and (not tls or tls["reported"] < req["t"]) and now() - first_seen < a.config_report_grace:
                     del req["done"]
-                    continue                                # the agent has not reported its 5.x configuration yet
+                    continue                                # the agent has not reported its Wazuh 5.0.0 configuration yet
             if tls and tls["reported"] >= req["t"]:
                 ev["tls"] = f"verification_mode={tls['mode']}, CA {tls['ca'] or 'none'}, dials {','.join(tls['dials']) or '?'} (agent's own report, wazuh-agent-config)"
                 if tls["mode"] in ("full", "certificate", "system"):
@@ -1542,10 +1542,10 @@ def run(api, a, facts_4x):
     print(f"wait limit: {time.strftime('%H:%M', time.gmtime(deadline))} at {int(deadline)} (--max-wait {a.max_wait}s)", flush=True)
     agents = st["agents"]
     # E16 (D10, A7): one count for the whole run, said once. E17-cluster-rpm P5: the count of every agent (as the last
-    # line counts them), those already on 5.x included; agents that never connected are left out and counted apart
+    # line counts them), those already on Wazuh 5.0.0 included; agents that never connected are left out and counted apart
     never = sum(1 for s in agents.values() if s.get("state") == "skipped" and "never reported to this manager" in (s.get("reason") or ""))
     already = sum(1 for s in agents.values() if s.get("state") in ("upgraded", "already-target"))
-    print("upgrade plan: %d agent(s) to upgrade in this run; %d in all, %d already on 5.x, %d never connected" % (sum(
+    print("upgrade plan: %d agent(s) to upgrade in this run; %d in all, %d already on Wazuh 5.0.0, %d never connected" % (sum(
         1 for s in agents.values() if "wave" in s and s["state"] not in ("skipped", "already-target", "upgraded")),
         len(agents) - never, already, never), flush=True)
 
@@ -1835,7 +1835,7 @@ def legacy_status(api):
     old = [x for x in fleet(api) if (vtuple(x.get("version")) or (0,)) < (5, 0, 0)]
     mf = manager_facts(api)
     sess = {n: d.get("legacy_tcp_sessions") for n, d in mf["nodes"].items()}
-    print(f"agents not on 5.x in the registry: {len(old)}" + (": " + ", ".join(f"{x['id']} ({x.get('version')}, {x.get('status')})" for x in old) if old else ""))
+    print(f"agents not on Wazuh 5.0.0 in the registry: {len(old)}" + (": " + ", ".join(f"{x['id']} ({x.get('version')}, {x.get('status')})" for x in old) if old else ""))
     print("legacy TCP sessions per node: " + ", ".join(f"{n}={v}" for n, v in sess.items()))
     safe = not old and all(v == 0 for v in sess.values())
     print("legacy channel can be closed: " + ("YES (no pre-5.0 agent on record and no legacy session)" if safe else
@@ -1843,7 +1843,7 @@ def legacy_status(api):
 
 
 def trust_audit(api, node_addresses=None):
-    """Every 5.x agent and the TLS verification it reports for itself."""
+    """Every Wazuh 5.0.0 agent and the TLS verification it reports for itself."""
     if not INDEXER:
         sys.exit("trust-audit needs --indexer: the manager API does not expose what an agent verifies")
     modes = INDEXER.tls_modes()
@@ -1866,7 +1866,7 @@ def trust_audit(api, node_addresses=None):
             if miss:
                 verdict += f"  <-- dials {','.join(miss)}, not in the listener certificate"
         print(f"{x['id']} {x['name']:<22} {str(x.get('version')):<9} {x.get('status'):<13} {verdict}")
-    print(f"{bad} agent(s) on 5.x accept any manager certificate")
+    print(f"{bad} agent(s) on Wazuh 5.0.0 accept any manager certificate")
 
 
 # ---- (ag1) the agents' own ossec.conf ----------------------------------------------------------------

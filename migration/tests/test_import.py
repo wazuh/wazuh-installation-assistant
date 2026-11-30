@@ -89,9 +89,9 @@ class Import(_Lab_2):
         conf = open(os.path.join(self.lab.v5root, "etc/wazuh-manager/wazuh-manager-internal-options.conf")).read()
         self.assertNotIn("day_wait=0", conf.replace(" ", ""))            # the converted settings are in place
         for line in ("Agents: 3 agents with their IDs and keys, 2 groups", "Old alerts: 5 alert(s), kept 90 days",
-                     "Archives: 4 archived event(s), kept 30 days", "Where to look in the Wazuh 5.x dashboard:",
+                     "Archives: 4 archived event(s), kept 30 days", "Where to look in the Wazuh 5.0.0 dashboard:",
                      "Old alerts: Discover, index pattern wazuh-findings-v5*-legacy-4x", "Import finished.",
-                     "upgrade them to Wazuh 5.x: sudo"):
+                     "upgrade them to Wazuh 5.0.0: sudo"):
             self.assertIn(line, out)
 
     def test_no_secret_is_left_unencrypted_after_the_import(self):
@@ -124,11 +124,11 @@ class Import(_Lab_2):
         json.dump({"wazuh-manager": "4.14.11-1"}, open(os.path.join(self.lab.v5root, "fake", "packages.json"), "w"))
         rc, out = self.lab.import_(f, "--passphrase-file", self.pf)
         self.assertEqual(rc, 2)
-        self.assertIn("Not started: this machine runs Wazuh 4.14.11-1: import runs on Wazuh 5.x", out)
+        self.assertIn("Not started: this machine runs Wazuh 4.14.11: import runs on Wazuh 5.0.0. Install Wazuh 5.0.0 (on new machines, or here after removing 4.x), then import", out)
         json.dump({}, open(os.path.join(self.lab.v5root, "fake", "packages.json"), "w"))
         rc, out = self.lab.import_(f, "--passphrase-file", self.pf)
         self.assertEqual(rc, 2)
-        self.assertIn("Wazuh 5.x is not installed on this machine: install it first (the tool installs nothing)", out)
+        self.assertIn("Wazuh 5.0.0 is not installed on this machine: install it first (the tool installs nothing)", out)
 
     def test_a_wrong_passphrase_or_a_changed_file_is_refused_and_nothing_is_loaded(self):
         f, _ = self.export()
@@ -615,7 +615,7 @@ class NoLeftoversOfAnEarlierRun(_Lab):
             "list etc/lists/amazon/aws-sources (nothing in it changes how 5.0 works)",
             "rule 100200 (it only groups other rules, which keep its conditions)"]}}}, open(p, "w"))
         _, out = quiet_2(NF.cmd_finish_notes, p)
-        self.assertIn("Not needed on Wazuh 5.x: rule 100200", out)
+        self.assertIn("Not needed on Wazuh 5.0.0: rule 100200", out)
         self.assertNotIn("aws-sources", out)
 
 
@@ -635,7 +635,7 @@ class TheServerApiUsersStep(_Lab):
                                       os.listdir(os.path.join(self.lab.home(self.lab.v5root), "import", "logs"))) if re.search(r"run-\d+\.log$", p))[-1]).read()
         self.assertRegex(log, r"users: the manager restarted in \d+ s")
         self.assertRegex(log, r"users: the Server API answered \d+ s after the restart began")
-        self.assertRegex(log, r"passwords: try 1: the 5\.x security database did not take them yet \(\d+ s\)")
+        self.assertRegex(log, r"passwords: try 1: the Wazuh 5\.0\.0 security database did not take them yet \(\d+ s\)")
         self.assertRegex(log, r"login as wazuh works \(try 3, \d+ s\)")
         took = int(re.search(r"done  users: Server API users and roles \((\d+) s\)", log).group(1))
         self.assertLess(took, 15, log)           # two waits of 3 s (20 s before)
@@ -859,7 +859,7 @@ class CutImportResumes(unittest.TestCase):
 class TheEnrollmentPasswordComesAfterTheAgents(unittest.TestCase):
     """The carried 4.x enrollment password was installed and restarted for before the agents were written: the connected
     4.x agents, refused while their keys were missing, enrolled again with it in that gap and took new IDs (the import's
-    inserts then met "Duplicate ID"). It is put in place once the agents are written, with no restart (Wazuh 5.x's authd on
+    inserts then met "Duplicate ID"). It is put in place once the agents are written, with no restart (Wazuh 5.0.0's authd on
     an all-in-one reads it at its next start), and not while agents of the file are still missing."""
 
     def order(self, mod, missing=()):
@@ -923,7 +923,7 @@ class TheEnrollmentPasswordComesAfterTheAgents(unittest.TestCase):
 
 
 class GroupFilesKeepTheir4xBytes(unittest.TestCase):
-    """Wazuh 5.x's API re-indents an agent.conf it is given: the same settings with another checksum. A 4.x Linux agent
+    """Wazuh 5.0.0's API re-indents an agent.conf it is given: the same settings with another checksum. A 4.x Linux agent
     that came back saw another checksum, reloaded at once and dropped every event it kept (0 of 120 on a cluster). Each
     group's shared files are written byte for byte as Wazuh 4.x had them; a group the pre-upgrade pass cleaned still
     goes through the API."""
@@ -951,7 +951,7 @@ class GroupFilesKeepTheir4xBytes(unittest.TestCase):
         class Api:
             def call(self, method, path, body=None, ctype=None, timeout=None):
                 calls.append((method, path))
-                if method == "PUT" and path.endswith("/configuration"):     # as Wazuh 5.x does: re-indented
+                if method == "PUT" and path.endswith("/configuration"):     # as Wazuh 5.0.0 does: re-indented
                     text = body.decode() if isinstance(body, bytes) else body
                     with open(os.path.join(shared, path.split("/")[2], "agent.conf"), "w") as f:
                         f.write("".join("  " + l + "\n" for l in text.splitlines()))
@@ -986,7 +986,7 @@ class GroupFilesKeepTheir4xBytes(unittest.TestCase):
 
 
 class TheMergedSumsAreSaidNotWaitedFor(unittest.TestCase):
-    """Wazuh 4.x builds merged.mg as '#group', its active-response list (shared/ar.conf), then the group's files; Wazuh 5.x
+    """Wazuh 4.x builds merged.mg as '#group', its active-response list (shared/ar.conf), then the group's files; Wazuh 5.0.0
     from the group's files only. The import waited up to 180 s, before the agents, for sums that could not become equal
     (on the all-in-one every group differed). They are said once, with the reason, and never waited for."""
 
@@ -1029,7 +1029,7 @@ class NoGroupFileMakesThe5xMergedSumEqual(unittest.TestCase):
     v4.14.11 and 5.0.0, src/remoted/manager.c c_group(); entries as MergeAppendFile writes them, "!<size> <name>\\n" then
     the bytes; a folder read in strcmp order, as wreaddir sorts it) gives exactly the sums a cluster lab reported for its
     group pci-scope (4.x a44ddc2d..., 5.x 4cd0bc9a...). Wazuh 4.x puts shared/ar.conf first, before the group's files;
-    Wazuh 5.x reads the group's folder only. An ar.conf written into the 5.x group folder sorts after agent.conf, so the
+    Wazuh 5.0.0 reads the group's folder only. An ar.conf written into the 5.x group folder sorts after agent.conf, so the
     sum still differs: no file the import can write makes it equal."""
 
     AGENT_CONF = ('<agent_config>\n  <labels>\n    <label key="compliance.scope">pci</label>\n  </labels>\n  <syscheck>\n'
@@ -1115,7 +1115,7 @@ class TheAgentsThatEnrolledAgainAreKept(unittest.TestCase):
         r, out, st = self.run_preflight(IS_3, self.e27())
         self.assertEqual(r, 0, out)
         self.assertEqual(st["preflight"]["blockers"], [], out)
-        self.assertIn("enrolled again: agent 004 (t1aio-lin2) enrolled by itself on Wazuh 5.x as 002", out)
+        self.assertIn("enrolled again: agent 004 (t1aio-lin2) enrolled by itself on Wazuh 5.0.0 as 002", out)
         self.assertIn("agent 002 (t1aio-never) cannot keep its 4.x ID", out)
 
     def test_the_kept_agents_get_their_4x_groups(self):
@@ -1163,3 +1163,55 @@ class TheExportCarriesTheMergedSums(_Lab_2):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TheImportRunsOnWazuh500Only(_Lab_2):
+    """The import runs on Wazuh 5.0.0 only (manifest/builds.json "target_5x"): the package version without its release
+    suffix. Any other version is refused in one line before the file is opened or anything is loaded, and the line
+    says what to do: install Wazuh 5.0.0, import, then upgrade Wazuh as usual."""
+
+    def packages5(self, v):
+        json.dump({"wazuh-manager": v, "wazuh-indexer": v, "wazuh-dashboard": v},
+                  open(os.path.join(self.lab.v5root, "fake", "packages.json"), "w"))
+
+    def test_5_0_0_is_taken(self):
+        f, _ = self.export()
+        self.packages5("5.0.0")
+        self.assertIn("Import finished.", self.import_ok(f))
+
+    def test_5_0_0_with_its_release_suffix_is_taken(self):
+        f, _ = self.export()
+        self.packages5("5.0.0-1")
+        self.assertIn("Import finished.", self.import_ok(f))
+
+    def test_another_5x_is_refused_in_one_plain_line_and_nothing_is_loaded(self):
+        f, _ = self.export()
+        for v in ("5.0.1", "5.0.1-1", "5.1.0-1", "6.0.0-1"):
+            self.packages5(v)
+            rc, out = self.lab.import_(f, "--passphrase-file", self.pf)
+            self.assertEqual(rc, 2, out)
+            self.assertEqual(re.findall(r"Not started: .*", out),
+                             ["Not started: this machine runs Wazuh %s, and this tool migrates to Wazuh 5.0.0 only: install "
+                              "Wazuh 5.0.0 instead, import, then upgrade Wazuh as usual" % v.split("-")[0]])
+            self.assertNotIn("newer", out)
+            self.assertNotIn("passphrase", out)
+            v5 = self.v5()
+            self.assertNotIn("agents", v5)
+            self.assertFalse(v5.get("history"))
+            self.assertFalse(os.path.exists(os.path.join(self.lab.home(self.lab.v5root), "import", "report.md")))
+
+    def test_4x_is_refused_in_one_plain_line(self):
+        f, _ = self.export()
+        for v in ("4.14.11-1", "4.14.13-1", "4.13.2-1"):
+            self.packages5(v)
+            rc, out = self.lab.import_(f, "--passphrase-file", self.pf)
+            self.assertEqual(rc, 2, out)
+            self.assertIn("Not started: this machine runs Wazuh %s: import runs on Wazuh 5.0.0. Install Wazuh 5.0.0 (on new "
+                          "machines, or here after removing 4.x), then import" % v.split("-")[0], out)
+            self.assertNotIn("agents", self.v5())
+
+    def test_an_export_of_a_later_4_14_release_is_imported(self):
+        json.dump({"wazuh-manager": "4.14.13-1", "wazuh-indexer": "4.14.13-1", "wazuh-dashboard": "4.14.13-1"},
+                  open(os.path.join(self.lab.v4root, "fake", "packages.json"), "w"))
+        f, out = self.export()
+        self.assertIn("Import finished.", self.import_ok(f))

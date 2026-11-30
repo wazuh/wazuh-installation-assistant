@@ -1,7 +1,7 @@
 # Old alerts and archives
 
-The import loads your Wazuh 4.x alerts (and archives, when Wazuh 4.x had them) into Wazuh 5.x. You can read them in the
-Wazuh 5.x dashboard: the import's report says where to look. The archives get the index pattern
+The import loads your Wazuh 4.x alerts (and archives, when Wazuh 4.x had them) into Wazuh 5.0.0. You can read them in the
+Wazuh 5.0.0 dashboard: the import's report says where to look. The archives get the index pattern
 `wazuh-legacy-4x-archives-*`, to read them in Discover.
 
 ## How long they are kept
@@ -25,18 +25,18 @@ sudo ./wazuh-migrate.sh import wazuh-export-<machine>-<time>.tar.gz.gpg --alerts
 For the archives, use `--archives-retention` the same way. A time is a number followed by `d` (days) or `h` (hours),
 for example `400d` or `12h`.
 
-- The time you give applies to every old month on Wazuh 5.x, the ones loaded before included.
+- The time you give applies to every old month on Wazuh 5.0.0, the ones loaded before included.
 - Later imports keep it without the option.
 - To go back to the Wazuh 4.x time, give it again, for example `--alerts-retention 90d`.
 - Alerts already loaded are not loaded twice.
-- When Wazuh 4.x deleted none (no retention policy, which is common for archives), Wazuh 5.x keeps them 365 days and
+- When Wazuh 4.x deleted none (no retention policy, which is common for archives), Wazuh 5.0.0 keeps them 365 days and
   the import says so. Give a longer time to keep them longer.
-- A month that someone put under a retention rule of their own on Wazuh 5.x keeps it. The import says so in one line
+- A month that someone put under a retention rule of their own on Wazuh 5.0.0 keeps it. The import says so in one line
   and does not change it.
 
 ## When a new time takes effect
 
-The Wazuh 5.x indexer applies a new time to the months loaded before at its own next check of each month, about every
+The Wazuh 5.0.0 indexer applies a new time to the months loaded before at its own next check of each month, about every
 5 minutes. This is also true when that check has not come yet for a month the import before just loaded. The import
 says how many months get it "within a few minutes".
 

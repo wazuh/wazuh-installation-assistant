@@ -1,26 +1,26 @@
 # Upgrade the agents
 
-After the import, your agents connect to Wazuh 5.x as Wazuh 4.x agents. This step upgrades them to Wazuh 5.x. You can
+After the import, your agents connect to Wazuh 5.0.0 as Wazuh 4.x agents. This step upgrades them to Wazuh 5.0.0. You can
 also upgrade an agent yourself, without the tool: see [Upgrade an agent by hand](upgrade-agents-by-hand.md).
 
 ## Run it
 
-Once your agents show as connected to Wazuh 5.x, run on the Wazuh 5.x machine (the master on a cluster):
+Once your agents show as connected to Wazuh 5.0.0, run on the Wazuh 5.0.0 machine (the master on a cluster):
 
 ```
 sudo ./wazuh-migrate.sh import --upgrade-agents
 ```
 
-For a Wazuh 5.x that is not a published release, say where its agent upgrade packages are (see
+For a Wazuh 5.0.0 that is not a published release, say where its agent upgrade packages are (see
 [Agent upgrade packages](#agent-upgrade-packages)):
 
 ```
 sudo ./wazuh-migrate.sh import --upgrade-agents --packages https://ADDRESS/wpk/
 ```
 
-Agents that connect to Wazuh 5.x from a new IP address need nothing more: the tool sees that they are connected.
+Agents that connect to Wazuh 5.0.0 from a new IP address need nothing more: the tool sees that they are connected.
 
-On a cluster, run it on the 5.x master. It upgrades the agents of every manager.
+On a cluster, run it on the Wazuh 5.0.0 master. It upgrades the agents of every manager.
 
 ## What happens
 
@@ -49,26 +49,26 @@ it starts. The time is in UTC, as all the times on the screen, with the day when
 
 ### The counts
 
-The count on each line is the same as on the last line. It counts every agent, those already on Wazuh 5.x included,
+The count on each line is the same as on the last line. It counts every agent, those already on Wazuh 5.0.0 included,
 but not those that never connected:
 
-- "Agents on Wazuh 5.x: 3 of 4 (2 of them before this run)" when some were already on Wazuh 5.x when the run began.
+- "Agents on Wazuh 5.0.0: 3 of 4 (2 of them before this run)" when some were already on Wazuh 5.0.0 when the run began.
 - "Agents upgraded: 1 of 4" when none was.
 
 ### Stop it
 
 Ctrl-C stops it:
 
-- Agents already upgraded stay on Wazuh 5.x.
+- Agents already upgraded stay on Wazuh 5.0.0.
 - Agents not asked yet keep working as Wazuh 4.x agents.
 - An agent already asked may still upgrade in the next minutes.
 - The same command goes on later.
 
 ### When nothing is upgraded
 
-A run that upgrades nothing says so. An agent already on Wazuh 5.x (upgraded by an earlier run or by hand) is "already
-on Wazuh 5.x". The last line says how many were so before this run, for example "4 of 4 agent(s) on Wazuh 5.x (3 of
-them before this run)", or that all were already on Wazuh 5.x.
+A run that upgrades nothing says so. An agent already on Wazuh 5.0.0 (upgraded by an earlier run or by hand) is "already
+on Wazuh 5.0.0". The last line says how many were so before this run, for example "4 of 4 agent(s) on Wazuh 5.0.0 (3 of
+them before this run)", or that all were already on Wazuh 5.0.0.
 
 ### The end of the run
 
@@ -81,32 +81,32 @@ Each agent's line is also:
 - in the report, `/root/wazuh-migrate/import/report.md`, section "Agent upgrade", with its own "To do later" for the
   agents. The import's "Point your agents ..." line gives way to it.
 - in `/root/wazuh-migrate/import/fleet/report.json`, which every run refreshes. For an agent upgraded by hand it shows
-  the address the agent uses now, when Wazuh 5.x can read it, never its 4.x one. The 4.x address is kept apart as
-  `dialed_4x`. At the end of each run, every agent on Wazuh 5.x gets what the run's check read from it: the address it
+  the address the agent uses now, when Wazuh 5.0.0 can read it, never its 4.x one. The 4.x address is kept apart as
+  `dialed_4x`. At the end of each run, every agent on Wazuh 5.0.0 gets what the run's check read from it: the address it
   uses now under `dialed` (also for an agent this run upgraded), and a line `now` with its version, its status and the
   address it uses.
 
 ### Manager restarts
 
-On a cluster, every 5.x manager is set to the package location, over SSH. The import sets it before the agents come
+On a cluster, every Wazuh 5.0.0 manager is set to the package location, over SSH. The import sets it before the agents come
 in. When it was not set then (a location given or found only later), setting it restarts each manager once, and the
 screen says so. Connected agents reconnect within seconds, and the events they sent just before the restart may be
 lost.
 
 A later import with nothing changed restarts no manager, also after `--upgrade-agents`: the group files the upgrade
-set for Wazuh 5.x agents stay as they are while the Wazuh 4.x file is the same. When an import does restart a manager,
+set for Wazuh 5.0.0 agents stay as they are while the Wazuh 4.x file is the same. When an import does restart a manager,
 its last lines say that the agents it cut off a moment ago are reconnecting by themselves. There is nothing to point
 anywhere.
 
 ## Agents that reach the manager by a name
 
 If your agents use a name to reach the manager (for example `manager.example.com`) and you point that name to the
-Wazuh 5.x machine, they connect. But their upgrade to Wazuh 5.x works only through an address that is in the Wazuh 5.x
+Wazuh 5.0.0 machine, they connect. But their upgrade to Wazuh 5.0.0 works only through an address that is in the Wazuh 5.0.0
 certificate. The certificate is what agents check to trust the manager.
 
-The way that works on an installed Wazuh 5.x:
+The way that works on an installed Wazuh 5.0.0:
 
-1. Change each such agent's manager address to the Wazuh 5.x manager's IP address. It is the `<address>` inside
+1. Change each such agent's manager address to the Wazuh 5.0.0 manager's IP address. It is the `<address>` inside
    `<client><server>` in the agent's `ossec.conf`. Then restart the agent.
 2. Run the upgrade with the IDs of the agents you changed:
 
@@ -117,11 +117,11 @@ The way that works on an installed Wazuh 5.x:
    Several IDs go together, separated by commas, for example `--agents-moved 003,005`. Only the agents you name are
    asked.
 
-The other way is only at install time: put the name in the `config.yml` of the Wazuh 5.x installation files before you
-install Wazuh 5.x. Changing the certificate of a Wazuh 5.x that is already installed is not covered here.
+The other way is only at install time: put the name in the `config.yml` of the Wazuh 5.0.0 installation files before you
+install Wazuh 5.0.0. Changing the certificate of a Wazuh 5.0.0 that is already installed is not covered here.
 
-The tool never asks such an agent on a guess. Wazuh 5.x cannot see which address a Wazuh 4.x agent uses now, and an
-agent asked while it still uses the name fails about 15 minutes later (a Windows agent installs Wazuh 5.x and then
+The tool never asks such an agent on a guess. Wazuh 5.0.0 cannot see which address a Wazuh 4.x agent uses now, and an
+agent asked while it still uses the name fails about 15 minutes later (a Windows agent installs Wazuh 5.0.0 and then
 cannot connect). So `--upgrade-agents` says, per agent, when it still uses a name the certificate does not carry. Its
 line says what to do first and ends with the command, alone at the end of the line, for example:
 
@@ -137,15 +137,15 @@ had.
 
 ## Agent upgrade packages
 
-The agent upgrade packages of a published Wazuh 5.x release come from packages.wazuh.com. You do not need to say
+The agent upgrade packages of a published Wazuh 5.0.0 release come from packages.wazuh.com. You do not need to say
 anything.
 
-For a Wazuh 5.x installed from development packages, give their location with `--packages`: a URL, or the
-`artifact_urls.yaml` that Wazuh 5.x was installed with. An `artifact_urls.yaml` in the current folder or in `/root` is
+For a Wazuh 5.0.0 installed from development packages, give their location with `--packages`: a URL, or the
+`artifact_urls.yaml` that Wazuh 5.0.0 was installed with. An `artifact_urls.yaml` in the current folder or in `/root` is
 found by itself, already by the import, which sets it before the agents come in.
 
 The location is kept. Later runs use it without `--packages`. Give `--packages` again to change it. The kept location
-is said with where it came from: "read from the 5.x package list on an earlier run" or "given on an earlier run". The
+is said with where it came from: "read from the Wazuh 5.0.0 package list on an earlier run" or "given on an earlier run". The
 same location written another way (with or without `https://`, with or without a trailing `/`, in capital letters) is
 the same, and nothing is changed.
 

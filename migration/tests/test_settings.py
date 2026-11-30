@@ -45,7 +45,7 @@ class StockReferenceByVersion(_Lab):
         row = [l for l in rep.splitlines() if "auth.timeout_seconds" in l]
         # not carried as the site's own; the Wazuh 4.x defaults are counted once, not listed one by one
         self.assertEqual(row, [])
-        self.assertRegex(rep, r"\d+ other setting\(s\) had their Wazuh 4\.x default value, which Wazuh 5\.x does not need: nothing to do")   # the plain words
+        self.assertRegex(rep, r"\d+ other setting\(s\) had their Wazuh 4\.x default value, which Wazuh 5\.0\.0 does not need: nothing to do")   # the plain words
 
 
 class NoQuestionByDefault(_ScreensLab):
@@ -66,7 +66,7 @@ class NoQuestionByDefault(_ScreensLab):
         # the report says what the tool decided, never "as you chose" for it
         rep = open(self.home5("report.md")).read()
         self.assertIn("## What the tool decided for you", rep)
-        self.assertIn("monitord.day_wait (a manager setting 5.x cannot use as it is): set it to 10 seconds", rep)
+        self.assertIn("monitord.day_wait (a manager setting Wazuh 5.0.0 cannot use as it is): set it to 10 seconds", rep)
         self.assertIn("the ruleset review: yes, accept it", rep)
         sr = open(self.home5("reports", "settings-report.md")).read()
         self.assertIn("the tool's recommended", sr)
@@ -82,7 +82,7 @@ class NoQuestionByDefault(_ScreensLab):
         rc, scr = self.lab.tty(self.lab.v5root, ["import", f, "--passphrase-file", self.pf, "--ask"], [(r"Your choice \[\d\]: ", "")] * 4)
         self.assertEqual(rc, 0, scr)
         self.assertIn("2 questions before the import can go on", scr)
-        self.assertIn("Question 1 of 2: a manager setting 5.x cannot use as it is", scr)
+        self.assertIn("Question 1 of 2: a manager setting Wazuh 5.0.0 cannot use as it is", scr)
         d = json.load(open(self.home5("decisions.json")))
         day = next(e for k, e in d["settings"].items() if "day_wait" in k)
         self.assertNotIn("decided_by", day)                     # the person's own answer
@@ -133,8 +133,8 @@ class AutoAnswersUnit(unittest.TestCase):
 
 class TheSettingsReportRows(_Lab):
     """Syslog rows "left out, as you chose" when the person was never asked (the tool decided: the only
-    possible answer); white_list "Wazuh 5.x has no such setting" beside "nothing: Wazuh 5.x always does this"; email,
-    integration and active-response field by field; "383 setting(s) had the Wazuh 4.x default value, which Wazuh 5.x
+    possible answer); white_list "Wazuh 5.0.0 has no such setting" beside "nothing: Wazuh 5.0.0 always does this"; email,
+    integration and active-response field by field; "383 setting(s) had the Wazuh 4.x default value, which Wazuh 5.0.0
     does not use" read as if 5.x ignored them."""
 
     def report(self):
@@ -148,7 +148,7 @@ class TheSettingsReportRows(_Lab):
         syslog = [r for r in rows if "syslog_output" in r]
         self.assertEqual(len(syslog), 1, syslog)
         self.assertNotIn("as you chose", syslog[0])
-        self.assertIn("set it up again on Wazuh 5.x", syslog[0])
+        self.assertIn("set it up again on Wazuh 5.0.0", syslog[0])
 
     def test_no_row_contradicts_itself_and_one_row_per_section(self):
         t, rows = self.report()
@@ -156,8 +156,8 @@ class TheSettingsReportRows(_Lab):
             self.assertFalse("has no such setting" in r and "always does this" in r, r)
         for sec in ("email_alerts", "integration", "active-response"):
             self.assertEqual(len([r for r in rows if "ossec.conf: %s >" % sec in r]), 1, sec)
-        self.assertNotIn("which Wazuh 5.x does not use", t)
-        self.assertRegex(t, r"\d+ other setting\(s\) had their Wazuh 4\.x default value, which Wazuh 5\.x does not need")
+        self.assertNotIn("which Wazuh 5.0.0 does not use", t)
+        self.assertRegex(t, r"\d+ other setting\(s\) had their Wazuh 4\.x default value, which Wazuh 5\.0\.0 does not need")
 
 
 class TheSettingRowsOfOneSettingAreOne(unittest.TestCase):
@@ -209,18 +209,18 @@ class EverySettingToSetUpAgain(_ScreensLab):
             "<ossec_config><integration><name>slack</name><hook_url>x</hook_url></integration></ossec_config>")
         open(os.path.join(d, "reports", "settings-report.md"), "w").write("\n".join([
             "| 4.x setting | What happened | What to do |", "|---|---|---|",
-            "| ossec.conf: global > email_notification, smtp_server | not carried: Wazuh 5.x does this another way | if you used it, set it up again on Wazuh 5.x (mail forwarding and reporting) |",
-            "| ossec.conf: ruleset > list | not carried: Wazuh 5.x does this another way | if you used it, set it up again on Wazuh 5.x (the rules part of this import) |",
-            "| ossec.conf: localfile > log_format, location | not carried: Wazuh 5.x does this another way | if you used it, set it up again on Wazuh 5.x (the agents' own configuration) |",
-            "| ossec.conf: email_alerts > email_to | not carried: Wazuh 5.x does this another way | if you used it, set it up again on Wazuh 5.x (mail forwarding and reporting) |",
-            "| ossec.conf: integration > name, hook_url | not carried: Wazuh 5.x does this another way | if you used it, set it up again on Wazuh 5.x (the dashboard's notifications) |",
-            "| ossec.conf: active-response > command | not carried: Wazuh 5.x does this another way | if you used it, set it up again on Wazuh 5.x (Wazuh 5.x active response) |",
+            "| ossec.conf: global > email_notification, smtp_server | not carried: Wazuh 5.0.0 does this another way | if you used it, set it up again on Wazuh 5.0.0 (mail forwarding and reporting) |",
+            "| ossec.conf: ruleset > list | not carried: Wazuh 5.0.0 does this another way | if you used it, set it up again on Wazuh 5.0.0 (the rules part of this import) |",
+            "| ossec.conf: localfile > log_format, location | not carried: Wazuh 5.0.0 does this another way | if you used it, set it up again on Wazuh 5.0.0 (the agents' own configuration) |",
+            "| ossec.conf: email_alerts > email_to | not carried: Wazuh 5.0.0 does this another way | if you used it, set it up again on Wazuh 5.0.0 (mail forwarding and reporting) |",
+            "| ossec.conf: integration > name, hook_url | not carried: Wazuh 5.0.0 does this another way | if you used it, set it up again on Wazuh 5.0.0 (the dashboard's notifications) |",
+            "| ossec.conf: active-response > command | not carried: Wazuh 5.0.0 does this another way | if you used it, set it up again on Wazuh 5.0.0 (Wazuh 5.0.0 active response) |",
             "| ossec.conf: logging > log_format | carried as it was | nothing |"]) + "\n")
         names = R.settings_redo(d, os.path.join(d, "b"))
         self.assertEqual(names, ["email alerts", "the integration (slack)", "active response"])
         self.assertEqual(R.redo_line(names), "Email alerts, the integration (slack) and active response were not migrated: set them up "
-                                             "again in Wazuh 5.x if you need them.")
-        self.assertEqual(R.redo_line(["syslog output"]), "Syslog output was not migrated: set it up again in Wazuh 5.x if you need it.")
+                                             "again in Wazuh 5.0.0 if you need them.")
+        self.assertEqual(R.redo_line(["syslog output"]), "Syslog output was not migrated: set it up again in Wazuh 5.0.0 if you need it.")
 
 
 class DecisionsCarryTheirQuestion(unittest.TestCase):
@@ -245,7 +245,7 @@ class DecisionsCarryTheirQuestion(unittest.TestCase):
         self.assertEqual(rc, 3, out)
         q = json.load(open(self.dec))["settings"][DAY_WAIT]["question"]
         self.assertIn("would stop", q["asks"])
-        self.assertEqual(q["allowed"], "an integer from 1 to 600 (the 5.x build's range table)")
+        self.assertEqual(q["allowed"], "an integer from 1 to 600 (the Wazuh 5.0.0 build's range table)")
         self.assertEqual(sorted(q["answers"]), ["keep", "omit", "replace"])
         self.assertIn("open: settings / %s: Read by" % DAY_WAIT, out)
 
@@ -560,7 +560,7 @@ class NoQuestionWithOneAnswer(Tmp):
         dec = os.path.join(self.t, "d.json")
         p = self.plan(dec)
         self.assertEqual(p.returncode, 3, p.stdout)                       # day_wait is still a real question
-        self.assertIn("decided by the tool: syslog output in ossec.conf: 5.x has none; it is left out. Set it up again on 5.x if you need it.", p.stdout)
+        self.assertIn("decided by the tool: syslog output in ossec.conf: Wazuh 5.0.0 has none; it is left out. Set it up again on Wazuh 5.0.0 if you need it.", p.stdout)
         e = json.load(open(dec))["settings"]["ossec.conf:/ossec_config[3]/syslog_output[1]"]
         self.assertEqual((e["action"], e["decided_by"]), ("omit", "tool"))
         opened = [q for q in NF_6.open_questions(json.load(open(dec)))]
@@ -610,7 +610,7 @@ class DayWaitSaysSeconds(Tmp):
         self.assertEqual(rc, 0, out.getvalue())
         o = out.getvalue()
         self.assertIn("What it does: how many seconds after midnight the manager waits before it closes the day's log files "
-                      "(it packs them away and starts new ones)", o)            # Plainer words
+                      "(it packs them away and starts new ones)", re.sub(r" +", " ", o))   # Plainer words (labels are aligned)
         self.assertNotIn("manager_task_log_day_wait", o)                    # No 5.x setting name on screen
         self.assertIn("it must be between 1 and 600 seconds", o)
         self.assertIn("1) set it to 10 seconds (recommended: the 4.x default)", o)
@@ -666,8 +666,8 @@ class OneQuestionPerDuplicateInCustomerWords(unittest.TestCase):
         # Both have one possible answer: applied by the tool, the question kept in the entry, one line in the output
         qs = {k: d["settings"][k]["question"]["asks"] for k in (DUP, SYSLOG)}
         self.assertEqual({d["settings"][k].get("decided_by") for k in (DUP, SYSLOG)}, {"tool"})
-        self.assertIn("sets remote/queue_size 2 times where 5.x accepts it once", qs[DUP])
-        self.assertIn("5.x has no syslog_output section", qs[SYSLOG])
+        self.assertIn("sets remote/queue_size 2 times where Wazuh 5.0.0 accepts it once", qs[DUP])
+        self.assertIn("Wazuh 5.0.0 has no syslog_output section", qs[SYSLOG])
         self.assertIn("decided by the tool: remote/queue_size in ossec.conf is set more than once", out)
         for text in (qs[DUP], qs[SYSLOG], out):
             self.assertEqual(INTERNAL.findall(text), [], text)
@@ -831,7 +831,7 @@ class StockReferencePacks(unittest.TestCase):
     CONV = os.path.join(helpers.SRC, "converter")
 
     def test_every_release_has_its_pack(self):
-        releases = json.load(open(os.path.join(helpers.SRC, "manifest", "builds.json")))["source_4x"]
+        releases = json.load(open(os.path.join(helpers.SRC, "manifest", "builds.json")))["source_4x_tested"]
         self.assertEqual(len(releases), 12)
         for v in releases:
             files = self.RP.read(os.path.join(self.CONV, "refs", "stock-%s-ubuntu24.txt" % v))

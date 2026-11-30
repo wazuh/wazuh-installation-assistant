@@ -1,6 +1,6 @@
 # Migration tool
 
-The Wazuh 4.x to 5.x migration tool lives in `migration/`:
+The Wazuh 4.14.x to Wazuh 5.0.0 migration tool lives in `migration/`:
 
 - `migration/src/`: the tool. `migrate.sh` is the entry point of both commands, export and import.
   `build-wazuh-migrate.sh` makes the one file, `wazuh-migrate.sh`. `manifest/builds.json` names the builds and tool

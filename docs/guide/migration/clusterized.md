@@ -1,14 +1,14 @@
 # Clusterized
 
 Migrate a distributed deployment (one or more Wazuh indexer nodes, a Wazuh manager cluster with a master node and worker
-nodes, and a Wazuh dashboard) to 5.0 with the migration tool. Read [Migration from 4.x](./migration.md) first. The steps
+nodes, and a Wazuh dashboard) to Wazuh 5.0.0 with the migration tool. Read [Migration from 4.x](./migration.md) first. The steps
 are the ones of [All in one](./all-in-one.md), with these differences:
 
 - Run every command on the cluster's **master**: the export on the 4.x master, and the import and `--upgrade-agents` on
-  the 5.x master. On a worker, the tool refuses in one line and names the master.
+  the Wazuh 5.0.0 master. On a worker, the tool refuses in one line and names the master.
 - The tool reaches the other nodes over SSH from the master (see [SSH](#ssh)). It stops the Wazuh manager and Filebeat
   on every 4.x manager node, so no agent stays connected to 4.x.
-- The 5.0 worker nodes receive the agent keys and the groups from the master node. For a few seconds after the import,
+- The Wazuh 5.0.0 worker nodes receive the agent keys and the groups from the master node. For a few seconds after the import,
   a worker node can log that an agent `is not registered`, until it receives the keys from the master node.
 
 > [!NOTE]
@@ -19,7 +19,7 @@ are the ones of [All in one](./all-in-one.md), with these differences:
 1. **Get ready.** Read [Before you start](./before-you-start.md), and check that the 4.x master reaches every other node
    with SSH (see [SSH](#ssh)).
 
-2. **Install 5.0 on the new hosts.** Follow [Clusterized](../installation-assistant-deployments/clusterized.md). If the
+2. **Install Wazuh 5.0.0 on the new hosts.** Follow [Clusterized](../installation-assistant-deployments/clusterized.md). If the
    agents will reach the Wazuh manager nodes through a load balancer or a DNS name, add it with `-as|--agent-san` when
    you run `-g`, so it is in the certificate of every Wazuh manager node. Do not point any agent to the new hosts yet.
 
@@ -32,13 +32,13 @@ are the ones of [All in one](./all-in-one.md), with these differences:
     It shows the node list, asks once for the SSH access to the other nodes, stops `wazuh-manager` and `filebeat` on
     every manager, and writes one file. Its last lines name each stopped manager with its address.
 
-4. **Copy the file to the 5.x master** and **import there.**
+4. **Copy the file to the Wazuh 5.0.0 master** and **import there.**
 
     ```bash
     sudo ./wazuh-migrate.sh import wazuh-export-<machine>-<time>.tar.gz.gpg
     ```
 
-    It asks the passphrase and, once, the SSH access to the 5.x workers and one indexer node.
+    It asks the passphrase and, once, the SSH access to the Wazuh 5.0.0 workers and one indexer node.
 
 5. **Point the agents to the new hosts.** Move the DNS name or the load balancer the agents use: they reconnect by
    themselves, without a restart. Editing `<client><server><address>` in the `ossec.conf` of each agent works too, but
@@ -46,20 +46,20 @@ are the ones of [All in one](./all-in-one.md), with these differences:
    first connection, and can lose the events it kept then (see
    [The agents come in last](./import.md#the-agents-come-in-last)).
 
-6. **Upgrade the agents** on the 5.x master, once they show as connected: `sudo ./wazuh-migrate.sh import --upgrade-agents`.
+6. **Upgrade the agents** on the Wazuh 5.0.0 master, once they show as connected: `sudo ./wazuh-migrate.sh import --upgrade-agents`.
    It upgrades the agents of every manager.
 
 7. **Do what the "To do later" list says.** See [After the migration](./all-in-one.md#after-the-migration).
 
-To roll back, stop the 5.0 Wazuh manager nodes, start the 4.x ones again with
+To roll back, stop the Wazuh manager 5.0.0 nodes, start the 4.x ones again with
 `sudo systemctl start wazuh-manager filebeat`, master first, and point the agents back to them. This works only for
 agents that still run 4.x. When you no longer need the 4.x deployment, remove it with `bash wazuh-install.sh -u` on
 every 4.x node.
 
 ## Same hosts
 
-On the same hosts, 4.x is removed from every node before 5.0 is installed. Check the costs of this path in
-[All in one](./all-in-one.md#same-host): downtime, no simple rollback, an operating system that 5.0 supports on every
+On the same hosts, 4.x is removed from every node before Wazuh 5.0.0 is installed. Check the costs of this path in
+[All in one](./all-in-one.md#same-host): downtime, no simple rollback, an operating system that Wazuh 5.0.0 supports on every
 node, and the export file as the only copy of the 4.x data.
 
 1. **Get ready and back up**, as for new hosts.
@@ -67,9 +67,9 @@ node, and the export file as the only copy of the 4.x data.
    `wazuh-install-files.tar` off the hosts.
 3. **Remove 4.x** from every node with the 4.x installation assistant: `bash wazuh-install.sh -u`. If you no longer have
    `wazuh-install.sh`, download it again with `curl -sO https://packages.wazuh.com/4.14/wazuh-install.sh`.
-4. **Install 5.0.** Follow [Clusterized](../installation-assistant-deployments/clusterized.md), with a new 5.0
+4. **Install Wazuh 5.0.0.** Follow [Clusterized](../installation-assistant-deployments/clusterized.md), with a new Wazuh 5.0.0
    `config.yml`.
-5. **Import, on the 5.x master**, then **upgrade the agents** and **do what the "To do later" list says**, as for new
+5. **Import, on the Wazuh 5.0.0 master**, then **upgrade the agents** and **do what the "To do later" list says**, as for new
    hosts.
 
 ## The nodes
@@ -82,8 +82,8 @@ node, and the export file as the only copy of the 4.x data.
   sudo DASHBOARD4_URL=https://ADDRESS ./wazuh-migrate.sh export
   ```
 
-- **Import.** It reads the 5.x managers from the 5.x Server API, and the indexers from the master's `<indexer><hosts>`.
-  It finds the 5.x dashboard in the 5.x installation files on the master (`/root/wazuh-install-files.tar`, its
+- **Import.** It reads the Wazuh 5.0.0 managers from the Wazuh 5.0.0 Server API, and the indexers from the master's `<indexer><hosts>`.
+  It finds the Wazuh 5.0.0 dashboard in the Wazuh 5.0.0 installation files on the master (`/root/wazuh-install-files.tar`, its
   `config.yml`), where the 4.x one was, or on the master. Else give `DASHBOARD5_URL=https://ADDRESS`; it is kept for
   the next runs.
 
@@ -97,7 +97,7 @@ or a user who can use sudo without a password. It tries the answer on every node
 - a key that a node refuses is asked again right away,
 - a node that cannot be reached stops the run, with one line naming it.
 
-The answer is kept in the decisions file for the next runs. At export the tool reaches every node; at import, the 5.x
+The answer is kept in the decisions file for the next runs. At export the tool reaches every node; at import, the Wazuh 5.0.0
 workers and one indexer node.
 
 Each command it runs on a 4.x node goes through `sudo` (unless the user is root). So Wazuh 4.x on that node raises its
@@ -118,10 +118,10 @@ usual "successful sudo to ROOT" alert for each one. That is the export, not an i
 
 **Import:**
 
-- It loads the agents, users, rules, alerts, archives and dashboards through the 5.x APIs, from the master.
+- It loads the agents, users, rules, alerts, archives and dashboards through the Wazuh 5.0.0 APIs, from the master.
 - It reads the indexer's admin certificate and password from an indexer node. They are kept in a private folder for
   the run, then deleted.
-- It converts **each manager's settings against the files Wazuh 5.x installed on that manager**.
+- It converts **each manager's settings against the files Wazuh 5.0.0 installed on that manager**.
 - It checks every converted file against the others (one cluster name and key, one master, the master's address on
   every node) before it applies any.
 - Then it applies the master's settings and, over SSH, each worker's. The tool is copied to a work folder on the
@@ -130,21 +130,21 @@ usual "successful sudo to ROOT" alert for each one. That is the export, not an i
 
 ## Different clusters
 
-The 4.x and 5.x clusters may have other names, other addresses and another number of workers.
+The 4.x and Wazuh 5.0.0 clusters may have other names, other addresses and another number of workers.
 
-- The 5.x install keeps its own `<cluster>` section on every node.
+- The Wazuh 5.0.0 install keeps its own `<cluster>` section on every node.
 - The master gets the 4.x master's settings, and the workers get the 4.x workers' settings, in order.
 - When the numbers of workers differ, the tool decides when it can (one 4.x worker, or 4.x workers with the same
-  settings). Otherwise it asks which settings go to each 5.x worker.
+  settings). Otherwise it asks which settings go to each Wazuh 5.0.0 worker.
 - Questions that a worker shares with the master (the same 4.x settings) are asked once.
 
 ## All-in-one and cluster
 
-- An all-in-one export into a 5.x cluster: every manager gets the all-in-one's settings.
-- A cluster export into a 5.x all-in-one: it gets the master's settings. The workers' settings do not carry, and the
+- An all-in-one export into a Wazuh 5.0.0 cluster: every manager gets the all-in-one's settings.
+- A cluster export into a Wazuh 5.0.0 all-in-one: it gets the master's settings. The workers' settings do not carry, and the
   import says so.
 
 ## Agents
 
-The agents show as disconnected until they reach the 5.x cluster. Point the addresses they use to its managers; the
-import lists them. `--upgrade-agents` on the 5.x master upgrades the agents of every manager.
+The agents show as disconnected until they reach the Wazuh 5.0.0 cluster. Point the addresses they use to its managers; the
+import lists them. `--upgrade-agents` on the Wazuh 5.0.0 master upgrades the agents of every manager.

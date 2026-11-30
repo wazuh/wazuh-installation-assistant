@@ -335,7 +335,7 @@ class Export(_Lab_2):
                      "Settings: the manager configuration", "Your rules: 3 file(s)", "Dashboards: 2 dashboard(s)",
                      "Old alerts: 5 alert(s) in 2 daily index(es)", "Archives: 4 archived event(s) in 1 daily index(es)"):
             self.assertIn(part, out)
-        self.assertIn("Copy it to the machine where Wazuh 5.x runs, or to a safe place, before you remove Wazuh 4.x", out)
+        self.assertIn("Copy it to the machine where Wazuh 5.0.0 runs, or to a safe place, before you remove Wazuh 4.x", out)
         self.assertIn("Each agent's own state (inventory, file integrity baselines, SCA results): the agents send it again", out)
         into = os.path.join(self.lab.tmp, "check")
         with contextlib.redirect_stdout(io.StringIO()):
@@ -372,13 +372,29 @@ class Export(_Lab_2):
         self.assertEqual([x for x in os.listdir(os.path.join(self.lab.v4root, "root")) if x.endswith((".gpg", ".part"))], [])
 
     def test_a_version_other_than_4_14_is_refused_in_one_plain_line(self):
-        for v in ("4.13.2-1", "4.15.0-1", "5.0.0-1", "4.14.12-1"):   # 4.14.0 to 4.14.11 supported
+        """Any 4.14.x is exported; 4.13 and older, 4.15 and newer and 5.x are refused in one line that says what to do
+        and never sends the person to another version of the tool."""
+        for v, todo in (("4.13.1-1", ": upgrade Wazuh to 4.14.x first, then export"),
+                        ("4.13.2-1", ": upgrade Wazuh to 4.14.x first, then export"),
+                        ("4.15.0-1", " only, so it cannot migrate this version"),
+                        ("5.0.0-1", ": run the export on your Wazuh 4.14.x")):
             json.dump({"wazuh-manager": v, "wazuh-indexer": v, "wazuh-dashboard": v}, open(os.path.join(self.lab.v4root, "fake", "packages.json"), "w"))
             rc, out = self.lab.export("--passphrase-file", self.pf)
             self.assertEqual(rc, 2, out)
-            self.assertIn("Not started: this machine runs Wazuh %s, which this tool does not support. Supported: Wazuh 4.14.0 to 4.14.11. %s"
-                          % (v.split("-")[0], "Upgrade Wazuh to 4.14.11 first, then export." if v < "4.14" else "Use a newer version of this tool."), out)
+            line = "Not started: this machine runs Wazuh %s, and this tool exports Wazuh 4.14.x%s" % (
+                v.split("-")[0], todo if todo.startswith(" only") else " only" + todo)
+            self.assertIn(line + "\n", out + "\n")
+            self.assertNotIn("newer", out)
+            self.assertNotIn("systemctl stop", open(os.path.join(self.lab.v4root, "fake", "calls.log")).read())
             self.assertEqual([x for x in os.listdir(os.path.join(self.lab.v4root, "root")) if x.endswith(".gpg")], [])
+
+    def test_any_4_14_release_is_exported(self):
+        """4.14.0 and 4.14.11 (tested), 4.14.12 and 4.14.13 (later releases of the same series) are all taken."""
+        for v in ("4.14.0-1", "4.14.11-1", "4.14.12-1", "4.14.13-1"):
+            json.dump({"wazuh-manager": v, "wazuh-indexer": v, "wazuh-dashboard": v}, open(os.path.join(self.lab.v4root, "fake", "packages.json"), "w"))
+            rc, out = self.lab.export("--passphrase-file", self.pf, "--only", "agents")
+            self.assertEqual(rc, 0, (v, out))
+            self.assertNotIn("Not started", out)
 
     def test_a_cluster_worker_is_refused_and_the_master_named(self):
         """A cluster is exported from its master (test_b2_cluster.py); a worker refuses in one line."""
@@ -482,7 +498,7 @@ class ExportAndImportInATerminal(_Lab_2):
                                        "the events it kept during the stop.", "To do later:"])
         # Every setting to set up again, in one line
         self.assertRegex(lines[12], r"^  1\. Email alerts, the integration \(custom-acme-webhook\), syslog output and active response "
-                                    r"were not migrated: set them up again in Wazuh 5\.x if you need them\.$")
+                                    r"were not migrated: set them up again in Wazuh 5\.0\.0 if you need them\.$")
         self.assertRegex(lines[-2], r"^  \d\. Point your agents to this machine( \(\S+\))?, then run: sudo \S+ import --upgrade-agents$")
         self.assertRegex(lines[-1], r"^Details: \S+/root/wazuh-migrate/import/report\.md$")
         self.assertLessEqual(len(lines), 16)
@@ -491,7 +507,7 @@ class ExportAndImportInATerminal(_Lab_2):
         self.assertIn("  Archives      done (4)", ex_lines)
         self.assertIn("Wazuh 4.x is stopped, so nothing arrives after the copy. %sTo start it again meanwhile, sudo systemctl start "
                       "wazuh-manager filebeat (then export again just before you switch)." % ("Your agents keep only their last few minutes of events while "
-                      "it is stopped: install Wazuh 5.x and import soon. "), ex_lines)   # The short stop
+                      "it is stopped: install Wazuh 5.0.0 and import soon. "), ex_lines)   # The short stop
         self.assertRegex(ex_lines[-1], r"^Details: \S+/root/wazuh-migrate/export-\d{8}-\d{6}/report\.md$")
         self.assertLessEqual(len(ex_lines), 16)
         # A second export and import of the same 4.x (new alerts, a rule's text changed), as the person runs them;
@@ -554,12 +570,12 @@ class KeepTheStopShort(_ScreensLab):
         self.assertEqual(rc, 0, out)
         stop = [l for l in out.splitlines() if l.startswith("Wazuh 4.x is stopped")]
         self.assertEqual(len(stop), 1, out)
-        self.assertIn("Your agents keep only their last few minutes of events while it is stopped: install Wazuh 5.x and "
+        self.assertIn("Your agents keep only their last few minutes of events while it is stopped: install Wazuh 5.0.0 and "
                       "import soon.", stop[0])
         rep = open(os.path.join(re.search(r"Details: (\S+)", out).group(1))).read()
         self.assertIn("a Linux agent keeps only about its last 1,000 events", rep)
         self.assertIn("Windows event logs wait in the Windows event log. Even so, each Wazuh 4.x agent reloads its settings "
-                      "once when it first connects to Wazuh 5.x, and the events it kept can be lost then.", rep)
+                      "once when it first connects to Wazuh 5.0.0, and the events it kept can be lost then.", rep)
         self.assertNotIn("and are kept", rep)
 
     def test_a_failed_export_keeps_its_stop_line(self):   # guard: the restart command, without the advice to import soon
@@ -731,3 +747,42 @@ class BundleSecretsSweep(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class AnyRelease414IsASource(unittest.TestCase):
+    """The export's version check: the series (manifest/builds.json "source_series") decides, not a list of releases;
+    the releases it was tested on are kept apart as a note."""
+    MH = helpers.load(os.path.join(SRC, "mig_helper.py"), "mig_helper_b17", extra_path=SRC)
+
+    def check(self, v):
+        series, minimum = self.MH.source_policy()
+        return self.MH.source_versions_check([("aio", "wazuh-manager", v)], series, minimum)
+
+    def test_4_14_0_to_4_14_13_are_taken(self):
+        for v in ("4.14.0", "4.14.11", "4.14.12", "4.14.13", "4.14.13-1", "4.14.40"):
+            bad, good = self.check(v)
+            self.assertEqual(bad, [], v)
+            self.assertEqual(len(good), 1, v)
+
+    def test_other_series_are_refused(self):
+        for v in ("4.13.1", "4.13.2-1", "4.15.0", "5.0.0", "5.0.0-1"):
+            bad, good = self.check(v)
+            self.assertEqual(len(bad), 1, v)
+            self.assertIn("is not a Wazuh 4.14.x source", bad[0])
+            self.assertNotIn("newer", bad[0])
+            self.assertEqual(good, [], v)
+
+    def test_the_manifest_has_a_series_and_no_highest_release(self):
+        m = json.load(open(os.path.join(SRC, "manifest", "builds.json")))
+        self.assertEqual((m["source_series"], m["source_min_version"]), ("4.14", "4.14.0"))
+        self.assertNotIn("source_max_version", m)
+        self.assertNotIn("source_4x", m)
+        self.assertEqual(m["source_4x_tested"][0], "4.14.0")
+        self.assertEqual(m["source_4x_tested"][-1], "4.14.11")
+        self.assertEqual(m["target_5x"], ["5.0.0"])
+
+    def test_the_import_takes_an_export_of_any_4_14_release(self):
+        for v in ("4.14.0", "4.14.11", "4.14.12", "4.14.13"):
+            self.assertTrue(EF.supported_source(v)[0], v)
+        for v in ("4.13.1", "4.15.0", "5.0.0"):
+            self.assertFalse(EF.supported_source(v)[0], v)
