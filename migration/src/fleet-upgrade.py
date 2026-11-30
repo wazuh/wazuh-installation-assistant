@@ -833,6 +833,9 @@ def preflight(api, a, facts_4x):
                     names = sorted({x for n in missing for x in sans_by_node.get(n, [])})
                     why = moved_or_named(addr, ag.get("status") == "active", here, names)
                     give = (plain_names(names, mf["nodes"]) or ["an address in the certificate"])[0]   # P6: one address
+                    own = (mf["nodes"].get(fx.get("node5") or "") or {}).get("ip")
+                    if own and own in names:
+                        give = own      # the Wazuh 5.x manager that took the settings of the 4.x manager it reported to
                     if names:
                         e["give"] = give        # E19-cluster-rpm R3: a failed agent's last line says what to change it to
                     now_ = dials_now(api, aid) if why == "name" and ag.get("status") == "active" else None

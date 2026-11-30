@@ -478,9 +478,10 @@ class ExportAndImportInATerminal(_Lab_2):
         self.assertEqual(lines[2:9], ["  Users         done", "  Settings      done", "  Your rules    done (2, switched on)",
                                       "  Agents        done (3)", "  Dashboards    done (2)", "  Old alerts    done (5)",
                                       "  Archives      done (4)"])
-        self.assertEqual(lines[9:11], ["Import finished.", "To do later:"])
+        self.assertEqual(lines[9:12], ["Import finished.", "Each Wazuh 4.x agent reloads once when it first connects, and can lose "
+                                       "the events it kept during the stop.", "To do later:"])
         # Every setting to set up again, in one line
-        self.assertRegex(lines[11], r"^  1\. Email alerts, the integration \(custom-acme-webhook\), syslog output and active response "
+        self.assertRegex(lines[12], r"^  1\. Email alerts, the integration \(custom-acme-webhook\), syslog output and active response "
                                     r"were not migrated: set them up again in Wazuh 5\.x if you need them\.$")
         self.assertRegex(lines[-2], r"^  \d\. Point your agents to this machine( \(\S+\))?, then run: sudo \S+ import --upgrade-agents$")
         self.assertRegex(lines[-1], r"^Details: \S+/root/wazuh-migrate/import/report\.md$")
@@ -557,7 +558,9 @@ class KeepTheStopShort(_ScreensLab):
                       "import soon.", stop[0])
         rep = open(os.path.join(re.search(r"Details: (\S+)", out).group(1))).read()
         self.assertIn("a Linux agent keeps only about its last 1,000 events", rep)
-        self.assertIn("Windows event logs wait in the Windows event log and are kept", rep)
+        self.assertIn("Windows event logs wait in the Windows event log. Even so, each Wazuh 4.x agent reloads its settings "
+                      "once when it first connects to Wazuh 5.x, and the events it kept can be lost then.", rep)
+        self.assertNotIn("and are kept", rep)
 
     def test_a_failed_export_keeps_its_stop_line(self):   # guard: the restart command, without the advice to import soon
         rc, out = self.lab.export("--passphrase-file", self.pf, FAKE_DUMP_FAIL="1")

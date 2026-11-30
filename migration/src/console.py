@@ -470,8 +470,8 @@ class Agents:
                 if poll and why == "":
                     # E19-cluster-rpm R3: "waiting for 003, 004, 005 (it checks in ...)": "they" for several agents
                     why = " (%s every %s)" % ("they check in" if len(ids) + len(nxt) > 1 or not ids else "it checks in", every)
-                if ids and nxt:
-                    ids = ids + ["then " + ", ".join(nxt)]
+                if ids and nxt:     # by design: the first agent of each system tries the package before the others
+                    ids = ids + ["then " + ", ".join(nxt) + ", after the first agent of the same system"]
                 self.say("; waiting for %s%s%s" % (", ".join(ids) or "the agents", why,
                                                    "; this run stops waiting %s at the latest" % at_words(self.limit, self.at) if self.limit else ""),
                          wait=True)

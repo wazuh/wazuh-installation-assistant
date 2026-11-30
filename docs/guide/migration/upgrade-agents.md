@@ -24,7 +24,9 @@ On a cluster, run it on the 5.x master. It upgrades the agents of every manager.
 
 ## What happens
 
-- It upgrades the agents in waves, the Windows agents first.
+- It upgrades the agents in waves, the Windows agents first. The first wave takes one agent of each operating system:
+  it tries the package before the others get it. The other agents follow once the first agent of their system has
+  upgraded. Each wave can wait up to one check-in (15 minutes by default), so a few agents can take about 30 minutes.
 - It reports each agent: upgraded, failed (with why), or still on Wazuh 4.x and why (for example, not connected).
 - It ends with how many agents were upgraded.
 - When none was upgraded, or one failed, it says so and exits with code 1. An agent that failed keeps working as a
@@ -39,7 +41,8 @@ it starts. The time is in UTC, as all the times on the screen, with the day when
 
 - The wait's line is said again only when it changes (an agent upgraded, another agent waited for), or after ten
   minutes. In a terminal it is updated in place.
-- The wait names the agents of a later wave too, for example "waiting for 002, 004, then 003".
+- The wait names the agents of a later wave too, and why they wait, for example "waiting for 002, 004, then 003,
+  after the first agent of the same system".
 - An agent that fails is said when it fails, with why. The agent's own upgrade log, `/var/ossec/logs/upgrade.log` on
   the agent, has the details.
 - While it waits, an import refuses to start and says that the agent upgrade is running.

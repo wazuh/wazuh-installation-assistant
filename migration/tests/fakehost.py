@@ -283,6 +283,12 @@ if cmd == "run":
     w["v5"]["identity_args"] = sys.argv[3:]          # what the import hands the stage (the 4.x group folders, their sums)
     if arg("--merged4"):
         w["v5"]["merged4"] = json.load(open(arg("--merged4")))
+    if os.environ.get("FAKE_IDENTITY_FAIL"):      # the agents step stops (the gate found the target not equal)
+        print("GATE FAIL: target equals the bundle False"); sys.exit(1)
+    if os.environ.get("FAKE_IDENTITY_RENAMED"):   # as the real preflight: an ID of the file held on 5.x under another name
+        ids = os.environ["FAKE_IDENTITY_RENAMED"].split(",")
+        print("preflight: %d agents, 1 groups, 0 memberships; blockers 1; set aside 0" % len(want))
+        print("  BLOCKER: %d agent id(s) on the target carry another name (first %s)" % (len(ids), ids[:5])); sys.exit(2)
     if wrong or (foreign and not flag("--keep-others")):
         print("REFUSE: the 5.0 registry holds agents that are not this bundle's: name or key differs for %s; not in the bundle: %s" % (wrong, foreign)); sys.exit(3)
     if foreign:
@@ -293,10 +299,18 @@ if cmd == "run":
     for i in new:
         reg[i] = [want[i][0], want[i][1], "4.14.11"]
     w["v5"]["groups"] = sorted(set(w["v5"].get("groups", [])) | {g["name"] for g in m["groups"]})
+    if os.environ.get("FAKE_MERGED_SAME"):        # every group's 5.x merged sum is the 4.x one
+        print("shared files: %d group(s) as on Wazuh 4.x (%s): their 4.x agents keep their settings and the events they kept"
+              % (len(m["groups"]), ", ".join(g["name"] for g in m["groups"])))
     save(w); print("inserts: %d agents inserted" % len(new))
-    # as the real stage: a restart only after a write (E16: none when every agent was already there)
-    print("manager restart (apply agents): exit 0, API answering after 3s" if new else
-          "manager restart skipped: this run wrote nothing since the last restart (no secret, group, file, agent, membership or API limit), so the connected agents are not dropped")
+    if os.environ.get("FAKE_IDENTITY_RESTART_BEFORE") and new:   # as the real stage: restarts before the agents only
+        print("manager restart (limit raised to 1000): exit 0, API answering after 3s")
+        print("manager restart (apply rbac.db, before the agents): exit 0, API answering after 3s")
+        print("manager restart skipped: nothing written since the last restart needs one (the agents, groups and memberships take effect without it; no secret or API limit), so the connected agents are not dropped")
+    else:
+        # as the real stage: a restart only after a write (E16: none when every agent was already there)
+        print("manager restart (apply agents): exit 0, API answering after 3s" if new else
+              "manager restart skipped: this run wrote nothing since the last restart (no secret, group, file, agent, membership or API limit), so the connected agents are not dropped")
     print("GATE PASS: target equals the bundle True")
 else:
     ok = not wrong and all(i in reg for i in want) and (not foreign or flag("--keep-others"))
@@ -339,7 +353,7 @@ elif cmd == "run":
         if str(reg[i][2]).startswith("5"):       # E20: on 5.x already (upgraded by hand): as the real preflight, never asked
             st["agents"][i] = {"name": reg[i][0], "state": "already-target"}
         elif i in names:                          # E20: an agent that uses a name the 5.x certificate lacks (the real words)
-            st["agents"][i] = {"name": reg[i][0], "state": "skipped", "reason": "change its manager address to 198.51.100.20 and "
+            st["agents"][i] = {"name": reg[i][0], "state": "skipped", "reason": "change its manager address to 198.51.100.22 and "
                                "run again with --agents-moved %s (%s is not in the certificate)" % (i, names[i])}
         elif i in os.environ.get("FAKE_NEVER", "").split():     # E15: registered on 4.x, never connected
             st["agents"][i] = {"name": reg[i][0], "state": "skipped", "reason": "no version on record (the agent never reported to this manager); nothing to upgrade from"}

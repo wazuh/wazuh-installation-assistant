@@ -74,8 +74,10 @@ export read of your agents while the manager ran. See
 
 **Keep the stop short.** While the manager is stopped, your agents keep their events and send them once they reach a
 manager again, but only their last few minutes: a Wazuh 4.x Linux agent keeps about its last 1,000 events (about 10
-minutes at a normal rate) and drops the older ones. Windows event logs wait in the Windows event log and are kept. So
-install Wazuh 5.x and import soon after the export.
+minutes at a normal rate) and drops the older ones. Windows event logs wait in the Windows event log. Even so, each
+Wazuh 4.x agent reloads its settings once when it first connects to Wazuh 5.x, and the events it kept can be lost then
+(see [The agents come in last](import.md#the-agents-come-in-last)). So install Wazuh 5.x and import soon after the
+export.
 
 ## The installation files
 

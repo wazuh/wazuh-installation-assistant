@@ -98,13 +98,15 @@ class ShortScreens(_ScreensLab):
         self.assertEqual(lines[1:8], ["  Users         done", "  Settings      done", "  Your rules    done (2, switched on)",
                                       "  Agents        done (3)", "  Dashboards    done (2)", "  Old alerts    done (5)",
                                       "  Archives      done (4)"])
-        self.assertEqual(lines[8:10], ["Import finished.", "To do later:"])
+        # the agents' reload on their first connection, one line before the list
+        self.assertEqual(lines[8:11], ["Import finished.", "Each Wazuh 4.x agent reloads once when it first connects, and can "
+                                       "lose the events it kept during the stop.", "To do later:"])
         # Every setting the settings report says to set up again, in one line (syslog alone before)
-        self.assertEqual(lines[10], "  1. %s" % REDO_LINE)
-        self.assertEqual(lines[11], "  2. Wazuh 5.x does not watch its own machine as 4.x did (agent 000). To keep watching it, install a Wazuh agent on it.")
-        self.assertRegex(lines[12], r"^  3\. Point your agents to this machine( \(\S+\))?, then run: sudo \S+ import --upgrade-agents$")
-        self.assertEqual(lines[13], "Details: %s" % self.home5("report.md"))
-        self.assertEqual(len(lines), 14)
+        self.assertEqual(lines[11], "  1. %s" % REDO_LINE)
+        self.assertEqual(lines[12], "  2. Wazuh 5.x does not watch its own machine as 4.x did (agent 000). To keep watching it, install a Wazuh agent on it.")
+        self.assertRegex(lines[13], r"^  3\. Point your agents to this machine( \(\S+\))?, then run: sudo \S+ import --upgrade-agents$")
+        self.assertEqual(lines[14], "Details: %s" % self.home5("report.md"))
+        self.assertEqual(len(lines), 15)
         for w in ("The passphrase is asked on every run", "Kept to go back", "Where to look", "The tool decided", "== ", "Loaded:"):
             self.assertNotIn(w, out)
 
@@ -294,7 +296,7 @@ class GuideImportOrderAndWindows(unittest.TestCase):
     def test_the_guide_says_the_order_windows_and_the_short_stop(self):
         t = guide()
         for w in ("**Keep the stop short.**", "about its last 1,000 events", "Windows event logs wait in the",
-                  "**The agents come in last, so the events they kept are not lost.**",
+                  "**The agents come in last.**",
                   "Waiting until Wazuh 5.x uses your rules, before\nyour agents come in", "your rules may start a few minutes late",
                   "Windows event logs from your\nWindows agents are not analysed until those agents are upgraded",
                   "in waves, the Windows agents first", "Your agents keep only their last few minutes of events while it is stopped"):
@@ -337,6 +339,33 @@ class TheToDoKeepsWhatIsStillOpen(_ScreensLab):
         second = re.search(r"## To do later\n\n(.*?)\n\n", open(self.home5("report.md")).read(), re.S).group(1)
         self.assertEqual(second, first)
         self.assertIn(REDO_LINE, out)                              # the screen's list too
+
+
+class AnImportThatStoppedAtTheAgentsSaysSo(_ScreensLab):
+    """An import stopped at the agents; a later `--only dashboards` run said "Import finished." and "To do later:
+    Nothing." though the agents were never loaded and the settings and rules lines (written at the end of a run that
+    finishes) never reached the To-do list. The later run says the agents are not loaded, keeps the To-do of the parts
+    the first run loaded, and --upgrade-agents refuses in plain words, with no time stamp."""
+
+    def test_the_later_run_keeps_the_todo_and_says_the_agents_are_not_loaded(self):
+        f, _ = self.export()
+        rc, out = self.lab.import_(f, "--passphrase-file", self.pf, FAKE_IDENTITY_FAIL="1", **SHORT)
+        self.assertEqual(rc, 4, out)
+        rc, out = self.lab.import_(f, "--passphrase-file", self.pf, "--only", "dashboards", **SHORT)
+        self.assertEqual(rc, 0, out)
+        self.assertIn("Import finished, except your agents: they are not loaded yet (see To do later).", out)
+        todo = re.search(r"## To do later\n\n(.*?)\n\n", open(self.home5("report.md")).read(), re.S).group(1)
+        self.assertNotEqual(todo, "Nothing.")
+        self.assertIn("Your agents are not loaded yet", todo)
+        self.assertIn("--only agents", todo)
+        self.assertIn("were not migrated: set them up again in Wazuh 5.x", todo)     # the settings line of the first run
+
+    def test_upgrade_agents_refuses_in_plain_words(self):
+        rc, out = self.lab.import_("--upgrade-agents")
+        self.assertEqual(rc, 2, out)
+        self.assertNotRegex(out, r"\[\d{4}-\d\d-\d\dT")
+        self.assertIn("Not started: your agents are not loaded on this machine yet", out)
+        self.assertIn("--only agents", out)
 
 
 class GuideTokenUpgradeReportAndRefusedApi(unittest.TestCase):
@@ -779,7 +808,7 @@ class TheReportIsThisRuns(unittest.TestCase):
     reason "change its manager address ... --agents-moved 004" for agents upgraded by hand since: the state kept the
     reason of the run before."""
 
-    STALE = "change its manager address to 198.51.100.19 and run again with --agents-moved 004 (mgr2.acme.lab is not in the certificate)"
+    STALE = "change its manager address to 198.51.100.21 and run again with --agents-moved 004 (mgr2.acme.lab is not in the certificate)"
 
     def plan(self):
         return {"target": "v5.0.0", "poll_interval": 900, "task_ttl": 3600,
@@ -787,7 +816,7 @@ class TheReportIsThisRuns(unittest.TestCase):
                                  "warn": [], "skip": "already-target", "version": "v5.0.0", "steps": []}}}
 
     def state(self, state):
-        return {"agents": {"004": {"name": "acme-w-02", "state": state, "reason": self.STALE, "give": "198.51.100.19",
+        return {"agents": {"004": {"name": "acme-w-02", "state": state, "reason": self.STALE, "give": "198.51.100.21",
                                    "step": 0, "requests": [], "evidence": {}}}, "events": []}
 
     def check(self, st):
@@ -1054,3 +1083,197 @@ class TheWaitNamesAgentsInTheOrderAsked(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def _short_host():
+    import socket
+    return socket.gethostname().split(".")[0]
+
+
+class TheSameMachineHasNothingToPoint(_ScreensLab):
+    """Wazuh 5.x on the same machine as Wazuh 4.x: the To-do said "Point your agents to this machine (IP)" though the
+    agents already use that address. Agents whose Wazuh 4.x addresses are all this machine's are told there is nothing
+    to change on them; the report's agents line says the same."""
+
+    def test_the_todo_says_nothing_to_change(self):
+        here = _short_host()
+        self.lab.set_world(lambda w: w["v4"].__setitem__("dials", {i: [here] for i in w["v4"]["agents"]}))
+        f, _ = self.export()
+        rc, out = self.lab.import_(f, "--passphrase-file", self.pf, **SHORT)
+        self.assertEqual(rc, 0, out)
+        self.assertRegex(out, r"(?m)^  \d\. Your agents already use the address of this machine( \(\S+\))?: nothing to change "
+                              r"on them\. Once they show as connected, run: sudo \S+ import --upgrade-agents$")
+        self.assertNotIn("Point your agents", out)
+        rep = open(self.home5("report.md")).read()
+        self.assertIn("they already use the address of this machine", rep)
+        self.assertNotIn("point the address they use to this machine", rep)
+
+    def test_agents_of_another_address_are_still_told_to_point(self):   # guard: new machines
+        self.lab.set_world(lambda w: w["v4"].__setitem__("dials", {i: ["192.0.2.99"] for i in w["v4"]["agents"]}))
+        f, _ = self.export()
+        rc, out = self.lab.import_(f, "--passphrase-file", self.pf, **SHORT)
+        self.assertEqual(rc, 0, out)
+        self.assertRegex(out, r"(?m)^  \d\. Point your agents to this machine( \(\S+\))?, then run: sudo \S+ import --upgrade-agents$")
+        self.assertNotIn("already use the address", out)
+
+    def test_unit_some_connected_and_the_line_goes_after_the_upgrade(self):
+        d = tempfile.mkdtemp(prefix="same-addr-")
+        self.addCleanup(lambda: shutil.rmtree(d, ignore_errors=True))
+        facts = os.path.join(d, "facts.json")
+        json.dump({"agents": {"001": {"status": "active", "dialed": ["192.0.2.51"]},
+                              "002": {"status": "active", "dialed": ["192.0.2.51"]}}}, open(facts, "w"))
+        st = os.path.join(d, "state"); os.makedirs(st)
+        json.dump({"on5": [], "on4": ["001"], "disconnected": ["002"], "never": [], "off5": [], "back": []},
+                  open(os.path.join(st, "agents.now"), "w"))
+        out = REPORT.agents_todo("./wazuh-migrate.sh", False, "", "192.0.2.51", st, facts, ["192.0.2.51", "aio"])
+        self.assertEqual(out, ["The 1 agent not connected yet already uses the address of this machine (192.0.2.51): nothing "
+                               "to change on it. Once it shows as connected, run: sudo ./wazuh-migrate.sh import "
+                               "--upgrade-agents (it upgrades the connected ones too)"])
+        self.assertTrue(REPORT.AGENT_TODO.match("3. " + out[0]))
+        # an agent that used another address too: pointed, as before
+        json.dump({"agents": {"001": {"status": "active", "dialed": ["192.0.2.51"]},
+                              "002": {"status": "active", "dialed": ["192.0.2.51", "manager.example.com"]}}}, open(facts, "w"))
+        out = REPORT.agents_todo("./wazuh-migrate.sh", False, "", "192.0.2.51", st, facts, ["192.0.2.51", "aio"])
+        self.assertTrue(out[0].startswith("Point the 1 agent not connected yet to this machine (192.0.2.51)"), out)
+
+
+class OnlyARestartAfterTheAgentsIsSaid(_ScreensLab):
+    """report.md said "the manager restarted once to take them" in the agents' line although the only restart was
+    before the agents (the API limit, a secret): no restart came after them."""
+
+    def test_restarts_before_the_agents_are_not_said_in_their_line(self):
+        f, _ = self.export()
+        rc, out = self.import_(f, FAKE_IDENTITY_RESTART_BEFORE="1")
+        agents = [l for l in out.splitlines() if "Agents registered with their IDs and keys" in l or "agents with their IDs and keys" in l]
+        self.assertTrue(agents, out)
+        for l in agents:
+            self.assertNotIn("restarted", l)
+        rep = open(self.home5("report.md")).read()
+        self.assertFalse([l for l in rep.splitlines() if l.startswith("- Agents") and "to take them" in l], rep)
+
+    def test_a_restart_after_the_agents_is_still_said(self):   # guard
+        f, _ = self.export()
+        rc, out = self.import_(f)
+        self.assertIn("the manager restarted once to take them", out)
+
+
+class AnAgentIdUnderAnotherNameIsSaidPlainly(_ScreensLab):
+    """The agents step stopped on "1 agent id(s) on the target carry another name (first ['002'])" and told the person
+    to run the same command again, which stops at the same place. The screen says what happened in plain words and
+    what helps."""
+
+    def test_the_screen_says_what_to_do(self):
+        f, _ = self.export()
+        rc, out = self.lab.import_(f, "--passphrase-file", self.pf, FAKE_IDENTITY_RENAMED="002", **SHORT)
+        self.assertEqual(rc, 4, out)
+        self.assertIn("Wazuh 5.x already has an agent with ID 002 under another name: an agent that is not in this file "
+                      "enrolled on Wazuh 5.x before the import", out)
+        self.assertIn("Remove agent 002 in Wazuh 5.x (Agents management > Summary), then run the same command again.", out)
+        self.assertNotIn("it goes on from the part that failed", out)
+        self.assertNotIn("BLOCKER", out)
+
+    def test_two_ids(self):
+        f, _ = self.export()
+        rc, out = self.lab.import_(f, "--passphrase-file", self.pf, FAKE_IDENTITY_RENAMED="002,003", **SHORT)
+        self.assertEqual(rc, 4, out)
+        self.assertIn("Wazuh 5.x already has agents with IDs 002, 003 under other names", out)
+        self.assertIn("Remove agents 002, 003 in Wazuh 5.x", out)
+
+
+class TheReloadOnFirstConnectionIsSaid(_ScreensLab):
+    """Each Wazuh 4.x agent reloads its settings when it first connects to Wazuh 5.x (the group sums differ), and the
+    events it kept are lost then; only the docs and the agents log said so. The import screen says it in one line after
+    "Import finished.", and the agents' line of report.md says it; only the run that writes the agents."""
+
+    def test_the_screen_and_the_report_say_it(self):
+        f, _ = self.export()
+        rc, out = self.lab.import_(f, "--passphrase-file", self.pf, **SHORT)
+        self.assertEqual(rc, 0, out)
+        lines = screen_lines(out)
+        i = lines.index("Import finished.")
+        self.assertEqual(lines[i + 1], "Each Wazuh 4.x agent reloads once when it first connects, and can lose the "
+                                       "events it kept during the stop.")
+        rep = open(self.home5("report.md")).read()
+        self.assertIn("each Wazuh 4.x agent reloads its settings once when it first connects to Wazuh 5.x, and the events it "
+                      "kept during the stop can be lost then", rep)
+        rc, out = self.lab.import_(f, "--passphrase-file", self.pf, **SHORT)       # a rerun writes no agent: not said
+        self.assertEqual(rc, 0, out)
+        self.assertNotIn("Each Wazuh 4.x agent reloads", out)
+
+    def test_not_said_when_the_sums_are_equal(self):   # guard
+        f, _ = self.export()
+        rc, out = self.lab.import_(f, "--passphrase-file", self.pf, FAKE_MERGED_SAME="1", **SHORT)
+        self.assertEqual(rc, 0, out)
+        self.assertNotIn("reloads once", out)
+
+
+class TheGuideSaysWhatTheImportDoesNow(unittest.TestCase):
+    """The guide promised that the events the agents kept are not lost, told to import before the agents can reach
+    Wazuh 5.x (they can, now), said that Windows event logs are kept, had no entry for an agent ID under another name,
+    and its --version example named only a build fetched from GitHub."""
+
+    def test_no_promise_about_the_kept_events(self):
+        t = guide()
+        self.assertNotIn("so the events they kept are not lost", t)
+        self.assertNotIn("and send the events they kept", t)
+        self.assertNotIn("keeps the events they kept during the stop", t)
+        self.assertNotIn("Windows event log, and are kept", t)
+        self.assertNotIn("Windows event log and are kept", t)
+        self.assertIn("**The first connection reloads the agents' settings, and the events they kept can be lost.**", guide("import"))
+        self.assertIn("Each Wazuh 4.x agent reloads once when it first connects, and can lose the events it kept during "
+                      "the stop.", guide("import"))
+
+    def test_agents_may_reach_5x_before_the_import(self):
+        t = guide()
+        self.assertNotIn("Import before the agents can reach Wazuh 5.x", t)
+        self.assertIn("**Your agents may reach Wazuh 5.x before the import.**", guide("install-5x"))
+        self.assertIn("Your agents can reach Wazuh 5.x before the import", guide("all-in-one"))
+
+    def test_troubleshooting_names_the_other_name_stop(self):
+        t = guide("troubleshooting")
+        self.assertIn("Wazuh 5.x already has an agent with ID ... under another name", t)
+        self.assertIn("Remove that agent in Wazuh 5.x (Agents management > Summary), then run the same command again", t)
+        self.assertIn("There is nothing to run again: the same command goes on and ends", t)
+
+    def test_the_version_example_says_both_sources(self):
+        t = guide("before-you-start")
+        self.assertIn("The released file says `(fetched at main)`", t)
+        self.assertIn("says `(local folder)` there instead", t)
+
+
+class TheWaitSaysWhyALaterWaveWaits(unittest.TestCase):
+    """--upgrade-agents put a Linux agent in a second wave and the wait line named it ("then 004") without saying why it
+    waited: the first agent of each system tries the package first (by design)."""
+
+    def test_the_line_says_why(self):
+        scr = _Screen_2()
+        a = CON_2.Agents(scr)
+        for l in ("  wave 0 (one canary per operating system): 002, 003", "  wave 1: 004",
+                  "2026-11-30T13:12:05Z [003] requested: v5.0.0 (step 1 of 1)",
+                  "2026-11-30T13:12:05Z [002] requested: v5.0.0 (step 1 of 1)",
+                  "2026-11-30T13:13:05Z waiting for 2 agent(s): 002 (t1aio-lin) requested, requested 60s ago, due by "
+                  "2026-11-30T13:32:05Z; 003 (t1aio-win) requested, requested 60s ago, due by 2026-11-30T13:32:05Z; the "
+                  "manager offers an upgrade to a 4.x agent on its poll, every 900s"):
+            a.line(l)
+        self.assertIn("waiting for 003, 002, then 004, after the first agent of the same system: a Wazuh 4.x agent gets its "
+                      "upgrade when it next checks in, every 15 min", "\n".join(scr.lines))
+
+
+class TheGuideSaysTheSameAboutKeptEventsAndAgent000(unittest.TestCase):
+    """before-you-start.md and export.md said Windows event logs "are kept" while import.md says kept events can be lost at
+    the first connection; agent-000.md gave no download command and did not show ssh-copy-id's first question; the
+    waves were not explained."""
+
+    def test_every_page_says_kept_events_can_be_lost(self):
+        for p in ("before-you-start", "export", "import"):
+            self.assertIn("can be lost", guide(p), p)
+        self.assertNotIn("are kept.", re.sub(r"`[^`]*`", "", guide("before-you-start") + guide("export")).replace("They are kept in", ""))
+
+    def test_agent_000_download_lines_and_the_host_key_question(self):
+        t = guide("agent-000")
+        for w in ("grep wazuh_agent_x86_64_rpm artifact_urls.yaml curl -fLO", "grep wazuh_agent_amd64_deb artifact_urls.yaml curl -fLO",
+                  "Are you sure you want to continue connecting", "answer `yes`"):
+            self.assertIn(w, t)
+
+    def test_the_waves_are_explained(self):
+        self.assertIn("The first wave takes one agent of each operating system", guide("upgrade-agents"))

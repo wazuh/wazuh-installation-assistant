@@ -15,13 +15,27 @@ manager. Do these steps as root on that machine.
 ## 1. Install the Wazuh 5.x agent
 
 Install it beside the manager. Get the package from packages.wazuh.com, or from the `artifact_urls.yaml` that Wazuh 5.x
-was installed from (`wazuh_agent_x86_64_rpm`, `wazuh_agent_amd64_deb`). For example:
+was installed from (`wazuh_agent_x86_64_rpm`, `wazuh_agent_amd64_deb`). The first line below shows the package's
+address in that file; the second downloads it into the current folder. Then install it, as root.
+
+On Red Hat, Rocky, AlmaLinux, Amazon Linux and other `dnf` systems:
 
 ```
+grep wazuh_agent_x86_64_rpm artifact_urls.yaml
+curl -fLO <the address it shows, without the quotes>
 dnf install -y ./wazuh-agent-5.0.0.x86_64.rpm
 ```
 
-It does not start yet. The Wazuh 5.x agent ignores `WAZUH_MANAGER` and needs a token (step 2).
+On Ubuntu and Debian:
+
+```
+grep wazuh_agent_amd64_deb artifact_urls.yaml
+curl -fLO <the address it shows, without the quotes>
+apt-get install -y ./wazuh-agent_5.0.0-1_amd64.deb
+```
+
+Use the file name of the package you downloaded. It does not start yet. The Wazuh 5.x agent ignores `WAZUH_MANAGER` and
+needs a token (step 2).
 
 ## 2. Enroll it with a token
 
@@ -39,31 +53,37 @@ systemctl enable --now wazuh-agent
 ```
 
 When it is another machine (for example a Wazuh 4.x manager machine you keep, as the "To do later" list names on a
-cluster), make the token on the Wazuh 5.x manager and copy it over. Replace `MACHINE` with that machine's address:
+cluster), make the token on the Wazuh 5.x manager and copy it over with a user who can log in to that machine with SSH
+and use `sudo` there. Many systems do not let root log in with SSH (Ubuntu, for example). Replace `MACHINE` with that
+machine's address and `USER` with that user.
+
+First, once: let root on the Wazuh 5.x manager log in to that machine as `USER` with an SSH key. Skip this if
+`sudo ssh USER@MACHINE true` already works without a password:
 
 ```
 # on the Wazuh 5.x manager
+sudo ssh-keygen -t ed25519 -N "" -f /root/.ssh/id_ed25519      # only if /root/.ssh/id_ed25519 does not exist
+sudo ssh-copy-id -i /root/.ssh/id_ed25519.pub USER@MACHINE     # asks for USER's password on that machine once
+```
+
+The first time, `ssh-copy-id` asks whether to trust that machine ("Are you sure you want to continue connecting"):
+answer `yes`.
+
+If `USER` has no password there (a cloud image with keys only), add the line of `/root/.ssh/id_ed25519.pub` to
+`~USER/.ssh/authorized_keys` on that machine by another way, for example from your own computer.
+
+Then make the token and copy it:
+
+```
+# on the Wazuh 5.x manager, as root
 umask 077
 /var/wazuh-manager/bin/wazuh-manager-authd --create-enrollment-token --address IP > /root/own.token
-scp /root/own.token root@MACHINE:/root/own.token && rm -f /root/own.token
+scp /root/own.token USER@MACHINE:own.token && rm -f /root/own.token
 ```
 
 Then enroll on that machine:
 
 ```
-# on that machine
-chmod 600 /root/own.token
-/var/ossec/bin/wazuh-agent-auth --token-file /root/own.token
-rm -f /root/own.token
-systemctl enable --now wazuh-agent
-```
-
-The copy above needs root to log in to that machine with SSH. Many systems do not allow it (Ubuntu cloud images, for
-example). Then copy it with a user who can log in there and use `sudo` (replace `USER` with that user):
-
-```
-# on the Wazuh 5.x manager, after making /root/own.token as above
-scp /root/own.token USER@MACHINE:own.token && rm -f /root/own.token
 # on that machine, as USER
 sudo install -m 600 -o root -g root ~/own.token /root/own.token && rm -f ~/own.token
 sudo /var/ossec/bin/wazuh-agent-auth --token-file /root/own.token
@@ -71,8 +91,12 @@ sudo rm -f /root/own.token
 sudo systemctl enable --now wazuh-agent
 ```
 
-The `scp` runs as root on the manager, so root there needs an SSH key that `USER` accepts on that machine. If it has
-none, copy the file in two steps through a machine that reaches both.
+If root can log in to that machine with SSH, the copy is one line, and the enrollment runs there as root without
+`sudo`:
+
+```
+scp /root/own.token root@MACHINE:/root/own.token && rm -f /root/own.token
+```
 
 `enable --now` starts the agent and keeps it started after a reboot (the package leaves the service disabled).
 

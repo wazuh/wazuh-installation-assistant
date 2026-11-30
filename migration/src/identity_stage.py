@@ -132,7 +132,8 @@ class State:
 
     def will_write(self, what):
         """E3 fold: recorded before the first write a restart must follow, so a killed run's writes are still restarted
-        for by the rerun. Cleared by a restart. Only the carried secrets (authd.pass, rbac.db) need one: the agents, the
+        for by the rerun. Cleared by a restart. Only the carried rbac.db needs one (authd.pass is put in place after the
+        agents and needs none, see install_password_after_agents): the agents, the
         groups, their files and the memberships go through the API or into the shared folder, and take effect without a
         restart (as in the identity tool's own import)."""
         if what not in RESTART_FOR:
@@ -439,9 +440,9 @@ def read_api_yaml_limit():
 
 
 # --------------------------------------------------------------------------- preflight
-def preflight(bundle, args, api=None, quiet=False):
+def preflight(bundle, args, api=None, quiet=False, views=None):
     """Every reason to refuse or to set aside, before the first write. Returns a report dict."""
-    m, want, by_id = load_bundle(bundle)
+    m, want, by_id = views or load_bundle(bundle)
     rep = {"agents": len(m["agents"]), "groups": len(m["groups"]), "memberships": sum(len(v) for v in want.values()),
            "blockers": [], "set_aside": {}, "cli_groups": [], "conf_refused": {}, "conf_large": [],
            "conf_to_upload": [], "notes": []}
@@ -602,7 +603,7 @@ def restart_manager(st, why):
 
 
 RAISED_MARK = "# raised for the identity import by identity_stage.py"
-RESTART_FOR = ("authd.pass", "rbac.db")      # the writes that take effect only at a manager restart
+RESTART_FOR = ("rbac.db",)      # the writes that take effect only at a manager restart (see install_password_after_agents)
 
 
 def check_saved_original(st):
@@ -749,38 +750,35 @@ def put_shared_bytes(st, groups4, m, groups_present, refused, expected, res):
     return written
 
 
-def wait_merged(api, merged4, timeout=180, step=5):
-    """Wait until Wazuh 5.x reports, for every group the 4.x file names, the merged sum the 4.x agents hold (the manager
-    rebuilds merged.mg from the shared files within seconds). Said per group; a group still different at the end is
-    said with what it means. Returns the seconds waited."""
-    t0 = time.time()
+MERGED_WHY = ("Wazuh 4.x adds its active-response list (shared/ar.conf) to every group's merged.mg and Wazuh 5.x does not, so "
+              "the sums cannot be equal: its 4.x agents get the group files once when they connect and reload their "
+              "settings; the events they kept while no manager took them can be lost then")
+
+
+def say_merged(api, merged4):
+    """Say, once and without waiting, which groups Wazuh 5.x reports with the merged sum their 4.x agents hold. A 4.x
+    manager builds merged.mg as '#group', then shared/ar.conf, then the group's files; Wazuh 5.x builds it from the
+    group's files only, in name order, so writing an ar.conf into the group would still put it after agent.conf. The
+    sums differ for every group that 4.x gave an ar.conf, whatever the import writes: waiting for them only delayed the
+    agents. Returns the number of groups that differ (None when not checked)."""
     try:
         want = json.load(open(merged4))
     except (OSError, ValueError):
         log("shared files: the 4.x merged sums are not in the file: not checked")
-        return 0
-    have = {}
-    while True:
-        try:
-            have = {i.get("name"): i.get("mergedSum") for i in api.all_items("/groups?select=name,mergedSum")}
-        except SystemExit as e:
-            log("shared files: the merged sums could not be read (%s): not checked" % str(e)[:200])
-            return round(time.time() - t0, 1)
-        if not any(v for v in have.values()):
-            log("shared files: Wazuh 5.x reports no merged sum: not checked")
-            return round(time.time() - t0, 1)
-        diff = sorted(g for g, s in want.items() if g in have and have[g] != s)
-        if not diff or time.time() - t0 >= timeout:
-            break
-        time.sleep(step)
-    same = sorted(g for g, s in want.items() if have.get(g) == s)
+        return None
+    try:
+        have = {i.get("name"): i.get("mergedSum") for i in api.all_items("/groups?select=name,mergedSum")}
+    except SystemExit as e:
+        log("shared files: the merged sums could not be read (%s): not checked" % str(e)[:200])
+        return None
+    same = sorted(g for g, v in want.items() if have.get(g) == v)
+    diff = sorted(g for g, v in want.items() if g in have and have[g] != v)
     if same:
         log("shared files: %d group(s) as on Wazuh 4.x (%s): their 4.x agents keep their settings and the events they kept"
             % (len(same), ", ".join(same[:20])))
-    for g in diff:
-        log("shared files: MERGED-DIFF group %s: Wazuh 5.x reports %s, Wazuh 4.x had %s: its 4.x agents reload their "
-            "settings when they connect, and drop the events they kept while no manager took them" % (g, have.get(g), want[g]))
-    return round(time.time() - t0, 1)
+    if diff:
+        log("shared files: MERGED-DIFF %d group(s) (%s): %s" % (len(diff), ", ".join(diff[:20]), MERGED_WHY))
+    return len(diff)
 
 
 def do_groups(api, st, bundle, m, groups_present, refused, res, expected=None, groups4=None):
@@ -921,6 +919,73 @@ def cut_import_check(by_id, on_disk):
     return equal, missing, wrong, foreign
 
 
+def enrolled_again(by_id, have, on_disk):
+    """Agents of this file that enrolled by themselves on Wazuh 5.x before the import wrote them (an earlier run put the
+    4.x enrollment password in place while they could connect): the target holds the file's agent NAME under another ID
+    or with another key. Its machine now holds that new ID and key (a 4.x agent writes the key it is given over its old
+    one), so it is kept as it is, with its 4.x groups: writing the 4.x ID and key back would lock it out (its key no
+    longer matches), and it would enroll yet again. Returns (adopted {4.x id: 5.x id}, displaced [4.x ids]): displaced
+    are agents of the file whose 4.x ID an agent that enrolled again now holds; they cannot get that ID, and when they
+    connect they enroll by themselves with a new one (the 4.x enrollment password is carried)."""
+    by_name = {a["name"]: i for i, a in by_id.items()}
+    adopted = {}
+    for t, (name, key) in sorted(on_disk.items()):
+        b = by_name.get(name)
+        if b is None or (t == b and key == by_id[b]["key"]):
+            continue
+        if on_disk.get(b) == (name, by_id[b]["key"]):
+            continue
+        if t not in have:          # client.keys and the API agree before an agent is taken as enrolled again
+            continue
+        adopted[b] = t
+    taken = set(adopted.values())
+    displaced = sorted(i for i in by_id if i in taken and i not in adopted)
+    return adopted, displaced
+
+
+def views_after_enrolling_again(m, want, by_id, adopted, displaced, on_disk):
+    """The file as the target must hold it once the agents that enrolled again are kept: each under its 5.x ID and key
+    with its 4.x groups; displaced agents left out."""
+    by2 = {i: a for i, a in by_id.items() if i not in adopted and i not in displaced}
+    want2 = {i: w for i, w in want.items() if i not in adopted and i not in displaced}
+    for b, t in adopted.items():
+        a = dict(by_id[b])
+        a.update(id=int(t), name=on_disk[t][0], key=on_disk[t][1], id_4x=b)
+        a.pop("ip", None)
+        by2[t] = a
+        want2[t] = want[b]
+    m2 = dict(m, agents=[by2[i] for i in sorted(by2)])
+    return m2, want2, by2
+
+
+def load_views(bundle, api, st=None, quiet=False):
+    """load_bundle, then the agents that enrolled again on the target kept as they are (enrolled_again). Said once per
+    run and recorded in the state (enrolled_again) for the report."""
+    m, want, by_id = load_bundle(bundle)
+    if api is None:
+        return m, want, by_id
+    have, _groups = read_registry(api)
+    on_disk = registry_keys()
+    adopted, displaced = enrolled_again(by_id, have, on_disk)
+    if not adopted and not displaced:
+        return m, want, by_id
+    if not quiet:
+        for b, t in sorted(adopted.items()):
+            log("enrolled again: agent %s (%s) enrolled by itself on Wazuh 5.x as %s before the import wrote it; it is kept "
+                "as %s with its 4.x groups (its machine holds that ID and key now); its 4.x alerts stay under %s"
+                % (b, by_id[b]["name"], t, t, b))
+        for d in displaced:
+            log("enrolled again: agent %s (%s) cannot keep its 4.x ID: Wazuh 5.x gave %s to another agent that enrolled "
+                "again; it is not written, and when it connects it enrolls by itself with a new ID (once the manager takes the 4.x "
+                "enrollment password)"
+                % (d, by_id[d]["name"], d))
+    if st is not None:
+        st.data["enrolled_again"] = {"kept": {b: {"name": by_id[b]["name"], "id_5x": t} for b, t in adopted.items()},
+                                     "displaced": {d: by_id[d]["name"] for d in displaced}}
+        st.save()
+    return views_after_enrolling_again(m, want, by_id, adopted, displaced, on_disk)
+
+
 def plan_memberships(want, have):
     plan = {}
     for aid, w in want.items():
@@ -1030,6 +1095,27 @@ def install_secret(st, bundle, name):
     return "installed"
 
 
+def install_password_after_agents(st, bundle, d):
+    """The 4.x enrollment password, put in place once the agents are written (never before: a 4.x agent refused while
+    its key is missing enrolls again with it and takes a new ID). No restart for it, so the connected agents are not
+    dropped. What reads it, in Wazuh 5.x (wazuh/wazuh 5.0.0, src/os_auth/src/main-server.c): authd on a master or an
+    all-in-one reads authd.pass once, when it starts ("To rotate the password, delete the file and restart"); a worker's
+    authd re-reads it when the file changes; remoted's POST /enroll (Wazuh 5.x agents) re-reads it on its own. So on a
+    master or an all-in-one, a 4.x agent that enrolls on port 1515 is checked against it from the manager's next restart.
+    Not put in place while agents of the file are still missing (the next run puts it)."""
+    if d.get("agents_missing"):
+        log("enrollment password: not put in place yet: %d agent(s) of the file are not written yet; the next run puts it"
+            % len(d["agents_missing"]))
+        return "waiting for the agents"
+    how = install_secret(st, bundle, "authd.pass")
+    st.journal(action="password_after_agents", result=how)
+    if how == "installed":
+        log("enrollment password: the 4.x one is in place, after the agents (no restart for it): Wazuh 5.x agents can "
+            "enroll with it now; Wazuh 4.x agents that enroll on port 1515 of the master (or of an all-in-one) are checked "
+            "against it from the manager's next restart (until then, against the Wazuh 5.x one); on a worker, within seconds")
+    return how
+
+
 def reset_service_passwords(st):
     """After a carried rbac.db the two service users hold their 4.x passwords: set them back to the values the
     5.0 install published (the dashboard was configured with them). P1's im_passwords, with the result checked."""
@@ -1071,7 +1157,7 @@ def published_login_refused(api):
 # --------------------------------------------------------------------------- commands
 def cmd_preflight(args):
     api = Api(read_api_yaml_limit()[0])
-    rep = preflight(args.bundle, args, api)
+    rep = preflight(args.bundle, args, api, False, load_views(args.bundle, api))
     if args.state:
         st = State(args.state)
         st.data["preflight"] = rep
@@ -1108,7 +1194,8 @@ def cmd_run(args):
             "before the service passwords were set back): setting the service users back to the published passwords")
         done("service_passwords_reset_on_resume", reset_service_passwords(st))
     t = time.time()
-    rep = preflight(args.bundle, args, api)
+    m, want, by_id = load_views(args.bundle, api, st)
+    rep = preflight(args.bundle, args, api, False, (m, want, by_id))
     st.data["preflight"] = rep
     done("preflight", time.time() - t)
     if rep["blockers"]:
@@ -1117,12 +1204,15 @@ def cmd_run(args):
         return 2
     refused = set(rep["conf_refused"])
 
-    # The carried secrets first: they take effect only at a restart, and a restart once the agents are registered came
-    # just after the manager loaded their keys (an agent connecting in that gap lost its first events). So they are
-    # installed, and restarted for, before any agent is written.
+    # The carried rbac.db first: it takes effect only at a restart, and a restart once the agents are registered came
+    # just after the manager loaded their keys (an agent connecting in that gap lost its first events). So it is
+    # installed, and restarted for, before any agent is written. The enrollment password is NOT: with it in place before
+    # the agents, the connected 4.x agents (refused while their keys are missing) enrolled again with it and took new
+    # IDs. It is put in place after the agents (install_password_after_agents), with no restart.
     secrets = {}
-    if args.with_password and os.path.isfile(os.path.join(args.bundle, "authd.pass")):
-        secrets["authd.pass"] = install_secret(st, args.bundle, "authd.pass")
+    if st.data.get("restart_pending") == "authd.pass":
+        st.data.pop("restart_pending")       # an earlier version's pending password restart: applied after the agents now
+        st.save()
     if args.with_rbac and os.path.isfile(os.path.join(args.bundle, "rbac.db")):
         secrets["rbac.db"] = install_secret(st, args.bundle, "rbac.db")
     run["secrets"] = secrets
@@ -1181,8 +1271,8 @@ def cmd_run(args):
     tg, tc = do_groups(api, st, args.bundle, m, groups, refused, res, expected, groups4=g4)
     done("groups_create", tg)
     done("groups_conf_and_policies", tc)
-    if getattr(args, "merged4", None):     # before any agent is written: the sums its 4.x agents will compare
-        done("merged_sums", wait_merged(api, args.merged4))
+    if getattr(args, "merged4", None):     # said once, not waited for (say_merged): no wait before the agents
+        run["merged_differ"] = say_merged(api, args.merged4)
     log("groups: %s" % {k: v for k, v in res.items() if k.startswith(("group", "conf", "policy", "default"))})
     missing = [a for a in sorted(want) if a not in have]
     log("inserts: %d agents to insert, %d workers" % (len(missing), args.workers))
@@ -1213,6 +1303,8 @@ def cmd_run(args):
         do_memberships(api, st, safe, plan_memberships(safe, {a: v["groups"] for a, v in have.items()}), args.chunk, res)
     run["verify_passes"] = passes
     done("verify_and_repair", time.time() - t)
+    if args.with_password and os.path.isfile(os.path.join(args.bundle, "authd.pass")):
+        secrets["authd.pass"] = install_password_after_agents(st, args.bundle, d)
 
     # the API limit back (a restart only when it was raised: the secrets were applied before the agents)
     t = time.time()
@@ -1225,7 +1317,8 @@ def cmd_run(args):
     pending = st.data.get("restart_pending")
     limit_pending = restored or (st.data.get("limit") or {}).get("state") == "restored-pending-restart"
     if pending or limit_pending:
-        restart_manager(st, "apply %s%s" % (pending or "nothing", " and the original API limit" if limit_pending else ""))
+        restart_manager(st, "apply %s%s%s" % (pending or "nothing", " and the original API limit" if limit_pending else "",
+                                               " (the enrollment password with it)" if secrets.get("authd.pass") == "installed" else ""))
     else:
         st.journal(action="restart_skipped", why="nothing written since the last restart")
         log("manager restart skipped: nothing written since the last restart needs one (the agents, groups and "
@@ -1276,10 +1369,10 @@ def cmd_run(args):
 
 
 def cmd_verify(args):
-    m, want, by_id = load_bundle(args.bundle)
     st = State(args.state) if args.state else None
     refused = set(((st.data.get("preflight") or {}).get("conf_refused") or {}) if st else {})
     api = Api(read_api_yaml_limit()[0])
+    m, want, by_id = load_views(args.bundle, api, quiet=True)
     d, have, groups = compare(api, args.bundle, m, want, by_id, refused, expected_for(args, m))
     print(json.dumps({"summary": summary(d), "first": {k: v[:5] for k, v in d.items()}, "set_aside": sorted(refused),
                       "api_stats": dict(api.stats), "seconds": round(time.time() - T0, 1)}, indent=1))

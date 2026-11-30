@@ -32,10 +32,11 @@ only copy of the 4.x data. So:
   Wazuh 5.x installation assistant's `-a` option deletes any `wazuh-install-files.tar` in the folder where it runs,
   the Wazuh 4.x one included. The import does not need it, but it holds the Wazuh 4.x passwords and certificates if
   you have to go back.
-- **Import before the agents can reach Wazuh 5.x**, if you can. For example, import before you open the Wazuh 5.x
-  ports 1514 and 1515 to them. Wazuh 4.x agents that reach a Wazuh 5.x that does not know them yet try to enroll
-  again, and only the Wazuh 5.x enrollment password stops them. Agents that enrolled anyway get new IDs. The import
-  says which IDs another agent took.
+- **Your agents may reach Wazuh 5.x before the import.** There is nothing to close for it. Until the import registers
+  them, Wazuh 5.x refuses them: they try to enroll again, and the Wazuh 5.x enrollment password, which they do not
+  have, refuses that too. The import puts the Wazuh 4.x password in place only after the agents. Then each agent
+  connects with its own ID and key. An agent that enrolled anyway, for example with the Wazuh 5.x password you gave
+  it, gets a new ID. The import keeps it with that ID and its Wazuh 4.x groups, and says which agent lost its ID to it.
 
 The file survives the removal of Wazuh 4.x: the export never writes it where the removal or a reboot deletes files.
 

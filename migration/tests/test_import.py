@@ -500,6 +500,7 @@ class IdentityResumesAfterARbacCut(unittest.TestCase):
         with mock.patch.object(IS_4, "RBAC_DB", os.path.join(t, "rbac.db")), \
                 mock.patch.object(IS_4, "Api", lambda *a, **k: self.Api("API login as wazuh failed: HTTP 401 x")), \
                 mock.patch.object(IS_4, "read_api_yaml_limit", lambda: (300, None)), mock.patch.object(IS_4, "load_bundle", lambda b: ({}, {}, {})), \
+                mock.patch.object(IS_4, "read_registry", lambda api: ({}, set())), mock.patch.object(IS_4, "registry_keys", lambda path=None: {}), \
                 mock.patch.object(IS_4, "reset_service_passwords", lambda st: calls.append("reset") or True), \
                 mock.patch.object(IS_4, "preflight", preflight), mock.patch.object(IS_4, "log", lambda *a: None):
             with self.assertRaises(Stop):
@@ -846,19 +847,22 @@ class CutImportResumes(unittest.TestCase):
             shutil.rmtree(d, ignore_errors=True)
 
     def test_the_stage_refuses_before_writing_anything(self):
-        r, out, touched = self._run(IS_8, {"001": ("ag2", "NEWKEY")})
+        # a name the file does not carry (an agent of the file that enrolled again under its own name is kept instead:
+        # TheAgentsThatEnrolledAgainAreKept)
+        r, out, touched = self._run(IS_8, {"001": ("intruder", "NEWKEY")})
         self.assertEqual(r, 3)
         self.assertIn("REFUSE", out)
         self.assertEqual(touched, [])
 
 
 
-class TheSecretsRestartComesBeforeTheAgents(unittest.TestCase):
-    """The identity stage's restart came in the same second as "Reloaded N agent key(s)", just after it: an agent that
-    connected in that gap could lose its first events. The carried secrets (the only writes that need a restart) are
-    installed and restarted for before any agent is written, and no restart follows the agents."""
+class TheEnrollmentPasswordComesAfterTheAgents(unittest.TestCase):
+    """The carried 4.x enrollment password was installed and restarted for before the agents were written: the connected
+    4.x agents, refused while their keys were missing, enrolled again with it in that gap and took new IDs (the import's
+    inserts then met "Duplicate ID"). It is put in place once the agents are written, with no restart (Wazuh 5.x's authd on
+    an all-in-one reads it at its next start), and not while agents of the file are still missing."""
 
-    def order(self, mod):
+    def order(self, mod, missing=()):
         d = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, d, True)
         json.dump({"agents": [{"id": 1, "name": "ag1", "key": "K1", "groups": ["default"]}], "groups": []},
@@ -870,10 +874,11 @@ class TheSecretsRestartComesBeforeTheAgents(unittest.TestCase):
                                      chunk=500, max_passes=1, cooldown_wait=0, stop_after=None, with_password=True,
                                      with_rbac=False, expected_conf=None)
         seen = []
+        pw = os.path.join(conf, "authd.pass")
 
         def inserts(api, st, *a, **k):
             mod.will_write(st, "agent 001")
-            seen.append("insert")
+            seen.append("insert (password %s)" % ("in place" if os.path.exists(pw) else "not in place"))
             return 0
 
         def run(cmd, **k):
@@ -884,6 +889,7 @@ class TheSecretsRestartComesBeforeTheAgents(unittest.TestCase):
         def up(*a, **k):
             import urllib.error
             raise urllib.error.HTTPError("https://localhost:55000/", 401, "unauthorized", {}, None)
+        diff = dict(EQUAL, agents_missing=list(missing))
         patches = [mock.patch.object(mod, "CONF", conf),
                    mock.patch.object(mod, "read_api_yaml_limit", lambda: (300, None)),
                    mock.patch.object(mod, "Api", lambda *a, **k: types.SimpleNamespace(stats={}, set_budget=lambda v: None)),
@@ -893,7 +899,7 @@ class TheSecretsRestartComesBeforeTheAgents(unittest.TestCase):
                    mock.patch.object(mod, "do_groups", lambda *a, **k: (0, 0)),
                    mock.patch.object(mod, "do_inserts", inserts),
                    mock.patch.object(mod, "do_memberships", lambda *a, **k: 0),
-                   mock.patch.object(mod, "compare", lambda *a, **k: (dict(EQUAL), {}, set())),
+                   mock.patch.object(mod, "compare", lambda *a, **k: (dict(diff), {}, set())),
                    mock.patch.object(mod, "restart_cmd", lambda: ["systemctl", "restart", "wazuh-manager"]),
                    mock.patch.object(mod.subprocess, "run", run),
                    mock.patch.object(mod.urllib.request, "urlopen", up)]
@@ -901,15 +907,19 @@ class TheSecretsRestartComesBeforeTheAgents(unittest.TestCase):
             for x in patches:
                 es.enter_context(x)
             r, out = quiet(mod.cmd_run, args)
-        self.assertEqual(r, 0, out)
-        self.assertTrue(os.path.isfile(os.path.join(conf, "authd.pass")), out)
-        return seen, out
+        return seen, out, os.path.exists(pw)
 
-    def test_one_restart_before_the_agents_and_none_after(self):
-        seen, out = self.order(IS_3)
-        self.assertEqual(seen, ["restart", "insert"], out)
-        self.assertIn("before the agents", out)
+    def test_the_password_comes_after_the_agents_with_no_restart(self):
+        seen, out, placed = self.order(IS_3)
+        self.assertEqual(seen, ["insert (password not in place)"], out)
+        self.assertTrue(placed, out)
+        self.assertIn("enrollment password: the 4.x one is in place, after the agents", out)
         self.assertIn("manager restart skipped", out)
+
+    def test_not_while_agents_of_the_file_are_missing(self):
+        seen, out, placed = self.order(IS_3, missing=["001"])
+        self.assertFalse(placed, out)
+        self.assertIn("enrollment password: not put in place yet", out)
 
 
 class GroupFilesKeepTheir4xBytes(unittest.TestCase):
@@ -975,27 +985,161 @@ class GroupFilesKeepTheir4xBytes(unittest.TestCase):
         self.assertEqual(self.read("baseline.yml"), self.POLICY)
 
 
-class TheMergedSumsAreWaitedFor(unittest.TestCase):
-    """The identity stage waits, before any agent is written, until Wazuh 5.x reports for each group the merged sum the
-    group's 4.x agents hold; a group still different is said with what it means for its agents."""
+class TheMergedSumsAreSaidNotWaitedFor(unittest.TestCase):
+    """Wazuh 4.x builds merged.mg as '#group', its active-response list (shared/ar.conf), then the group's files; Wazuh 5.x
+    from the group's files only. The import waited up to 180 s, before the agents, for sums that could not become equal
+    (on the all-in-one every group differed). They are said once, with the reason, and never waited for."""
 
-    def sums(self, reported, timeout=0):
+    def sums(self, mod, reported):
         t = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, t, True)
         p = os.path.join(t, "groups4-merged.json")
         json.dump({"linux-servers": "a" * 32, "default": "b" * 32}, open(p, "w"))
-        api = types.SimpleNamespace(all_items=lambda path: [{"name": g, "mergedSum": s} for g, s in reported.items()])
-        return quiet(IS_3.wait_merged, api, p, timeout, 0)[1]
+        calls = []
+        api = types.SimpleNamespace(all_items=lambda path: calls.append(path) or [{"name": g, "mergedSum": s} for g, s in reported.items()])
+        sleeps = []
+        with mock.patch.object(mod.time, "sleep", lambda s: sleeps.append(s)):
+            if hasattr(mod, "say_merged"):
+                out = quiet(mod.say_merged, api, p)[1]
+            else:
+                out = quiet(mod.wait_merged, api, p, 0, 0)[1]      # the earlier stage: its wait cut to nothing
+        return out, calls, sleeps
+
+    def test_a_different_sum_is_said_once_with_the_reason_and_not_waited_for(self):
+        out, calls, sleeps = self.sums(IS_3, {"linux-servers": "c" * 32, "default": "d" * 32})
+        self.assertEqual(sleeps, [], out)
+        self.assertEqual(len(calls), 1, out)
+        self.assertIn("MERGED-DIFF 2 group(s) (default, linux-servers)", out)
+        self.assertIn("shared/ar.conf", out)
+        self.assertIn("reload their settings", out)
 
     def test_equal_sums_are_said(self):
-        out = self.sums({"linux-servers": "a" * 32, "default": "b" * 32})
+        out, calls, sleeps = self.sums(IS_3, {"linux-servers": "a" * 32, "default": "b" * 32})
         self.assertIn("shared files: 2 group(s) as on Wazuh 4.x", out)
         self.assertNotIn("MERGED-DIFF", out)
 
-    def test_a_different_sum_is_said_with_its_meaning(self):
-        out = self.sums({"linux-servers": "c" * 32, "default": "b" * 32})
-        self.assertIn("MERGED-DIFF group linux-servers", out)
-        self.assertIn("drop the events they kept", out)
+    def test_the_run_does_not_wait_before_the_agents(self):
+        t = open(os.path.join(SRC, "identity_stage.py")).read()
+        run = t[t.index("def cmd_run("):t.index("def cmd_verify(")]
+        self.assertNotIn("wait_merged", run)
+
+
+class NoGroupFileMakesThe5xMergedSumEqual(unittest.TestCase):
+    """Why the merged sums are said and not waited for: merged.mg built the way each manager builds it (wazuh/wazuh
+    v4.14.11 and 5.0.0, src/remoted/manager.c c_group(); entries as MergeAppendFile writes them, "!<size> <name>\\n" then
+    the bytes; a folder read in strcmp order, as wreaddir sorts it) gives exactly the sums a cluster lab reported for its
+    group pci-scope (4.x a44ddc2d..., 5.x 4cd0bc9a...). Wazuh 4.x puts shared/ar.conf first, before the group's files;
+    Wazuh 5.x reads the group's folder only. An ar.conf written into the 5.x group folder sorts after agent.conf, so the
+    sum still differs: no file the import can write makes it equal."""
+
+    AGENT_CONF = ('<agent_config>\n  <labels>\n    <label key="compliance.scope">pci</label>\n  </labels>\n  <syscheck>\n'
+                  '    <frequency>3600</frequency>\n  </syscheck>\n</agent_config>\n<agent_config os="Linux">\n  <syscheck>\n'
+                  '    <directories check_all="yes" realtime="yes">/opt/acme/conf</directories>\n  </syscheck>\n</agent_config>\n')
+    AR_CONF = ('restart-ossec0 - restart-ossec.sh - 0\nrestart-ossec0 - restart-ossec.cmd - 0\nrestart-wazuh0 - restart-ossec.sh - 0\n'
+               'restart-wazuh0 - restart-ossec.cmd - 0\nrestart-wazuh0 - restart-wazuh - 0\nrestart-wazuh0 - restart-wazuh.exe - 0\n'
+               'firewall-drop600 - firewall-drop - 600\n')
+
+    @staticmethod
+    def entry(name, text):
+        return "!%d %s\n%s" % (len(text.encode()), name, text)
+
+    def merged_4x(self, group, files, ar_conf):
+        return "#%s\n" % group + self.entry("ar.conf", ar_conf) + "".join(self.entry(n, files[n]) for n in sorted(files))
+
+    def merged_5x(self, group, files):
+        return "#%s\n" % group + "".join(self.entry(n, files[n]) for n in sorted(files))
+
+    @staticmethod
+    def md5(text):
+        return hashlib.md5(text.encode()).hexdigest()
+
+    def test_the_two_ways_give_the_sums_the_lab_reported(self):
+        files = {"agent.conf": self.AGENT_CONF}
+        self.assertEqual(self.md5(self.merged_4x("pci-scope", files, self.AR_CONF)), "a44ddc2dd6e39a27ffd7d2356aa47580")
+        self.assertEqual(self.md5(self.merged_5x("pci-scope", files)), "4cd0bc9a154a02d291d6f375f72e9929")
+
+    def test_an_ar_conf_in_the_5x_group_folder_still_differs(self):
+        files = {"agent.conf": self.AGENT_CONF}
+        four = self.merged_4x("pci-scope", files, self.AR_CONF)
+        five = self.merged_5x("pci-scope", dict(files, **{"ar.conf": self.AR_CONF}))
+        self.assertEqual(sorted(four), sorted(five))           # the same bytes ...
+        self.assertNotEqual(self.md5(four), self.md5(five))    # ... in another order: agent.conf sorts before ar.conf
+
+    def test_the_stage_says_why_and_does_not_wait(self):
+        self.assertIn("shared/ar.conf", IS_3.MERGED_WHY)
+        self.assertFalse(hasattr(IS_3, "wait_merged"))
+
+
+class TheAgentsThatEnrolledAgainAreKept(unittest.TestCase):
+    """With the 4.x enrollment password in place before the agents, the connected 4.x agents enrolled again and took new
+    IDs (t1aio-lin2, 004 on 4.x, became 002, the ID of a 4.x agent that never connected). Every rerun then stopped at
+    once ("1 agent id(s) on the target carry another name") and told the person to run the same command again. A rerun
+    keeps each agent that enrolled again as it is (its machine holds the new ID and key), with its 4.x groups, and leaves
+    out the agent whose 4.x ID it took; a name the file does not carry still stops it."""
+
+    KEY = {i: (c * 64) for i, c in (("001", "a"), ("002", "b"), ("003", "c"), ("004", "d"))}
+    NEW = {i: (c * 64) for i, c in (("001", "1"), ("002", "2"), ("003", "3"))}
+
+    def run_preflight(self, mod, target):
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        agents = [{"id": 1, "name": "t1aio-win", "key": self.KEY["001"], "groups": ["default", "acme-audit"]},
+                  {"id": 2, "name": "t1aio-never", "key": self.KEY["002"], "groups": ["default"]},
+                  {"id": 3, "name": "t1aio-lin", "key": self.KEY["003"], "groups": ["default", "acme-linux"]},
+                  {"id": 4, "name": "t1aio-lin2", "key": self.KEY["004"], "groups": ["default", "acme-linux", "acme-pci"]}]
+        json.dump({"agents": agents, "groups": [{"name": g} for g in ("acme-audit", "acme-linux", "acme-pci")]},
+                  open(os.path.join(d, "manifest.json"), "w"))
+        args = types.SimpleNamespace(bundle=d, state=os.path.join(d, "st"), with_password=False, with_rbac=False,
+                                     keep_others=True, expected_conf=None, expected_conf_post=None)
+
+        class Api:
+            def __init__(self, *a, **k):
+                self.stats = {}
+
+            def all_items(self, path):
+                if path.startswith("/agents"):
+                    return [{"id": "000", "name": "manager", "group": []}] + [
+                        {"id": i, "name": n, "group": ["default"]} for i, (n, _k) in sorted(target.items())]
+                return [{"name": g} for g in ("default", "acme-audit", "acme-linux", "acme-pci")]
+        with mock.patch.object(mod, "Api", Api), mock.patch.object(mod, "read_api_yaml_limit", lambda: (300, None)), \
+                mock.patch.object(mod, "registry_keys", lambda path=None: dict(target)):
+            r, out = quiet(mod.cmd_preflight, args)
+        st = json.load(open(os.path.join(d, "st", "state.json")))
+        return r, out, st
+
+    def e27(self):
+        return {"001": ("t1aio-win", self.NEW["001"]), "002": ("t1aio-lin2", self.NEW["002"]),
+                "003": ("t1aio-lin", self.NEW["003"])}
+
+    def test_the_rerun_keeps_them_and_does_not_stop(self):
+        r, out, st = self.run_preflight(IS_3, self.e27())
+        self.assertEqual(r, 0, out)
+        self.assertEqual(st["preflight"]["blockers"], [], out)
+        self.assertIn("enrolled again: agent 004 (t1aio-lin2) enrolled by itself on Wazuh 5.x as 002", out)
+        self.assertIn("agent 002 (t1aio-never) cannot keep its 4.x ID", out)
+
+    def test_the_kept_agents_get_their_4x_groups(self):
+        target = self.e27()
+        by_id = {"%03d" % a: {"name": n, "key": self.KEY["%03d" % a]} for a, n in
+                 ((1, "t1aio-win"), (2, "t1aio-never"), (3, "t1aio-lin"), (4, "t1aio-lin2"))}
+        have = {i: {"name": n, "groups": ["default"]} for i, (n, _k) in target.items()}
+        adopted, displaced = IS_3.enrolled_again(by_id, have, target)
+        self.assertEqual(adopted, {"001": "001", "003": "003", "004": "002"})
+        self.assertEqual(displaced, ["002"])
+        want = {"001": ["default", "acme-audit"], "002": ["default"], "003": ["default", "acme-linux"],
+                "004": ["default", "acme-linux", "acme-pci"]}
+        m2, want2, by2 = IS_3.views_after_enrolling_again({"agents": [], "groups": []}, want, by_id, adopted, displaced, target)
+        self.assertEqual(want2, {"001": ["default", "acme-audit"], "002": ["default", "acme-linux", "acme-pci"],
+                                 "003": ["default", "acme-linux"]})
+        self.assertEqual({i: (a["name"], a["key"]) for i, a in by2.items()}, target)
+        self.assertEqual(IS_3.cut_import_check(by2, target)[1:], ([], [], []))
+
+    def test_an_agent_the_file_does_not_name_still_stops_it(self):
+        """guard"""
+        target = self.e27()
+        target["005"] = ("someone-else", "e" * 64)
+        r, out, st = self.run_preflight(IS_3, target)
+        self.assertIn("005", " ".join(st["preflight"]["blockers"]) + " ".join(st["preflight"].get("kept_others", [])), out)
 
 
 class TheExportCarriesTheMergedSums(_Lab_2):

@@ -95,6 +95,25 @@ Nothing unencrypted that holds a secret stays on disk after an export or an impo
 
 ## Common situations
 
+- **Your agents reach Wazuh 5.x before the import, and their log says "Invalid password"**: expected. Wazuh 5.x
+  refuses them until the import registers them with their own IDs and keys. Then they connect by themselves.
+- **"enrolled again: agent ... is kept as ..."**, or the agents' line in the report says that some of them "enrolled
+  again by themselves": an agent enrolled on Wazuh 5.x before the import registered it (for example with the Wazuh 5.x
+  enrollment password you gave it), and got a new ID and key. Its machine holds that new ID and key, so the import
+  keeps it as it is, with its Wazuh 4.x groups. Its old alerts stay under its Wazuh 4.x ID. An agent whose Wazuh 4.x
+  ID it took is not registered: when it connects, it enrolls by itself with a new ID, once the manager takes the
+  Wazuh 4.x enrollment password. There is nothing to run again: the same command goes on and ends.
+- **"Wazuh 5.x already has an agent with ID ... under another name"** (in the agents log: "agent id(s) on the target
+  carry another name"): an agent that is not in the export file enrolled on Wazuh 5.x before the import, and took an
+  ID that one of your Wazuh 4.x agents needs. Running the same command again stops at the same place. Remove that
+  agent in Wazuh 5.x (Agents management > Summary), then run the same command again. Enroll that agent again
+  afterwards: it gets a new ID.
+- **"MERGED-DIFF" in the agents log, or a Wazuh 4.x agent logs "Agent is reloading due to shared configuration
+  changes"**: expected. Wazuh 5.x builds each group's files without the Wazuh 4.x active-response list, so each
+  Wazuh 4.x agent reloads its settings once when it first connects. See
+  [The agents come in last](import.md#the-agents-come-in-last).
+- **A later `--only` run says "Import finished, except your agents"**: an earlier run stopped at the agents. Load them
+  with `sudo ./wazuh-migrate.sh import FILE --only agents`. `--upgrade-agents` refuses until they are loaded.
 - **"the embedded tool does not match its sha256 ... the file is damaged or was changed"**: get `wazuh-migrate.sh`
   again, and check it with `sudo ./wazuh-migrate.sh --self-test`.
 - **The export refuses the version**: only Wazuh 4.14.0 to 4.14.11 are supported. Upgrade an older Wazuh 4.x to

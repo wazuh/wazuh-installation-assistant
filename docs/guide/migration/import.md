@@ -46,6 +46,7 @@ Importing Wazuh 4.14.11 from wazuh-aio (exported 2026-11-30 10:23)
   Old alerts    done (5)
   Archives      done (4)
 Import finished.
+Each Wazuh 4.x agent reloads once when it first connects, and can lose the events it kept during the stop.
 To do later:
   1. Email alerts, syslog output, the integration (custom-webhook) and active response were not migrated: set them up again in Wazuh 5.x if you need them.
   2. Wazuh 5.x does not watch its own machine as 4.x did (agent 000). To keep watching it, install a Wazuh agent on it.
@@ -60,8 +61,8 @@ machine. It links the settings and ruleset reports. See
 
 ## The agents come in last
 
-**The agents come in last, so the events they kept are not lost.** Your agents send the events they kept during the stop within seconds of reaching Wazuh 5.x. A Wazuh 5.x manager
-restart drops what it received in its last seconds. So the import works in this order:
+**The agents come in last.** A Wazuh 5.x manager restart drops what it received in its last seconds, and Wazuh 5.x
+drops the events that only your rules read until it uses them. So the import works in this order:
 
 1. It loads the users, the settings and your rules first. Each of them may restart the manager, before any agent can
    connect.
@@ -76,6 +77,18 @@ restart drops what it received in its last seconds. So the import works in this 
    If the manager does not confirm in time, the import goes on, and its report says that your rules may start a few
    minutes late.
 3. It registers the agents last. No manager restarts after them, on an all-in-one and on every manager of a cluster.
+4. It puts the Wazuh 4.x enrollment password in place after the agents, never before. Before that, a Wazuh 4.x agent
+   that reaches Wazuh 5.x is refused, and cannot enroll again and take a new ID. Wazuh 5.x agents can enroll with the
+   password at once. On an all-in-one, and on the master of a cluster, Wazuh 4.x agents that enroll are checked
+   against it from the manager's next restart; until then, against the password Wazuh 5.x made when it was
+   installed. The agents of the file are not affected: they are already registered.
+
+**The first connection reloads the agents' settings, and the events they kept can be lost.** A Wazuh 4.x manager adds
+its active-response list to each group's files, and Wazuh 5.x does not. So each Wazuh 4.x agent gets its group's files
+once when it reaches Wazuh 5.x, and reloads its settings. Events it kept while no manager took them can be lost then,
+on Linux and on Windows. The import cannot avoid this. The import's screen says it in one line ("Each Wazuh 4.x
+agent reloads once ..."), and its report in the agents' line. Keep the stop short (see
+[Export from Wazuh 4.x](export.md)).
 
 When the agent upgrade packages do not come from packages.wazuh.com, the import also sets their location before the
 agents come in, so that the later `--upgrade-agents` restarts no manager. This happens when there is an
@@ -105,11 +118,13 @@ Wazuh 5.x machine, or change the manager address on the agents. Until they are u
 How you point them matters for the events they kept while Wazuh 4.x was stopped:
 
 - **Move the name or address they already use** to the Wazuh 5.x machine (a DNS name, a hosts file entry, or the IP
-  address itself). Nothing changes on the agents: they reconnect by themselves and send the events they kept.
+  address itself). Nothing changes on the agents: they reconnect by themselves, without a restart. They still reload
+  their settings once on that first connection (see [The agents come in last](#the-agents-come-in-last)).
 - **Change the manager address in each agent's `ossec.conf`.** The agent must then be restarted, and a restart drops
   the events it kept. (This follows from how a Wazuh 4.x agent keeps them; it was not measured.)
 
-So, when you can, move the name or address. On the same machine there is nothing to point: the address stays.
+So, when you can, move the name or address. On the same machine there is nothing to point: the address stays, and
+the "To do later" list says that the agents already use it.
 
 If your agents reach the manager by a name (for example `manager.example.com`), read
 [Agents that reach the manager by a name](upgrade-agents.md#agents-that-reach-the-manager-by-a-name) before you

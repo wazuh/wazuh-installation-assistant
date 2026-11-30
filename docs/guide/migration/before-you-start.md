@@ -82,6 +82,10 @@ ruleset tool wazuh/intelligence-data tools/ruleset-migration at commit fcfd48fb4
 identity tool embedded: wazuh/wazuh tools/migration/wazuh-migrate-identity.py at f3da36e4fda342bab5949897fe1b7ef2eec1c58b (sha256 dff28a0fa5f58bf2)
 ```
 
+The released file says `(fetched at main)`: its build took the ruleset tool from GitHub. A file built from a local copy
+says `(local folder)` there instead. Both are right; the commit is what counts (see
+[Build the migration tool](../../dev/migration/build.md#where-the-ruleset-tool-comes-from)).
+
 ```
 sudo ./wazuh-migrate.sh --self-test
 ```
@@ -96,8 +100,8 @@ You can install Wazuh 5.x in two ways. The tool works with both.
 
 - **New machines.** Wazuh 4.x stays on its machines. You can start it again after the export, and export again just
   before you switch it off (see [Export again before you switch Wazuh 4.x off](export-again.md)). Plan how the agents
-  will reach the new machines: moving the name or address they already use keeps the events they kept during the stop
-  (see [Point your agents to Wazuh 5.x](import.md#point-your-agents-to-wazuh-5x)).
+  will reach the new machines: moving the name or address they already use spares them a restart (see
+  [Point your agents to Wazuh 5.x](import.md#point-your-agents-to-wazuh-5x)).
 - **The same machine.** You export, remove Wazuh 4.x, install Wazuh 5.x and import. The export file is then your only
   copy of the 4.x data. Read [Install Wazuh 5.x](install-5x.md) before the export: it lists what to copy off the
   machine first.
@@ -108,9 +112,11 @@ The export stops the Wazuh 4.x manager. While it is stopped, your agents keep th
 reach a manager again, but only their last few minutes:
 
 - A Wazuh 4.x Linux agent keeps about its last 1,000 events (about 10 minutes at a normal rate) and drops the older ones.
-- Windows event logs wait in the Windows event log, and are kept.
+- Windows event logs wait in the Windows event log.
 
-So plan to install Wazuh 5.x and import soon after the export.
+Even so, each Wazuh 4.x agent reloads its settings once when it first connects to Wazuh 5.x, and the events it kept can
+be lost then, on Linux and on Windows (see [The agents come in last](import.md#the-agents-come-in-last)). So plan to
+install Wazuh 5.x and import soon after the export.
 
 ## Choose a passphrase
 

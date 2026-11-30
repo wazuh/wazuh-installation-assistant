@@ -49,8 +49,10 @@ Wazuh 4.x stays on its host. The export stops only its Wazuh manager and Filebea
     [Import into Wazuh 5.x](./import.md).
 
 6. **Point the agents to the new host.** Move the DNS name or the address the agents use to the new host: they
-   reconnect by themselves and send the events they kept. Editing `<client><server><address>` in the `ossec.conf` of
-   each agent works too, but the agent restart it needs drops the events the agent kept. Do not remove `client.keys`
+   reconnect by themselves, without a restart. Editing `<client><server><address>` in the `ossec.conf` of each agent
+   works too, but the agent restart it needs drops the events the agent kept. Either way, each agent reloads its
+   settings once on its first connection, and can lose the events it kept then (see
+   [The agents come in last](./import.md#the-agents-come-in-last)). Do not remove `client.keys`
    on the agents: each agent connects on port `1514` with its key, without enrolling again. See
    [Point your agents to Wazuh 5.x](./import.md#point-your-agents-to-wazuh-5x).
 
@@ -111,7 +113,8 @@ On the same host, 4.x is removed before 5.0 is installed. Before you choose this
 
 5. **Install 5.0.** Follow [All in one](../installation-assistant-deployments/all-in-one.md). Run it in another folder
    than `/root`, or keep your copy of `wazuh-install-files.tar`: `-a` deletes any `wazuh-install-files.tar` in the
-   folder where it runs. Import before the agents can reach Wazuh 5.x, if you can (see
+   folder where it runs. Your agents can reach Wazuh 5.x before the import: Wazuh 5.x refuses them until the import
+   registers them, and they cannot enroll again with a new ID (see
    [Install Wazuh 5.x](./install-5x.md#on-the-same-machine)).
 
 6. **Import.** Copy the file back if you moved it, then:
@@ -121,6 +124,9 @@ On the same host, 4.x is removed before 5.0 is installed. Before you choose this
     ```
 
     The agents connect again on port `1514` with their keys, without enrolling again: their address did not change.
+    The "To do later" list says so, with nothing to point. On their first connection, they reload their settings once,
+    and can lose the events they kept during the stop (see
+    [The agents come in last](./import.md#the-agents-come-in-last)).
 
 7. **Upgrade the agents** and **do what the "To do later" list says**, as in steps 7 and 8 of [New host](#new-host).
 

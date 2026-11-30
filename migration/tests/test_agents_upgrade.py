@@ -159,8 +159,8 @@ class HandUpgradeAndWaitCounts(unittest.TestCase):
     def test_an_agent_upgraded_by_hand_shows_what_it_dials_now(self):
         FU = helpers.load(os.path.join(SRC, "fleet-upgrade.py"), "b10_fu", extra_path=SRC)
         self.assertEqual(FU.dialed_on_target(["mgr2.acme.lab"], None), ([], ["mgr2.acme.lab"]))
-        self.assertEqual(FU.dialed_on_target(["mgr2.acme.lab"], ["198.51.100.18"]), (["198.51.100.18"], ["mgr2.acme.lab"]))
-        self.assertEqual(FU.dialed_on_target(["198.51.100.18"], ["198.51.100.18"]), (["198.51.100.18"], None))
+        self.assertEqual(FU.dialed_on_target(["mgr2.acme.lab"], ["198.51.100.20"]), (["198.51.100.20"], ["mgr2.acme.lab"]))
+        self.assertEqual(FU.dialed_on_target(["198.51.100.20"], ["198.51.100.20"]), (["198.51.100.20"], None))
         st = {"agents": {"004": {"name": "acme-w-02", "state": "already-target", "dialed": ["mgr2.acme.lab"], "step": 0,
                                  "requests": [], "evidence": {}}}, "events": []}
         plan = {"target": "v5.0.0", "poll_interval": 900, "task_ttl": 3600,
@@ -233,7 +233,7 @@ class UpgradeAgents(_Lab_2):
     def test_before_any_import_it_is_refused(self):
         rc, out = self.lab.import_("--upgrade-agents")
         self.assertEqual(rc, 2)
-        self.assertIn("no import of agents was done on this machine", out)
+        self.assertIn("Not started: your agents are not loaded on this machine yet", out)
 
 
 class UnchangedImportAfterTheUpgradeRestartsNothing(unittest.TestCase):
@@ -340,7 +340,8 @@ class TheFirstWaitLineNamesEveryAgent(unittest.TestCase):
         a.line("2026-11-27T23:31:49Z waiting for 2 agent(s): 002 (acme-m-01) requested, requested 60s ago, due by "
                "2026-11-27T23:50:49Z; 004 (acme-win-01) requested, requested 60s ago, due by 2026-11-27T23:50:49Z; the manager "
                "offers an upgrade to a 4.x agent on its poll, every 900s")
-        self.assertIn("waiting for 002, 004, then 003: a Wazuh 4.x agent gets its upgrade", a.screen.lines[-1])
+        self.assertIn("waiting for 002, 004, then 003, after the first agent of the same system: a Wazuh 4.x agent gets its "
+                      "upgrade", a.screen.lines[-1])
 
 
 class AnAgentARestartCutOffIsNotToldToMove(_Lab):
@@ -778,9 +779,9 @@ class AgentsOnAName(unittest.TestCase):
 
     def preflight(self, dials_now, allow=False):
         mf = {"version": "v5.0.0", "nodes": {"node01": {
-            "type": "master", "ip": "198.51.100.17", "poll_interval": 900, "task_manager": {},
+            "type": "master", "ip": "198.51.100.19", "poll_interval": 900, "task_manager": {},
             "remote": {"legacy": {"enabled": True}, "https": {"bind_addr": "0.0.0.0", "port": 1517, "verification_mode": "none"}},
-            "tls": {"available": True, "listener": {"sans": ["127.0.0.1", "198.51.100.17", "::1", "ip-198-51-100-17", "localhost"],
+            "tls": {"available": True, "listener": {"sans": ["127.0.0.1", "198.51.100.19", "::1", "ip-198-51-100-19", "localhost"],
                                                     "seconds_until_expiry": 10 ** 9},
                     "ca_bundle": {"chain_valid": True, "matches_active_leaf": True}}}}}
         ka = time.strftime("%Y-%m-%dT%H:%M:%S+00:00", time.gmtime())
@@ -795,7 +796,7 @@ class AgentsOnAName(unittest.TestCase):
         class Api:   # As the real 5.x, GET /agents/{id}/config/... answers 404 (dials_now is not used)
             def call(self, method, path, *x, **k):
                 return 404, {"title": "Not Found", "detail": "404: Not Found"}
-        with mock.patch.dict(os.environ, {"FLEET_LOCAL_ADDRESSES": "198.51.100.17"}), \
+        with mock.patch.dict(os.environ, {"FLEET_LOCAL_ADDRESSES": "198.51.100.19"}), \
                 mock.patch.object(FU_5, "manager_facts", lambda api: mf), mock.patch.object(FU_5, "fleet", lambda api, *x: agents), \
                 mock.patch.object(FU_5, "repo_has", lambda *x, **k: (True, "")), mock.patch.object(FU_5, "probe_listener", lambda *x: (True, "ok", "TLSv1.3")), \
                 mock.patch.object(FU_5, "socket", types.SimpleNamespace(getaddrinfo=lambda *x: [], create_connection=None, gethostname=lambda: "n")):
@@ -803,7 +804,7 @@ class AgentsOnAName(unittest.TestCase):
 
     def test_the_line_leads_with_the_address_change_and_names_no_loopback(self):
         e = self.preflight(None)
-        self.assertIn("change its manager address to 198.51.100.17", e["skip"])     # the plain words
+        self.assertIn("change its manager address to 198.51.100.19", e["skip"])     # the plain words
         self.assertIn("--agents-moved", e["skip"])
         for x in ("127.0.0.1", "::1", "localhost", "add the name to"):
             self.assertNotIn(x, e["skip"])
@@ -1482,7 +1483,7 @@ class AgentUpgradeProgressOnTheConsole(unittest.TestCase):
         p = subprocess.run([sys.executable, os.path.join(SRC, "console.py"), log], input="\n".join(lines) + "\n",
                            stdout=subprocess.PIPE, universal_newlines=True)
         self.assertEqual([re.sub(r"^\d\d:\d\d:\d\d ", "", l) for l in p.stdout.splitlines()],   # the plain words, with the time
-                         ["   Agents upgraded: 0 of 3; waiting for 002, 004, then 003: a Wazuh 4.x agent "
+                         ["   Agents upgraded: 0 of 3; waiting for 002, 004, then 003, after the first agent of the same system: a Wazuh 4.x agent "
                           "gets its upgrade when it next checks in, every 15 min; this run stops waiting at 13:08 at the latest",
                           "   Agents upgraded: 1 of 3"])
         self.assertIn("waiting for 2 agent(s)", open(log).read())

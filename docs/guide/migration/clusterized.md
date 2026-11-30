@@ -41,8 +41,10 @@ are the ones of [All in one](./all-in-one.md), with these differences:
     It asks the passphrase and, once, the SSH access to the 5.x workers and one indexer node.
 
 5. **Point the agents to the new hosts.** Move the DNS name or the load balancer the agents use: they reconnect by
-   themselves and send the events they kept. Editing `<client><server><address>` in the `ossec.conf` of each agent works
-   too, but the agent restart it needs drops the events the agent kept.
+   themselves, without a restart. Editing `<client><server><address>` in the `ossec.conf` of each agent works too, but
+   the agent restart it needs drops the events the agent kept. Either way, each agent reloads its settings once on its
+   first connection, and can lose the events it kept then (see
+   [The agents come in last](./import.md#the-agents-come-in-last)).
 
 6. **Upgrade the agents** on the 5.x master, once they show as connected: `sudo ./wazuh-migrate.sh import --upgrade-agents`.
    It upgrades the agents of every manager.

@@ -490,7 +490,9 @@ class ClusterExportAndImportInATerminal(_C):
             self.assertNotRegex(t, r"STEP STOPPED|Traceback|\bstep  |identity_stage|FORMAT\.json|remote\.sh|== |Your choice")
         self.assertIn("Import finished.", im)
         self.assertIn("  Settings      done", im)
-        self.assertRegex(im, r"To do later:\n(  \d\. .*\n)*  \d\. Point your agents to the Wazuh 5\.x managers \(master-5 198\.51\.100\.10, "
+        # which 5.x manager took which 4.x manager's place (the fake 4.x API gives no agent's node)
+        self.assertRegex(im, r"To do later:\n(  \d\. .*\n)*  \d\. Point your agents to the Wazuh 5\.x manager that took the place of the "
+                             r"Wazuh 4\.x manager each one used \(master-4's agents to master-5 198\.51\.100\.10; worker-4's agents to "
                              r"worker-5 198\.51\.100\.11\), then run: sudo \S+ import --upgrade-agents\nDetails: ")
         self.assertRegex(ex, r"To start it again meanwhile, on each Wazuh 4\.x manager \(master-4 \(this machine, [0-9.]+\), worker-4 "
                              r"\([0-9.]+\)\): sudo systemctl start wazuh-manager filebeat")
@@ -640,12 +642,12 @@ class NoKeptCopyHoldsTheClusterKey(_C):
 
 
 class CertificatePreflightPerNode(unittest.TestCase):
-    NODES = {"wazuh-1": {"ip": "198.51.100.16"}, "wazuh-2": {"ip": "198.51.100.15"}}
-    SANS = {"wazuh-1": ["198.51.100.16", "wazuh-1"], "wazuh-2": ["198.51.100.15", "wazuh-2"]}
+    NODES = {"wazuh-1": {"ip": "198.51.100.17"}, "wazuh-2": {"ip": "198.51.100.16"}}
+    SANS = {"wazuh-1": ["198.51.100.17", "wazuh-1"], "wazuh-2": ["198.51.100.16", "wazuh-2"]}
 
     def test_a_node_address_reaches_only_that_node(self):
-        self.assertEqual(FU.nodes_reached("198.51.100.16", self.NODES, resolve=False), ["wazuh-1"])
-        self.assertEqual(FU.cert_missing("198.51.100.16", self.SANS, self.NODES, resolve=False), [])
+        self.assertEqual(FU.nodes_reached("198.51.100.17", self.NODES, resolve=False), ["wazuh-1"])
+        self.assertEqual(FU.cert_missing("198.51.100.17", self.SANS, self.NODES, resolve=False), [])
 
     def test_a_balancer_name_reaches_every_node(self):
         self.assertEqual(FU.nodes_reached("lb.example", self.NODES, resolve=False), ["wazuh-1", "wazuh-2"])
@@ -664,7 +666,7 @@ class CertificatePreflightPerNode(unittest.TestCase):
         ka = time.strftime("%Y-%m-%dT%H:%M:%S+00:00", time.gmtime())
         agents = [{"id": "002", "name": "ag1", "version": "Wazuh v4.14.10", "status": "active", "lastKeepAlive": ka,
                    "os": {"platform": "ubuntu", "arch": "x86_64", "major": "24", "name": "Ubuntu", "version": "24.04"}}]
-        facts = {"002": {"dialed": ["198.51.100.16"], "openssl": "3.0.13", "curl": "8.5"}}
+        facts = {"002": {"dialed": ["198.51.100.17"], "openssl": "3.0.13", "curl": "8.5"}}
         a = types.SimpleNamespace(target="v5.0.0", poll_interval=None, wpk_repo="repo", step_wpk_repo=None, agents=None, groups=None,
                                   package_type=None, step_version=None, include_stale=False, include_disconnected=False,
                                   allow_cert_mismatch=False, listener_host="h", api="https://localhost:55000", canary_key="platform",
@@ -744,6 +746,62 @@ class IndexerAddressFromItsConfiguration(unittest.TestCase):
             with mock.patch("builtins.open", mock.mock_open(read_data=text)):
                 self.assertEqual(H.idx_host(), want, text)
 
+
+
+class EachAgentGoesToItsOwn5xManager(unittest.TestCase):
+    """On a cluster the To-do named the master's address for the agents that reported to the Wazuh 4.x worker, and its
+    "Point your agents" line named both managers without saying which agent goes where. Each agent's Wazuh 4.x manager
+    is read at the export (node4), the import records the Wazuh 5.x manager that took that manager's place (node5), and
+    the To-do and the agent upgrade name that manager."""
+
+    def setUp(self):
+        self.t = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.t, True)
+        self.state = os.path.join(self.t, "state")
+        os.makedirs(self.state)
+        json.dump({"pairs": {"manager5-master": "wazuh-1", "manager5-worker": "wazuh-2"}},
+                  open(os.path.join(self.state, "match.json"), "w"))
+        self.nodes = os.path.join(self.t, "nodes.json")
+        json.dump({"nodes": [{"name": "manager5-master", "role": "master", "address": "198.51.100.15"},
+                             {"name": "manager5-worker", "role": "worker", "address": "198.51.100.18"}]}, open(self.nodes, "w"))
+
+    def todo(self, mod, facts):
+        p = os.path.join(self.t, "facts.json")
+        json.dump({"agents": facts}, open(p, "w"))
+        return " ".join(mod.agents_todo("./wazuh-migrate.sh", True, self.nodes, "", self.state, p))
+
+    def test_each_agent_is_named_with_its_manager(self):
+        rp = helpers.load(os.path.join(helpers.SRC, "report.py"), "report_b15", extra_path=helpers.SRC)
+        out = self.todo(rp, {"002": {"name": "acme-m-01", "node4": "wazuh-1"}, "003": {"name": "acme-w-01", "node4": "wazuh-2"},
+                             "004": {"name": "acme-win-01", "node4": "wazuh-2"}})
+        self.assertIn("002 to manager5-master 198.51.100.15; 003, 004 to manager5-worker 198.51.100.18", out)
+
+    def test_the_count_and_the_list_agree(self):
+        """The To-do said "Point the 3 agents not connected yet" and listed 4: one was already connected."""
+        rp = helpers.load(os.path.join(helpers.SRC, "report.py"), "report_b16", extra_path=helpers.SRC)
+        json.dump({"on5": [], "on4": ["005"], "disconnected": [], "never": ["002", "003", "004"], "off5": [], "back": []},
+                  open(os.path.join(self.state, "agents.now"), "w"))
+        out = self.todo(rp, {"002": {"name": "acme-m-01", "node4": "wazuh-1", "status": "active"},
+                             "003": {"name": "acme-w-01", "node4": "wazuh-2", "status": "active"},
+                             "004": {"name": "acme-win-01", "node4": "wazuh-2", "status": "active"},
+                             "005": {"name": "acme-p-01", "node4": "wazuh-2", "status": "active"}})
+        self.assertIn("Point the 3 agents not connected yet to their Wazuh 5.x manager: 002 to manager5-master 198.51.100.15; "
+                      "003, 004 to manager5-worker 198.51.100.18, then run:", out)
+        self.assertNotIn("005", out)
+
+    def test_an_older_file_says_which_manager_took_which_place(self):
+        rp = helpers.load(os.path.join(helpers.SRC, "report.py"), "report_b15b", extra_path=helpers.SRC)
+        out = self.todo(rp, {"002": {"name": "acme-m-01"}, "003": {"name": "acme-w-01"}})
+        self.assertIn("wazuh-1's agents to manager5-master 198.51.100.15; wazuh-2's agents to manager5-worker 198.51.100.18", out)
+
+    def test_the_export_reads_each_agents_4x_manager(self):
+        t = open(os.path.join(helpers.SRC, "fleet-facts-4x.py")).read()
+        self.assertIn("node_name", t)
+        self.assertIn('"node4": ag.get("node_name")', t)
+
+    def test_the_upgrade_names_the_agents_own_manager(self):
+        t = open(os.path.join(helpers.SRC, "fleet-upgrade.py")).read()
+        self.assertIn('fx.get("node5")', t)
 
 if __name__ == "__main__":
     unittest.main()

@@ -1172,7 +1172,7 @@ loaded() { imported put "$1" "$(part_digest "$1")" "$2"; part_note "$1" 1 "$2"; 
 # --- agents
 idw() { [ "$IDENTITY_LIMIT_MODE" = raise ] && echo 4 || echo 1; }
 pwflag() { [ -s "$BUNDLE_DIR/identity/authd.pass" ] && echo --with-password || true; }
-g4flags() { # the 4.x group folders, written byte for byte, and their merged sums, waited for before the agents
+g4flags() { # the 4.x group folders, written byte for byte, and their merged sums (said once, not waited for)
   [ ! -d "$BUNDLE_DIR/groups4" ] || printf -- '--groups4 %s ' "$BUNDLE_DIR/groups4"
   [ ! -s "$BUNDLE_DIR/groups4-merged.json" ] || printf -- '--merged4 %s' "$BUNDLE_DIR/groups4-merged.json"; }
 expected_conf() { EXP=(); local f="$BUNDLE_DIR/settings/groups-pre/uploaded.json"; [ ! -s "$f" ] || EXP=(--expected-conf "$f")
@@ -1197,8 +1197,8 @@ im_agents() {
   # carry (enrolled on 5.x since an earlier import, or removed on 4.x since) are left as they are and named
   expected_conf    # E17: the group files the pre-upgrade pass cleaned are what 5.x must hold (the stage also keeps them by content)
   $py "$(stagep identity_stage.py)" run "$BUNDLE_DIR/identity" --state "$IMPORT_HOME/identity-stage" --limit-mode "$IDENTITY_LIMIT_MODE" \
-      --workers "$(idw)" $(pwflag) $(g4flags) --keep-others "${EXP[@]}" > "$LOGS/identity-stage-run.log" 2>&1 || { tail -n 30 "$LOGS/identity-stage-run.log"; return 1; }
-  grep -E 'GATE|REFUSE|cut import|already on|left as they are|preflight:|shared files:' "$LOGS/identity-stage-run.log" | cut -c1-400 | tail -n 12
+      --workers "$(idw)" $(pwflag) $(g4flags) --keep-others "${EXP[@]}" > "$LOGS/identity-stage-run.log" 2>&1 || { tail -n 30 "$LOGS/identity-stage-run.log"; other_name_words "$LOGS/identity-stage-run.log"; return 1; }
+  grep -E 'GATE|REFUSE|cut import|already on|left as they are|preflight:|shared files:|enrolled again:|enrollment password:' "$LOGS/identity-stage-run.log" | cut -c1-400 | tail -n 16
   # E14-same 12 / E15: Wazuh 5.x puts every agent in a group (an agent with none is placed in "default" when it is
   # registered, and the API gives "default" back when an agent's last group is removed): said in one line
   local s; s=$(python3 -I -c '
@@ -1209,10 +1209,34 @@ print("%d agent%s with their IDs and keys, %d group%s%s" % (a, "" if a==1 else "
       ("; %s had no group on Wazuh 4.x: Wazuh 5.x puts every agent in a group, so %s in the group default" % (", ".join(none[:10]) + (" and others" if len(none) > 10 else ""), "it is" if len(none)==1 else "they are")) if none else ""))' "$BUNDLE_DIR/identity/manifest.json")
   if grep -q 'manager restart skipped: this run wrote nothing' "$LOGS/identity-stage-run.log" 2>/dev/null && ! grep -q 'inserts: [1-9]' "$LOGS/identity-stage-run.log"; then
     same_note; s="$s (already registered as in the file: nothing written)"; fi
+  # agents that enrolled by themselves before the import wrote them (an earlier run): kept with the ID they hold now
+  local again; again=$(grep -c 'enrolled again: agent .* is kept as' "$LOGS/identity-stage-run.log" 2>/dev/null || true)
+  [ "${again:-0}" = 0 ] || s="$s; $again of them enrolled again by themselves before the import wrote them: kept with the new ID they hold now (their old alerts stay under the 4.x ID; the IDs are in $LOGS/identity-stage-run.log)"
+  ! grep -q 'enrollment password: the 4.x one is in place' "$LOGS/identity-stage-run.log" 2>/dev/null \
+    || s="$s; the 4.x enrollment password is in place, after the agents: a Wazuh 4.x agent that enrolls on this manager is checked against it from the manager's next restart"
+  # Wazuh 5.x builds each group's files without the Wazuh 4.x active-response list: a Wazuh 4.x agent written by this run
+  # reloads its settings when it first connects, and the events it kept during the stop can be lost then
+  rm -f "$STATE/agents.reload"
+  local il="$LOGS/identity-stage-run.log"
+  if grep -q 'inserts: [1-9]' "$il" 2>/dev/null && { grep -q 'shared files: MERGED-DIFF' "$il" || ! grep -q 'shared files: [0-9]* group(s) as on Wazuh 4.x' "$il"; }; then
+    : > "$STATE/agents.reload"
+    s="$s; each Wazuh 4.x agent reloads its settings once when it first connects to Wazuh 5.x, and the events it kept during the stop can be lost then"; fi
   loaded agents "$s$(restart_words "$LOGS/identity-stage-run.log")"
 }
-restart_words() { # restart_words <log>: E16: a manager restart a part needed is said in its line (agents drop for seconds)
-  local n; n=$(grep -c 'manager restart (.*): exit 0, API answering' "$1" 2>/dev/null || true)
+other_name_words() { # other_name_words <log>: the agents step stopped because Wazuh 5.x holds an agent ID of the file under
+  # another name (an agent the file does not carry enrolled on Wazuh 5.x before the import): plain words, and what helps
+  local ids; ids=$(sed -n "s/.*BLOCKER: [0-9]* agent id(s) on the target carry another name (first \[\(.*\)\]).*/\1/p" "$1" 2>/dev/null | tr -d "' " | head -n1)
+  [ -n "$ids" ] || return 0
+  if [ "${ids#*,}" = "$ids" ]; then
+    stop_words "Wazuh 5.x already has an agent with ID $ids under another name: an agent that is not in this file enrolled on Wazuh 5.x before the import, and took an ID that one of your Wazuh 4.x agents needs." \
+      "Remove agent $ids in Wazuh 5.x (Agents management > Summary), then run the same command again. Enroll that agent again afterwards: it gets a new ID."
+  else
+    stop_words "Wazuh 5.x already has agents with IDs ${ids//,/, } under other names: agents that are not in this file enrolled on Wazuh 5.x before the import, and took IDs that your Wazuh 4.x agents need." \
+      "Remove agents ${ids//,/, } in Wazuh 5.x (Agents management > Summary), then run the same command again. Enroll those agents again afterwards: they get new IDs."
+  fi; }
+restart_words() { # restart_words <log>: E16: a manager restart a part needed is said in its line (agents drop for seconds).
+  # Only a restart after the agents were written: one before them (the API limit raised, a secret) took no agent of the file
+  local n; n=$(grep 'manager restart (.*): exit 0, API answering' "$1" 2>/dev/null | grep -c -v -e 'before the agents' -e '^.*manager restart (limit raised to ' || true)
   [ "${n:-0}" -gt 0 ] || return 0
   printf '; the manager restarted %s to take them%s' "$([ "$n" = 1 ] && echo once || echo "$n times")" "$(reconnect_words)"; }
 reconnect_words() { # the words for connected agents, only when an earlier import registered agents here (before, none is connected)
@@ -1277,6 +1301,22 @@ im_groups_pre() { # the group files a 4.x agent or the 5.x API refuses are clean
     --work "$BUNDLE_DIR/settings/groups-pre" --shared "$V5ETC/shared" "${post[@]}"
   rm -rf "$IMPORT_HOME/groups4"; cp -a "$BUNDLE_DIR/groups4" "$IMPORT_HOME/groups4"   # the post-upgrade pass of --upgrade-agents
 }
+facts_node5() { # facts_node5 <kept fleet facts> <match.json>: each agent's Wazuh 5.x manager, the one that took the settings
+  # of the Wazuh 4.x manager it reported to ("node5"), so the To-do and the agent upgrade name that manager's address
+  [ -s "$1" ] && [ -s "$2" ] || return 0
+  python3 -I - "$1" "$2" <<'PY' || true
+import json, sys
+d = json.load(open(sys.argv[1])); pairs = json.load(open(sys.argv[2])).get("pairs") or {}
+back = {}
+for n5, n4 in pairs.items():
+    if n4:
+        back.setdefault(n4, n5)
+for f in d.get("agents", {}).values():
+    if f.get("node4") in back:
+        f["node5"] = back[f["node4"]]
+json.dump(d, open(sys.argv[1], "w"), indent=1)
+PY
+}
 facts_keep() { # facts_keep <new fleet facts> <kept>: E17-cluster-rpm P2: an export taken once the agents moved to 5.x reads no
   # address for them (4.x no longer reaches them); the address an earlier file recorded is kept, never dropped for "unknown"
   [ -s "$1" ] || return 0
@@ -1312,6 +1352,7 @@ im_agents_check() { # the registry against the file (keys included), repaired th
       || { cat "$LOGS/identity-verify-2.json"; echo "the registry still differs from the file"; return 1; }
   fi
   mkdir -p "$IMPORT_HOME/preflight"; facts_keep "$BUNDLE_DIR/preflight/fleet-facts.json" "$IMPORT_HOME/preflight/fleet-facts.json"
+  [ "$CLUSTER" != 1 ] || facts_node5 "$IMPORT_HOME/preflight/fleet-facts.json" "$STATE/match.json"
   echo "every agent of the file is registered with its ID, name, key and groups"
 }
 
@@ -2139,6 +2180,12 @@ if any(k == "agents" for k, _ in done + earlier):
             facts = {}
         on4x = [i for i in now["never"] if (facts.get(i) or {}).get("status") == "active"]
         now["never"] = [i for i in now["never"] if i not in on4x]
+        # the same machine: the agents that used only this machine's addresses on Wazuh 4.x have nothing to point
+        here = {h.lower() for h in os.environ.get("WM_HOST_ADDRS", "").split()}
+        wait, same = on4x + now["disconnected"], False
+        if not cluster and wait and here and all((facts.get(i) or {}).get("dialed") and all(str(d).lower() in here for d in facts[i]["dialed"]) for i in wait):
+            where = "they already use the address of this machine%s, nothing to change on them" % (" (%s)" % sys.argv[9] if len(sys.argv) > 9 and sys.argv[9] else "")
+            now["disconnected"], on4x, same = wait, [], True
         try:
             open(os.path.join(sys.argv[7], "agents.on4x"), "w").write("%d\n" % len(on4x))
         except OSError:
@@ -2155,7 +2202,9 @@ if any(k == "agents" for k, _ in done + earlier):
         if back:      # E18-cluster-rpm R1: connected to this Wazuh 5.x before (a restart cut them off): nothing to point
             said.append("%d reconnecting by %s (%s connected to Wazuh 5.x a moment ago)" % (
                 len(back), "itself" if len(back) == 1 else "themselves", "it was" if len(back) == 1 else "they were"))
-        if nd:
+        if nd and same:
+            said.append("%d not connected yet: %s" % (nd, where))
+        elif nd:
             said.append("%d disconnected until %s reach%s this %s: %s" % (nd, "it" if nd == 1 else "they", "es" if nd == 1 else "", "cluster" if cluster else "manager", where))
         off5 = now.get("off5") or []
         if off5:
@@ -2198,6 +2247,8 @@ cmd_import() {
   ( im_check ) >> "$RUNLOG" 2>&1 || { local rc=$?; say_refusal "$RUNLOG"; exit "$rc"; }
   [ "$(cat "$IMPORT_HOME/deployment" 2>/dev/null)" != cluster ] || CLUSTER=1
   NOTHING="Nothing was loaded."; export CLUSTER NOTHING
+  # this machine's addresses and names: agents that used one of them on Wazuh 4.x need nothing pointed (the same machine)
+  WM_HOST_ADDRS="$(hostname -I 2>/dev/null || true) $(hostname -s 2>/dev/null || true) $(hostname -f 2>/dev/null || true)"; export WM_HOST_ADDRS
   # a copy of an earlier file's content left by a cut run is deleted first
   [ ! -d "$BUNDLE_DIR" ] || swept || true
   mkdir -p "$BUNDLE_DIR"; chmod 700 "$BUNDLE_DIR"
@@ -2219,6 +2270,7 @@ cmd_import() {
   # each file has its own record of the steps done: a rerun of the same file goes on where it stopped
   local eid; eid=$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1])).get("export_id","unknown"))' "$BUNDLE_DIR/FORMAT.json")
   STATE="$IMPORT_HOME/state/$eid"; mkdir -p "$STATE"; rm -rf "$IMPORT_HOME/state/pending"; export STATE
+  rm -f "$STATE/agents.reload"     # said by the run that writes the agents only
   python3 -I - "$BUNDLE_DIR/FORMAT.json" "$PARTS_SEL" <<'PY' | detail_lines
 import json, sys
 f = json.load(open(sys.argv[1])); sel = sys.argv[2].split()
@@ -2271,7 +2323,9 @@ for k in sys.argv[2].split():
         print("  %-13s not in the file" % {"agents": "Agents", "users": "Users", "settings": "Settings", "ruleset": "Your rules",
                                             "dashboards": "Dashboards", "alerts": "Old alerts", "archives": "Archives"}[k])
 PY
-  say "Import finished."
+  if grep -q '^Your agents are not loaded yet' "$STATE/todo.txt" 2>/dev/null; then say "Import finished, except your agents: they are not loaded yet (see To do later)."
+  else say "Import finished."; fi
+  [ ! -e "$STATE/agents.reload" ] || say "Each Wazuh 4.x agent reloads once when it first connects, and can lose the events it kept during the stop."
   [ ${#kept[@]} -eq 0 ] || detail "   Kept to go back, root only: $(printf '%s, ' "${kept[@]}" | sed 's/, $//'). Delete them once Wazuh 5.x works as you want."
   if part_on agents && [ "$noag" = 0 ]; then
     local n4="" nd="" nx=0
@@ -2505,7 +2559,10 @@ run_upgrade() {
 }
 cmd_upgrade_agents() {
   [ -z "$IN_FILE" ] || refuse "--upgrade-agents takes no file: it works on the agents an earlier import registered"
-  [ -s "$IMPORT_HOME/preflight/fleet-facts.json" ] || refuse "no import of agents was done on this machine: import an export file first ($ME import FILE)"
+  if [ ! -s "$IMPORT_HOME/preflight/fleet-facts.json" ]; then   # plain words, no time stamp: the person reads this line
+    echo "Not started: your agents are not loaded on this machine yet, so there is nothing to upgrade. Load them first:" \
+         "sudo $ME import FILE --only agents (FILE: your export file), then run this again. Nothing was changed."
+    exit 2; fi
   LOGS="$IMPORT_HOME/logs"; JOURNAL="$IMPORT_HOME/journal.ndjson"; STATE="$IMPORT_HOME/state/agents"; RESULTS="$IMPORT_HOME/results"
   mkdir -p "$LOGS" "$STATE" "$RESULTS"; local n=1; while [ -e "$(printf '%s/run-%02d.log' "$LOGS" "$n")" ]; do n=$((n + 1)); done
   RUNLOG=$(printf '%s/run-%02d.log' "$LOGS" "$n"); : > "$RUNLOG"; chmod 600 "$RUNLOG"

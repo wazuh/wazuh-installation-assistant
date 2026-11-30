@@ -100,7 +100,7 @@ def main():
     agents, offset = [], 0
     while True:
         r = call(f"/agents?limit=500&offset={offset}&select=id,name,version,status,group,ip,registerIP,"
-                 "lastKeepAlive,os.platform,os.name,os.version,os.major,os.minor,os.arch,os.uname", token)
+                 "lastKeepAlive,node_name,os.platform,os.name,os.version,os.major,os.minor,os.arch,os.uname", token)
         items = r["data"]["affected_items"]
         agents += items
         offset += len(items)
@@ -113,7 +113,8 @@ def main():
             continue
         f = {"name": ag["name"], "version": ag.get("version"), "status": ag.get("status"),
              "groups": ag.get("group", []), "ip": ag.get("ip"), "os": ag.get("os", {}),
-             "lastKeepAlive": ag.get("lastKeepAlive"), "dialed": [], "protocol": [], "notes": []}
+             "lastKeepAlive": ag.get("lastKeepAlive"), "dialed": [], "protocol": [], "notes": [],
+             "node4": ag.get("node_name")}      # the Wazuh 4.x manager the agent reported to (a cluster's node)
         if ag.get("status") == "active":
             c = call(f"/agents/{ag['id']}/config/agent/client", token)
             servers = (c.get("data") or {}).get("client", {}).get("server", [])
