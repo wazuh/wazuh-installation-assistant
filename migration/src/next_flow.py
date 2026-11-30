@@ -46,7 +46,7 @@ import tarfile
 import tempfile
 import time
 
-FLOW_SECTIONS = ("inputs", "ssh-access", "agent-packages", "node-match", "ruleset-activate", "history-roles")
+FLOW_SECTIONS = ("inputs", "ssh-access", "agent-packages", "dashboard-address", "node-match", "ruleset-activate", "history-roles")
 SETTINGS_ANSWERS = ("keep", "replace", "omit")
 
 
@@ -110,7 +110,7 @@ def only_unbuilt(e, skip):
 def open_questions(d):
     """(section, id, text, how to answer) of every open question of one decisions file, in the order the flow asks."""
     out = []
-    for sec in ("inputs", "ssh-access", "agent-packages"):
+    for sec in ("inputs", "ssh-access", "agent-packages", "dashboard-address"):
         for e in flow_entries(d, sec):
             if flow_open(e):
                 out.append((sec, e.get("id"), e.get("question", ""), e.get("answer", "")))
@@ -435,6 +435,63 @@ def reask(path, section, entry):
     save(path, d)
 
 
+def drop_open(path, section, ident):
+    """The open question <ident> of <section> removed from the decisions file (an answered one is kept)."""
+    d = load(path)
+    keep = [e for e in flow_entries(d, section) if not (isinstance(e, dict) and e.get("id") == ident and flow_open(e))]
+    if len(keep) != len(flow_entries(d, section)):
+        d[section] = keep
+        save(path, d)
+
+
+def input_candidates(path, name, given):
+    """Where an input is looked for, in order: the given path, the answer in the decisions file, the usual places."""
+    e = flow_entry(load(path), "inputs", name)
+    answered = e.get("path") if e is not None and not flow_open(e) else None
+    roots = [os.getcwd(), "/root", os.environ.get("WM_ORIGIN_DIR", "")]
+    return [given, answered] + [os.path.join(r, n) for r in roots if r for n in INPUTS[name][2]]
+
+
+def cmd_input_found(path, name, given=""):
+    """input-found DECISIONS NAME GIVEN: exit 0 when the input is at one of the places cmd_inputs looks (the run then
+    takes it there), else 1, and a question about it that an earlier run left open is removed (it is not needed)."""
+    kind = INPUTS[name][0]
+    if any(c and found(kind, c) for c in input_candidates(path, name, given)):
+        return 0
+    drop_open(path, "inputs", name)
+    return 1
+
+
+def cmd_filebeat_admin(path):
+    """filebeat-admin FILEBEAT_YML: the password Filebeat sends to the indexer, printed, when it sends it as the indexer's
+    admin user and writes it in its settings (a 4.x deployment made with Ansible does; the installation assistant keeps
+    it in Filebeat's keystore instead: nothing is printed then). Exit 1 when there is none."""
+    try:
+        lines = open(path, errors="replace").read().splitlines()
+    except OSError:
+        return 1
+    vals, inside = {}, False
+    for line in lines:
+        m = re.match(r"^output\.elasticsearch\.(username|password):\s*(.*?)\s*$", line)
+        if m:
+            vals[m.group(1)] = m.group(2)
+            continue
+        if re.match(r"^output\.elasticsearch:\s*$", line):
+            inside = True
+            continue
+        if inside and line.strip() and not line.startswith((" ", "\t", "#")):
+            inside = False
+        m = re.match(r"^\s+(username|password):\s*(.*?)\s*$", line) if inside else None
+        if m:
+            vals.setdefault(m.group(1), m.group(2))
+    unq = lambda v: v[1:-1] if len(v) >= 2 and v[0] == v[-1] and v[0] in "\"'" else re.sub(r"\s+#.*$", "", v)
+    user, pw = unq(vals.get("username", "")), unq(vals.get("password", ""))
+    if user != "admin" or not pw or pw.startswith("${"):
+        return 1
+    sys.stdout.write(pw + "\n")
+    return 0
+
+
 def cmd_inputs(path, *pairs):
     """NAME=given (the environment's value or the default) per input; a NAME given as NAME! was set explicitly and is
     used as it is. Search order: the given path, the answer in the decisions file, the usual places (the current
@@ -476,6 +533,8 @@ def cmd_inputs(path, *pairs):
             break
         if val:
             out.append((name, val))
+            if e is not None and flow_open(e):
+                drop_open(path, "inputs", name)     # an earlier run's question (left open by Ctrl-C) is not asked again
             continue
         if refused:
             reask(path, "inputs", {"id": name, "fill": ["path"], "path": None,
@@ -606,16 +665,77 @@ def install_files(tar):
 
 
 def filebeat_hosts(path):
-    """The indexer addresses a 4.x manager's Filebeat sends to (output.elasticsearch.hosts), without the port."""
+    """The indexer addresses a 4.x manager's Filebeat sends to (output.elasticsearch.hosts), without the scheme and the
+    port. Only that list is read: as a block (`output.elasticsearch:` then `hosts:` among its keys) or a dotted key
+    (`output.elasticsearch.hosts:`), its value inline ([a, b], on one or more lines, or one address) or as "- a" lines.
+    Other lists of the file (certificate authorities, seccomp names, modules) are not addresses."""
     try:
-        text = open(path, errors="replace").read()
+        lines = open(path, errors="replace").read().splitlines()
     except OSError:
         return []
-    m = re.search(r"^\s*hosts:\s*\[([^\]]*)\]", text, re.M)
-    vals = re.findall(r"[\"']?([^\"',\s]+)[\"']?", m.group(1)) if m else re.findall(r"^\s*-\s*[\"']?([^\"'\s]+)", text.split("hosts:", 1)[1], re.M) if "hosts:" in text else []
+
+    def code(line):            # the line without a comment ("#" at the start or after a space, outside quotes)
+        out, q = [], None
+        for i, c in enumerate(line):
+            if q:
+                q = None if c == q else q
+            elif c in "\"'":
+                q = c
+            elif c == "#" and (i == 0 or line[i - 1] in " \t"):
+                break
+            out.append(c)
+        return "".join(out).rstrip()
+
+    def indent(line):
+        return len(line) - len(line.lstrip(" "))
+
+    def value(k, ind, rest):    # the hosts value: the rest of line k, or the "- item" lines after it
+        rest = rest.strip()
+        if rest.startswith("["):
+            text = rest
+            while "]" not in text and k + 1 < len(lines):
+                k += 1
+                text += " " + code(lines[k]).strip()
+            return [v for v in (x.strip().strip("\"'") for x in text.strip("[] ").split("]")[0].split(",")) if v]
+        if rest:
+            return [rest.strip("\"'")]
+        vals = []
+        for line in lines[k + 1:]:
+            c = code(line)
+            if not c.strip():
+                continue
+            m = re.match(r"^(\s*)-\s*(.*)$", c)
+            if not m or len(m.group(1)) < ind:
+                break
+            vals.append(m.group(2).strip().strip("\"'"))
+        return vals
+
+    vals = []
+    for n, line in enumerate(lines):
+        c = code(line)
+        m = re.match(r"^(\s*)output\.elasticsearch\.hosts:(.*)$", c)
+        if m:
+            vals = value(n, indent(c), m.group(2))
+            break
+        m = re.match(r"^output\.elasticsearch:\s*$", c)
+        if not m:
+            continue
+        child = None
+        for k in range(n + 1, len(lines)):
+            c2 = code(lines[k])
+            if not c2.strip():
+                continue
+            if indent(c2) == 0:
+                break
+            child = indent(c2) if child is None else child
+            m2 = re.match(r"^\s*hosts:(.*)$", c2)
+            if m2 and indent(c2) == child:
+                vals = value(k, child, m2.group(1))
+                break
+        break
     out = []
     for v in vals:
-        v = re.sub(r"^https?://", "", v)
+        v = re.sub(r"^https?://", "", v).rstrip("/")
         h = v.rsplit(":", 1)[0] if re.search(r":\d+$", v) else v
         if h and h not in out:
             out.append(h)
@@ -648,7 +768,7 @@ def cmd_nodes4(out, tar, managers_json, filebeat="/etc/filebeat/filebeat.yml"):
     managers = json.loads(open(managers_json).read())
     conf = None
     try:
-        conf, _ = install_files(tar)
+        conf, _ = install_files(tar) if tar else (None, None)      # none: Wazuh 4.x installed another way (Ansible)
     except (OSError, tarfile.TarError):
         pass
     nodes = parse_config_yml(conf or "")
@@ -657,9 +777,9 @@ def cmd_nodes4(out, tar, managers_json, filebeat="/etc/filebeat/filebeat.yml"):
     how = "managers from the cluster API; indexer and dashboard nodes from the install files' config.yml"
     if not idx:
         idx = [{"name": h, "address": h} for h in filebeat_hosts(filebeat)]
-        how = "managers from the cluster API; indexers from Filebeat's hosts (the install files hold no config.yml)"
+        how = "managers from the cluster API; indexers from Filebeat's hosts (no config.yml of the installation assistant names them)"
     if not idx:
-        print("REFUSED: the indexer's address is not known: the install files hold no config.yml and %s names no indexer" % filebeat)
+        print("REFUSED: the indexer's address is not known: no config.yml of the installation assistant names it, and %s names no indexer" % filebeat)
         return 2
     keep_ssh(out, node_list(managers, idx, dash, how))
     return 0
@@ -920,6 +1040,59 @@ def cmd_ssh(inventory, path, *only):
     return 3
 
 
+DASHBOARD5_QUESTION = ("Where is the Wazuh 5.0.0 dashboard? The tool did not find it: DASHBOARD5_URL is not set, no installation "
+                      "files on this machine name it, and no node of this cluster answers as a dashboard. Your dashboards are "
+                      "loaded through it.")
+
+
+def dashboard5_url(text):
+    """https://HOST[:PORT] from what a person types (an address, a name, with or without https:// and a port), or None."""
+    m = re.match(r"^\s*(?:https?://)?(\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9_.-]+)(?::(\d{1,5}))?/?\s*$", text or "")
+    return "https://%s:%s" % (m.group(1), m.group(2) or "443") if m else None
+
+
+def cmd_dashboard5(path, *args):
+    """dashboard5 FILE [--again-if-later] [WHY]: the Wazuh 5.0.0 dashboard's address, when the tool cannot find it, asked
+    once: the answer is printed (https://HOST:PORT, or "later": load the dashboards on a later run) and exit 0; open,
+    exit 3. WHY: the address answered does not answer as a dashboard: asked again, saying so. --again-if-later (a run
+    that names the dashboards part with --only): a "later" answer is asked again."""
+    again = "--again-if-later" in args
+    refused = next((a for a in args if a != "--again-if-later"), "")
+    d = load(path)
+    e = flow_entry(d, "dashboard-address", "dashboard5")
+    entry = {"id": "dashboard5", "fill": ["address"], "address": None, "question": DASHBOARD5_QUESTION,
+             "answer": "write in \"address\" the dashboard's address (for example https://192.0.2.31), or \"later\" to load "
+                       "the dashboards on a later run (--only dashboards)"}
+    if refused:
+        entry["question"] = DASHBOARD5_QUESTION + " The address answered, %s, %s." % ((e or {}).get("address"), refused)
+        reask(path, "dashboard-address", entry)
+        return 3
+    if e is not None and not flow_open(e):
+        a = str(e.get("address")).strip()
+        if a.lower() == "later":
+            if again:
+                drop_answered(path, "dashboard-address", "dashboard5")
+                ask(path, "dashboard-address", entry)
+                return 3
+            print("later")
+            return 0
+        u = dashboard5_url(a)
+        if u:
+            print(u)
+            return 0
+        entry["question"] = DASHBOARD5_QUESTION + " The answer %r is not an address." % a
+        reask(path, "dashboard-address", entry)
+        return 3
+    ask(path, "dashboard-address", entry)
+    return 3
+
+
+def drop_answered(path, section, ident):
+    d = load(path)
+    d[section] = [e for e in flow_entries(d, section) if not (isinstance(e, dict) and e.get("id") == ident)]
+    save(path, d)
+
+
 PACKAGES_QUESTION = ("The Wazuh 5.0.0 agent upgrade packages for this Wazuh 5.0.0 could not be downloaded from the published "
                      "place (packages.wazuh.com): this Wazuh 5.0.0 is not a published release. Where are they?")
 
@@ -946,7 +1119,7 @@ def cmd_prompt(command, *files):
 def main(argv):
     if len(argv) < 2:
         sys.exit(__doc__)
-    fn = {"question": cmd_question, "open": cmd_open, "answer": cmd_answer, "ask": cmd_ask, "role-loss": cmd_role_loss, "inputs": cmd_inputs, "finish-notes": cmd_finish_notes, "last-failure": cmd_last_failure, "cluster-role": cmd_cluster_role,
+    fn = {"question": cmd_question, "open": cmd_open, "answer": cmd_answer, "ask": cmd_ask, "role-loss": cmd_role_loss, "inputs": cmd_inputs, "dashboard5": cmd_dashboard5, "input-found": cmd_input_found, "filebeat-admin": cmd_filebeat_admin, "finish-notes": cmd_finish_notes, "last-failure": cmd_last_failure, "cluster-role": cmd_cluster_role,
           "nodes4": cmd_nodes4, "nodes5": cmd_nodes5, "nodes": cmd_nodes, "ssh": cmd_ssh, "ssh-args": cmd_ssh_args,
           "ssh-refused": cmd_ssh_refused, "ssh-worked": cmd_ssh_worked, "match": cmd_match, "node-dec": cmd_node_dec, "packages-ask": cmd_packages_ask,
           "ruleset-pending": cmd_ruleset_pending, "left-out": cmd_left_out, "prompt": cmd_prompt, }.get(argv[1])

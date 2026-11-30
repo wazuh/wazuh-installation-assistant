@@ -662,6 +662,9 @@ def answer_all_3(lab, settings="omit"):
     for e in d.get("ssh-access") or []:
         if e.get("id") == "ssh" and not e.get("key"):
             e.update({"user": "root", "key": lab.key, "port": 22})
+    for e in d.get("dashboard-address") or []:      # the Wazuh 5.0.0 dashboard the tool did not find: left for later
+        if e.get("id") == "dashboard5" and not e.get("address"):
+            e["address"] = "later"
     json.dump(d, open(dec, "w"))
     return d
 
@@ -1037,7 +1040,7 @@ BS = helpers.load(os.path.join(SRC, "bundle_secrets.py"), "bundle_secrets_1")
 KEY = "0123456789abcdef0123456789abcdef01234567"
 
 
-CLUSTER_KEY = "2123456789abcdef0123456789abcdef"
+CLUSTER_KEY = "1123456789abcdef0123456789abcdef"
 
 
 class _Node(unittest.TestCase):

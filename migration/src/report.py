@@ -21,6 +21,7 @@ later"; "yet too much logs"). Python 3.8+, standard library only.
 The environment of the run names the rest (BUNDLE_DIR, PARTNOTES, STATE, IMPORT_HOME, RUNLOG, MIGRATION_DECISIONS,
 CLUSTER, NODES_FILE, PARTS_SEL, AUTO_LOG, WM_SELF_CMD).
 """
+import glob
 import json
 import os
 import re
@@ -504,6 +505,12 @@ def agents_todo(cmd, cluster, nodes_file, ip, state, facts_path, here=()):
             where = by_node
     else:
         where = "this machine%s" % (" (%s)" % ip if ip else "")
+        # the address the agents use, when it is not this machine's own (an Elastic IP, a NAT or load balancer address, a
+        # DNS name): moving it here is the change; this machine's private address is the other way
+        dials = sorted({str(d) for i in pending for d in (facts.get(i) or {}).get("dialed") or []} - {ip} - set(here))
+        if dials:
+            where = "this machine: move the address they use (%s) to it, for example an Elastic IP, a NAT rule or a DNS " \
+                    "name, or change it on each agent to %s" % (", ".join(dials), ip or "this machine's address")
     up = "sudo %s import --upgrade-agents" % cmd
     out = []
     same = not cluster and same_address([i for i in pending if (facts.get(i) or {}).get("status") == "active"] if now is None
@@ -594,6 +601,19 @@ def todo_union(home, groups, sel):
     return [l for g in TODO_GROUPS for l in (saved.get(g) or [])]
 
 
+def enrollment_todo(bundle):
+    """Wazuh 4.x let agents enroll without a password, and Wazuh 5.0.0 kept its own rule (settings_stage.py
+    keep_5x_enrollment): one line saying what that means and how a new agent enrolls."""
+    kept = [jload(p, {}) or {} for p in glob.glob(os.path.join(bundle, "settings", "candidate", "auth-kept-5x.json"))
+            + glob.glob(os.path.join(bundle, "settings", "nodes", "*", "candidate", "auth-kept-5x.json"))]
+    if not any(k.get("use_password") or k.get("disabled") for k in kept):
+        return []
+    return ["Wazuh 4.x let new agents enroll without a password; Wazuh 5.0.0 keeps asking for one. Your agents already "
+            "registered are not affected. A new agent enrolls with the password in /etc/wazuh-manager/authd.pass, or with a "
+            "one-time token: sudo /var/wazuh-manager/bin/wazuh-manager-authd --create-enrollment-token --address <the "
+            "manager's address your agents use> --max-uses 1"]
+
+
 def cmd_import_end(summary_path, *kept):
     home, state, bundle = env("IMPORT_HOME"), env("STATE"), env("BUNDLE_DIR")
     cmd = env("WM_SELF_CMD", "./wazuh-migrate.sh")
@@ -626,6 +646,7 @@ def cmd_import_end(summary_path, *kept):
         if redo:
             todo.append(redo_line(redo))
         todo += left
+        todo += enrollment_todo(bundle)
         groups["settings"], todo = todo, []
         # B11 (E23-cluster-deb D5): "New events are not archived" asks nothing of the person: the report's "What was
         # loaded" says it (the settings line), not the To do list

@@ -539,3 +539,89 @@ class TheParallelRunnerGivesTheSerialResult(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def _path_without(folder, *names):
+    """A folder of links to every command on PATH but the names given (and python3* when "python3" is one): a PATH
+    for a machine without them."""
+    os.makedirs(folder)
+    for d in os.environ["PATH"].split(os.pathsep):
+        if not os.path.isdir(d):
+            continue
+        for n in os.listdir(d):
+            f = os.path.join(d, n)
+            if n in names or ("python3" in names and n.startswith("python3")) or os.path.lexists(os.path.join(folder, n)):
+                continue
+            if os.path.isfile(f) and os.access(f, os.X_OK):
+                os.symlink(f, os.path.join(folder, n))
+    return folder
+
+
+class TheLauncherUnpacksWithoutTar(unittest.TestCase):
+    """The Wazuh 5.0.0 manager image (and some minimal systems) has no tar and no gzip: the one file stopped at once,
+    "tar: command not found", before anything ran. Without them the launcher unpacks itself with python3's tarfile:
+    the python3 on the PATH, else the one Wazuh 5.0.0 (or 4.x) includes; --self-test passes both ways and says which."""
+
+    STUB = r'''#!/usr/bin/env bash
+top=$(dirname "$(cd "$(dirname "$0")" && pwd)")
+echo "RAN $*"
+echo "OPEN=$(find "$top" -perm /077 ! -type l | tr '\n' ' ')"
+'''
+
+    @classmethod
+    def setUpClass(cls):
+        cls.t = tempfile.mkdtemp(prefix="notar-")
+        tree = os.path.join(cls.t, "src")
+        shutil.copytree(SRC, tree, ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+        cls.out = os.path.join(cls.t, "wazuh-migrate.sh")
+        build(tree, cls.out, "022")
+        cls.stubbed = os.path.join(cls.t, "stubbed.sh")
+        open(os.path.join(tree, "migrate.sh"), "w").write(cls.STUB)       # what reports the modes, from the unpacked tree
+        build(tree, cls.stubbed, "022")
+        cls.notar = _path_without(os.path.join(cls.t, "notar"), "tar", "gzip")
+        cls.nopy = _path_without(os.path.join(cls.t, "nopy"), "tar", "gzip", "python3")
+        cls.root5 = os.path.join(cls.t, "root5")
+        os.makedirs(os.path.join(cls.root5, "var", "wazuh-manager", "framework", "python", "bin"))
+        os.symlink(sys.executable, os.path.join(cls.root5, "var", "wazuh-manager", "framework", "python", "bin", "python3"))
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(cls.t, True)
+
+    def run_file(self, f, *args, **env):
+        home = tempfile.mkdtemp(prefix="home-", dir=self.t)
+        os.chmod(home, 0o700)
+        return _run(["bash", f] + list(args), dict({"WAZUH_MIGRATE_TMP": home}, **env))
+
+    def test_with_tar_the_self_test_says_so(self):
+        rc, out = self.run_file(self.out, "--self-test")
+        self.assertEqual(rc, 0, out)
+        self.assertRegex(out, r"payload: sha256 [0-9a-f]{64} matches; unpacked with tar\n")
+        self.assertIn("self-test passed", out)
+
+    def test_without_tar_the_python3_on_the_path_unpacks_it(self):
+        rc, out = self.run_file(self.out, "--self-test", PATH=self.notar)
+        self.assertEqual(rc, 0, out)
+        self.assertIn("unpacked with python3 (%s; this machine has no tar or gzip)" % os.path.join(self.notar, "python3"), out)
+        self.assertIn("scripts: every bash and Python file parses", out)
+        self.assertIn("self-test passed", out)
+
+    def test_without_tar_or_python3_on_the_path_the_wazuh_python_unpacks_it(self):
+        py = os.path.join(self.root5, "var", "wazuh-manager", "framework", "python", "bin", "python3")
+        rc, out = self.run_file(self.out, "--self-test", PATH=self.nopy, WM_ROOT=self.root5)
+        self.assertEqual(rc, 0, out)
+        self.assertIn("unpacked with python3 (%s; this machine has no tar or gzip)" % py, out)
+        self.assertIn("self-test passed", out)
+
+    def test_without_tar_and_any_python3_it_says_what_to_install(self):
+        rc, out = self.run_file(self.out, "--self-test", PATH=self.nopy)
+        self.assertEqual(rc, 1, out)
+        self.assertIn("this machine has no tar (with gzip) and no python3 to unpack the tool: install tar and gzip, or python3", out)
+        self.assertNotIn("command not found", out)
+
+    def test_a_run_without_tar_unpacks_owner_only_files_and_runs_the_tool(self):
+        for path in (None, self.notar):
+            rc, out = self.run_file(self.stubbed, "export", "--only", "agents", **({"PATH": path} if path else {}))
+            self.assertEqual(rc, 0, out)
+            self.assertIn("RAN export --only agents", out)
+            self.assertEqual(re.search(r"OPEN=(.*)", out).group(1).strip(), "", (path, out))

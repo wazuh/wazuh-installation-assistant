@@ -1215,3 +1215,83 @@ class TheImportRunsOnWazuh500Only(_Lab_2):
                   open(os.path.join(self.lab.v4root, "fake", "packages.json"), "w"))
         f, out = self.export()
         self.assertIn("Import finished.", self.import_ok(f))
+
+
+class ADashboardsRunMakesThePatternsAnEarlierRunCouldNot(_Lab):
+    """The old alerts' pattern could not be made (the Wazuh 5.0.0 dashboard did not answer, its address not known);
+    a later `--only dashboards` run reached the dashboard and the pattern existed, but report.md still said "the dashboard
+    did not take it: add it in Dashboards Management"."""
+
+    def test_the_only_dashboards_run_makes_them_and_the_report_says_nothing_is_missing(self):
+        f, _ = self.export()
+        rc, out = self.import_(f, FAKE_NO_DASHBOARD="1")
+        self.assertIn("wazuh-findings-v5*-legacy-4x (the dashboard did not take it", out)
+        rc, out = self.import_(f, "--only", "dashboards")
+        report = open(os.path.join(self.lab.home(self.lab.v5root), "import", "report.md")).read()
+        for text in (out, report):
+            self.assertNotIn("did not take it", text)
+            self.assertIn("index pattern wazuh-findings-v5*-legacy-4x.", text)
+            self.assertIn("index pattern wazuh-legacy-4x-archives-*.", text)
+        pats = self.v5()["index_patterns"]
+        self.assertIn("wazuh-findings-v5*-legacy-4x", pats)
+        self.assertIn("wazuh-legacy-4x-archives-*", pats)
+
+
+class TheImagesOwnAgentStepsAside(_Lab):
+    """A Wazuh 5.0.0 image (AMI, OVA) enrolls an agent on its own manager at first boot, as ID 001, an ID the 4.x agents
+    need: the import stopped ("already has an agent with ID 001 under another name"), and removing it by hand was not
+    enough (it enrolls again within seconds and takes the next ID). The import stops it, removes it, clears its
+    identity, waits until the ID is free, registers your agents, then enrolls it again with a one-time token."""
+
+    def setUp(self):
+        super().setUp()
+        r = self.lab.v5root
+        pk = os.path.join(r, "fake", "packages.json")
+        p = json.load(open(pk)); p["wazuh-agent"] = "5.0.0-1"; json.dump(p, open(pk, "w"))
+        fakehost.write(os.path.join(r, "var", "ossec", "etc", "client.keys"), "001 wazuh any 0123456789abcdef\n", 0o640)
+        self.lab.set_world(lambda w: w["v5"].setdefault("agents", {}).__setitem__("001", ["wazuh", "image-key", "5.0.0"]))
+
+    def test_the_import_registers_the_agents_and_enrolls_the_images_agent_again(self):
+        f, _ = self.export()
+        rc, out = self.import_(f, AGENT_PURGE_WAIT="0")
+        self.assertEqual(rc, 0, out)
+        self.assertIn("this machine's own Wazuh agent (001, wazuh) holds an ID one of your agents needs: it is stopped and "
+                      "removed now, and enrolled again with a new ID once your agents are in", out)
+        v5 = self.v5()
+        self.assertEqual(v5["deleted"], ["001"])
+        self.assertEqual(v5["agents"]["001"][0], "web-01")
+        r = self.lab.v5root
+        calls = open(os.path.join(r, "fake", "calls.log")).read()
+        self.assertLess(calls.index("systemctl stop wazuh-agent"), calls.index("systemctl start wazuh-agent"))
+        self.assertIn("--create-enrollment-token --address 127.0.0.1 --embed-ca --max-uses 1", calls)
+        self.assertEqual(open(os.path.join(r, "var", "ossec", "etc", "client.keys")).read(), "")
+        self.assertEqual(open(os.path.join(r, "var", "ossec", "etc", "enrollment_token")).read(), "fake-enrollment-token\n")
+        self.assertFalse(os.path.exists(os.path.join(self.lab.home(r), "import", "local-agent-out")))
+        rc, out = self.import_(f, AGENT_PURGE_WAIT="0")        # a rerun leaves the agent as it is now
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(self.v5()["deleted"], ["001"])
+
+    def test_an_agent_of_another_id_is_left_alone(self):
+        fakehost.write(os.path.join(self.lab.v5root, "var", "ossec", "etc", "client.keys"), "009 wazuh any 0123456789abcdef\n", 0o640)
+        self.lab.set_world(lambda w: w["v5"]["agents"].pop("001") and w["v5"]["agents"].__setitem__("009", ["wazuh", "image-key", "5.0.0"]))
+        f, _ = self.export()
+        rc, out = self.import_(f, AGENT_PURGE_WAIT="0")
+        self.assertEqual(rc, 0, out)
+        self.assertNotIn("own Wazuh agent", out)
+        self.assertNotIn("systemctl stop wazuh-agent", open(os.path.join(self.lab.v5root, "fake", "calls.log")).read())
+
+
+class ABareFileNameIsFound(_Lab):
+    """The export writes the file to /root and printed "import <bare name>"; run from the folder where the tool is (a sudo
+    user's home), the import refused "... is not a file". The export prints the file's whole place now, and a bare name
+    from another folder is said with the place the export wrote it to."""
+
+    def test_the_import_names_where_the_file_is(self):
+        f, out = self.export()
+        self.assertIn("import %s" % f, out)
+        here = os.path.join(self.lab.v5root, "root", os.path.basename(f))      # the same machine: the file in /root
+        shutil.copy(f, here)
+        rc, out = self.lab.import_(os.path.basename(f), "--passphrase-file", self.pf)
+        self.assertEqual(rc, 2, out)
+        self.assertIn("%s is not in this folder; the export wrote it to %s: sudo " % (os.path.basename(f), os.path.dirname(here)), out)
+        self.assertIn("import %s" % here, out)

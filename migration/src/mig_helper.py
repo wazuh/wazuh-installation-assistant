@@ -1692,6 +1692,35 @@ def cluster_nodes(side, out):
     return 0 if rows else 1
 
 
+def agent_delete5(aid):
+    """agent-delete5 ID: one agent removed from Wazuh 5.0.0 through its Server API (this machine's own agent, which holds
+    an ID the import needs). Exit 0 removed or not there."""
+    api = Api(api_password5())
+    code, r = api.call("DELETE", "/agents?agents_list=%s&status=all&older_than=0s&purge=true" % aid)
+    items = ((r or {}).get("data") or {}).get("affected_items") if isinstance(r, dict) else None
+    print("agent-delete5 %s: HTTP %s, %s" % (aid, code, "removed" if items else "not there"))
+    return 0 if code == 200 else 1
+
+
+def login_check(what, url=""):
+    """login-check api|indexer [URL]: whether a Wazuh 4.x password is taken, before anything is stopped. api: the
+    Server API user wazuh on this host (V4_API_PASSWORD); indexer: the indexer's admin user at URL (default this host,
+    V4_INDEXER_ADMIN_PASSWORD). Exit 0 taken, 1 refused (HTTP 401 or 403), 2 not known (no answer, no CA to check
+    another host with). The password is never printed."""
+    if what == "api":
+        code, _ = http("POST", "https://localhost:55000/security/user/authenticate?raw=true", user="wazuh",
+                       password=os.environ.get("V4_API_PASSWORD", ""), timeout=30)
+    else:
+        url = (url or "https://127.0.0.1:9200").rstrip("/") + "/"
+        try:
+            code, _ = http("GET", url, user="admin", password=os.environ.get("V4_INDEXER_ADMIN_PASSWORD", ""), timeout=30)
+        except SystemExit as e:
+            print("login-check %s: %s" % (what, e))
+            return 2
+    print("login-check %s: HTTP %s" % (what, code or "no answer"))
+    return 0 if code == 200 else 1 if code in (401, 403) else 2
+
+
 def dash_probe(url):
     """dash-probe URL: exit 0 when a dashboard answers on URL (/api/status, any HTTP answer through the deployment's
     CA), else 1."""
@@ -1791,7 +1820,7 @@ if __name__ == "__main__":
     cmd, args = (sys.argv[1] if len(sys.argv) > 1 else ""), sys.argv[2:]
     fn = {"export-saved-objects": export_saved_objects,
           "import-saved-objects": import_saved_objects, "feed-status": feed_status, "feed-wait": feed_wait, "sync-seen": sync_seen, "group-versions": group_versions, "retention-4x": retention_4x, "source-version": source_version,
-          "decisions-section": decisions_section, "wpk-repo": wpk_repo, "wpk-guess": wpk_guess, "repo-norm": repo_norm_cmd, "task-manager-repo": task_manager_repo, "rmig-check": rmig_check, "ruleset-review": ruleset_review, "ruleset-answers-differ": ruleset_answers_differ, "ruleset-open": ruleset_open, "ruleset-merge": ruleset_merge, "ruleset-hints": ruleset_hints, "rmig-outcome": rmig_outcome, "cluster-nodes": cluster_nodes, "dash-probe": dash_probe, "bundle-settle": bundle_settle, "index-pattern": index_pattern, "strip-stock-examples": stock_examples, "agents-state": agents_state, }.get(cmd)
+          "decisions-section": decisions_section, "wpk-repo": wpk_repo, "wpk-guess": wpk_guess, "repo-norm": repo_norm_cmd, "task-manager-repo": task_manager_repo, "rmig-check": rmig_check, "ruleset-review": ruleset_review, "ruleset-answers-differ": ruleset_answers_differ, "ruleset-open": ruleset_open, "ruleset-merge": ruleset_merge, "ruleset-hints": ruleset_hints, "rmig-outcome": rmig_outcome, "cluster-nodes": cluster_nodes, "dash-probe": dash_probe, "login-check": login_check, "agent-delete5": agent_delete5, "bundle-settle": bundle_settle, "index-pattern": index_pattern, "strip-stock-examples": stock_examples, "agents-state": agents_state, }.get(cmd)
     if not fn:
         sys.exit(__doc__)
     sys.exit(fn(*args) or 0)

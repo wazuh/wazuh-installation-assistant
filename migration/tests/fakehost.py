@@ -81,6 +81,8 @@ esac
 exit 0
 ''',
     "wazuh-manager-conf": "#!/usr/bin/env bash\nexit 0\n",
+    # an enrollment token for this machine's own agent (the token's text only, as the real CLI prints it on stdout)
+    "wazuh-manager-authd": "#!/usr/bin/env bash\necho \"wazuh-manager-authd $*\" >> \"$WM_ROOT/fake/calls.log\"\necho fake-enrollment-token\n",
     "rbac_control": "#!/usr/bin/env bash\ncat > /dev/null\nexit 0\n",
 }
 # the 5.x manager's own Python: asked for the Server API's option schema (the settings stage's base), it answers with the
@@ -445,6 +447,15 @@ elif cmd == "cluster-nodes":         # B2: the managers of the cluster, as the m
     if not rows:
         print("cluster-nodes: the Server API refused /cluster/nodes (a test's failure)"); sys.exit(1)
     json.dump(rows, open(rest[1], "w")); print("cluster-nodes: %d manager(s)" % len(rows))
+elif cmd == "agent-delete5":          # this machine's own agent removed through the 5.x Server API
+    gone = w["v5"].setdefault("agents", {}).pop(rest[0], None)
+    w["v5"].setdefault("deleted", []).append(rest[0]); save(w)
+    print("agent-delete5 %s: HTTP 200, %s" % (rest[0], "removed" if gone else "not there"))
+elif cmd == "login-check":           # a 4.x password checked before the stop: the world's (the install files' by default)
+    api = rest[0] == "api"
+    want = w["v4"].get("api_password" if api else "admin_password") or ("fake-v4-api-password" if api else "fake-v4-admin-password")
+    got = os.environ.get("V4_API_PASSWORD" if api else "V4_INDEXER_ADMIN_PASSWORD")
+    print("login-check %s: HTTP %s" % (rest[0], 200 if got == want else 401)); sys.exit(0 if got == want else 1)
 elif cmd == "dash-probe":            # B2: a dashboard answers only at the 5.x dashboard's address
     a = w["v5"].get("dashboard_addr")
     print("dash-probe: %s answers HTTP %s" % (rest[0], 401 if a and "//%s:" % a in rest[0] else "nothing"))

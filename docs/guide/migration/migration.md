@@ -7,7 +7,8 @@ gone because the Wazuh manager 5.0.0 writes to the Wazuh indexer directly.
 
 The recommended way is the **migration tool**, `wazuh-migrate.sh`. It moves a Wazuh 4.14.x deployment installed with
 packages (`.deb` or `.rpm`) to Wazuh 5.0.0: an all-in-one (every Wazuh component on one machine), or a cluster (managers,
-indexer nodes and a dashboard on several machines). You use it in two steps:
+indexer nodes and a dashboard on several machines). [Deployment types](./deployments.md) says which deployments that
+covers (the installation assistant, Ansible), and where to go for Docker and Kubernetes. You use it in two steps:
 
 1. **Export**, on Wazuh 4.x. Run it on the all-in-one machine, or on the **master** manager of a cluster. It stops the
    Wazuh 4.x manager and Filebeat (on every manager of a cluster), so that nothing arrives after the copy. It leaves
@@ -26,6 +27,7 @@ The steps, in order:
 
 - [All in one](./all-in-one.md) and [Clusterized](./clusterized.md): the whole migration, step by step, for each kind
   of deployment.
+- [Deployment types](./deployments.md): which deployments the tool covers, and what differs for each one.
 - [Before you start](./before-you-start.md): what you need, and how to get and check the tool.
 - [Export from Wazuh 4.x](./export.md), [Install Wazuh 5.0.0](./install-5x.md), [Import into Wazuh 5.0.0](./import.md).
 - [Upgrade the agents](./upgrade-agents.md), with the tool, or [by hand](./upgrade-agents-by-hand.md).

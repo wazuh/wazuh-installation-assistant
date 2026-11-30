@@ -117,8 +117,8 @@ The way that works on an installed Wazuh 5.0.0:
    Several IDs go together, separated by commas, for example `--agents-moved 003,005`. Only the agents you name are
    asked.
 
-The other way is only at install time: put the name in the `config.yml` of the Wazuh 5.0.0 installation files before you
-install Wazuh 5.0.0. Changing the certificate of a Wazuh 5.0.0 that is already installed is not covered here.
+The other ways: put the name in the certificate when you install Wazuh 5.0.0 (`-as|--agent-san`), or add it later (see
+[The address your agents dial is not in the certificate](#the-address-your-agents-dial-is-not-in-the-certificate)).
 
 The tool never asks such an agent on a guess. Wazuh 5.0.0 cannot see which address a Wazuh 4.x agent uses now, and an
 agent asked while it still uses the name fails about 15 minutes later (a Windows agent installs Wazuh 5.0.0 and then
@@ -134,6 +134,69 @@ After those lines, one line says that you can also upgrade them by hand later (s
 
 A later export, taken after the agents moved, knows no address for them. The import keeps the ones the earlier file
 had.
+
+## The address your agents dial is not in the certificate
+
+An agent upgraded to Wazuh 5.0.0 checks that the address it uses for the manager is in the manager's certificate. If it
+is not, the Linux installer stops and the agent stays on Wazuh 4.x, and a Windows agent installs Wazuh 5.0.0 and then
+cannot connect. This happens when the agents reach the manager through an address that is not on its network
+interfaces: an Elastic IP or a public address (an AMI), a NAT rule, a load balancer, or a DNS name.
+
+So `--upgrade-agents` never upgrades such an agent on a guess. It names it, on the screen and in the "To do later"
+list, for example:
+
+```
+002 (acme-win-01): it reaches the manager at 203.0.113.40, which the Wazuh 5.0.0 certificate does not carry, so its upgrade would fail (a Windows agent would upgrade and then not connect): add 203.0.113.40 to the certificate (migration guide, "The address your agents dial is not in the certificate"), then run again; if you changed its manager address to one the certificate carries, run: sudo ./wazuh-migrate.sh import --upgrade-agents --agents-moved 002
+```
+
+Either change the agent's manager address to one the certificate carries and name it with `--agents-moved`, or add
+the address to the certificate. To add it, on the Wazuh 5.0.0 manager (on a cluster, on each manager node the agents
+reach):
+
+1. See the names and addresses the certificate carries now:
+
+   ```
+   sudo openssl x509 -in /etc/wazuh-manager/certs/remoted.pem -noout -ext subjectAltName
+   ```
+
+2. Stop the manager:
+
+   ```
+   sudo systemctl stop wazuh-manager
+   ```
+
+3. In `/etc/wazuh-manager/local.env` (owner root, mode `600`; create it with
+   `sudo install -m 600 -o root -g root /dev/null /etc/wazuh-manager/local.env` if it is not there), set
+   `WAZUH_MANAGER_REMOTED_CERT_SANS` to every entry the first step showed (without `localhost`, `127.0.0.1` and
+   `::1`, which are always added), plus the address your agents dial. One line, entries separated by commas, for
+   example:
+
+   ```
+   WAZUH_MANAGER_REMOTED_CERT_SANS=DNS:wazuh,IP:192.0.2.10,IP:203.0.113.40
+   ```
+
+   Write `DNS:` before a name and `IP:` before an address (the first step shows `IP Address:`). When the line is
+   already there, add the new entry at its end. The list replaces the names the manager finds by itself, so leave
+   none of them out.
+
+4. Remove the agent listener's certificate, have the manager issue a new one from the same CA, and publish its CA
+   bundle again (on a cluster, the last command on the master only):
+
+   ```
+   sudo rm -f /etc/wazuh-manager/certs/remoted.pem /etc/wazuh-manager/certs/remoted-key.pem
+   sudo /var/wazuh-manager/bin/wazuh-manager-resolve-credentials --install
+   sudo /var/wazuh-manager/bin/wazuh-manager-certs stamp
+   ```
+
+5. Start the manager, and run the agent upgrade again:
+
+   ```
+   sudo systemctl start wazuh-manager
+   sudo ./wazuh-migrate.sh import --upgrade-agents
+   ```
+
+The agents trust the new certificate at once: it comes from the same CA. A Windows agent that already upgraded and
+could not connect connects again by itself.
 
 ## Agent upgrade packages
 

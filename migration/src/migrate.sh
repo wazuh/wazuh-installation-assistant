@@ -161,6 +161,32 @@ ts()   { date -u +%Y-%m-%dT%H:%M:%SZ; }
 log()  { printf '[%s] %s\n' "$(ts)" "$*"; }
 die()  { log "FATAL: $*"; exit 1; }
 refuse() { log "REFUSED: $*"; exit 2; }   # nothing was changed
+# This machine's short name and its addresses. Minimal systems and containers can lack the hostname command: the
+# kernel's own name and the ip command stand in, so neither fails (an empty or missing answer never stops a run).
+host_short() { local h=""
+  h=$(hostname -s 2>/dev/null) || h=""
+  [ -n "$h" ] || h=$(cat /proc/sys/kernel/hostname 2>/dev/null) || h=""
+  [ -n "$h" ] || h=$(uname -n 2>/dev/null) || h=""
+  [ -n "$h" ] || h=$(cat /etc/hostname 2>/dev/null) || h=""
+  [ -n "$h" ] || h=$(python3 -I -c 'import socket; print(socket.gethostname())' 2>/dev/null) || h=""
+  h=${h%%.*}; h=${h//[[:space:]]/}; printf '%s\n' "${h:-localhost}"; }
+host_fqdn() { local h=""; h=$(hostname -f 2>/dev/null) || h=""; [ -n "$h" ] || h=$(uname -n 2>/dev/null) || h=""; printf '%s\n' "$h"; }
+host_ips() { local a=""   # every address of this machine, space separated (empty when none can be read)
+  a=$(hostname -I 2>/dev/null) || a=""
+  [ -n "${a//[[:space:]]/}" ] || a=$(ip -o addr show scope global 2>/dev/null | awk '{sub(/\/.*/, "", $4); print $4}') || a=""
+  echo $a; }
+host_ip() { local a; a=$(host_ips); printf '%s\n' "${a%% *}"; }
+# A Docker, Podman or Kubernetes container that systemd does not run: Wazuh there runs from images, not from packages
+# and system services, so the tool does not migrate it (the Docker and Kubernetes guides do). A container that boots
+# systemd, as a machine does, is not refused.
+in_container() {
+  { [ -e "$R/.dockerenv" ] || [ -e "$R/run/.containerenv" ] || [ -d "$R/var/run/secrets/kubernetes.io" ] \
+    || { [ -z "$R" ] && [ -n "${KUBERNETES_SERVICE_HOST:-}" ]; }; } && [ ! -d "$R/run/systemd/system" ]; }
+NOT_HERE="Wazuh in Docker or Kubernetes is not migrated with this tool: see the migration guide, \"Deployment types\""
+container_check() { # before anything else runs (the image may have no python3): one plain line, nothing changed
+  in_container || return 0
+  echo "Not started: this machine is a container. The tool runs where Wazuh is installed from packages and runs as system services. $NOT_HERE. Nothing was changed."
+  exit 2; }
 mark() { sync; stamp "$1"; }   # what the step wrote is on disk before its marker exists
 stamp() { local f="$STATE/$1" t="$STATE/.$1.tmp"
   printf '%s\n' "$(ts)" > "$t"; sync "$t" 2>/dev/null || sync; mv -f "$t" "$f"; sync "$STATE" 2>/dev/null || sync; }
@@ -279,6 +305,45 @@ load_v4_passwords() {
   export V4_INDEXER_ADMIN_PASSWORD="${V4_INDEXER_ADMIN_PASSWORD:-$(v4pw "$V4_INSTALL_FILES_TAR" admin)}"
   export V4_API_PASSWORD="${V4_API_PASSWORD:-$(v4pw "$V4_INSTALL_FILES_TAR" wazuh)}"
 }
+# Without wazuh-install-files.tar (Wazuh 4.x not installed with the installation assistant, for example with Ansible):
+# the 4.x passwords are read where they can be, and only the others are asked at the terminal. They stay in this run's
+# environment: never written to a file, a log or the decisions file.
+API4_DEFAULT_PASSWORD=wazuh   # what the 4.x package gives the Server API user wazuh; an install may keep it (Ansible does)
+v4_passwords_asked() {
+  local fb="$R/etc/filebeat/filebeat.yml" missing=() rc pw i u
+  if [ -z "${V4_INDEXER_ADMIN_PASSWORD:-}" ]; then
+    V4_INDEXER_ADMIN_PASSWORD=$(python3 "$HERE/next_flow.py" filebeat-admin "$fb" 2>/dev/null) || V4_INDEXER_ADMIN_PASSWORD=""
+    [ -z "$V4_INDEXER_ADMIN_PASSWORD" ] || log "the 4.x indexer admin password: from Filebeat's settings ($fb), which send to the indexer as admin"
+  fi
+  if [ -z "${V4_API_PASSWORD:-}" ] && V4_API_PASSWORD="$API4_DEFAULT_PASSWORD" python3 "$HELPER" login-check api >> "$RUNLOG" 2>&1; then
+    V4_API_PASSWORD="$API4_DEFAULT_PASSWORD"; log "the 4.x Server API user wazuh: its password is still the one the 4.x package gives"
+  fi
+  export V4_INDEXER_ADMIN_PASSWORD V4_API_PASSWORD
+  [ -n "${V4_INDEXER_ADMIN_PASSWORD:-}" ] || missing+=("the indexer's admin user (V4_INDEXER_ADMIN_PASSWORD)")
+  [ -n "${V4_API_PASSWORD:-}" ] || missing+=("the Server API user wazuh (V4_API_PASSWORD)")
+  [ ${#missing[@]} -gt 0 ] || return 0
+  local no_tty="this machine has no wazuh-install-files.tar, so the tool cannot read the Wazuh 4.x password of $(printf '%s and ' "${missing[@]}" | sed 's/ and $//'): run the export in a terminal, where it asks for it, or give it in the variable named (or the file's place: V4_INSTALL_FILES_TAR=/path)"
+  [ "$NX_PROMPT" != 0 ] || { say "Not started: $no_tty. Nothing was changed."; exit 2; }
+  say "This machine has no wazuh-install-files.tar (the file the Wazuh 4.x installation assistant writes), so the tool asks for the Wazuh 4.x passwords it cannot read. They are used by this run only and written nowhere."
+  for u in admin wazuh; do
+    if [ "$u" = admin ]; then [ -z "${V4_INDEXER_ADMIN_PASSWORD:-}" ] || continue; else [ -z "${V4_API_PASSWORD:-}" ] || continue; fi
+    for i in 1 2 3; do
+      rc=0; pw=$(python3 "$HERE/export_file.py" ask-secret "$([ "$u" = admin ] && echo "Password of the Wazuh 4.x indexer user admin: " || echo "Password of the Wazuh 4.x Server API user wazuh: ")") || rc=$?
+      [ "$rc" != 130 ] || exit 130
+      [ "$rc" = 0 ] || { say "Not started: $no_tty. Nothing was changed."; exit 2; }
+      [ -n "$pw" ] || continue
+      rc=0
+      if [ "$u" = admin ]; then
+        V4_INDEXER_ADMIN_PASSWORD="$pw" python3 "$HELPER" login-check indexer "https://$([ "$CLUSTER" = 1 ] && python3 -I -c 'import sys; sys.path.insert(0, sys.argv[1]); import next_flow as N; print((N.filebeat_hosts(sys.argv[2]) or ["127.0.0.1"])[0])' "$HERE" "$fb" || idxhost):9200" >> "$RUNLOG" 2>&1 || rc=$?
+      else V4_API_PASSWORD="$pw" python3 "$HELPER" login-check api >> "$RUNLOG" 2>&1 || rc=$?; fi
+      if [ "$rc" = 1 ]; then say "   Not accepted: type it again."; pw=""; continue; fi
+      break   # taken, or not checkable from here (the run says so later if it is wrong)
+    done
+    [ -n "$pw" ] || { say "Not started: the Wazuh 4.x password of $([ "$u" = admin ] && echo "the indexer's admin user" || echo "the Server API user wazuh") was not given, or not accepted three times. Nothing was changed."; exit 2; }
+    if [ "$u" = admin ]; then V4_INDEXER_ADMIN_PASSWORD="$pw"; else V4_API_PASSWORD="$pw"; fi
+    pw=""
+  done
+  export V4_INDEXER_ADMIN_PASSWORD V4_API_PASSWORD; }
 under_unsafe() { local p u; p=$(readlink -m "$1"); for u in "${UNSAFE_PATHS[@]}"; do case "$p/" in "${R:-}$u"/*) echo "$u"; return 0;; esac; done; return 1; }   # WM_ROOT (tests): under it
 py4() { if [ -x $V4/framework/python/bin/python3 ]; then echo $V4/framework/python/bin/python3; else echo python3; fi; }
 usable_keys() { awk '!/^[[:space:]]*(#|$)/ && $2 !~ /^!/ && NF >= 4' "$1" 2>/dev/null | wc -l; }   # agents a client.keys holds
@@ -350,7 +415,7 @@ cl_nodes4() { # the node list: the managers from the cluster API, the indexer an
   mkdir -p "$WORK_DIR"; chmod 700 "$WORK_DIR"
   if [ "$(cat "$STATE/role4" 2>/dev/null)" = single ]; then   # one manager (its cluster off), the indexer on other nodes
     python3 -I -c 'import json,re,sys; t=open(sys.argv[1]).read(); m=re.search(r"<node_name>\s*([^<]*?)\s*</node_name>", t); json.dump([{"name": m.group(1) if m else sys.argv[2], "role": "master", "address": sys.argv[2]}], open(sys.argv[3], "w"))' \
-      "$V4/etc/ossec.conf" "$(hostname -s 2>/dev/null || hostname)" "$WORK_DIR/managers.json"
+      "$V4/etc/ossec.conf" "$(host_short)" "$WORK_DIR/managers.json"
   elif ! python3 "$HELPER" cluster-nodes 4 "$WORK_DIR/managers.json" >> "$RUNLOG" 2>&1; then
     # B10 (J-B): a 4.x cluster an earlier export stopped: its node list is the one that export kept
     if ! systemctl is-active --quiet wazuh-manager 2>/dev/null && [ -s "$NODES_FILE" ] \
@@ -427,14 +492,49 @@ PY
   a=$(python3 -I -c 'import json,sys; print(next((n["address"] for n in (json.load(open(sys.argv[1])).get("source") or {}).get("nodes") or [] if n.get("role") == "dashboard"), ""))' "$BUNDLE_DIR/FORMAT.json" 2>/dev/null || true)
   [ -z "$a" ] || c+=("https://$a:443")
   [ -z "$(pkgver wazuh-dashboard)" ] || c+=("https://127.0.0.1:443")
-  for u in "${c[@]+"${c[@]}"}"; do if python3 "$HELPER" dash-probe "$u" >> "$RUNLOG" 2>&1; then echo "$u" > "$kept"; echo "$u"; return 0; fi; done
+  # a dashboard that shares a host with a node of this cluster (its managers, its indexer nodes)
+  for a in $(python3 -I - "$IMPORT_HOME/managers5.json" "$V5ETC/wazuh-manager.conf" "$HERE" <<'PY' 2>/dev/null || true
+import json, sys
+sys.path.insert(0, sys.argv[3]); import next_flow as N
+seen = []
+try:
+    seen += [n.get("address") for n in json.load(open(sys.argv[1]))]
+except (OSError, ValueError, TypeError):
+    pass
+for a in seen + N.indexer_hosts5(sys.argv[2]):
+    if a and a not in ("127.0.0.1", "localhost"):
+        print(a)
+PY
+); do c+=("https://$a:443"); done
+  local seen=" "
+  for u in "${c[@]+"${c[@]}"}"; do
+    case "$seen" in *" $u "*) continue;; esac; seen+="$u "
+    if python3 "$HELPER" dash-probe "$u" >> "$RUNLOG" 2>&1; then echo "$u" > "$kept"; echo "$u"; return 0; fi; done
   return 0; }
+dash5_ask() { # the Wazuh 5.0.0 dashboard's address, asked once when the tool cannot find it and this run loads the
+  # dashboards (a dashboard on its own host, with no installation files on this master to name it: Ansible). An address
+  # that does not answer as a dashboard is asked again; "later" leaves the dashboards for a later run
+  part_on dashboards || return 0
+  python3 -I -c 'import json,sys; sys.exit(0 if (json.load(open(sys.argv[1]))["parts"].get("dashboards") or {}).get("carried") else 1)' "$BUNDLE_DIR/FORMAT.json" 2>/dev/null || return 0
+  local rc out why=() again=()
+  # a run that names the dashboards with --only is the later run an earlier "later" answer meant: asked again, once
+  [ -z "$ONLY" ] || again=(--again-if-later)
+  while :; do
+    rc=0; out=$(python3 "$HERE/next_flow.py" dashboard5 "$MIGRATION_DECISIONS" "${again[@]+"${again[@]}"}" "${why[@]+"${why[@]}"}" 2>> "$RUNLOG") || rc=$?
+    why=()
+    if [ "$rc" = 3 ]; then again=(); questions_or_stop; continue; fi
+    [ "$rc" = 0 ] || return 0
+    if [ "$out" = later ]; then log "the Wazuh 5.0.0 dashboard: its address is left for a later run, as answered" >> "$RUNLOG"; return 0; fi
+    if python3 "$HELPER" dash-probe "$out" >> "$RUNLOG" 2>&1; then MIG_DASH5_URL="$out"; echo "$out" > "$IMPORT_HOME/dashboard5-url"; return 0; fi
+    say "   $out does not answer as a Wazuh dashboard: its address is asked again."
+    why=("does not answer as a Wazuh dashboard")
+  done; }
 cl_setup5() { # cl_setup5 [upgrade]: the node list, the SSH access, the indexer's admin credentials (a private copy)
   NODES_FILE="$IMPORT_HOME/nodes5.json"; export NODES_FILE
   manager5_up >> "$RUNLOG" 2>&1 || true
   python3 "$HELPER" cluster-nodes 5 "$IMPORT_HOME/managers5.json" >> "$RUNLOG" 2>&1 \
     || { say "Not started: the Wazuh 5.0.0 Server API on this master did not give the cluster's nodes (see $RUNLOG): is the manager running?"; exit 2; }
-  if [ "${1:-}" != upgrade ]; then MIG_DASH5_URL=$(cl_dash5); export MIG_DASH5_URL; fi
+  if [ "${1:-}" != upgrade ]; then MIG_DASH5_URL=$(cl_dash5); [ -n "$MIG_DASH5_URL" ] || dash5_ask; export MIG_DASH5_URL; fi
   local dash; dash=$(sed -E 's#^https?://##; s#[:/].*$##' <<<"${MIG_DASH5_URL:-}")
   python3 "$HERE/next_flow.py" nodes5 "$NODES_FILE" "$IMPORT_HOME/managers5.json" "$V5ETC/wazuh-manager.conf" "$dash" "${V5_INSTALL_FILES_TAR:-$R/root/wazuh-install-files.tar}" >> "$RUNLOG" 2>&1 \
     || { say "Not started: $(grep -h '^REFUSED: ' "$RUNLOG" | tail -n1 | sed 's/^REFUSED: //')"; exit 2; }
@@ -630,7 +730,7 @@ node_apply5() { # the candidate files (a tar on standard input): validated, stag
     echo "the manager did not come up on the converted settings: putting the installed files back"
     python3 "$HERE/settings_stage.py" restore --saved "$W/saved" --targets "$(cat "$W/targets.json")"
     systemctl restart wazuh-manager; worker5_up || true; return 1; fi
-  echo "$(hostname -s 2>/dev/null || hostname): restarted on its converted settings; the cluster daemon answers"; }
+  echo "$(host_short): restarted on its converted settings; the cluster daemon answers"; }
 
 ###################################################################################### EXPORT (on the 4.x all-in-one or master)
 src_series() { python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1])).get("source_series", "4.14"))' "$HERE/manifest/builds.json"; }
@@ -647,8 +747,8 @@ ex_check() { # what the export needs; refuses in one plain line
   local v ok=1
   [ "$(id -u)" = 0 ] || [ -n "$R" ] || refuse "run the export as root (sudo $ME export)"
   v=$(pkgver wazuh-manager)
-  [ -n "$v" ] || refuse "Wazuh 4.x is not installed on this machine (no wazuh-manager package): run the export on your Wazuh 4.x all-in-one"
-  python3 "$HELPER" source-version "$(hostname -s 2>/dev/null || hostname)" wazuh-manager "$v" wazuh-indexer "$(pkgver wazuh-indexer)" \
+  [ -n "$v" ] || refuse "Wazuh 4.x is not installed on this machine (no wazuh-manager package): run the export on your Wazuh 4.x all-in-one. $NOT_HERE"
+  python3 "$HELPER" source-version "$(host_short)" wazuh-manager "$v" wazuh-indexer "$(pkgver wazuh-indexer)" \
       wazuh-dashboard "$(pkgver wazuh-dashboard)" > "$LOGS/source-version.txt" 2>&1 || ok=0
   if [ "$ok" = 0 ]; then
     refuse "$(src_refusal "this machine" "$v")"
@@ -736,8 +836,8 @@ stop_cmd4() { # the one command that starts Wazuh 4.x again (a cluster: on each 
   if [ "$CLUSTER" = 1 ] && [ -n "${NODES_FILE:-}" ] && [ -n "$(nodes_of worker 2>/dev/null)" ]; then
     # B11 (E23-cluster-deb D7): each manager with its address; the master is "this machine" (the first line names it by its
     # host name, the node list by its node name)
-    echo "on each Wazuh 4.x manager ($(nodes_of master worker | awk '{ if ($2 == "master") printf "%s%s (this machine, %s)", (NR > 1 ? ", " : ""), $1, $3; else printf "%s%s (%s)", (NR > 1 ? ", " : ""), $1, $3 }')): sudo systemctl start wazuh-manager filebeat"
-  else echo "sudo systemctl start wazuh-manager filebeat"; fi; }
+    echo "on each Wazuh 4.x manager ($(nodes_of master worker | awk '{ if ($2 == "master") printf "%s%s (this machine, %s)", (NR > 1 ? ", " : ""), $1, $3; else printf "%s%s (%s)", (NR > 1 ? ", " : ""), $1, $3 }')): sudo systemctl enable --now wazuh-manager filebeat"
+  else echo "sudo systemctl enable --now wazuh-manager filebeat"; fi; }
 stop_line4() { # stop_line4 [end]: at the export's end, B12 (E24-events) the short stop in one sentence: a 4.x agent keeps only
   # about its last 1,000 events (a few minutes) while its manager is down
   local k=""; [ "${1:-}" != end ] || k=" Your agents keep only their last few minutes of events while it is stopped: install Wazuh 5.0.0 and import soon."
@@ -748,7 +848,10 @@ ex_stop4() { # B10 (J-B, user test of 2026-11-30): the 4.x manager and Filebeat 
   for u in wazuh-manager filebeat; do ! systemctl is-active --quiet "$u" 2>/dev/null || was+=" $u"; done
   systemctl stop wazuh-manager || { echo "the Wazuh 4.x manager could not be stopped (systemctl stop wazuh-manager)"; return 1; }
   systemctl stop filebeat 2>/dev/null || echo "filebeat: not stopped (not installed here?)"
-  echo "this machine: Wazuh 4.x stopped (wazuh-manager, filebeat)${was:+; they were running:$was}${was:-; they were stopped already (an earlier export)}"
+  # and disabled: a reboot of this machine would start Wazuh 4.x again, and its agents would go back to it
+  systemctl disable --quiet wazuh-manager 2>/dev/null || echo "wazuh-manager: not disabled (a reboot starts it again)"
+  systemctl disable --quiet filebeat 2>/dev/null || true
+  echo "this machine: Wazuh 4.x stopped and disabled (wazuh-manager, filebeat)${was:+; they were running:$was}${was:-; they were stopped already (an earlier export)}"
   if [ "$CLUSTER" = 1 ] && [ -n "${NODES_FILE:-}" ]; then
     while read -r n r a; do
       [ -n "$n" ] || continue
@@ -887,8 +990,8 @@ ex_ruleset() { # what the ruleset tool reads at import: your own rules, decoders
 }
 ex_dashboards() {
   if [ "$CLUSTER" = 1 ] && [ -z "${MIG_DASH4_URL:-}" ]; then
-    echo "the dashboard's address is not known (the install files hold no config.yml)"
-    part_note dashboards 0 "the dashboard's address is not known (the install files hold no config.yml): export again with DASHBOARD4_URL=https://ADDRESS"; return 0; fi
+    echo "the dashboard's address is not known (no config.yml of the installation assistant names it)"
+    part_note dashboards 0 "the dashboard's address is not known (no config.yml of the installation assistant names it): export again with DASHBOARD4_URL=https://ADDRESS"; return 0; fi
   mkdir -p "$BUNDLE_DIR/dashboard"
   python3 "$HELPER" export-saved-objects "$BUNDLE_DIR/dashboard/saved-objects.ndjson"
   local n; n=$(python3 -I -c 'import json,sys; print(sum(1 for l in open(sys.argv[1]) if l.strip() and "type" in json.loads(l) and json.loads(l)["type"] in ("dashboard","visualization","search")))' "$BUNDLE_DIR/dashboard/saved-objects.ndjson")
@@ -928,7 +1031,7 @@ ex_archives() { # the 4.x archive indices, when they exist
   part_note archives 1 "$d archived event(s) in $i daily index(es), with their retention$(cut_words "$cut" "archived events")"
 }
 ex_format() { # FORMAT.json: the format, the 4.x version, what each part carried
-  python3 -I - "$BUNDLE_DIR/FORMAT.json" "$PARTNOTES" "$(cat "$STATE/source.version")" "$(hostname -s 2>/dev/null || hostname)" "$(tool_fingerprint)" "$EXPORT_ID" "$PARTS_SEL" "${NODES_FILE:-}" <<'PY'
+  python3 -I - "$BUNDLE_DIR/FORMAT.json" "$PARTNOTES" "$(cat "$STATE/source.version")" "$(host_short)" "$(tool_fingerprint)" "$EXPORT_ID" "$PARTS_SEL" "${NODES_FILE:-}" <<'PY'
 import json, os, sys, time
 out, notes, ver, host, fp, eid, sel, nodes = sys.argv[1:9]
 parts = {}
@@ -991,6 +1094,7 @@ print("   Each agent's own state (inventory, file integrity baselines, SCA resul
 PY
 }
 cmd_export() {
+  container_check
   [ -z "$IN_FILE" ] || refuse "export takes no file name; use -o FILE for where to write it"
   [ "$UPGRADE" = 0 ] || refuse "--upgrade-agents belongs to import"
   PARTS_SEL=$(python3 "$HERE/export_file.py" parse-only "$ONLY" 2>&1) || refuse "${PARTS_SEL#REFUSED: }"
@@ -1002,7 +1106,7 @@ cmd_export() {
   mkdir -p "$BUNDLE_DIR" "$STATE" "$LOGS" "$RESULTS" "$WORK_DIR"; chmod 700 "$W" "$BUNDLE_DIR" "$WORK_DIR"
   export BUNDLE_DIR STATE LOGS RESULTS JOURNAL PARTNOTES WORK_DIR EXPORT_ID PARTS_SEL
   RUNLOG="$LOGS/run-01.log"; : > "$RUNLOG"; chmod 600 "$RUNLOG"; export RUNLOG
-  [ -n "$OUT_FILE" ] || OUT_FILE="${WAZUH_EXPORT_DIR:-$(dirname "$WAZUH_MIGRATE_HOME")}/wazuh-export-$(hostname -s 2>/dev/null || hostname)-$EXPORT_ID.tar.gz.gpg"
+  [ -n "$OUT_FILE" ] || OUT_FILE="${WAZUH_EXPORT_DIR:-$(dirname "$WAZUH_MIGRATE_HOME")}/wazuh-export-$(host_short)-$EXPORT_ID.tar.gz.gpg"
   OUT_FILE=$(readlink -m "$OUT_FILE"); export OUT_FILE
   trap 'export_cleanup' EXIT
   detail "Exporting Wazuh 4.x into one encrypted file. Once the checks pass, it stops the Wazuh 4.x manager and Filebeat, so nothing arrives after the copy."
@@ -1019,13 +1123,20 @@ cmd_export() {
     say "Not started: the Wazuh 4.x manager is not running, and no earlier export read what it knows of your agents. Start it (sudo systemctl start wazuh-manager), then run the same command again: the export stops it again before it copies. $NOTHING"; exit 2; fi
   # the 4.x passwords (indexer admin, Server API) come from the 4.x assistant's install files, unless given; a cluster
   # also reads its nodes and the indexer's admin certificate there
-  local need=()
-  if [ "$CLUSTER" = 1 ] || { { part_on agents || part_on dashboards || part_on alerts || part_on archives; } && { [ -z "${V4_INDEXER_ADMIN_PASSWORD:-}" ] || [ -z "${V4_API_PASSWORD:-}" ]; }; }; then need+=(V4_INSTALL_FILES_TAR); fi
+  # Without the file (Wazuh 4.x installed another way, Ansible for example), the passwords it would give are read where
+  # they can be, and only the others asked (v4_passwords_asked); a cluster's nodes then come from its Server API and
+  # Filebeat, and the indexer's admin certificate from the indexer node
+  local need=() pwneed=0 tar4=0
+  if [ "$CLUSTER" = 1 ] || { { part_on agents || part_on dashboards || part_on alerts || part_on archives; } && { [ -z "${V4_INDEXER_ADMIN_PASSWORD:-}" ] || [ -z "${V4_API_PASSWORD:-}" ]; }; }; then pwneed=1; fi
+  if [ "$pwneed" = 1 ] && { [ -n "${NX_GIVEN[V4_INSTALL_FILES_TAR]:-}" ] || python3 "$HERE/next_flow.py" input-found "$MIGRATION_DECISIONS" V4_INSTALL_FILES_TAR "$V4_INSTALL_FILES_TAR"; }; then
+    need+=(V4_INSTALL_FILES_TAR); tar4=1; fi
   if part_on agents; then need+=(IDENTITY_TOOL); fi
   inputs_or_ask "${need[@]}"
-  if [[ " ${need[*]} " == *" V4_INSTALL_FILES_TAR "* ]] && [ ! -r "$V4_INSTALL_FILES_TAR" ]; then
+  if [ "$tar4" = 1 ] && [ ! -r "$V4_INSTALL_FILES_TAR" ]; then
     refuse "the Wazuh 4.x installation files are not at $V4_INSTALL_FILES_TAR: give the place of wazuh-install-files.tar (V4_INSTALL_FILES_TAR=/path), or run the export in the folder that holds it"; fi
+  [ "$tar4" = 1 ] || V4_INSTALL_FILES_TAR=""
   load_v4_passwords
+  if [ "$pwneed" = 1 ] && [ "$tar4" = 0 ]; then v4_passwords_asked; fi
   if [[ " ${need[*]} " == *" V4_INSTALL_FILES_TAR "* ]] && [ -z "$V4_INDEXER_ADMIN_PASSWORD" ]; then
     refuse "$V4_INSTALL_FILES_TAR holds no indexer admin password (wazuh-install-files/wazuh-passwords.txt): is it the file the Wazuh 4.x installation assistant wrote?"; fi
   if [ "$CLUSTER" = 1 ]; then   # the nodes, the SSH access to them (asked here), what each one runs
@@ -1037,7 +1148,7 @@ cmd_export() {
   ( ex_out_space ) >> "$RUNLOG" 2>&1 || { local rc=$?; say_refusal "$RUNLOG"; exit "$rc"; }   # B11 (A1): before the passphrase
   # B10 (J-C mock-up): the short screen's first line; it says Wazuh 4.x is stopped before the copy (J-B). B12 (E25-aio-same
   # G3): said once every check has passed, so a refused run does not read as if it stopped something
-  brief "Exporting Wazuh $(cat "$STATE/source.version" 2>/dev/null || echo 4.x) from $(hostname -s 2>/dev/null || hostname)$([ "$CLUSTER" != 1 ] || echo ", the master of its cluster") (Wazuh 4.x is stopped before the copy)"
+  brief "Exporting Wazuh $(cat "$STATE/source.version" 2>/dev/null || echo 4.x) from $(host_short)$([ "$CLUSTER" != 1 ] || echo ", the master of its cluster") (Wazuh 4.x is stopped before the copy)"
   # the passphrase is asked now, before the copy (which can take long): it stays in this process only
   local pw=""
   if [ -n "$PASSFILE" ]; then
@@ -1068,8 +1179,9 @@ cmd_export() {
   detail "   Copy it to the machine where Wazuh 5.0.0 runs, or to a safe place, before you remove Wazuh 4.x from this machine."
   detail "   Keep the passphrase: the file cannot be opened without it. The file holds your agents' keys and password hashes: store it like a password."
   [ -z "$stopl" ] || say "$stopl"
-  detail "   Next, on Wazuh 5.0.0: sudo $ME import $(basename "$OUT_FILE")"
-  brief "Next: copy the file to the Wazuh 5.0.0 machine (keep it safe: it holds your agents' keys), then run there: sudo $ME import $(basename "$OUT_FILE")"
+  # the file's whole place: from another folder (a sudo user's home, where the tool is) a bare name is not found
+  detail "   Next, on Wazuh 5.0.0: sudo $ME import $OUT_FILE"
+  brief "Next: copy the file to the Wazuh 5.0.0 machine (keep it safe: it holds your agents' keys), then run there, with the place you copied it to: sudo $ME import $OUT_FILE"
   todo_list "$STATE/todo.txt" "To do:"
   say "Details: $(dirname "$LOGS")/report.md"
   detail "   The whole output of this run: $RUNLOG"
@@ -1124,7 +1236,7 @@ im_check() {
   [ "$(id -u)" = 0 ] || [ -n "$R" ] || refuse "run the import as root (sudo $ME import FILE)"
   v=$(pkgver wazuh-manager)
   case "$v" in
-    "") refuse "Wazuh $(tgt_list) is not installed on this machine: install it first (the tool installs nothing), then import";;
+    "") refuse "Wazuh $(tgt_list) is not installed on this machine: install it first (the tool installs nothing), then import. $NOT_HERE";;
     4.*) refuse "this machine runs Wazuh ${v%%-*}: import runs on Wazuh $(tgt_list). Install Wazuh $(tgt_list) (on new machines, or here after removing 4.x), then import";;
     *) target_ok "$v" || refuse "this machine runs Wazuh ${v%%-*}, and this tool migrates to Wazuh $(tgt_list) only: install Wazuh $(tgt_list) instead, import, then upgrade Wazuh as usual";;
   esac
@@ -1540,7 +1652,9 @@ t = t.replace("All input values are masked, including unknown values. Generated 
               "Values that could be secret are not shown.").replace("# Migration report\n", "# Your settings on Wazuh 5.0.0\n", 1)
 CLASS = {"carried_as_is": "carried as it was", "carried_with_change": "carried, adapted to Wazuh 5.0.0",
          "dropped_without_replacement": "not carried: Wazuh 5.0.0 has no such setting",
-         "dropped_with_replacement": "not carried: Wazuh 5.0.0 does this another way"}
+         "dropped_with_replacement": "not carried: Wazuh 5.0.0 does this another way",
+         "kept_wazuh_rule": "kept the Wazuh 5.0.0 rule: an agent needs a password or a token to enroll",
+         "raised_to_default": "set to the Wazuh 5.0.0 default: the Wazuh 4.x value is too short for Wazuh 5.0.0 agents, which keep alive about once a minute, and would show them disconnected"}
 def where(i):
     f, _, path = i.partition(":")
     if path in ("/$root", "$root", "/$syntax"):
@@ -1571,6 +1685,11 @@ def _todo(a, c, i):
     if d:
         return {"omit": "left out, as you chose", "keep": "kept, as you chose"}.get(d.group(1), "changed, as you chose"), "nothing"
     happened = CLASS.get(c, c.replace("_", " "))
+    if c == "kept_wazuh_rule":
+        return happened, "nothing for the agents already registered; new agents enroll with a password or a token (see the To do list)"
+    if c == "raised_to_default":
+        r = re.search(r"Raised from (\S+) to (\S+?),", a)
+        return happened + (" (%s instead of %s)" % (r.group(2), r.group(1)) if r else ""), "nothing"
     if c.startswith("carried"):
         r = re.search(r"Renamed to (\S+)", a)
         return happened, "nothing" + (" (its Wazuh 5.0.0 name: %s)" % r.group(1).rstrip(".;") if r else "")
@@ -2034,7 +2153,7 @@ im_dashboards() {
   local code
   if [ "$CLUSTER" = 1 ] && [ -z "${MIG_DASH5_URL:-}" ]; then
     echo "the Wazuh 5.0.0 dashboard's address is not known: none answered (DASHBOARD5_URL, the 4.x dashboard's address, this host)"
-    part_note dashboards 0 "the Wazuh 5.0.0 dashboard's address is not known: run again with DASHBOARD5_URL=https://ADDRESS and --only dashboards"; return 0; fi
+    part_note dashboards 0 "the Wazuh 5.0.0 dashboard's address is not known: run the same import again with --only dashboards and give its address when asked (or DASHBOARD5_URL=https://ADDRESS)"; return 0; fi
   code=$(MIG_IDX5_PASSWORD="$( [ "$CLUSTER" = 1 ] && idx5pw || true)" python3 "$HELPER" import-saved-objects "$BUNDLE_DIR/dashboard/saved-objects.ndjson" 2>&1) || {
     echo "$code"; return 1; }
   echo "$code"
@@ -2044,6 +2163,54 @@ im_dashboards() {
   local how="reading your old alerts"; grep -q 'old alerts are not on yet' <<<"$code" && how="they show your old alerts once those are loaded (import the alerts part)"
   loaded dashboards "$(python3 -I -c 'import json,sys; print(sum(1 for l in open(sys.argv[1]) if l.strip() and json.loads(l).get("type") in ("dashboard","visualization","search")))' "$BUNDLE_DIR/dashboard/saved-objects.ndjson") dashboard(s), visualization(s) and saved search(es); $how"
 }
+# This machine's own Wazuh agent. A Wazuh 5.0.0 image (AMI, OVA) enrolls an agent on its own manager at first boot, as
+# ID 001: an ID the 4.x agents need. Removed through the API, it enrolls again within seconds and takes the next ID, so
+# the tool does what the Wazuh 5.0.0 migration guide says, on this machine only: stop it, delete it, clear its identity,
+# wait until Wazuh 5.0.0 frees the ID (authd.purge_delay), and enroll it again with a token once your agents are in
+# (it takes a new ID). Only when its ID is one the file carries.
+LOCAL_AGENT="$IMPORT_HOME/local-agent-out"
+local_agent_out() {
+  [ -n "$(pkgver wazuh-agent)" ] && [ "$(pkgver wazuh-agent | cut -c1)" != 4 ] || return 0
+  [ ! -s "$LOCAL_AGENT" ] || return 0
+  local k="$R/var/ossec/etc/client.keys" id name
+  read -r id name < <(awk '!/^[[:space:]]*(#|$)/ && $2 !~ /^!/ && NF >= 4 {print $1, $2; exit}' "$k" 2>/dev/null) || true
+  [ -n "${id:-}" ] || return 0
+  python3 -I -c 'import json,sys; ids={"%03d" % int(a["id"]) for a in json.load(open(sys.argv[1])).get("agents", [])}; sys.exit(0 if sys.argv[2] in ids else 1)' \
+    "$BUNDLE_DIR/identity/manifest.json" "$id" 2>/dev/null || return 0
+  echo "decided by the tool: this machine's own Wazuh agent ($id, $name) holds an ID one of your agents needs: it is stopped and removed now, and enrolled again with a new ID once your agents are in"
+  systemctl stop wazuh-agent 2>/dev/null || true
+  python3 "$HELPER" agent-delete5 "$id" || { echo "this machine's own agent $id could not be removed through the Server API"; systemctl start wazuh-agent 2>/dev/null || true; return 1; }
+  : > "$k"; rm -f "$R/var/ossec/etc/certs/root-ca.pem" "$R/var/ossec/etc/certs/.anchor-committed" "$R/var/ossec/etc/reenroll.secret"
+  printf '%s %s %s\n' "$id" "$name" "$(date +%s)" > "$LOCAL_AGENT"; }
+local_agent_wait() { # Wazuh 5.0.0 keeps a deleted ID reserved authd.purge_delay seconds (120 by default)
+  [ -s "$LOCAL_AGENT" ] || return 0
+  local id t d left
+  read -r id _ t < "$LOCAL_AGENT"
+  d=${AGENT_PURGE_WAIT:-$(sed -n 's/^[[:space:]]*authd\.purge_delay[[:space:]]*=[[:space:]]*\([0-9]*\).*/\1/p' $V5ETC/local_internal_options.conf $V5ETC/wazuh-manager-internal-options.conf 2>/dev/null | head -n1)}
+  left=$(( t + ${d:-120} + 5 - $(date +%s) ))
+  [ "$left" -gt 0 ] || return 0
+  echo "waiting ${left} s until Wazuh 5.0.0 frees the ID $id of this machine's own agent"
+  sleep "$left"; }
+local_agent_back() { # this machine's own agent, enrolled again with a one-time token (a new ID), once the agents are in
+  [ -s "$LOCAL_AGENT" ] || return 0
+  local id name
+  read -r id name _ < "$LOCAL_AGENT"
+  if ( umask 077; $V5/bin/wazuh-manager-authd --create-enrollment-token --address 127.0.0.1 --embed-ca --max-uses 1 > "$R/var/ossec/etc/enrollment_token" ) 2>> "$RUNLOG" \
+     && systemctl start wazuh-agent; then
+    rm -f "$LOCAL_AGENT"; echo "this machine's own Wazuh agent ($name, ID $id before) is enrolled again: it takes the next free ID"
+  else
+    echo "WARNING: this machine's own Wazuh agent ($name) is not enrolled again: run sudo /var/wazuh-manager/bin/wazuh-manager-authd --create-enrollment-token --address 127.0.0.1 --embed-ca --max-uses 1 > /var/ossec/etc/enrollment_token, then sudo systemctl start wazuh-agent"
+  fi; }
+patterns_again() { # the old alerts' and archives' patterns an earlier run could not make (the dashboard did not answer
+  # then, for example its address was not known): made on a later run that reaches it, so the report stops saying they are
+  # missing. Not a step: each run that loads the dashboards part tries again
+  if [ "$(cat "$STATE/alerts.pattern" 2>/dev/null)" = none ] && { [ -e "$IMPORT_HOME/alerts-pattern-by-dashboards" ] \
+     || MIG_IDX5_PASSWORD="$(idx5pw)" python3 "$HELPER" index-pattern 'wazuh-findings-v5*-legacy-4x' @timestamp wazuh-legacy-4x-alerts; }; then
+    echo made > "$STATE/alerts.pattern"; fi
+  if [ "$(cat "$STATE/archives.pattern" 2>/dev/null)" = none ] \
+     && MIG_IDX5_PASSWORD="$(idx5pw)" python3 "$HELPER" index-pattern 'wazuh-legacy-4x-archives-*' timestamp wazuh-legacy-4x-archives; then
+    echo made > "$STATE/archives.pattern"; fi
+  return 0; }
 part_end() { python3 "$HERE/report.py" part-line "$1" "$2" 2>/dev/null || true; }   # B10 (J-C): the part's one line on the short screen
 run_plan() { # the questions, before anything is loaded (a child of the run)
   log "=== PHASE 2 plan BEGIN"
@@ -2062,6 +2229,7 @@ run_import() { # the parts, in the order they depend on each other (a child of t
   # they are switched on). So users, settings and the rules first (each restart before any agent can connect), the wait
   # for that synchronization, the agent package location, and the agents last: no manager restart after them.
   log "=== PHASE 3 import BEGIN"
+  ! part_on agents || local_agent_out
   if part_on users; then
     step users.api "users: Server API users and roles" im_users_api
     step users.indexer "users: indexer users, roles and mappings" im_users_indexer
@@ -2082,15 +2250,17 @@ run_import() { # the parts, in the order they depend on each other (a child of t
   fi
   if part_on agents; then
     step agents.packages "agents: the manager uses the agent package location, set before the agents come in" im_wpk
+    local_agent_wait
     step agents.register "agents: register them with the same IDs and keys" im_agents
     step agents.groups_noagents "agents: groups of a Wazuh 4.x with no agent" im_groups_noagents
     step agents.groups "agents: group files" im_groups_pre
     step agents.check "agents: compare with the file" im_agents_check
+    local_agent_back
     part_end import agents
   fi
   if part_on dashboards; then   # before the alerts (E14 gap 4: a failed alerts part lost them); not loaded by an earlier run: tried again
     [ -n "$(imported get dashboards | cut -f1)" ] || rm -f "$STATE/dashboards.load"
-    step dashboards.load "dashboards: load" im_dashboards; part_end import dashboards; fi
+    step dashboards.load "dashboards: load" im_dashboards; patterns_again >> "$RUNLOG" 2>&1 || true; part_end import dashboards; fi
   if part_on alerts; then
     # a rerun with another --alerts-retention loads again what the earlier retention left out
     if [ -s "$STATE/alerts.retention" ] && [ "$(cat "$STATE/alerts.retention")" != "$(history_retention)" ]; then rm -f "$STATE"/alerts.load "$STATE"/alerts.prove "$STATE"/alerts.on; fi
@@ -2106,7 +2276,7 @@ run_import() { # the parts, in the order they depend on each other (a child of t
 }
 import_summary() { # the last lines: what was loaded, what was not and why, where to look in the dashboard
   python3 -I - "$BUNDLE_DIR/FORMAT.json" "$PARTNOTES" "${PARTS_ASKED:-$PARTS_SEL}" "$CLUSTER" "${NODES_FILE:-}" "$IMPORT_HOME/imported.json" "$STATE" \
-    "$IMPORT_HOME/preflight/fleet-facts.json" "$(hostname -I 2>/dev/null | awk '{print $1}')" <<'PY'
+    "$IMPORT_HOME/preflight/fleet-facts.json" "$(host_ip)" <<'PY'
 import json, os, re, sys
 f = json.load(open(sys.argv[1])); notes = sys.argv[2]; sel = sys.argv[3].split(); cluster = sys.argv[4] == "1"
 def pattern(part):
@@ -2241,12 +2411,16 @@ if any(k == "ruleset" for k, _ in done + earlier):
 PY
 }
 cmd_import() {
+  container_check
   [ -z "$OUT_FILE" ] || refuse "import takes no -o; give the export file: $ME import FILE"
   if [ "$UPGRADE" = 1 ]; then cmd_upgrade_agents; fi
   [ -n "$IN_FILE" ] || refuse "give the export file: $ME import FILE (or $ME import --upgrade-agents)"
   IN_GIVEN="$IN_FILE"; export IN_GIVEN    # E17-aio-same S3: the file as the person gave it, for the commands said
   IN_FILE=$(readlink -m "$IN_FILE"); export IN_FILE
-  [ -f "$IN_FILE" ] || refuse "$IN_FILE is not a file"
+  if [ ! -f "$IN_FILE" ]; then   # the export writes the file to /root: a bare name given from another folder is said with it
+    local there; there="$(dirname "$WAZUH_MIGRATE_HOME")/$(basename "$IN_FILE")"
+    [ ! -f "$there" ] || refuse "$IN_GIVEN is not in this folder; the export wrote it to $(dirname "$there"): sudo $ME import $there"
+    refuse "$IN_FILE is not a file"; fi
   PARTS_SEL=$(python3 "$HERE/export_file.py" parse-only "$ONLY" 2>&1) || refuse "${PARTS_SEL#REFUSED: }"
   mkdir -p "$WAZUH_MIGRATE_HOME" "$IMPORT_HOME"; chmod 700 "$WAZUH_MIGRATE_HOME" "$IMPORT_HOME"
   BUNDLE_DIR="$IMPORT_HOME/file"; LOGS="$IMPORT_HOME/logs"; JOURNAL="$IMPORT_HOME/journal.ndjson"
@@ -2262,7 +2436,7 @@ cmd_import() {
   [ "$(cat "$IMPORT_HOME/deployment" 2>/dev/null)" != cluster ] || CLUSTER=1
   NOTHING="Nothing was loaded."; export CLUSTER NOTHING
   # this machine's addresses and names: agents that used one of them on Wazuh 4.x need nothing pointed (the same machine)
-  WM_HOST_ADDRS="$(hostname -I 2>/dev/null || true) $(hostname -s 2>/dev/null || true) $(hostname -f 2>/dev/null || true)"; export WM_HOST_ADDRS
+  WM_HOST_ADDRS="$(host_ips) $(host_short) $(host_fqdn)"; export WM_HOST_ADDRS
   # a copy of an earlier file's content left by a cut run is deleted first
   [ ! -d "$BUNDLE_DIR" ] || swept || true
   mkdir -p "$BUNDLE_DIR"; chmod 700 "$BUNDLE_DIR"
@@ -2323,7 +2497,7 @@ PY
   # E14-new M: the copies the import kept of files it replaced on Wazuh 5.0.0, named (root only), never left unsaid
   local kept=() k
   for k in $V5ETC/authd.pass.pre-migration* $V5/api/configuration/security/rbac.db.pre-migration; do [ ! -e "$k" ] || { chmod 600 "$k" 2>/dev/null || true; kept+=("${k#$R}"); }; done
-  WM_TOOL_FP="$(tool_fingerprint)" WM_SELF_CMD="$ME" WM_HOST_IP="$(hostname -I 2>/dev/null | awk '{print $1}')" python3 "$HERE/report.py" import-end "$STATE/summary.txt" "${kept[@]}" > "$STATE/todo.txt" 2>> "$RUNLOG" || true
+  WM_TOOL_FP="$(tool_fingerprint)" WM_SELF_CMD="$ME" WM_HOST_IP="$(host_ip)" python3 "$HERE/report.py" import-end "$STATE/summary.txt" "${kept[@]}" > "$STATE/todo.txt" 2>> "$RUNLOG" || true
   # the decrypted copy of the file goes before the last lines (its lines belong to the long output)
   cp -f "$BUNDLE_DIR/FORMAT.json" "$STATE/format.json" 2>/dev/null || true   # what the file holds (no secret), for the lines below
   local secret=0; swept || secret=1
@@ -2409,7 +2583,7 @@ wpk_set() { # wpk_set <repo> <up check>: this manager's <task-manager><wpk_repos
   systemctl restart wazuh-manager
   "$up" || { echo "the manager did not come back after the agent package repository was set"; return 1; }
   rm -f "$c.pre-wpk"   # E14: the copy holds the whole configuration (a webhook URL, ...): not left behind
-  echo "$(hostname -s 2>/dev/null || hostname): the manager restarted with the agent package repository $repo"; }
+  echo "$(host_short): the manager restarted with the agent package repository $repo"; }
 node_wpk5() { wpk_set "$1" worker5_up; }   # on a Wazuh 5.0.0 worker (migrate.sh __node wpk5 REPO)
 wpk_keep() { # E19-cluster-rpm R2: the location kept for the later runs (the next run without --packages stopped again),
   # with where it came from (E20-cluster-rpm J3: a location read from the package list was said "given")

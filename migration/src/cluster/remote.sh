@@ -9,8 +9,8 @@
 #                            api.yaml, the framework's cluster.json, /etc/os-release); reads only
 #   remote.sh idx-creds      a Wazuh 5.0.0 (or 4.x) indexer node's admin certificate, CA and published passwords as a tar on
 #                            standard output; reads only
-#   remote.sh stop4          B10 (J-B): a 4.x manager's wazuh-manager and filebeat stopped before the export copies
-#                            (left stopped; the only thing the export changes on a 4.x node)
+#   remote.sh stop4          B10 (J-B): a 4.x manager's wazuh-manager and filebeat stopped and disabled before the export
+#                            copies (left so; the only thing the export changes on a 4.x node)
 #   remote.sh push           the tool's own folder (a tar on standard input) into the node's work folder (700): the
 #                            import's work on a Wazuh 5.0.0 worker (its settings) runs from there
 #   remote.sh run OP ARGS    the tool's own command on the node (migrate.sh __node OP ARGS), from that folder
@@ -19,6 +19,11 @@ set -uo pipefail
 R="${WM_ROOT:-}"                                                   # tests only: the node's root
 NH="${WAZUH_MIGRATE_HOME:-/root/wazuh-migrate}/node"               # the tool's work folder on the node
 op=${1:-}; [ $# -eq 0 ] || shift
+host_short() { # this node's short name; the kernel's own name when the node has no hostname command
+  local h=""; h=$(hostname -s 2>/dev/null) || h=""
+  [ -n "$h" ] || h=$(cat /proc/sys/kernel/hostname 2>/dev/null) || h=""
+  [ -n "$h" ] || h=$(uname -n 2>/dev/null) || h=""
+  h=${h%%.*}; printf '%s\n' "${h:-localhost}"; }
 if command -v apt-get >/dev/null 2>&1 && command -v dpkg-query >/dev/null 2>&1; then
   pkgver() { { dpkg-query -W -f='${db:Status-Status} ${Version}' "$1" 2>/dev/null || true; } | awk '$1=="installed"{print $2}'; }
 else
@@ -35,7 +40,7 @@ case "$op" in
     [ ! -f "$R/var/ossec/etc/ossec.conf" ] || echo "role4 $(role_of "$R/var/ossec/etc/ossec.conf" 4)"
     [ ! -f "$R/etc/wazuh-manager/wazuh-manager.conf" ] || echo "role5 $(role_of "$R/etc/wazuh-manager/wazuh-manager.conf" 5)"
     if command -v python3 >/dev/null 2>&1 || [ -x "$R/var/wazuh-manager/framework/python/bin/python3" ]; then echo "python3 yes"; else echo "python3 no"; fi
-    echo "host $(hostname -s 2>/dev/null || hostname)";;
+    echo "host $(host_short)";;
   settings4)
     [ -f "$R/var/ossec/etc/ossec.conf" ] || { echo "no Wazuh 4.x manager on this node" >&2; exit 2; }
     f=(var/ossec/etc/ossec.conf); for x in var/ossec/etc/local_internal_options.conf var/ossec/etc/internal_options.conf var/ossec/api/configuration/api.yaml etc/os-release; do
@@ -54,13 +59,14 @@ case "$op" in
     [ -f "$R/var/ossec/etc/ossec.conf" ] || { echo "no Wazuh 4.x manager on this node" >&2; exit 2; }
     systemctl stop wazuh-manager || exit 1
     systemctl stop filebeat 2>/dev/null || true
-    echo "Wazuh 4.x stopped on $(hostname -s 2>/dev/null || hostname) (wazuh-manager, filebeat)";;
+    systemctl disable --quiet wazuh-manager filebeat 2>/dev/null || systemctl disable --quiet wazuh-manager 2>/dev/null || true
+    echo "Wazuh 4.x stopped and disabled on $(host_short) (wazuh-manager, filebeat)";;
   push)
     umask 077; mkdir -p "$NH"; chmod 700 "$NH"; rm -rf "$NH/src.part"; mkdir -p "$NH/src.part"
     tar -xzf - -C "$NH/src.part" && rm -rf "$NH/src" && mv "$NH/src.part" "$NH/src" || exit 1
     if ! command -v python3 >/dev/null 2>&1 && [ -x "$R/var/wazuh-manager/framework/python/bin/python3" ]; then
       mkdir -p "$NH/bin"; ln -sf "$R/var/wazuh-manager/framework/python/bin/python3" "$NH/bin/python3"; fi
-    echo "the tool is in $NH/src on $(hostname -s 2>/dev/null || hostname)";;
+    echo "the tool is in $NH/src on $(host_short)";;
   run)
     [ -f "$NH/src/migrate.sh" ] || { echo "the tool is not on this node ($NH/src)" >&2; exit 2; }
     PATH="$NH/bin:$PATH" exec bash "$NH/src/migrate.sh" __node "$@";;
@@ -69,6 +75,6 @@ case "$op" in
       if [ -f "$NH/src/export_file.py" ] && command -v python3 >/dev/null 2>&1; then python3 "$NH/src/export_file.py" wipe "$NH" || true; fi
       rm -rf "$NH"; fi
     rmdir "$(dirname "$NH")" 2>/dev/null || true    # E15-cluster-deb: no empty /root/wazuh-migrate left on the worker
-    echo "the tool's work folder is removed from $(hostname -s 2>/dev/null || hostname)";;
+    echo "the tool's work folder is removed from $(host_short)";;
   *) echo "remote.sh: unknown operation ${op:-(none)}" >&2; exit 2;;
 esac

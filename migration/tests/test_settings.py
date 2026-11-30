@@ -849,3 +849,75 @@ class StockReferencePacks(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TheDisconnectionTimeFitsWazuh500Agents(_Lab):
+    """The wazuh-ansible 4.x role writes <agents_disconnection_time>20s; carried "as it was", the upgraded Wazuh 5.0.0
+    agents (one keep-alive written about once a minute) showed as disconnected most of the time. A window under 3
+    minutes is set to the Wazuh 5.0.0 default (15m), and the settings report and the report say so; a longer one is
+    carried as it was."""
+
+    def run_with(self, value):
+        conf = os.path.join(self.lab.v4root, "var", "ossec", "etc", "ossec.conf")
+        t = open(conf).read()
+        open(conf, "w").write(re.sub(r"<agents_disconnection_time>[^<]*</agents_disconnection_time>",
+                                     "<agents_disconnection_time>%s</agents_disconnection_time>" % value, t))
+        f, _ = self.export()
+        self.import_(f)
+        home = os.path.join(self.lab.home(self.lab.v5root), "import")
+        now = open(os.path.join(self.lab.v5root, "etc", "wazuh-manager", "wazuh-manager.conf")).read()
+        rows = [l for l in open(os.path.join(home, "reports", "settings-report.md")).read().splitlines() if "agents_disconnection_time" in l]
+        return re.search(r"<agents_disconnection_time>([^<]*)</agents_disconnection_time>", now).group(1), rows, open(os.path.join(home, "report.md")).read()
+
+    def test_twenty_seconds_becomes_the_wazuh_500_default(self):
+        value, rows, report = self.run_with("20s")
+        self.assertEqual(value, "15m")
+        self.assertEqual(len(rows), 1, rows)
+        self.assertIn("set to the Wazuh 5.0.0 default: the Wazuh 4.x value is too short for Wazuh 5.0.0 agents, which keep alive "
+                      "about once a minute, and would show them disconnected (15m instead of 20s) | nothing |", rows[0])
+        self.assertIn("agents_disconnection_time 20s is set to 15m, the Wazuh 5.0.0 default: Wazuh 5.0.0 agents keep alive about "
+                      "once a minute, so a time under 3 minutes shows connected agents as disconnected", re.sub(r"\s+", " ", report))
+
+    def test_a_long_enough_time_is_carried_as_it_was(self):
+        for v in ("3m", "20m"):
+            value, rows, report = self.run_with(v)
+            self.assertEqual(value, v)
+            self.assertIn("carried as it was", rows[0])
+            self.assertNotIn("agents_disconnection_time", report)
+
+
+class EnrollmentKeepsTheWazuh500Rule(_Lab):
+    """A 4.x install enrolls without a password by default (<use_password>no</use_password>). The settings step put it
+    over Wazuh 5.0.0's "yes" before the agents were written, so any agent could enroll without a password and take an ID
+    the import needs (the image's own agent did). Wazuh 5.0.0 keeps its rule: the settings report says so, and the To do
+    list says what it means and how a new agent enrolls. A 4.x install with a password keeps it, as before."""
+
+    def run_with(self, use_password):
+        conf = os.path.join(self.lab.v4root, "var", "ossec", "etc", "ossec.conf")
+        t = open(conf).read()
+        open(conf, "w").write(re.sub(r"<use_password>[^<]*</use_password>", "<use_password>%s</use_password>" % use_password, t))
+        f, _ = self.export()
+        rc, out = self.import_(f)
+        home = os.path.join(self.lab.home(self.lab.v5root), "import")
+        now = open(os.path.join(self.lab.v5root, "etc", "wazuh-manager", "wazuh-manager.conf")).read()
+        rows = [l for l in open(os.path.join(home, "reports", "settings-report.md")).read().splitlines() if "use_password" in l]
+        return re.search(r"<auth>.*?<use_password>([^<]*)</use_password>", now, re.S).group(1), rows, \
+            re.sub(r"\s+", " ", open(os.path.join(home, "report.md")).read()), out
+
+    def test_without_a_password_on_4x_wazuh_500_keeps_asking_for_one(self):
+        value, rows, report, out = self.run_with("no")
+        self.assertEqual(value, "yes")
+        self.assertEqual(len(rows), 1, rows)
+        self.assertIn("kept the Wazuh 5.0.0 rule: an agent needs a password or a token to enroll", rows[0])
+        line = ("Wazuh 4.x let new agents enroll without a password; Wazuh 5.0.0 keeps asking for one. Your agents already "
+                "registered are not affected. A new agent enrolls with the password in /etc/wazuh-manager/authd.pass, or with "
+                "a one-time token: sudo /var/wazuh-manager/bin/wazuh-manager-authd --create-enrollment-token --address <the "
+                "manager's address your agents use> --max-uses 1")
+        self.assertIn(line, report)
+        self.assertEqual(report.count(line), 1)
+
+    def test_with_a_password_on_4x_nothing_changes(self):
+        value, rows, report, out = self.run_with("yes")
+        self.assertEqual(value, "yes")
+        self.assertNotIn("kept the Wazuh 5.0.0 rule", "\n".join(rows))
+        self.assertNotIn("let new agents enroll without a password", report)

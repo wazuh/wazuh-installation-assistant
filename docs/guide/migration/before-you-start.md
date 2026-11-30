@@ -1,6 +1,7 @@
 # Before you start
 
 Read this page before the export. It lists what each machine needs, how to get the tool, and the choices to make first.
+Check first that the tool covers your deployment: see [Deployment types](./deployments.md).
 
 ## What you need
 
@@ -17,7 +18,9 @@ On the Wazuh 4.x machine:
 
 - Free disk space for the copy of the old alerts and archives, and for the file the export writes.
 - The file `wazuh-install-files.tar` that the Wazuh 4.x installation assistant wrote. It holds the admin passwords.
-  The export looks for it in the current folder and in `/root`. If it cannot find it, it asks where it is.
+  The export looks for it in the current folder and in `/root`. Without it (Wazuh 4.x installed another way, with
+  Ansible for example), the export reads the passwords where it can and asks, at the terminal, only for the ones it
+  cannot read. See [The installation files](./export.md#the-installation-files).
 
 On a cluster, also:
 

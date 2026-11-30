@@ -380,6 +380,7 @@ class Agents:
         self.wave = {}              # agent id -> its wave (E18 D4: the agents of a later wave are named in the wait)
         self.asked = {}             # agent id -> the order its upgrade was asked in (the Windows agents first)
         self.said, self.said_t = None, 0.0      # the last wait line said, and when (B11, D3)
+        self.before = set()         # agents an earlier run left open, found upgraded before this run's plan: counted in it
 
     AGAIN = 600     # B11 (E23-cluster-deb D3): the same wait line again only after 10 minutes
 
@@ -397,7 +398,10 @@ class Agents:
             note = " (%s)" % "; ".join(bits) if bits else ""
             self.first = False
         tot = self.total if self.total is not None else len(self.planned | self.done)
-        n = self.already + len(self.done)
+        # an agent the plan counts as already on Wazuh 5.0.0 (an earlier run upgraded it) is not counted again
+        n = self.already + len(self.done - self.before)
+        if self.total is not None:
+            n = min(n, tot)
         line = "   %s: %d of %d%s%s" % ("Agents on Wazuh 5.0.0" if self.already else "Agents upgraded", n, max(tot, n), note, text)
         self.last = time.time()
         if wait:
@@ -447,6 +451,11 @@ class Agents:
             return True
         m = UPGRADED.search(line)
         if m:
+            if self.total is None and m.group(1) not in self.planned and m.group(1) not in self.asked:
+                # before the plan, never asked in this run: an agent an earlier run asked, settled now; the plan counts it
+                # among those already on Wazuh 5.0.0, so it gets no line of its own ("1 of 2", then "3 of 3" and "4 of 4")
+                self.before.add(m.group(1))
+                return True
             if m.group(1) not in self.done:
                 self.done.add(m.group(1))
                 self.say("")

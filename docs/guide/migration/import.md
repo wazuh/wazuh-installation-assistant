@@ -77,7 +77,10 @@ drops the events that only your rules read until it uses them. So the import wor
    If the manager does not confirm in time, the import goes on, and its report says that your rules may start a few
    minutes late.
 3. It registers the agents last. No manager restarts after them, on an all-in-one and on every manager of a cluster.
-4. It puts the Wazuh 4.x enrollment password in place after the agents, never before. Before that, a Wazuh 4.x agent
+4. It keeps the enrollment rule of Wazuh 5.0.0: an agent needs a password or a token to enroll. A Wazuh 4.x that let
+   agents enroll without a password (`<use_password>no</use_password>`, the 4.x default) does not open Wazuh 5.0.0: the
+   settings report says "kept the Wazuh 5.0.0 rule", and the "To do later" list says how a new agent enrolls. It puts
+   the Wazuh 4.x enrollment password, when 4.x had one, in place after the agents, never before. Before that, a Wazuh 4.x agent
    that reaches Wazuh 5.0.0 is refused, and cannot enroll again and take a new ID. Wazuh 5.0.0 agents can enroll with the
    password at once. On an all-in-one, and on the master of a cluster, Wazuh 4.x agents that enroll are checked
    against it from the manager's next restart; until then, against the password Wazuh 5.0.0 made when it was
@@ -94,6 +97,20 @@ When the agent upgrade packages do not come from packages.wazuh.com, the import 
 agents come in, so that the later `--upgrade-agents` restarts no manager. This happens when there is an
 `artifact_urls.yaml` in the current folder or in `/root`, or when you give `--packages` (see
 [Agent upgrade packages](upgrade-agents.md#agent-upgrade-packages)).
+
+## This machine's own agent
+
+A Wazuh 5.0.0 image (the AMI or the OVA) enrolls a Wazuh agent on its own manager when it first starts, as ID `001`.
+Your Wazuh 4.x agents need that ID. When the agent of this machine holds an ID the file carries, the import:
+
+1. stops it, removes it from Wazuh 5.0.0 and clears its identity (it would enroll again within seconds and take the
+   next ID),
+2. waits until Wazuh 5.0.0 frees its ID (two minutes by default, `authd.purge_delay`), during the steps before the
+   agents,
+3. registers your agents,
+4. enrolls it again with a one-time token. It takes the next free ID.
+
+The import says so in one line. An agent of this machine whose ID the file does not carry is left as it is.
 
 ## Windows agents
 

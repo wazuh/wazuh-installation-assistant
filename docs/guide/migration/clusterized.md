@@ -52,7 +52,7 @@ are the ones of [All in one](./all-in-one.md), with these differences:
 7. **Do what the "To do later" list says.** See [After the migration](./all-in-one.md#after-the-migration).
 
 To roll back, stop the Wazuh manager 5.0.0 nodes, start the 4.x ones again with
-`sudo systemctl start wazuh-manager filebeat`, master first, and point the agents back to them. This works only for
+`sudo systemctl enable --now wazuh-manager filebeat`, master first, and point the agents back to them. This works only for
 agents that still run 4.x. When you no longer need the 4.x deployment, remove it with `bash wazuh-install.sh -u` on
 every 4.x node.
 
@@ -75,8 +75,9 @@ node, and the export file as the only copy of the 4.x data.
 ## The nodes
 
 - **Export.** It reads the cluster's managers from the 4.x Server API, and the indexer and dashboard nodes from the
-  `config.yml` inside `wazuh-install-files.tar`. Without that file, it takes the indexers the master's Filebeat sends
-  to, and the dashboard's address from `DASHBOARD4_URL=https://ADDRESS`, for example:
+  `config.yml` inside `wazuh-install-files.tar`. Without that file or its `config.yml` (a cluster deployed with Ansible,
+  for example), it takes the indexers the master's Filebeat sends to, and the dashboard's address from
+  `DASHBOARD4_URL=https://ADDRESS`, for example:
 
   ```
   sudo DASHBOARD4_URL=https://ADDRESS ./wazuh-migrate.sh export
@@ -84,8 +85,10 @@ node, and the export file as the only copy of the 4.x data.
 
 - **Import.** It reads the Wazuh 5.0.0 managers from the Wazuh 5.0.0 Server API, and the indexers from the master's `<indexer><hosts>`.
   It finds the Wazuh 5.0.0 dashboard in the Wazuh 5.0.0 installation files on the master (`/root/wazuh-install-files.tar`, its
-  `config.yml`), where the 4.x one was, or on the master. Else give `DASHBOARD5_URL=https://ADDRESS`; it is kept for
-  the next runs.
+  `config.yml`), where the 4.x one was, on the master, or on another node of the cluster. When none of them answers as
+  a dashboard (a dashboard on a host of its own, deployed with Ansible for example), it asks for its address once, and
+  loads your dashboards in the same run. `DASHBOARD5_URL=https://ADDRESS` gives it without the question. The address is
+  kept for the next runs.
 
 Both show the node list before they start.
 
@@ -111,8 +114,8 @@ usual "successful sudo to ROOT" alert for each one. That is the export, not an i
 - It reads each worker's own settings over SSH.
 - It reads the agents, users, rules, alerts, archives and dashboards through the master and the APIs.
 - It writes nothing on any node.
-- Before it copies, it stops `wazuh-manager` and `filebeat` on every manager, and leaves them stopped. To start them
-  again, run `sudo systemctl start wazuh-manager filebeat` on each manager. The last lines name the managers with
+- Before it copies, it stops and disables `wazuh-manager` and `filebeat` on every manager, and leaves them so. To
+  start them again, run `sudo systemctl enable --now wazuh-manager filebeat` on each manager. The last lines name the managers with
   their addresses, the master as "this machine".
 - An export of a cluster that an earlier export stopped uses the node list that export kept.
 

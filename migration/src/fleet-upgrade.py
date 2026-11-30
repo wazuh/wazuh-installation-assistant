@@ -670,6 +670,10 @@ def plain_names(names, nodes=None):
 # E19-cluster-rpm R3: 214 characters with the "003 (acme-w-01): " prefix and the "until then" end: shorter, action first
 # E20-cluster-rpm J1: 180-182 with the prefix (163 without): under 180 also for the longest IPv4 address and longer names
 NAME_WORDS = "change its manager address to %s and run again with --agents-moved %s (%s is not in the certificate)"
+CERT_WORDS = ("it reaches the manager at %s, which the Wazuh 5.0.0 certificate does not carry, so its upgrade would fail (a "
+              "Windows agent would upgrade and then not connect): add %s to the certificate "
+              "(migration guide, \"The address your agents dial is not in the certificate\"), "
+              "then run again; if you changed its manager address to one the certificate carries, run again with --agents-moved %s")
 
 
 def parse_node_addresses(items):
@@ -863,9 +867,15 @@ def preflight(api, a, facts_4x):
                         continue
                     if a.allow_cert_mismatch and why != "here":
                         e["warn"].append(msg + " [requested anyway: --allow-cert-mismatch]")
+                    elif why == "moved" and aid.lstrip("0") in moved_ids:
+                        e["warn"].append(msg + " [requested: you said its manager address was changed (--agents-moved %s)]" % aid)
                     elif why == "moved":
-                        # E15-cluster: connected to Wazuh 5.0.0 from another address than 4.x knew: it was moved, no option needed
-                        e["warn"].append(msg + " [requested: the agent is connected to Wazuh 5.0.0, so it dials another address now]")
+                        # connected to Wazuh 5.0.0, but that proves nothing about the address it dials: an address moved to
+                        # this host (an Elastic IP, a NAT or load balancer address) reaches it too, and the agent then
+                        # refuses the certificate after its upgrade (a Windows agent installs Wazuh 5.0.0 and is cut off).
+                        # Requested only when the person names it (--agents-moved ID)
+                        e["skip"] = CERT_WORDS % (addr, addr, aid)
+                        e["skip_detail"] = msg
                     elif why == "name":
                         # E15-cluster: a name pointed to Wazuh 5.0.0 (DNS) stays the agent's address: the certificate must carry it
                         e["skip"] = NAME_WORDS % (give, aid, addr)

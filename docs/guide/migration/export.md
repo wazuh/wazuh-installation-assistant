@@ -25,7 +25,8 @@ By default the file goes to `/root`, named after the machine and the time, for e
 4. It copies each part, one line each.
 5. It writes the file and says where it is.
 
-Wazuh 4.x **stays stopped** at the end.
+Wazuh 4.x **stays stopped** at the end, and disabled: a restart of the machine does not start it again (its agents
+would go back to it).
 
 A run the tool refuses stops nothing. It refuses when the version is not supported, when there is not enough disk for
 the copy or in the file's folder, or when no passphrase is given. If the file still cannot be written after the stop
@@ -47,8 +48,8 @@ Keep this passphrase safe: the file cannot be opened without it.
   Old alerts    done (5)
   Archives      done (4)
 Export finished. The file: /root/wazuh-export-wazuh-aio-20261130-102355.tar.gz.gpg (36K).
-Wazuh 4.x is stopped, so nothing arrives after the copy. Your agents keep only their last few minutes of events while it is stopped: install Wazuh 5.0.0 and import soon. To start it again meanwhile, sudo systemctl start wazuh-manager filebeat (then export again just before you switch).
-Next: copy the file to the Wazuh 5.0.0 machine (keep it safe: it holds your agents' keys), then run there: sudo ./wazuh-migrate.sh import wazuh-export-wazuh-aio-20261130-102355.tar.gz.gpg
+Wazuh 4.x is stopped, so nothing arrives after the copy. Your agents keep only their last few minutes of events while it is stopped: install Wazuh 5.0.0 and import soon. To start it again meanwhile, sudo systemctl enable --now wazuh-manager filebeat (then export again just before you switch).
+Next: copy the file to the Wazuh 5.0.0 machine (keep it safe: it holds your agents' keys), then run there, with the place you copied it to: sudo ./wazuh-migrate.sh import /root/wazuh-export-wazuh-aio-20261130-102355.tar.gz.gpg
 Details: /root/wazuh-migrate/export-20261130-102355/report.md
 ```
 
@@ -62,10 +63,10 @@ The screen ends with:
 ## Start Wazuh 4.x again, if you need it
 
 If you install Wazuh 5.0.0 on new machines and need Wazuh 4.x running meanwhile, start it again with the command the
-screen gives:
+screen gives (it also enables them again):
 
 ```
-sudo systemctl start wazuh-manager filebeat
+sudo systemctl enable --now wazuh-manager filebeat
 ```
 
 Then run the export again just before you switch. An export of a stopped Wazuh 4.x works: it uses what the first
@@ -81,8 +82,22 @@ export.
 
 ## The installation files
 
-The export needs the `wazuh-install-files.tar` that the Wazuh 4.x installation assistant wrote: it holds the admin
-passwords. It looks in the current folder and in `/root`. When it cannot find it, it asks where it is.
+The export reads the Wazuh 4.x admin passwords in the `wazuh-install-files.tar` that the Wazuh 4.x installation
+assistant wrote. It looks in the current folder, in `/root` and in the folder of `wazuh-migrate.sh`, or takes the place
+you give with `V4_INSTALL_FILES_TAR=/path`.
+
+Wazuh 4.x installed another way (with Ansible, for example) has no such file. The export then reads:
+
+- the indexer's admin password in Filebeat's settings (`/etc/filebeat/filebeat.yml`), when Filebeat sends to the
+  indexer as `admin` and the password is written there, as the 4.x Ansible playbooks do;
+- the Server API user `wazuh`'s password, when it is still the one the 4.x package gives it.
+
+It asks for the others at the terminal, once, before it stops anything, and asks again when the Wazuh 4.x indexer or
+Server API refuses the answer. It writes the passwords nowhere: not in a file, a log or the decisions file. Without a
+terminal, it stops in one line that names them. Give them then in `V4_INDEXER_ADMIN_PASSWORD` and `V4_API_PASSWORD`.
+
+On a cluster without the file, the indexer nodes are the ones the master's Filebeat sends to, and the indexer's admin
+certificate is read on an indexer node. The dashboard's address comes from `DASHBOARD4_URL=https://ADDRESS`.
 
 ## Next step
 

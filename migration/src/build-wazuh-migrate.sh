@@ -123,9 +123,38 @@ wm_extract() { # wm_extract <dir>: the embedded tool, checked against its sha256
     echo "wazuh-migrate.sh: the embedded tool does not match its sha256 ($WM_PAYLOAD_SHA256): the file is damaged or was changed; download it again" >&2
     return 1
   fi
-  # owner-only modes whatever the archive says (as root, tar keeps the archive's modes by default): the run refuses a
-  # tool file its group or others could change, its own embedded copy included
-  ( umask 077; tar --no-same-permissions -xzf "$1/payload.tgz" -C "$1" ); rm -f "$1/payload.tgz"; }
+  wm_untar "$1/payload.tgz" "$1" || return 1; rm -f "$1/payload.tgz"; }
+wm_py() { # a python3: on the PATH, else the one Wazuh 5.0.0 or Wazuh 4.x includes (WM_ROOT: tests only)
+  local p
+  for p in "$(command -v python3 2>/dev/null || true)" "${WM_ROOT:-}/var/wazuh-manager/framework/python/bin/python3" \
+           "${WM_ROOT:-}/var/ossec/framework/python/bin/python3"; do
+    if [ -n "$p" ] && [ -x "$p" ]; then echo "$p"; return 0; fi
+  done
+  return 1; }
+wm_untar() { # wm_untar <file.tgz> <dir>: with tar and gzip when the machine has them, else with python3's tarfile
+  # (container images and minimal systems can lack tar and gzip). Owner-only modes whatever the archive says (as root,
+  # tar keeps the archive's modes by default): the run refuses a tool file its group or others could change, its own
+  # embedded copy included
+  if command -v tar >/dev/null 2>&1 && command -v gzip >/dev/null 2>&1; then
+    WM_UNPACKED=tar; ( umask 077; tar --no-same-permissions -xzf "$1" -C "$2" ); return; fi
+  local py; py=$(wm_py) || { echo "wazuh-migrate.sh: this machine has no tar (with gzip) and no python3 to unpack the tool: install tar and gzip, or python3" >&2; return 1; }
+  WM_UNPACKED="python3 ($py; this machine has no tar or gzip)"
+  ( umask 077; "$py" -I - "$1" "$2" <<'PY'
+import os, sys, tarfile
+src, dst = sys.argv[1], os.path.realpath(sys.argv[2])
+with tarfile.open(src, "r:gz") as t:
+    members = t.getmembers()
+    for m in members:
+        p = os.path.realpath(os.path.join(dst, m.name))
+        if not (m.isreg() or m.isdir()) or not p.startswith(dst + os.sep):
+            sys.exit("wazuh-migrate.sh: the embedded tool holds an unexpected entry: %s" % m.name)
+        m.mode &= 0o700
+    if hasattr(tarfile, "data_filter"):
+        t.extractall(dst, members, filter="data")
+    else:
+        t.extractall(dst, members)
+PY
+  ); }
 wm_fp() { ( cd "$1" && find . -type f ! -path "*/__pycache__/*" -print0 | LC_ALL=C sort -z | xargs -0 sha256sum | sed "s#  \./#  src/#" | sha256sum | cut -c1-16 ); }
 case "${1:-}" in
   --version)
@@ -136,17 +165,18 @@ case "${1:-}" in
   --self-test)
     d=$(mktemp -d); trap 'rm -rf "$d"' EXIT
     wm_extract "$d" || exit 1
-    echo "payload: sha256 $WM_PAYLOAD_SHA256 matches"
+    echo "payload: sha256 $WM_PAYLOAD_SHA256 matches; unpacked with $WM_UNPACKED"
+    py=$(wm_py) || { echo "self-test FAILED: no python3 on this machine (the tool needs Python 3.8 or later)" >&2; exit 1; }
     fp=$(wm_fp "$d/src")
     [ "$fp" = "$WM_TOOL_FINGERPRINT" ] || { echo "self-test FAILED: the extracted tool's fingerprint is $fp, not $WM_TOOL_FINGERPRINT" >&2; exit 1; }
     echo "tool: fingerprint $fp matches"
     for f in $(cd "$d/src" && find . -name '*.sh'); do bash -n "$d/src/$f" || { echo "self-test FAILED: $f does not parse" >&2; exit 1; }; done
-    python3 -I -c 'import ast,sys; [ast.parse(open(f).read(), f) for f in sys.argv[1:]]' $(find "$d/src" -name '*.py') || { echo "self-test FAILED: a Python file does not parse" >&2; exit 1; }
+    "$py" -I -c 'import ast,sys; [ast.parse(open(f).read(), f) for f in sys.argv[1:]]' $(find "$d/src" -name '*.py') || { echo "self-test FAILED: a Python file does not parse" >&2; exit 1; }
     echo "scripts: every bash and Python file parses ($(find "$d/src" -name '*.sh' -o -name '*.py' | wc -l) files)"
     [ -d "$d/ruleset-tool/rmig" ] || { echo "self-test FAILED: the ruleset tool is not in the file" >&2; exit 1; }
     fp=$( cd "$d/ruleset-tool" && find . -type f ! -path "*/__pycache__/*" -print0 | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum | cut -c1-16 )
     [ "$fp" = "$WM_RMIG_FP" ] || { echo "self-test FAILED: the ruleset tool's fingerprint is $fp, not $WM_RMIG_FP" >&2; exit 1; }
-    python3 -I -c 'import ast,sys; [ast.parse(open(f).read(), f) for f in sys.argv[1:]]' $(find "$d/ruleset-tool" -name '*.py') || { echo "self-test FAILED: a Python file of the ruleset tool does not parse" >&2; exit 1; }
+    "$py" -I -c 'import ast,sys; [ast.parse(open(f).read(), f) for f in sys.argv[1:]]' $(find "$d/ruleset-tool" -name '*.py') || { echo "self-test FAILED: a Python file of the ruleset tool does not parse" >&2; exit 1; }
     echo "ruleset tool: $WM_RMIG, fingerprint $fp matches"
     if [ -f "$d/identity/wazuh-migrate-identity.py" ]; then
       [ "$(sha256sum "$d/identity/wazuh-migrate-identity.py" | cut -d' ' -f1)" = "$WM_IDENTITY_SHA256" ] || { echo "self-test FAILED: the identity tool's sha256 differs from the pinned one" >&2; exit 1; }

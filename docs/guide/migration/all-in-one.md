@@ -68,10 +68,10 @@ Wazuh 4.x stays on its host. The export stops only its Wazuh manager and Filebea
 8. **Do what the "To do later" list says.** See [After the migration](#after-the-migration).
 
 If Wazuh 4.x has to run while you install and import, start it again with the command the export gives
-(`sudo systemctl start wazuh-manager filebeat`), and export again just before you switch. See
+(`sudo systemctl enable --now wazuh-manager filebeat`), and export again just before you switch. See
 [Export again before you switch Wazuh 4.x off](./export-again.md).
 
-To roll back, stop the Wazuh manager 5.0.0, start the 4.x one again with `sudo systemctl start wazuh-manager filebeat`,
+To roll back, stop the Wazuh manager 5.0.0, start the 4.x one again with `sudo systemctl enable --now wazuh-manager filebeat`,
 and point the agents back to the 4.x host. This works only for agents that still run 4.x.
 
 When you no longer need the 4.x deployment or the rollback, remove it with the 4.x installation assistant:
@@ -118,10 +118,10 @@ On the same host, 4.x is removed before Wazuh 5.0.0 is installed. Before you cho
    registers them, and they cannot enroll again with a new ID (see
    [Install Wazuh 5.0.0](./install-5x.md#on-the-same-machine)).
 
-6. **Import.** Copy the file back if you moved it, then:
+6. **Import.** Copy the file back if you moved it, then give its place (the export wrote it to `/root`):
 
     ```bash
-    sudo ./wazuh-migrate.sh import wazuh-export-<machine>-<time>.tar.gz.gpg
+    sudo ./wazuh-migrate.sh import /root/wazuh-export-<machine>-<time>.tar.gz.gpg
     ```
 
     The agents connect again on port `1514` with their keys, without enrolling again: their address did not change.

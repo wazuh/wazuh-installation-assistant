@@ -121,8 +121,11 @@ Nothing unencrypted that holds a secret stays on disk after an export or an impo
   on your Wazuh 4.14.x.
 - **The import refuses the version**: the tool migrates to Wazuh 5.0.0 only. Install Wazuh 5.0.0 instead, import, then
   upgrade Wazuh as usual.
-- **The export cannot find `wazuh-install-files.tar`**: run it in the folder that holds the file, or answer the
-  question with its place.
+- **The export asks for the Wazuh 4.x passwords**: it found no `wazuh-install-files.tar`. Type them, or run it in the
+  folder that holds the file, or give its place with `V4_INSTALL_FILES_TAR=/path`. See
+  [The installation files](export.md#the-installation-files).
+- **The tool stops at once and names "Deployment types"**: it runs on a Docker host or inside a container. Wazuh in
+  Docker or Kubernetes is migrated with their own guides: see [Deployment types](deployments.md).
 - **The import refuses to start and says that the agent upgrade is running**: a `--upgrade-agents` run is still
   waiting for agents. Let it end, or stop it with Ctrl-C.
 - **Agents show as disconnected after the import**: point the address they use to Wazuh 5.0.0 (see

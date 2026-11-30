@@ -57,7 +57,7 @@ class Stop4xCluster(unittest.TestCase):
         self.assertEqual(sorted(open(os.path.join(w, "fake", "stopped")).read().split()), ["filebeat", "wazuh-manager"])
         # Each manager with its address, the master as "this machine"
         self.assertRegex(out, r"To start it again meanwhile, on each Wazuh 4\.x manager \(master-4 \(this machine, [0-9.]+\), worker-4 "
-                              r"\([0-9.]+\)\): sudo systemctl start wazuh-manager filebeat")
+                              r"\([0-9.]+\)\): sudo systemctl enable --now wazuh-manager filebeat")
         rc, out = self.lab.export("--passphrase-file", self.pf)
         self.assertEqual(rc, 0, out)
         self.assertIn("Export finished.", out)
@@ -92,11 +92,11 @@ class ClusterExport(_C):
         f, out = self.export()
         self.assertEqual({n: tree_digest(r) for n, r in roots.items()}, before)
         # The export stops wazuh-manager and filebeat on every manager before it copies, and nothing else
-        self.assertNotRegex(open(os.path.join(self.lab.v4root, "fake", "calls.log")).read(), r"systemctl (restart|disable|start)")
+        self.assertNotRegex(open(os.path.join(self.lab.v4root, "fake", "calls.log")).read(), r"systemctl (restart|start|enable)")
         self.assertEqual(re.findall(r"systemctl stop (\S+)", open(os.path.join(self.lab.v4root, "fake", "calls.log")).read()), ["wazuh-manager", "filebeat"])
         for n in self.lab.n4:
             if n == "worker-4":
-                self.assertEqual(open(os.path.join(roots[n], "fake", "calls.log")).read(), "systemctl stop wazuh-manager\nsystemctl stop filebeat\n", n)
+                self.assertEqual(open(os.path.join(roots[n], "fake", "calls.log")).read(), "systemctl stop wazuh-manager\nsystemctl stop filebeat\nsystemctl disable --quiet wazuh-manager filebeat\n", n)
             elif n != "master-4":
                 self.assertEqual(open(os.path.join(roots[n], "fake", "calls.log")).read(), "", n)
         # over SSH only reads: the access check, then remote.sh facts (every node) and settings4 (the worker); stop4 (the worker)
@@ -212,7 +212,7 @@ class ClusterExportWithoutConfigYml(_C):
     def test_the_indexers_come_from_filebeat_and_the_unknown_dashboard_is_said(self):
         f, out = self.export()
         self.assertIn("indexer node(s) 192.0.2.21, 192.0.2.22; dashboard not known.", out)
-        self.assertIn("Dashboards: the dashboard's address is not known (the install files hold no config.yml): export again with "
+        self.assertIn("Dashboards: the dashboard's address is not known (no config.yml of the installation assistant names it): export again with "
                       "DASHBOARD4_URL=https://ADDRESS", out)
         f2, out = self.export(DASHBOARD4_URL="https://192.0.2.31:443")
         self.assertIn("Dashboards: 2 dashboard(s)", out)
@@ -367,12 +367,23 @@ class ClusterImport(_C):
         self.assertFalse(os.path.exists(os.path.join(self.lab.home(self.lab.v5root), "import", "work", "idx5")))
 
     def test_the_dashboard_not_found_is_said_with_what_to_do(self):
+        """Its address asked once (on its own host, no installation files name it); answered "later", the import goes
+        on and says what to do; the run with --only dashboards asks again, and the address answered loads them."""
         f, _ = self.export()
         self.lab.world_set("v5", "dashboard_addr", "198.51.100.99")
+        rc, out = self.lab.import_(f, "--passphrase-file", self.pf)
+        self.assertEqual(rc, 3, out)
+        self.assertIn("Where is the Wazuh 5.0.0 dashboard?", out)
+        dashboard_answer(self.lab, "later")
         out = self.import_ok(f)
         self.assertIn("dashboard not known.", out)
-        self.assertIn("Dashboards: the Wazuh 5.0.0 dashboard's address is not known: run again with DASHBOARD5_URL=https://ADDRESS and --only dashboards", out)
-        out = self.import_ok(f, "--only", "dashboards", DASHBOARD5_URL="https://198.51.100.99:443")
+        self.assertIn("Dashboards: the Wazuh 5.0.0 dashboard's address is not known: run the same import again with --only "
+                      "dashboards and give its address when asked (or DASHBOARD5_URL=https://ADDRESS)", out)
+        rc, out = self.lab.import_(f, "--passphrase-file", self.pf, "--only", "dashboards")
+        self.assertEqual(rc, 3, out)
+        self.assertIn("Where is the Wazuh 5.0.0 dashboard?", out)
+        dashboard_answer(self.lab, "198.51.100.99")
+        out = self.import_ok(f, "--only", "dashboards")
         self.assertIn("Dashboards: 2 dashboard(s)", out)
 
 
@@ -519,7 +530,7 @@ class ClusterExportAndImportInATerminal(_C):
                              r"Wazuh 4\.x manager each one used \(master-4's agents to master-5 198\.51\.100\.10; worker-4's agents to "
                              r"worker-5 198\.51\.100\.11\), then run: sudo \S+ import --upgrade-agents\nDetails: ")
         self.assertRegex(ex, r"To start it again meanwhile, on each Wazuh 4\.x manager \(master-4 \(this machine, [0-9.]+\), worker-4 "
-                             r"\([0-9.]+\)\): sudo systemctl start wazuh-manager filebeat")
+                             r"\([0-9.]+\)\): sudo systemctl enable --now wazuh-manager filebeat")
         d = os.environ.get("MIG_TEST_TRANSCRIPT_DIR")
         if d:
             for name, text in (("TRANSCRIPT-export-cluster.txt", ex), ("TRANSCRIPT-import-cluster.txt", im)):
@@ -829,3 +840,167 @@ class EachAgentGoesToItsOwn5xManager(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+# The /etc/filebeat/filebeat.yml the wazuh-ansible 4.14.11 Filebeat role writes on a manager node (the address and the
+# password changed): the indexer list, then other lists (certificate authorities, seccomp names) after it
+ANSIBLE_FILEBEAT_4X = """# Wazuh - Filebeat configuration file
+filebeat.modules:
+  - module: wazuh
+    alerts:
+      enabled: true
+    archives:
+      enabled: false
+
+setup.template.json.enabled: true
+setup.template.json.path: '/etc/filebeat/wazuh-template.json'
+setup.template.json.name: 'wazuh'
+setup.template.overwrite: true
+setup.ilm.enabled: false
+
+# Send events directly to Wazuh indexer
+output.elasticsearch:
+  hosts:
+  - 192.0.2.21
+
+  username: admin
+  password: "fake-v4-admin-password"
+  protocol: https
+  ssl.certificate_authorities:
+    - /etc/pki/filebeat/root-ca.pem
+  ssl.certificate: "/etc/pki/filebeat/node-4.pem"
+  ssl.key: "/etc/pki/filebeat/node-4-key.pem"
+
+# Optional. Send events to Logstash instead of Wazuh indexer
+#output.logstash.hosts: ["YOUR_LOGSTASH_SERVER_IP:5000"]
+
+logging.metrics.enabled: false
+
+seccomp:
+  default_action: allow
+  syscalls:
+  - action: allow
+    names:
+    - rseq
+"""
+
+
+class FilebeatHostsAreTheIndexerListOnly(unittest.TestCase):
+    """The export took every "- item" line after `hosts:` to the end of the file: on the Filebeat settings Ansible writes,
+    the indexers became "192.0.2.21, /etc/pki/filebeat/root-ca.pem, action:, rseq" and the export stopped on a node
+    named after a certificate path. Only output.elasticsearch's hosts are read, in each form YAML allows."""
+
+    def hosts(self, text):
+        with tempfile.TemporaryDirectory() as t:
+            p = os.path.join(t, "filebeat.yml")
+            open(p, "w").write(text)
+            return NF.filebeat_hosts(p)
+
+    def test_the_ansible_file_names_its_one_indexer(self):
+        self.assertEqual(self.hosts(ANSIBLE_FILEBEAT_4X), ["192.0.2.21"])
+
+    def test_the_forms_yaml_allows(self):
+        for text, want in (
+                ('output.elasticsearch:\n  hosts: ["192.0.2.21:9200", "https://192.0.2.22:9200"]\n  protocol: https\n', ["192.0.2.21", "192.0.2.22"]),
+                ('output.elasticsearch.hosts: [a.example, b.example]\nseccomp:\n  names:\n  - rseq\n', ["a.example", "b.example"]),
+                ('output.elasticsearch:\n  protocol: https\n  hosts:\n    - 192.0.2.21:9200   # the first\n    # the second\n    - "192.0.2.22"\n'
+                 '  ssl.certificate_authorities:\n    - /etc/filebeat/certs/root-ca.pem\n', ["192.0.2.21", "192.0.2.22"]),
+                ('output.elasticsearch:\n  hosts: [\n    "192.0.2.21:9200",\n    "192.0.2.22"]\n', ["192.0.2.21", "192.0.2.22"]),
+                ('output.elasticsearch:\n  hosts: 192.0.2.21:9200\n', ["192.0.2.21"]),
+                ('filebeat.modules:\n  - module: wazuh\noutput.logstash:\n  hosts:\n    - 192.0.2.99\n', [])):
+            self.assertEqual(self.hosts(text), want, text)
+
+    def test_the_admin_password_is_read_only_when_filebeat_sends_as_admin(self):
+        with tempfile.TemporaryDirectory() as t:
+            p = os.path.join(t, "filebeat.yml")
+            for text, rc, want in ((ANSIBLE_FILEBEAT_4X, 0, "fake-v4-admin-password\n"),
+                                   (ANSIBLE_FILEBEAT_4X.replace("username: admin", "username: filebeat"), 1, ""),
+                                   ('output.elasticsearch:\n  hosts: ["a"]\n  username: ${username}\n  password: ${password}\n', 1, ""),
+                                   ("output.elasticsearch.username: 'admin'\noutput.elasticsearch.password: 'p w#1'\n", 0, "p w#1\n")):
+                open(p, "w").write(text)
+                r = subprocess.run([sys.executable, os.path.join(SRC, "next_flow.py"), "filebeat-admin", p], capture_output=True, text=True)
+                self.assertEqual((r.returncode, r.stdout), (rc, want), text)
+
+
+class ClusterExportWithoutInstallFiles(_C):
+    """A 4.x cluster made with wazuh-ansible has no wazuh-install-files.tar: the export asked where it was and could not go
+    on. Without it, the nodes come from the cluster's Server API and Filebeat's indexer list, the indexer's admin
+    password from Filebeat's settings, the Server API password is the 4.x package's own when it still works, and the
+    indexer's admin certificate is read on the indexer node: no question but the SSH access."""
+    LAB = {"config_yml": False}
+
+    def setUp(self):
+        super().setUp()
+        os.remove(os.path.join(self.lab.v4root, "root", "wazuh-install-files.tar"))
+        write(os.path.join(self.lab.v4root, "etc", "filebeat", "filebeat.yml"), ANSIBLE_FILEBEAT_4X)
+        self.lab.world_set("v4", "api_password", "wazuh")
+        c = os.path.join(self.lab.node_root("4", "idx-4a"), "etc", "wazuh-indexer", "certs")
+        for f in ("root-ca.pem", "admin.pem", "admin-key.pem"):
+            write(os.path.join(c, f), "-----BEGIN CERTIFICATE-----\nfake-4x-node-%s\n-----END CERTIFICATE-----\n" % f)
+
+    NO_TAR = {"V4_INSTALL_FILES_TAR": ""}     # the lab names the file's place, as a person who sets it does: not here
+
+    def export(self, *args, **env):
+        return super().export(*args, **dict(self.NO_TAR, **env))
+
+    def test_the_export_needs_no_install_files(self):
+        f, out = self.export()
+        self.assertNotIn("wazuh-install-files.tar", out)
+        self.assertNotIn("/etc/pki", out)
+        self.assertIn("indexer node(s) 192.0.2.21; dashboard not known.", out)
+        self.assertIn("Users: Server API users and roles; indexer users, roles and mappings", out)
+        home = self.lab.home(self.lab.v4root)
+        logs = "".join(open(os.path.join(r, x), errors="replace").read() for r, _, fs in os.walk(home) for x in fs if x.endswith(".log"))
+        self.assertIn("the indexer's admin certificate: from the indexer node 192.0.2.21", logs)
+        found = [os.path.join(r, x) for r, _, fs in os.walk(home) for x in fs
+                 if b"fake-v4-admin-password" in open(os.path.join(r, x), "rb").read()]
+        self.assertEqual(found, [])
+
+    def test_a_question_left_open_about_the_file_is_not_asked_again(self):
+        dec = os.path.join(self.lab.home(self.lab.v4root), "export-decisions.json")
+        os.makedirs(os.path.dirname(dec), exist_ok=True)
+        json.dump({"inputs": [{"id": "V4_INSTALL_FILES_TAR", "fill": ["path"], "path": None, "question": "Where is wazuh-install-files.tar?"}]}, open(dec, "w"))
+        rc, out = self.lab.export("--passphrase-file", self.pf, **self.NO_TAR)
+        self.assertEqual(rc, 3, out)
+        self.assertIn("ssh-access", out)
+        self.assertNotIn("wazuh-install-files.tar", out)
+        self.assertEqual(json.load(open(dec)).get("inputs") or [], [])
+
+
+def dashboard_answer(lab, address):
+    """The Wazuh 5.0.0 dashboard's address answered in the decisions file, as a person without a terminal writes it."""
+    dec = os.path.join(lab.home(lab.v5root), "import", "decisions.json")
+    d = json.load(open(dec))
+    for e in d.get("dashboard-address") or []:
+        if e.get("id") == "dashboard5":
+            e["address"] = address
+    json.dump(d, open(dec, "w"))
+
+
+class TheDashboardOnItsOwnHost(_C):
+    """A Wazuh 5.0.0 cluster made with Ansible, its dashboard on its own host: no installation files on the master name
+    it, and the dashboards were not loaded until a second run with DASHBOARD5_URL and --only dashboards. The tool now
+    tries the cluster's own nodes, then asks for the address once, during the import, and loads them in that run."""
+
+    def test_on_a_node_of_the_cluster_it_is_found_without_a_question(self):
+        f, _ = self.export()
+        self.lab.world_set("v5", "dashboard_addr", "198.51.100.11")         # beside the worker
+        out = self.import_ok(f)
+        self.assertNotIn("Where is the Wazuh 5.0.0 dashboard?", out)
+        self.assertIn("Dashboards: 2 dashboard(s)", out)
+
+    def test_on_its_own_host_it_is_asked_once_and_the_dashboards_load_in_that_run(self):
+        f, _ = self.export()
+        self.lab.world_set("v5", "dashboard_addr", "198.51.100.99")
+        rc, out = self.lab.import_(f, "--passphrase-file", self.pf)
+        self.assertEqual(rc, 3, out)
+        self.assertEqual(out.count("Where is the Wazuh 5.0.0 dashboard?"), 1)
+        dashboard_answer(self.lab, "198.51.100.98")                            # a typing mistake: asked again, said why
+        rc, out = self.lab.import_(f, "--passphrase-file", self.pf)
+        self.assertEqual(rc, 3, out)
+        self.assertIn("https://198.51.100.98:443 does not answer as a Wazuh dashboard", out)
+        dashboard_answer(self.lab, "198.51.100.99")
+        out = self.import_ok(f)
+        self.assertIn("Dashboards: 2 dashboard(s)", out)
+        self.assertNotIn("not known", out)
+        self.assertEqual(open(os.path.join(self.lab.home(self.lab.v5root), "import", "dashboard5-url")).read().strip(), "https://198.51.100.99:443")

@@ -10,7 +10,9 @@ The tool is a work in progress and is **not ready for production use**.
 
 The documentation is in the repository's `docs/` (an mdBook):
 
-- User guide: [Migration from 4.x](../docs/guide/migration/migration.md): before you start, export,
+- User guide: [Migration from 4.x](../docs/guide/migration/migration.md): the deployments it covers
+  ([Deployment types](../docs/guide/migration/deployments.md): the installation assistant and Ansible; Docker and
+  Kubernetes have their own guides), before you start, export,
   install Wazuh 5.0.0, import, upgrade the agents (with the tool or by hand), agent 000, clusters, exporting again, old
   alerts, troubleshooting and exit codes.
 - Reference: [Migration tool command line options](../docs/ref/migration/command-line-options.md).

@@ -18,11 +18,12 @@ only copy of the 4.x data. So:
 - **Make the export the very last step before the removal.** The export stops the Wazuh 4.x manager and Filebeat
   before it copies, so no new alert arrives after the copy. Do not start them again before the removal.
 - **Copy the file off the machine** before you remove Wazuh 4.x. The file belongs to root and only root can read it,
-  so a plain `scp user@host:/root/...` as a normal user fails. On the machine, give your user a copy (replace
-  `<your user>` with your user name):
+  so a plain `scp user@host:/root/...` as a normal user fails. On the machine, give your user a copy. Write the
+  file's whole name, as the export printed it, and replace `<your user>` with your user name (a `*` in the name does
+  not work: your own shell cannot list `/root`):
 
   ```
-  sudo install -m 600 -o <your user> /root/wazuh-export-*.gpg ~<your user>/
+  sudo install -m 600 -o <your user> /root/wazuh-export-<machine>-<time>.tar.gz.gpg ~<your user>/
   ```
 
   Copy that copy off the machine with `scp`, then delete it on the machine. Before the import, copy the file back the

@@ -259,6 +259,30 @@ def packages_q(e, where):
         [choice("give their place", put, ask=[("Web address or file", None, check_location)])], 1, where)
 
 
+def check_dashboard(s):
+    u = _next_flow().dashboard5_url(s)
+    return (True, u) if u else (False, "its address, for example https://192.0.2.31 or dashboard.example.com")
+
+
+def dashboard5_q(e, where):
+    """The Wazuh 5.0.0 dashboard's address, when the tool cannot find it (a dashboard on its own host, no installation
+    files to name it)."""
+    facts = [("Why", "your dashboards are loaded through it, and the tool did not find it (no installation files name it, "
+                     "and no node of this cluster answers as a dashboard)"),
+             ("Needed", "its address, as you open it in your browser")]
+    if isinstance(e.get("refused"), dict):
+        facts.append(("Last answer", "%s did not answer as a Wazuh dashboard" % (e["refused"].get("answer") or {}).get("address")))
+
+    def put(vals):
+        e["address"] = vals[0]
+
+    def later(*_):
+        e["address"] = "later"
+    return Q("where the Wazuh 5.0.0 dashboard is", facts,
+             [choice("give its address", put, ask=[("Address", None, check_dashboard)]),
+              choice("load the dashboards later: run the same import again with --only dashboards", later)], 1, where)
+
+
 def stock_q(rs, key, e, h, where):
     rules = ", ".join(u.replace("rule:", "") for u in (e.get("used_by") or [])) or "a custom rule"
     kind, _, name = key.partition(":")
@@ -465,10 +489,11 @@ def questions(d, path, where=""):
     """Every open question of one decisions file (and its cluster nodes'), in the order the flow asks them."""
     next_flow = _next_flow()
     out = []
-    for sec in ("inputs", "ssh-access", "agent-packages"):
+    for sec in ("inputs", "ssh-access", "agent-packages", "dashboard-address"):
         for e in next_flow.flow_entries(d, sec):
             if next_flow.flow_open(e):
-                out.append(input_q(e, where) if sec == "inputs" else ssh_q(e, where) if sec == "ssh-access" else packages_q(e, where))
+                out.append(input_q(e, where) if sec == "inputs" else ssh_q(e, where) if sec == "ssh-access" else
+                           dashboard5_q(e, where) if sec == "dashboard-address" else packages_q(e, where))
     for sec in ("settings", "groups-pre-upgrade", "groups-post-upgrade"):
         s = d.get(sec) or {}
         if not isinstance(s, dict):

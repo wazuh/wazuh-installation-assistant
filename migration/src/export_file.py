@@ -8,6 +8,7 @@ and Amazon Linux 2023).
     export_file.py parts                          the parts and the bundle paths each one carries
     export_file.py check-passphrase-file F        exit 0 when F may hold the passphrase (else the reason, exit 2)
     export_file.py ask-passphrase [--twice]       ask at the terminal; print it for the run (read through a pipe)
+    export_file.py ask-secret PROMPT              one password asked at the terminal, printed the same way (exit 4: no terminal)
     export_file.py seal ... --passphrase-stdin    the passphrase on the first line of standard input
     export_file.py wipe DIR                       overwrite and delete everything under DIR
     export_file.py selftest                       a small encrypt and decrypt with a throwaway key directory
@@ -202,6 +203,17 @@ def ask_passphrase(twice):
             t.write("Keep this passphrase safe: the file cannot be opened without it.\n")
             return pw
         raise Refused("no passphrase was given after three tries: nothing was written")
+    finally:
+        t.close()
+
+
+def ask_secret(prompt):
+    """One password typed at the terminal (not shown), for the run, which keeps it in its own memory. None: no terminal."""
+    t = tty_streams()
+    if t is None:
+        return None
+    try:
+        return getpass.getpass(prompt, stream=t)
     finally:
         t.close()
 
@@ -592,6 +604,8 @@ def main(argv):
     o.add_argument("--only", default="")
     o.add_argument("--passphrase-file")
     sub.add_parser("parts")
+    as_ = sub.add_parser("ask-secret")
+    as_.add_argument("prompt")
     ap_ = sub.add_parser("ask-passphrase")
     ap_.add_argument("--twice", action="store_true")
     w = sub.add_parser("wipe")
@@ -610,6 +624,16 @@ def main(argv):
             # for the run, which keeps it in its own memory until the file is sealed: printed on standard output, which
             # the run reads through a pipe
             pw = ask_passphrase(a.twice)
+            sys.stdout.write(pw + "\n")
+            sys.stdout.flush()
+            return 0
+        if a.cmd == "ask-secret":     # printed on standard output, which the run reads through a pipe; exit 4: no terminal
+            try:
+                pw = ask_secret(a.prompt)
+            except (KeyboardInterrupt, EOFError):
+                return 130
+            if pw is None:
+                return 4
             sys.stdout.write(pw + "\n")
             sys.stdout.flush()
             return 0

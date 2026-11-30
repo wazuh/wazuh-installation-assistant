@@ -57,7 +57,7 @@ class Stop4xFirst(_ScreensLab):
         self.assertEqual(self.stopped4(), ["filebeat", "wazuh-manager"])
         self.assertLess(c.index("_cat/indices/wazuh-alerts-4.x-*,wazuh-archives-4.x-*"), c.index("systemctl stop wazuh-manager"))  # the space check
         self.assertLess(c.index("systemctl stop wazuh-manager"), c.index("_cat/indices/wazuh-archives-4.x-*?h=index"))           # the copy
-        self.assertIn("Wazuh 4.x is stopped, so nothing arrives after the copy. %sTo start it again meanwhile, sudo systemctl start "
+        self.assertIn("Wazuh 4.x is stopped, so nothing arrives after the copy. %sTo start it again meanwhile, sudo systemctl enable --now "
                       "wazuh-manager filebeat" % KEEP_LINE, out)
         self.assertTrue(os.path.exists(os.path.join(self.lab.home(self.lab.v4root), "export-fleet-facts.json")))
 
@@ -93,7 +93,7 @@ class Stop4xFirst(_ScreensLab):
     def test_an_export_that_fails_after_the_stop_says_4x_is_stopped(self):
         rc, out = self.lab.export("--passphrase-file", self.pf, FAKE_DUMP_FAIL="1")
         self.assertNotEqual(rc, 0, out)
-        self.assertIn("Wazuh 4.x is stopped, so nothing arrives after the copy. To start it again meanwhile, sudo systemctl start "
+        self.assertIn("Wazuh 4.x is stopped, so nothing arrives after the copy. To start it again meanwhile, sudo systemctl enable --now "
                       "wazuh-manager filebeat", out)
 
 
@@ -326,8 +326,11 @@ class Export(_Lab_2):
         f, out = self.export()
         self.assertEqual(tree_digest(os.path.join(self.lab.v4root, "var", "ossec")), before)
         calls = open(os.path.join(self.lab.v4root, "fake", "calls.log")).read()
-        self.assertNotRegex(calls, r"systemctl (restart|disable|start)")
+        self.assertNotRegex(calls, r"systemctl (restart|start|enable)")
         self.assertEqual(re.findall(r"systemctl stop (\S+)", calls), ["wazuh-manager", "filebeat"])
+        # and disabled, so a reboot of the 4.x machine does not start it again (its agents would go back to it)
+        self.assertEqual(re.findall(r"systemctl disable --quiet (\S+)", calls), ["wazuh-manager", "filebeat"])
+        self.assertIn("sudo systemctl enable --now wazuh-manager filebeat", out)
         self.assertEqual(sorted(open(os.path.join(self.lab.v4root, "fake", "stopped")).read().split()), ["filebeat", "wazuh-manager"])
         self.assertEqual(os.stat(f).st_mode & 0o777, 0o600)
         self.assertTrue(f.startswith(os.path.join(self.lab.v4root, "root") + os.sep))
@@ -452,16 +455,16 @@ class Export(_Lab_2):
         self.assertEqual(p.returncode, 2, out)
         self.assertIn("no passphrase was given: nothing was written", out)
 
-    def test_the_install_files_are_asked_for_when_not_found(self):
+    def test_install_files_elsewhere_are_named_or_the_passwords_given(self):
+        """The file in another folder: no question about its place (a deployment without one, Ansible for example, could
+        not answer it); the passwords it cannot read are asked at a terminal, or named in one line without one, with
+        V4_INSTALL_FILES_TAR for the file's place."""
         os.rename(os.path.join(self.lab.v4root, "root", "wazuh-install-files.tar"), os.path.join(self.lab.tmp, "elsewhere.tar"))
         rc, out = self.lab.export("--passphrase-file", self.pf, V4_INSTALL_FILES_TAR="")
-        self.assertEqual(rc, 3, out)
-        self.assertIn("QUESTION: Where is wazuh-install-files.tar, the file the 4.x installation assistant wrote", out)
-        dec = os.path.join(self.lab.home(self.lab.v4root), "export-decisions.json")
-        d = json.load(open(dec))
-        d["inputs"][0]["path"] = os.path.join(self.lab.tmp, "elsewhere.tar")
-        json.dump(d, open(dec, "w"))
-        rc, out = self.lab.export("--passphrase-file", self.pf, V4_INSTALL_FILES_TAR="")
+        self.assertEqual(rc, 2, out)
+        self.assertNotIn("QUESTION: Where is wazuh-install-files.tar", out)
+        self.assertIn("(or the file's place: V4_INSTALL_FILES_TAR=/path)", out)
+        rc, out = self.lab.export("--passphrase-file", self.pf, V4_INSTALL_FILES_TAR=os.path.join(self.lab.tmp, "elsewhere.tar"))
         self.assertEqual(rc, 0, out)
         self.assertIn("Export finished.", out)
 
@@ -505,7 +508,7 @@ class ExportAndImportInATerminal(_Lab_2):
         ex_lines = [l for l in ex.splitlines() if l.strip()]
         self.assertRegex(ex_lines[0], r"^Exporting Wazuh 4\.14\.11 from \S+ \(Wazuh 4\.x is stopped before the copy\)$")
         self.assertIn("  Archives      done (4)", ex_lines)
-        self.assertIn("Wazuh 4.x is stopped, so nothing arrives after the copy. %sTo start it again meanwhile, sudo systemctl start "
+        self.assertIn("Wazuh 4.x is stopped, so nothing arrives after the copy. %sTo start it again meanwhile, sudo systemctl enable --now "
                       "wazuh-manager filebeat (then export again just before you switch)." % ("Your agents keep only their last few minutes of events while "
                       "it is stopped: install Wazuh 5.0.0 and import soon. "), ex_lines)   # The short stop
         self.assertRegex(ex_lines[-1], r"^Details: \S+/root/wazuh-migrate/export-\d{8}-\d{6}/report\.md$")
@@ -730,7 +733,7 @@ class BundleSecretsSweep(unittest.TestCase):
         shutil.rmtree(os.path.join(self.b, "v4", "etc"))
         self.tgz(os.path.join(self.b, "v4", "rollback", "var-ossec.tar.gz"),
                  {"var/ossec/etc/client.keys": ("002 ag2 any %s\n" % self.KEY).encode(),
-                  "var/ossec/etc/ossec.conf": b"<ossec_config><cluster><key>2123456789abcdef0123456789abcdef</key></cluster></ossec_config>",
+                  "var/ossec/etc/ossec.conf": b"<ossec_config><cluster><key>1123456789abcdef0123456789abcdef</key></cluster></ossec_config>",
                   "var/ossec/etc/authd.pass": b"enrollment-password-28-bytes\n"})
         vals = BS_4.carried_values(self.b)
         self.assertEqual(sorted(vals), ["4.x cluster key", "enrollment password", "key of agent 002"])
@@ -786,3 +789,160 @@ class AnyRelease414IsASource(unittest.TestCase):
             self.assertTrue(EF.supported_source(v)[0], v)
         for v in ("4.13.1", "4.15.0", "5.0.0"):
             self.assertFalse(EF.supported_source(v)[0], v)
+
+
+class NoHostnameCommand(_Lab_2):
+    """Minimal systems and container images can lack the hostname command: the export named its file with
+    `hostname -s || hostname` and stopped there with exit 127 (errexit). The machine's name comes from the kernel then."""
+
+    def without_hostname(self):
+        fakehost.write(os.path.join(self.lab.bin, "hostname"), "#!/bin/sh\necho 'hostname: command not found' >&2\nexit 127\n", 0o755)
+
+    def test_the_export_names_its_file_after_the_kernels_host_name(self):
+        self.without_hostname()
+        rc, out = self.lab.export("--passphrase-file", self.pf, "--only", "agents")
+        self.assertEqual(rc, 0, out)
+        here = open("/proc/sys/kernel/hostname").read().strip().split(".")[0]
+        self.assertRegex(os.path.basename(self.lab.export_file(out)), r"^wazuh-export-%s-\d{8}-\d{6}\.tar\.gz\.gpg$" % re.escape(here))
+        self.assertNotIn("command not found", out)
+
+    def test_every_name_and_address_lookup_has_a_fallback(self):
+        """No bash file of the tool runs `hostname` outside the helpers that fall back to the kernel's name."""
+        found = []
+        for f in ("migrate.sh", os.path.join("cluster", "remote.sh")):
+            for n, line in enumerate(open(os.path.join(SRC, f)), 1):
+                code = re.sub(r"^\s*#.*|\s#\s.*$", "", line)
+                rest = re.sub(r'\b(h|a)=\$\(hostname -[sfI] 2>/dev/null\) \|\| (h|a)=""', "", code)   # a helper's first try
+                if re.search(r"(^|[\s($`|;&])hostname\b(?![-_.])", rest):
+                    found.append("%s:%d: %s" % (f, n, line.strip()))
+        self.assertEqual(found, [])
+
+    def test_a_cluster_node_without_hostname_still_says_its_name(self):
+        self.without_hostname()
+        p = subprocess.run(["bash", os.path.join(SRC, "cluster", "remote.sh"), "facts"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                           env=dict(os.environ, PATH=self.lab.bin + ":" + os.environ["PATH"], WM_ROOT=self.lab.v4root))
+        out = p.stdout.decode()
+        self.assertEqual(p.returncode, 0, out)
+        here = open("/proc/sys/kernel/hostname").read().strip().split(".")[0]
+        self.assertIn("host %s\n" % here, out)
+        self.assertNotIn("command not found", out)
+
+
+class DeploymentsTheToolDoesNotCover(_Lab_2):
+    """Wazuh in Docker or Kubernetes runs from images, not from packages and system services: the tool does not migrate
+    it. On a Docker host (no wazuh-manager package) and inside a container, the refusal names the guide's page
+    "Deployment types", which links the Docker and Kubernetes migration guides."""
+
+    POINTER = 'Wazuh in Docker or Kubernetes is not migrated with this tool: see the migration guide, "Deployment types"'
+
+    def marker(self, root, rel):
+        p = os.path.join(root, rel)
+        if rel.endswith("/"):
+            os.makedirs(p, exist_ok=True)
+        else:
+            os.makedirs(os.path.dirname(p), exist_ok=True)
+            open(p, "w").close()
+
+    def test_a_docker_host_without_the_package_is_pointed_to_the_page(self):
+        json.dump({}, open(os.path.join(self.lab.v4root, "fake", "packages.json"), "w"))
+        rc, out = self.lab.export("--passphrase-file", self.pf)
+        self.assertEqual(rc, 2, out)
+        self.assertIn("Not started: Wazuh 4.x is not installed on this machine (no wazuh-manager package): run the export on "
+                      "your Wazuh 4.x all-in-one. " + self.POINTER, out)
+        self.assertNotIn("newer", out)
+
+    def test_inside_a_container_the_export_and_the_import_refuse_before_anything(self):
+        for rel in (".dockerenv", "run/.containerenv", "var/run/secrets/kubernetes.io/"):
+            for root, run in ((self.lab.v4root, lambda: self.lab.export("--passphrase-file", self.pf)),
+                              (self.lab.v5root, lambda: self.lab.import_(os.path.join(self.lab.tmp, "none.gpg"), "--passphrase-file", self.pf))):
+                self.marker(root, rel)
+                home = self.lab.home(root)
+                rc, out = run()
+                self.assertEqual(rc, 2, (rel, out))
+                self.assertIn("Not started: this machine is a container. The tool runs where Wazuh is installed from packages "
+                              "and runs as system services. " + self.POINTER + ". Nothing was changed.", out)
+                self.assertFalse(os.path.exists(home), (rel, os.listdir(home) if os.path.isdir(home) else None))
+                self.assertEqual(open(os.path.join(root, "fake", "calls.log")).read(), "")
+                p = os.path.join(root, rel.rstrip("/"))
+                shutil.rmtree(p) if os.path.isdir(p) else os.remove(p)
+
+    def test_a_container_that_runs_systemd_is_a_machine(self):
+        self.marker(self.lab.v4root, ".dockerenv")
+        self.marker(self.lab.v4root, "run/systemd/system/")
+        rc, out = self.lab.export("--passphrase-file", self.pf, "--only", "agents")
+        self.assertEqual(rc, 0, out)
+        self.assertNotIn("container", out)
+
+
+class ExportWithoutInstallFiles(_Lab_2):
+    """Wazuh 4.x installed without the installation assistant (with Ansible, for example) has no wazuh-install-files.tar:
+    the export asked where it was and could not go on. Now the passwords it would give are read where they can be (the
+    indexer's admin password from Filebeat's settings, the Server API's when it is still the 4.x package's own), and only
+    the others are asked at the terminal, never written anywhere. A file made by hand still works."""
+
+    NO_TAR = {"V4_INSTALL_FILES_TAR": ""}     # the lab names the file's place, as a person who sets it does: not here
+    FILEBEAT = ('output.elasticsearch:\n  hosts:\n  - 127.0.0.1\n\n  username: admin\n  password: "fake-v4-admin-password"\n'
+                '  ssl.certificate_authorities:\n    - /etc/pki/filebeat/root-ca.pem\n')
+
+    def setUp(self):
+        super().setUp()
+        os.remove(os.path.join(self.lab.v4root, "root", "wazuh-install-files.tar"))
+
+    def secrets_written(self):
+        home = self.lab.home(self.lab.v4root)
+        return [os.path.join(r, x) for r, _, fs in os.walk(home) for x in fs
+                for v in (b"fake-v4-admin-password", b"fake-v4-api-password") if v in open(os.path.join(r, x), "rb").read()]
+
+    def test_what_filebeat_and_the_package_default_give_needs_no_question(self):
+        write(os.path.join(self.lab.v4root, "etc", "filebeat", "filebeat.yml"), self.FILEBEAT)
+        self.lab.set_world(lambda w: w["v4"].__setitem__("api_password", "wazuh"))
+        rc, out = self.lab.export("--passphrase-file", self.pf, **self.NO_TAR)
+        self.assertEqual(rc, 0, out)
+        self.assertNotIn("wazuh-install-files.tar", out)
+        self.assertIn("Users: Server API users and roles; indexer users, roles and mappings", out)
+        self.assertEqual(self.secrets_written(), [])
+
+    def test_without_a_terminal_the_passwords_it_cannot_read_are_named_in_one_line(self):
+        rc, out = self.lab.export("--passphrase-file", self.pf, **self.NO_TAR)
+        self.assertEqual(rc, 2, out)
+        self.assertIn("Not started: this machine has no wazuh-install-files.tar, so the tool cannot read the Wazuh 4.x password of "
+                      "the indexer's admin user (V4_INDEXER_ADMIN_PASSWORD) and the Server API user wazuh (V4_API_PASSWORD): run "
+                      "the export in a terminal, where it asks for it, or give it in the variable named (or the file's place: "
+                      "V4_INSTALL_FILES_TAR=/path)", out)
+        self.assertNotIn("systemctl stop", open(os.path.join(self.lab.v4root, "fake", "calls.log")).read())
+        rc, out = self.lab.export("--passphrase-file", self.pf, V4_INDEXER_ADMIN_PASSWORD="fake-v4-admin-password",
+                                  V4_API_PASSWORD="fake-v4-api-password", **self.NO_TAR)
+        self.assertEqual(rc, 0, out)
+
+    def test_in_a_terminal_it_asks_only_what_it_cannot_read_and_writes_it_nowhere(self):
+        write(os.path.join(self.lab.v4root, "etc", "filebeat", "filebeat.yml"), self.FILEBEAT)
+        rc, out = self.lab.tty(self.lab.v4root, ["export", "--passphrase-file", self.pf],
+                               [(r"Password of the Wazuh 4\.x Server API user wazuh: ", "not-the-password"),
+                                (r"Password of the Wazuh 4\.x Server API user wazuh: ", "fake-v4-api-password")], **self.NO_TAR)
+        self.assertEqual(rc, 0, out)
+        self.assertIn("This machine has no wazuh-install-files.tar (the file the Wazuh 4.x installation assistant writes), so the "
+                      "tool asks for the Wazuh 4.x passwords it cannot read. They are used by this run only and written nowhere.", out)
+        self.assertNotIn("indexer user admin", out)              # Filebeat's settings gave it
+        self.assertEqual(out.count("Not accepted: type it again."), 1)
+        self.assertNotIn("fake-v4-api-password", out)
+        self.assertEqual(self.secrets_written(), [])
+
+    def test_a_file_made_by_hand_with_the_passwords_only_still_works(self):
+        d = os.path.join(self.lab.tmp, "hand", "wazuh-install-files")
+        write(os.path.join(d, "wazuh-passwords.txt"), "  indexer_username: 'admin'\n  indexer_password: 'fake-v4-admin-password'\n"
+                                                     "  api_username: 'wazuh'\n  api_password: 'fake-v4-api-password'\n")
+        tar = os.path.join(self.lab.v4root, "root", "wazuh-install-files.tar")
+        subprocess.run(["tar", "-cf", tar, "-C", os.path.dirname(d), "wazuh-install-files"], check=True)
+        os.chmod(tar, 0o600)
+        rc, out = self.lab.export("--passphrase-file", self.pf)
+        self.assertEqual(rc, 0, out)
+        self.assertNotIn("Password of", out)
+
+    def test_a_question_left_open_about_the_file_is_dropped_once_it_is_there(self):
+        """A run stopped (Ctrl-C) at "where is wazuh-install-files.tar" left the question open; the person then put the
+        file at its usual place, and the next run asked the question again."""
+        dec = os.path.join(self.lab.home(self.lab.v4root), "export-decisions.json")
+        os.makedirs(os.path.dirname(dec), exist_ok=True)
+        json.dump({"inputs": [{"id": "V4_INSTALL_FILES_TAR", "fill": ["path"], "path": None, "question": "Where is it?"}]}, open(dec, "w"))
+        self.test_a_file_made_by_hand_with_the_passwords_only_still_works()
+        self.assertEqual(json.load(open(dec)).get("inputs") or [], [])

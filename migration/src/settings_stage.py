@@ -517,6 +517,105 @@ def carry_agent_upgrade(v4, out):
     print("settings: the 4.x <agent-upgrade> carried to <task-manager>: %s" % ", ".join("%s %s" % kv for kv in sorted(vals.items())))
 
 
+# <global><agents_disconnection_time>: Wazuh 5.0.0 writes an agent's keep-alive at most once a minute
+# (remoted.control_keepalive_throttle, 60 s) and a Wazuh 5.0.0 agent notifies every 10 s, so an agent that answers can
+# look silent for up to 70 s; remoted warns when the throttle is half of the window or more. A 4.x window shorter than
+# DISCONNECTION_MIN (the wazuh-ansible 4.x role writes 20s) marks live agents disconnected most of the time: it is set to
+# the Wazuh 5.0.0 default instead.
+DISCONNECTION_MIN = 180
+DISCONNECTION_DEFAULT = "15m"
+
+
+def duration_seconds(v):
+    m = re.fullmatch(r"\s*(\d+)\s*([smhdw]?)\s*", v or "")
+    return int(m.group(1)) * {"": 1, "s": 1, "m": 60, "h": 3600, "d": 86400, "w": 604800}[m.group(2)] if m else None
+
+
+def raise_disconnection_time(out):
+    """The converted <global><agents_disconnection_time>, when shorter than DISCONNECTION_MIN, set to the Wazuh 5.0.0
+    default; the settings report's row says so. Returns the value replaced, or None."""
+    conf, md = os.path.join(out, "wazuh-manager.conf"), os.path.join(out, "report.md")
+    if not os.path.exists(conf):
+        return None
+    text = open(conf).read()
+    m = re.search(r"(<global>(?:(?!</global>).)*?<agents_disconnection_time>)\s*([^<]*?)\s*(</agents_disconnection_time>)", text, re.S)
+    secs = duration_seconds(m.group(2)) if m else None
+    if secs is None or secs >= DISCONNECTION_MIN:
+        return None
+    open(conf, "w").write(text[:m.start()] + m.group(1) + DISCONNECTION_DEFAULT + m.group(3) + text[m.end():])
+    if os.path.exists(md):
+        t = open(md).read()
+        t = re.sub(r"(?m)^(\| [^|]*/global(?:\[\d+\])?/agents_disconnection_time(?:\[\d+\])? \| )[a-z_]+( \| [^|]* \| )[^\n]*\|$",
+                   lambda r: r.group(1) + "raised_to_default" + r.group(2) + "Raised from %s to %s, the Wazuh 5.0.0 default. |" % (m.group(2), DISCONNECTION_DEFAULT), t)
+        open(md, "w").write(t)
+    DECIDED.append("agents_disconnection_time %s is set to %s, the Wazuh 5.0.0 default: Wazuh 5.0.0 agents keep alive about once "
+                   "a minute, so a time under %d minutes shows connected agents as disconnected" % (m.group(2), DISCONNECTION_DEFAULT, DISCONNECTION_MIN // 60))
+    print("settings: agents_disconnection_time %s raised to %s (under %d s, Wazuh 5.0.0 agents would show as disconnected)" % (
+        m.group(2), DISCONNECTION_DEFAULT, DISCONNECTION_MIN))
+    return m.group(2)
+
+
+# Enrollment stays as strict as Wazuh 5.0.0 installed it: a 4.x <auth> setting that opens enrollment (a 4.x install
+# enrolls without a password by default, <use_password>no</use_password>) is not carried, so no agent enrolls without a
+# password, during the import (before the agents are written, when it could take an ID the import needs) or after it.
+# The other <auth> settings are carried as before; a carried 4.x enrollment password (authd.pass) is put in place after
+# the agents by the identity stage. Each entry: the option, the value that opens enrollment.
+ENROLLMENT_OPENS = (("use_password", "no"), ("disabled", "no"))
+AUTH_KEPT = "auth-kept-5x.json"
+AUTH_RE = re.compile(r"<auth>.*?</auth>", re.S)
+
+
+def auth_block(text):
+    """(start, end) of the first <auth> section of a manager configuration outside comments, or None."""
+    bare = re.sub(r"<!--.*?-->", lambda m: " " * len(m.group(0)), text, flags=re.S)
+    m = AUTH_RE.search(bare)
+    return (m.start(), m.end()) if m else None
+
+
+def auth_value(text, opt):
+    span = auth_block(text)
+    if not span:
+        return None
+    m = re.search(r"<%s>\s*([^<]*?)\s*</%s>" % (opt, opt), text[span[0]:span[1]])
+    return m.group(1) if m else None
+
+
+def keep_5x_enrollment(out, base):
+    """A converted <auth> option that opens enrollment (ENROLLMENT_OPENS) gets back the value Wazuh 5.0.0 installed; the
+    settings report's row says "kept the Wazuh 5.0.0 rule", and AUTH_KEPT records it for the To-do list. Returns
+    {option: [4.x value, Wazuh 5.0.0 value]}."""
+    conf, inst = os.path.join(out, "wazuh-manager.conf"), os.path.join(base or "", "wazuh-manager.conf")
+    if not (os.path.exists(conf) and os.path.exists(inst)):
+        return {}
+    text, installed = open(conf).read(), open(inst).read()
+    kept = {}
+    for opt, opens in ENROLLMENT_OPENS:
+        mine, theirs = auth_value(text, opt), auth_value(installed, opt)
+        if mine is None or mine.lower() != opens or (theirs or "").lower() == opens:
+            continue
+        s, e = auth_block(text)
+        blk = text[s:e]
+        blk = re.sub(r"(<%s>)\s*[^<]*?\s*(</%s>)" % (opt, opt), lambda m: m.group(1) + theirs + m.group(2), blk, count=1) if theirs \
+            else re.sub(r"[ \t]*<%s>\s*[^<]*?\s*</%s>[ \t]*\n?" % (opt, opt), "", blk, count=1)
+        text = text[:s] + blk + text[e:]
+        kept[opt] = [mine, theirs or "its default"]
+    if not kept:
+        return {}
+    open(conf, "w").write(text)
+    with open(os.path.join(out, AUTH_KEPT), "w") as f:
+        json.dump(kept, f)
+    md = os.path.join(out, "report.md")
+    if os.path.exists(md):
+        t = open(md).read()
+        for opt in kept:
+            t = re.sub(r"(?m)^(\| [^|]*/auth(?:\[\d+\])?/%s(?:\[\d+\])? \| )[a-z_]+( \| [^|]* \| )[^\n]*\|$" % re.escape(opt),
+                       lambda r: r.group(1) + "kept_wazuh_rule" + r.group(2) + "Kept the Wazuh 5.0.0 value %s. |" % kept[opt][1], t)
+        open(md, "w").write(t)
+    print("settings: enrollment keeps the Wazuh 5.0.0 rule (%s): no agent enrolls without a password" % ", ".join(
+        "%s %s, not the 4.x %s" % (o, v[1], v[0]) for o, v in sorted(kept.items())))
+    return kept
+
+
 def cmd_convert(a):
     d = read_decisions(a.decisions)
     if os.path.exists(a.out):
@@ -525,6 +624,9 @@ def cmd_convert(a):
     stock_note(a.stock, out)
     write_decisions(a.decisions, d)
     print_refused(a.decisions)
+    if not open_:
+        raise_disconnection_time(out)
+        keep_5x_enrollment(out, a.base)
     for line in DECIDED:
         print("decided by the tool: %s." % line)
     if open_:

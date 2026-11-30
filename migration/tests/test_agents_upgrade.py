@@ -584,7 +584,7 @@ class AgentAddresses(unittest.TestCase):
     of another host was moved: requested with no option. One that dials a name pointed to 5.x keeps dialling it: the
     certificate must carry it, said in plain words, and --agents-moved is not offered as the way for that."""
 
-    def preflight(self, dialed, status="active", allow=False, local="198.51.100.7"):
+    def preflight(self, dialed, status="active", allow=False, local="198.51.100.7", moved=None):
         mf = {"version": "v5.0.0", "nodes": {"node01": {
             "type": "master", "ip": "198.51.100.7", "poll_interval": 900, "task_manager": {},
             "remote": {"legacy": {"enabled": True}, "https": {"bind_addr": "0.0.0.0", "port": 1517, "verification_mode": "none"}},
@@ -597,17 +597,29 @@ class AgentAddresses(unittest.TestCase):
         a = types.SimpleNamespace(target="v5.0.0", poll_interval=None, wpk_repo="repo", step_wpk_repo=None, agents=None, groups=None,
                                   package_type=None, step_version=None, include_stale=False, include_disconnected=status != "active",
                                   allow_cert_mismatch=allow, listener_host="h", api="https://localhost:55000", canary_key="platform",
-                                  batch_size=50, macos_anchor_placed=False, node_address=None)
+                                  batch_size=50, macos_anchor_placed=False, node_address=None, moved=moved)
         with mock.patch.dict(os.environ, {"FLEET_LOCAL_ADDRESSES": local}), \
                 mock.patch.object(FU_4, "manager_facts", lambda api: mf), mock.patch.object(FU_4, "fleet", lambda api, *x: agents), \
                 mock.patch.object(FU_4, "repo_has", lambda *x, **k: (True, "")), mock.patch.object(FU_4, "probe_listener", lambda *x: (True, "ok", "TLSv1.3")), \
                 mock.patch.object(FU_4, "socket", types.SimpleNamespace(getaddrinfo=lambda *x: [], create_connection=None, gethostname=lambda: "new5")):
             return FU_4.preflight(None, a, facts)["plan"]["003"]
 
-    def test_a_connected_agent_that_dialled_another_hosts_address_needs_no_option(self):
+    def test_a_connected_agent_that_dialled_another_hosts_address_is_not_asked_on_a_guess(self):
+        """Connected to Wazuh 5.0.0 proves nothing about the address it dials: an Elastic IP moved to the new host
+        reaches it too, and a Windows agent then upgraded and was cut off. It is asked only when named (--agents-moved),
+        and the line says what to do in plain words."""
         e = self.preflight("203.0.113.40")
+        self.assertEqual(e["skip"], FU_4.CERT_WORDS % ("203.0.113.40", "203.0.113.40", "003"))
+        self.assertIn('add 203.0.113.40 to the certificate (migration guide, "The address your agents dial is not in the '
+                      'certificate"), then run again', e["skip"])
+        e = self.preflight("203.0.113.40", moved="003")
         self.assertIsNone(e["skip"])
-        self.assertTrue(any("connected to Wazuh 5.0.0" in w for w in e["warn"]))
+        self.assertTrue(any("you said its manager address was changed (--agents-moved 003)" in w for w in e["warn"]))
+
+    def test_the_to_do_line_ends_with_the_command(self):
+        t = REPORT.todo_agent("003", "ag2", FU_4.CERT_WORDS % ("203.0.113.40", "203.0.113.40", "003"), "./wazuh-migrate.sh")
+        self.assertTrue(t.startswith("003 (ag2): it reaches the manager at 203.0.113.40, which the Wazuh 5.0.0 certificate"), t)
+        self.assertTrue(t.endswith("run: sudo ./wazuh-migrate.sh import --upgrade-agents --agents-moved 003"), t)
 
     def test_a_name_pointed_to_5x_must_be_in_the_certificate_and_says_how(self):
         e = self.preflight("mgr2.acme.example")

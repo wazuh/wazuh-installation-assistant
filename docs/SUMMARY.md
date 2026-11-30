@@ -47,6 +47,7 @@
 - [Migration from 4.x](guide/migration/migration.md)
   - [All in one](guide/migration/all-in-one.md)
   - [Clusterized](guide/migration/clusterized.md)
+  - [Deployment types](guide/migration/deployments.md)
   - [Before you start](guide/migration/before-you-start.md)
   - [Export from Wazuh 4.x](guide/migration/export.md)
   - [Install Wazuh 5.0.0](guide/migration/install-5x.md)

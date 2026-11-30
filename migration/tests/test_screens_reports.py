@@ -143,9 +143,9 @@ class ShortScreens(_ScreensLab):
         self.assertRegex(lines[8], r"^Export finished\. The file: \S+\.tar\.gz\.gpg \(\S+\)\.$")
         # The short stop in one sentence
         self.assertEqual(lines[9], "Wazuh 4.x is stopped, so nothing arrives after the copy. %sTo start it again meanwhile, sudo "
-                                   "systemctl start wazuh-manager filebeat (then export again just before you switch)." % KEEP_LINE)
+                                   "systemctl enable --now wazuh-manager filebeat (then export again just before you switch)." % KEEP_LINE)
         self.assertRegex(lines[10], r"^Next: copy the file to the Wazuh 5\.0\.0 machine \(keep it safe: it holds your agents' keys\), "
-                                    r"then run there: sudo \S+ import wazuh-export-\S+\.tar\.gz\.gpg$")
+                                    r"then run there, with the place you copied it to: sudo \S+ import /\S+/wazuh-export-\S+\.tar\.gz\.gpg$")
         self.assertRegex(lines[11], r"^Details: \S+/export-\d{8}-\d{6}/report\.md$")
         self.assertEqual(len(lines), 12)
         rep = open(lines[11].split(" ", 1)[1]).read()
@@ -1109,11 +1109,14 @@ class TheSameMachineHasNothingToPoint(_ScreensLab):
         self.assertNotIn("point the address they use to this machine", rep)
 
     def test_agents_of_another_address_are_still_told_to_point(self):   # guard: new machines
+        """... and the line names the address they use (an Elastic IP on an AMI), not only this machine's private one."""
         self.lab.set_world(lambda w: w["v4"].__setitem__("dials", {i: ["192.0.2.99"] for i in w["v4"]["agents"]}))
         f, _ = self.export()
         rc, out = self.lab.import_(f, "--passphrase-file", self.pf, **SHORT)
         self.assertEqual(rc, 0, out)
-        self.assertRegex(out, r"(?m)^  \d\. Point your agents to this machine( \(\S+\))?, then run: sudo \S+ import --upgrade-agents$")
+        self.assertRegex(out, r"(?m)^  \d\. Point your agents to this machine: move the address they use \(192\.0\.2\.99\) to it, "
+                              r"for example an Elastic IP, a NAT rule or a DNS name, or change it on each agent to \S+, then run: "
+                              r"sudo \S+ import --upgrade-agents$")
         self.assertNotIn("already use the address", out)
 
     def test_unit_some_connected_and_the_line_goes_after_the_upgrade(self):
@@ -1130,11 +1133,13 @@ class TheSameMachineHasNothingToPoint(_ScreensLab):
                                "to change on it. Once it shows as connected, run: sudo ./wazuh-migrate.sh import "
                                "--upgrade-agents (it upgrades the connected ones too)"])
         self.assertTrue(REPORT.AGENT_TODO.match("3. " + out[0]))
-        # an agent that used another address too: pointed, as before
+        # an agent that used another address too: pointed, and that address named (moving it here is the change)
         json.dump({"agents": {"001": {"status": "active", "dialed": ["192.0.2.51"]},
                               "002": {"status": "active", "dialed": ["192.0.2.51", "manager.example.com"]}}}, open(facts, "w"))
         out = REPORT.agents_todo("./wazuh-migrate.sh", False, "", "192.0.2.51", st, facts, ["192.0.2.51", "aio"])
-        self.assertTrue(out[0].startswith("Point the 1 agent not connected yet to this machine (192.0.2.51)"), out)
+        self.assertTrue(out[0].startswith("Point the 1 agent not connected yet to this machine: move the address they use "
+                                          "(manager.example.com) to it, for example an Elastic IP, a NAT rule or a DNS name, or "
+                                          "change it on each agent to 192.0.2.51, then run:"), out)
 
 
 class OnlyARestartAfterTheAgentsIsSaid(_ScreensLab):
@@ -1361,3 +1366,88 @@ class TheTargetIsWazuh500(_ScreensLab):
             self.assertEqual(_target_5x(t), [], k)
             self.assertIsNone(NEWER_TOOL.search(t), k)
         self.assertIn("Wazuh 5.0.0", out_i)
+
+
+class TheDeploymentsPage(unittest.TestCase):
+    """The guide's page "Deployment types": which deployments the tool covers (the installation assistant, Ansible; AMI
+    and OVA from the lab), and Docker and Kubernetes, which it does not, with their own 5.0.0 migration guides and one
+    plain line why. Linked from "Before you start" and "Migration from 4.x", listed in SUMMARY.md, and named by the
+    tool's refusal on a Docker host or inside a container."""
+
+    PAGE = os.path.join(_DOCS, "guide", "migration", "deployments.md")
+    LAB = "TO BE FILLED FROM LAB"
+
+    def test_the_page_and_its_sections(self):
+        t = open(self.PAGE).read()
+        self.assertTrue(t.startswith("# Deployment types\n"))
+        heads = re.findall(r"(?m)^## (.+)$", t)
+        self.assertEqual(heads, ["Installation assistant", "AMI and OVA", "Ansible", "Docker and Kubernetes"])
+        w = guide("deployments")
+        for url in ("https://github.com/wazuh/wazuh-docker/blob/5.0.0/docs/ref/migration.md",
+                    "https://github.com/wazuh/wazuh-kubernetes/blob/5.0.0/docs/ref/migration.md"):
+            self.assertIn(url, t)
+        self.assertIn("The tool does not migrate Wazuh in Docker or Kubernetes: there the services run in containers, and the "
+                      "tool needs packages and system services on the machine.", w)
+        self.assertNotIn("newer", t)
+        self.assertEqual(_target_5x(t), [])
+
+    def test_it_is_linked_and_listed(self):
+        for page in ("before-you-start", "migration"):
+            self.assertIn("[Deployment types](./deployments.md)", open(os.path.join(_DOCS, "guide", "migration", page + ".md")).read(), page)
+        sp = os.path.join(os.path.dirname(SRC), "export", "summary_patch.py")
+        if not os.path.isfile(sp):
+            self.skipTest("summary_patch.py is not beside this tree (the exported repository lists the page in docs/SUMMARY.md)")
+        line = "  - [Deployment types](guide/migration/deployments.md)\n"
+        fresh = ("- [Run Tests](dev/run-tests/run-tests.md)\n- [Glossary](ref/glossary.md)\n- [Migration from 4.x](guide/migration/migration.md)\n"
+                 "  - [All in one](guide/migration/all-in-one.md)\n  - [Clusterized](guide/migration/clusterized.md)\n")
+        with tempfile.TemporaryDirectory() as d:
+            for name, text in (("fresh", fresh), ("patched", None)):
+                src, out = os.path.join(d, name + ".md"), os.path.join(d, name + ".out")
+                if text is None:          # a SUMMARY.md an earlier version patched: the page is added to it
+                    text = open(os.path.join(d, "fresh.out")).read().replace(line, "")
+                open(src, "w").write(text)
+                p = subprocess.run([sys.executable, sp, src, out], capture_output=True, text=True)
+                self.assertEqual(p.returncode, 0, p.stderr)
+                got = open(out).read()
+                self.assertEqual(got.count(line), 1, got)
+                self.assertLess(got.index("(guide/migration/clusterized.md)"), got.index(line))
+                self.assertLess(got.index(line), got.index("(guide/migration/before-you-start.md)"))
+            p = subprocess.run([sys.executable, sp, os.path.join(d, "fresh.out"), os.path.join(d, "again.out")], capture_output=True, text=True)
+            self.assertEqual(open(os.path.join(d, "again.out")).read(), open(os.path.join(d, "fresh.out")).read())
+
+    def test_the_tools_refusals_name_it(self):
+        src = open(os.path.join(SRC, "migrate.sh")).read()
+        self.assertIn('NOT_HERE="Wazuh in Docker or Kubernetes is not migrated with this tool: see the migration guide, \\"Deployment types\\""', src)
+        self.assertEqual(src.count("$NOT_HERE"), 3)          # the container line, the export's and the import's "not installed"
+
+    def test_no_section_waits_for_the_lab(self):
+        """Fails while a section still holds the lab's placeholder: the AMI and OVA results fill it before the page ships."""
+        left = [n for n, l in enumerate(open(self.PAGE), 1) if self.LAB in l]
+        self.assertEqual(left, [], "deployments.md still waits for the lab on line(s) %s" % left)
+
+
+class EachAgentIsCountedOnce(unittest.TestCase):
+    """A second --upgrade-agents run: 002 (upgraded by the first run, settled at the start of this one) and 003 already
+    on Wazuh 5.0.0, 001 still on 4.x. The screen said "Agents upgraded: 1 of 2", then "Agents on Wazuh 5.0.0: 3 of 3;
+    waiting for 001" while 001 was on 4.x, then "4 of 4": 002 was counted twice."""
+
+    def test_the_counts_agree(self):
+        scr = _Screen_2()
+        a = CON_2.Agents(scr)
+        for l in ("2026-11-30T17:11:05Z [002] upgraded: v5.0.0 (connected again)",
+                  "upgrade plan: 1 agent(s) to upgrade in this run; 3 in all, 2 already on Wazuh 5.0.0, 0 never connected",
+                  "  wave 0 (one canary per operating system): 001",
+                  "2026-11-30T17:11:13Z [001] requested: v5.0.0 (step 1 of 1)"):
+            a.line(l)
+        a.last = 0
+        a.line("2026-11-30T17:12:13Z waiting for 1 agent(s): 001 (e29a-lin) requested, requested 60s ago, due by "
+               "2026-11-30T17:31:13Z; the manager offers an upgrade to a 4.x agent on its poll, every 900s")
+        a.line("2026-11-30T17:25:05Z [001] upgraded: v5.0.0")
+        said = [l for l in scr.lines if "Agents" in l]
+        self.assertTrue(said, scr.lines)
+        self.assertTrue(said[0].startswith("   Agents on Wazuh 5.0.0: 2 of 3 (2 of them before this run); waiting for 001"), said)
+        self.assertEqual(said[-1], "   Agents on Wazuh 5.0.0: 3 of 3")
+        for l in said:
+            n, tot = map(int, re.search(r": (\d+) of (\d+)", l).groups())
+            self.assertLessEqual(n, tot, l)
+            self.assertEqual(tot, 3, l)
