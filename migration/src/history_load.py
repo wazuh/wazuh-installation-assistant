@@ -887,7 +887,7 @@ def load_registry(a):
 
 def cmd_apply(api, a, b):
     T0 = time.time()
-    ATTACHED_NOW.clear(); FOREIGN.clear(); DONE_NOW.clear(); LATER.clear()
+    ATTACHED_NOW.clear(); FOREIGN.clear(); DONE_NOW.clear(); LATER.clear(); UNCHECKED.clear()
     sdir = state_dir(a, b)
     os.makedirs(sdir, mode=0o700, exist_ok=True)
     cluster, j, load, expired, loaded = cmd_plan(api, a, b, write_journal=True)
@@ -912,10 +912,19 @@ def cmd_apply(api, a, b):
     pol = policy_body(a)
     pol["policy"]["description"] = "migrated 4.x alerts are deleted %s after the newest day they hold." % a.retention
     before = policy_age(o) if s == 200 else None
-    put = must(api("PUT", "/_plugins/_ism/policies/%s%s" % (POLICY, q), pol), "PUT policy")
-    a.policy_seq = put.get("_seq_no") if isinstance(put, dict) else None
+    # E20-aio-same: the same retention is not written again (a new version made every month ISM had not started yet
+    # look changed, and the screen said they get it within a few minutes)
+    a.policy_kept = s == 200 and same_policy(o, pol)
+    if a.policy_kept:
+        a.policy_seq, a.policy_term = o.get("_seq_no"), o.get("_primary_term")
+    else:
+        put = must(api("PUT", "/_plugins/_ism/policies/%s%s" % (POLICY, q), pol), "PUT policy")
+        a.policy_seq = put.get("_seq_no") if isinstance(put, dict) else None
+        a.policy_term = put.get("_primary_term") if isinstance(put, dict) else None
+    a.settled = a.policy_kept and settled(a)
     out("pipeline %s, retention policy %s (%s from the data date, no ism_template)%s" % (
-        PIPELINE, POLICY, a.retention, "; it was %s: every old-alerts index moves to %s" % (before, a.retention) if before and before != a.retention else ""))
+        PIPELINE, POLICY, a.retention, "; unchanged, not written again" if a.policy_kept else
+        "; it was %s: every old-alerts index moves to %s" % (before, a.retention) if before and before != a.retention else ""))
     present = target_present(api)
     for month in expired:     # partial targets of a month that expired before its load completed: never kept
         for dst in (MAIN_PREFIX + month, CLOUD_PREFIX + month):
@@ -1047,6 +1056,7 @@ def cmd_apply(api, a, b):
         for dst in targets:
             finish_target(api, a, dst)
     retention_everywhere(api, a, b, j, loaded, ret)
+    record_settled(a)
     out("apply finished in %.1fs (%.0f docs/s end to end); not loaded: %s" % (
         time.time() - T0, sum(b.months[k]["docs"] for k in load) / max(time.time() - T0, 0.001),
         ", ".join("%s (expired before the load)" % k for k in expired) or "nothing"))
@@ -1167,6 +1177,43 @@ def held_age(api, dst):
 
 DONE_NOW = {}             # index -> what this run did with its retention (each index is handled once per run)
 LATER = set()             # indices ISM moves to this run's retention at its next check (within a few minutes)
+UNCHECKED = set()         # indices whose retention could not be checked by this run
+
+
+def same_policy(o, pol):
+    """E20-aio-same: the policy on the indexer deletes at the age this run sets, with the same states (ISM adds its own
+    fields when it returns a policy, so the bodies are not compared whole)."""
+    have, want = (o or {}).get("policy") or {}, pol["policy"]
+    return (policy_age(o) == policy_age(pol) and have.get("default_state") == want["default_state"]
+            and [x.get("name") for x in have.get("states") or []] == [x["name"] for x in want["states"]])
+
+
+def settled(a):
+    """E20-aio-same: an earlier run handled every old-alerts index at the version the indexer holds now (the record it
+    wrote then names that version), so an index ISM has not started yet starts on this same retention: nothing to move.
+    No record, another version (a run stopped before its moves, someone edited the policy) or a month an earlier run
+    could not check: every month not started yet is moved, as before."""
+    p = getattr(a, "retention_record", None)
+    try:
+        r = json.load(open(p)) if p else None
+    except (OSError, ValueError):
+        return False
+    return isinstance(r, dict) and r.get("retention") == a.retention and r.get("seq") == a.policy_seq \
+        and r.get("term") == a.policy_term and a.policy_seq is not None
+
+
+def record_settled(a):
+    """The record settled() reads: written once every index was handled at this version; removed when one could not be."""
+    p = getattr(a, "retention_record", None)
+    if not p:
+        return
+    if UNCHECKED or a.policy_seq is None:
+        try:
+            os.unlink(p)
+        except FileNotFoundError:
+            pass
+        return
+    write_json(p, {"retention": a.retention, "seq": a.policy_seq, "term": a.policy_term})
 
 
 def change_to_ours(api, a, dst, have=None):
@@ -1199,6 +1246,7 @@ def change_to_ours(api, a, dst, have=None):
                     _detail("attach the retention policy to %s again" % dst, s3, r3)
                     break
                 time.sleep(ISM_POLL_S)
+    UNCHECKED.add(dst)
     out("UNCHECKED %s" % dst)
     out("  %s: its retention could not be checked now; the next import checks it again" % dst)
     return "unchecked"
@@ -1242,7 +1290,12 @@ def _on_policy(api, a, dst, ex_):
     have = e.get("policy_seq_no")
     if have is None:
         # attached by an earlier run and not started yet: ISM starts it on the version it was attached with
-        return "attached" if dst in ATTACHED_NOW else change_to_ours(api, a, dst)
+        if dst in ATTACHED_NOW:
+            return "attached"
+        if getattr(a, "settled", False):    # E20-aio-same: that version is this run's (the same retention, not rewritten)
+            out("  %s: not started by the indexer yet; it starts on this same retention (%s)" % (dst, a.retention))
+            return "current"
+        return change_to_ours(api, a, dst)
     seq = getattr(a, "policy_seq", None)
     if (e.get("state") or {}).get("name") == "delete" or (seq is not None and int(have) == int(seq)):
         return "current"
@@ -1596,6 +1649,8 @@ def main():
                     help="whether the 4.x agent registry was imported into 5.0; if not, wazuh.agent.id is not filled")
     ap.add_argument("--agent-registry", help="H1: JSON {agents: {id: {name, groups}}} of the 4.x registry, for the group stamp")
     ap.add_argument("--retention", default="365d")
+    ap.add_argument("--retention-record", help="E20: where apply records the policy version every index was handled at "
+                    "(kept across imports, so an unchanged retention moves nothing)")
     ap.add_argument("--priority", type=int, default=500)
     ap.add_argument("--workers", type=int, default=4)
     ap.add_argument("--bulk-docs", type=int, default=2000)

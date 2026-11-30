@@ -244,6 +244,11 @@ class WrongPassphraseAskedAgainGap13(_Lab):
         self.assertIn("That passphrase does not open this file: try again (1 of 3 tries used).", out)
         self.assertEqual(out.count("Passphrase of the export file:"), 2)
         rc, out = self.lab.tty(self.lab.v5root, ["import", f, "--only", "agents"], [(r"Passphrase of the export file: ", PASS)])
+        # B10 (J-C): the explanation left the short screen for the report (and the long output, --verbose)
+        self.assertNotIn("The passphrase is asked on every run", out)
+        self.assertIn("The passphrase is asked on every run: the file's content is never kept unencrypted between runs",
+                      open(os.path.join(self.lab.home(self.lab.v5root), "import", "report.md")).read())
+        rc, out = self.lab.tty(self.lab.v5root, ["import", f, "--only", "agents", "--verbose"], [(r"Passphrase of the export file: ", PASS)])
         self.assertIn("The passphrase is asked on every run: the file's content is never kept unencrypted between runs", out)
 
 

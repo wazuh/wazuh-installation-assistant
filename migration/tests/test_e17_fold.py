@@ -205,9 +205,14 @@ class CtrlCSaysStoppingAtOnceItem2(_Lab):
         rc, screen = self.lab.tty(self.lab.v5root, ["import", given, "--passphrase-file", self.pf],
                                   [(r"Loading your old alerts", "\x03")], FAKE_HISTORY_SLEEP="40", FAKE_HISTORY_SLOW_STOP="8")
         self.assertEqual(rc, 130, screen)
-        m1 = re.search(r"(\d\d):(\d\d):(\d\d) +Stopping \(Ctrl-C\)", screen)
-        m2 = re.search(r"(\d\d):(\d\d):(\d\d) +Stopped \(Ctrl-C\)", screen)
-        self.assertTrue(m1 and m2, screen[-1500:])
+        self.assertRegex(screen, r"(?m)^Stopping \(Ctrl-C\)")
+        self.assertRegex(screen, r"(?m)^Stopped \(Ctrl-C\)")
+        # B10 (J-C): the short screen has no time on its lines; the run's log has both lines with theirs
+        logs = os.path.join(self.lab.home(self.lab.v5root), "import", "logs")
+        log = open(os.path.join(logs, sorted(x for x in os.listdir(logs) if re.match(r"^run-\d+\.log$", x))[-1])).read()
+        m1 = re.search(r"\[\d{4}-\d\d-\d\dT(\d\d):(\d\d):(\d\d)Z\] \(console\) Stopping \(Ctrl-C\)", log)
+        m2 = re.search(r"\[\d{4}-\d\d-\d\dT(\d\d):(\d\d):(\d\d)Z\] Stopped \(Ctrl-C\)", log)
+        self.assertTrue(m1 and m2, log[-1500:])
         sec = lambda m: int(m.group(1)) * 3600 + int(m.group(2)) * 60 + int(m.group(3))
         self.assertGreaterEqual((sec(m2) - sec(m1)) % 86400, 6, screen[-2500:])
         self.assertIn("run the same command again: sudo %s import %s" % (re.search(r"sudo (\S+) import", screen).group(1), given), screen)
@@ -340,9 +345,9 @@ class NoLineClaimsWorkNotDoneItem4(_Lab):
 
     def test_a_rerun_of_the_same_file_says_what_an_earlier_run_loaded_and_no_restart(self):
         f, _ = self.export()
-        rc, out = self.import_(f, "--quiet")
+        rc, out = self.import_(f)               # B10: the long output (the short screen leaves these lines to the report)
         self.assertIn("restarted once", out)                 # the first import inserted the agents (fake: one restart)
-        rc, out = self.import_(f, "--quiet")
+        rc, out = self.import_(f)
         self.assertNotIn("restarted", out)
         self.assertIn("Loaded by an earlier run of this file:", out)
         self.assertNotIn("Indexer users and roles created", out)
@@ -397,7 +402,7 @@ class TheFirstImportSaysWhereToPointTheAgentsItem6(_Lab):
 
     def test_agents_still_on_4x_get_where_to_point_and_the_next_command(self):
         f, _ = self.export()
-        rc, out = self.import_(f, "--quiet", FAKE_NEVER="001 002 003")
+        rc, out = self.import_(f, FAKE_NEVER="001 002 003")      # B10: the long output (the short screen: its To do list)
         self.assertRegex(out, r"Agents: Agents management > Summary\. 2 still report to Wazuh 4\.x: point the address they use to this "
                               r"machine[^;]*; 1 never connected\.")       # never-01 never connected on 4.x either
         self.assertIn("Next: once they show as connected in Wazuh 5.x, upgrade them to Wazuh 5.x: sudo", out)
@@ -434,9 +439,10 @@ class TheWaitSaysWhyAndWhenItemC4P5(unittest.TestCase):
         self.wait(a)
         self.wait(a)
         first, second = a.screen.lines
-        self.assertEqual(first, "   Agents upgraded: 2 of 3; waiting for 003: a Wazuh 4.x agent gets its upgrade when it next checks in, "
-                                "every 15 min; this run stops waiting tomorrow at 02:22 UTC at the latest")
-        self.assertEqual(second, "   Agents upgraded: 2 of 3; waiting for 003 (it checks in every 15 min); this run stops waiting "
+        # B10 (E22 item 6): with agents already on Wazuh 5.x, the line counts agents on Wazuh 5.x, as the last line does
+        self.assertEqual(first, "   Agents on Wazuh 5.x: 2 of 3 (2 of them before this run); waiting for 003: a Wazuh 4.x agent gets "
+                                "its upgrade when it next checks in, every 15 min; this run stops waiting tomorrow at 02:22 UTC at the latest")
+        self.assertEqual(second, "   Agents on Wazuh 5.x: 2 of 3; waiting for 003 (it checks in every 15 min); this run stops waiting "
                                  "tomorrow at 02:22 UTC at the latest")
 
     def test_never_connected_is_said_only_when_there_are_some(self):
@@ -449,7 +455,7 @@ class TheWaitSaysWhyAndWhenItemC4P5(unittest.TestCase):
         a = self.agents()
         a.line("upgrade plan: 1 agent(s) to upgrade in this run; 4 in all, 3 already on 5.x, 1 never connected")
         a.line("2026-11-27T21:18:00Z [004] upgraded: reports v5.0.0, active")
-        self.assertTrue(a.screen.lines[-1].startswith("   Agents upgraded: 4 of 4"), a.screen.lines)
+        self.assertTrue(a.screen.lines[-1].startswith("   Agents on Wazuh 5.x: 4 of 4"), a.screen.lines)
 
     def test_a_failed_agent_is_said_when_it_fails_in_plain_words(self):
         a = self.agents()
@@ -487,6 +493,9 @@ class PlainAgentWordsItemC5P4(_Lab):
         self.import_(f)
         self.lab.set_world(lambda w: w["v5"].__setitem__("connected", ["001", "002"]))
         rc, out = self.lab.import_("--upgrade-agents", "--quiet", FAKE_UPGRADE_FAIL="002", FAKE_NEVER="003")
+        # B10 (J-C): each agent's line is in the report (and the long output); the short screen has the failed one in its list
+        self.assertIn("  1. 002 (db-01): not upgraded, still on Wazuh 4.x: its installer stopped", out)
+        out += open(os.path.join(self.lab.home(self.lab.v5root), "import", "report.md")).read()
         self.assertIn("001 (web-01): upgraded to Wazuh 5.x and connected securely to your manager", out)    # E18 A5 words
         self.assertIn("002 (db-01): not upgraded, still on Wazuh 4.x: its installer stopped; most often the address", out)   # E18 R2
         self.assertNotIn("Upgrade failed", out)
@@ -573,7 +582,8 @@ class AnAgentOn5xThatDoesNotConnectIsNotToldToMoveP4(_Lab):
         self.lab.set_world(lambda w: w["v5"].__setitem__("connected", ["002"]))
         self.lab.set_world(lambda w: w["v4"]["indices"]["wazuh-alerts-4.x-2026.11.26"].append("e17-p4"))
         f2, _ = self.export()
-        rc, out = self.import_(f2, "--quiet", FAKE_NEVER="003")
+        rc, out = self.import_(f2, FAKE_NEVER="003")    # B10: the long output; the short screen says it in its To do list
+        self.assertIn("Agent 001 is on Wazuh 5.x but does not connect: the log on the agent (ossec.log) says why", out)
         where = out.split("Where to look")[-1]
         self.assertIn("1 on Wazuh 5.x but not connecting (001)", where)
         self.assertNotIn("disconnected until", where)

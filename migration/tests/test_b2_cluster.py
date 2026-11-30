@@ -31,8 +31,10 @@ PASS = fakehost.PASS
 
 
 def tree_digest(root, skip=("fake",)):
+    # B10: os.walk itself, not sorted(os.walk(...)): sorting read the whole walk first, so the skip never applied (the
+    # fake stubs' own files, which the export's stop of Wazuh 4.x now writes, were counted)
     h = hashlib.sha256()
-    for r, ds, fs in sorted(os.walk(root)):
+    for r, ds, fs in os.walk(root):
         ds[:] = sorted(d for d in ds if os.path.relpath(os.path.join(r, d), root) not in skip)
         for f in sorted(fs):
             p = os.path.join(r, f)
@@ -117,16 +119,22 @@ class ClusterExport(_C):
         before = {n: tree_digest(r) for n, r in roots.items()}
         f, out = self.export()
         self.assertEqual({n: tree_digest(r) for n, r in roots.items()}, before)
-        self.assertNotRegex(open(os.path.join(self.lab.v4root, "fake", "calls.log")).read(), r"systemctl (stop|restart|disable)")
+        # B10 (J-B): the export stops wazuh-manager and filebeat on every manager before it copies, and nothing else
+        self.assertNotRegex(open(os.path.join(self.lab.v4root, "fake", "calls.log")).read(), r"systemctl (restart|disable|start)")
+        self.assertEqual(re.findall(r"systemctl stop (\S+)", open(os.path.join(self.lab.v4root, "fake", "calls.log")).read()), ["wazuh-manager", "filebeat"])
         for n in self.lab.n4:
-            if n != "master-4":
+            if n == "worker-4":
+                self.assertEqual(open(os.path.join(roots[n], "fake", "calls.log")).read(), "systemctl stop wazuh-manager\nsystemctl stop filebeat\n", n)
+            elif n != "master-4":
                 self.assertEqual(open(os.path.join(roots[n], "fake", "calls.log")).read(), "", n)
-        # over SSH only reads: the access check, then remote.sh facts (every node) and settings4 (the worker)
+        # over SSH only reads: the access check, then remote.sh facts (every node) and settings4 (the worker); stop4 (the worker)
         ops = re.findall(r"remote\.sh (\w[\w-]*)", self.lab.ssh_calls())
-        self.assertEqual(sorted(set(ops)), ["facts", "settings4"])
+        self.assertEqual(sorted(set(ops)), ["facts", "settings4", "stop4"])
+        self.assertEqual(re.findall(r"(\S+) \S+ .*remote\.sh stop4", self.lab.ssh_calls()), ["192.0.2.11"])
         self.assertIn("192.0.2.11 root  true", self.lab.ssh_calls())
         self.assertNotRegex(self.lab.ssh_calls(), r"192\.0\.2\.10 ")          # the master is this host: no SSH to itself
-        self.assertIn("This is the master of a Wazuh 4.x cluster: every node is read from here; nothing on any node changes.", out)
+        self.assertIn("This is the master of a Wazuh 4.x cluster: every node is read from here; nothing on any node changes until the "
+                      "copy, then every manager is stopped.", out)
         self.assertIn("The Wazuh 4.x cluster: master master-4 (192.0.2.10); worker(s) worker-4 (192.0.2.11); indexer node(s) "
                       "idx-4a (192.0.2.21), idx-4b (192.0.2.22); dashboard dash-4 (192.0.2.31).", out)
         self.assertIn("Settings: the manager configuration of the master and of the worker worker-4", out)
@@ -493,7 +501,8 @@ class FileFormat(unittest.TestCase):
 # ================================================================================================ the terminal walk
 class Walk(_C):
     """A cluster export and import in a pseudo-terminal, as a person runs them: the SSH question at the prompt (a wrong
-    key first, refused at once, then the right one), the passphrase, the questions taken with Enter."""
+    key first, refused at once, then the right one), the passphrase. B10 (J-A, J-B, J-C): no other question (the tool
+    takes its recommended answers), every 4.x manager stopped before the copy, the short screen."""
 
     def test_export_and_import_of_a_cluster_in_a_terminal(self):
         ans4 = [(r"SSH user \[root\]: ", ""), (r"Private key \[[^\]]*\]: ", self.lab.wrong_key), (r"Port \[22\]: ", ""),
@@ -504,14 +513,18 @@ class Walk(_C):
         self.assertIn("The SSH key was refused by worker-4 (192.0.2.11)", ex)
         f = re.search(r"The file: (\S+) \(", ex).group(1)
         ans5 = [(r"Passphrase of the export file: ", PASS), (r"SSH user \[root\]: ", ""), (r"Private key \[[^\]]*\]: ", self.lab.key),
-                (r"Port \[22\]: ", "")] + [(r"Your choice \[\d\]: ", "")] * 4
+                (r"Port \[22\]: ", "")]
         rc, im = self.lab.tty(self.lab.v5root, ["import", f], ans5)
         self.assertEqual(rc, 0, im)
         self.assertNotIn(PASS, ex + im)
         for t in (ex, im):
-            self.assertNotRegex(t, r"STEP STOPPED|Traceback|\bstep  |identity_stage|FORMAT\.json|remote\.sh")
+            self.assertNotRegex(t, r"STEP STOPPED|Traceback|\bstep  |identity_stage|FORMAT\.json|remote\.sh|== |Your choice")
         self.assertIn("Import finished.", im)
-        self.assertIn("== Loading into your Wazuh 5.x cluster", im)
+        self.assertIn("  Settings      done", im)
+        self.assertRegex(im, r"To do later:\n(  \d\. .*\n)*  \d\. Point your agents to the Wazuh 5\.x managers \(master-5 198\.51\.100\.10, "
+                             r"worker-5 198\.51\.100\.11\), then run: sudo \S+ import --upgrade-agents\nDetails: ")
+        self.assertRegex(ex, r"To start it again meanwhile, on each Wazuh 4\.x manager \(master-4 \(this machine, [0-9.]+\), worker-4 "
+                             r"\([0-9.]+\)\): sudo systemctl start wazuh-manager filebeat")     # B11 (D7)
         d = os.environ.get("B2_TRANSCRIPT_DIR")
         if d:
             for name, text in (("TRANSCRIPT-export-cluster.txt", ex), ("TRANSCRIPT-import-cluster.txt", im)):

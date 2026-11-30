@@ -9,6 +9,9 @@ the last question is answered: Ctrl-C (or the end of input) leaves every file as
     run(command, files) -> 0 answers written, the run goes on; 1 nothing open; 3 the person stopped here on purpose
                            (the answers given so far are written); 76 the person chose to go back to 4.x; 130 stopped
                            with Ctrl-C, nothing written.
+    run(command, files, auto=True) -> J-A, the default run: the recommended answers that need nothing typed are taken
+                           (the run's log and WM_AUTO_LOG say which), only the rest is asked; 4 some are left open and
+                           there is no terminal; 5 a recommended "stop here" was taken (one plain line said).
 
 A reason is never asked. A question with one possible answer never reaches this module: the stage that writes it
 answers it and says so (settings_stage.py tool_decides).
@@ -39,6 +42,7 @@ class Q:
     def __init__(self, title, facts, choices, default=None, where="", when=None):
         self.title, self.facts, self.choices, self.default, self.where = title, facts, choices, default, where
         self.when = when      # asked only while this holds (a field of a rule an earlier answer left out is not)
+        self.entry = None     # the decisions entry it answers (settings and the flow's own questions; B10: marked when the tool answers)
 
 
 def choice(label, apply, ask=None, confirm=None, result=None):
@@ -199,7 +203,9 @@ def settings_q(e, ident, group, where):
     if "keep" in ans and "would stop" not in (q.get("asks") or ""):
         choices.append(choice("keep the 4.x value", put("keep")))
     title = "an agent group setting 5.x cannot use as it is" if group else "a manager setting 5.x cannot use as it is"
-    return Q(title, facts, choices, default, where)
+    q_ = Q(title, facts, choices, default, where)
+    q_.entry, q_.name = e, name
+    return q_
 
 
 def input_q(e, where):
@@ -284,11 +290,13 @@ def stock_q(rs, key, e, h, where):
             if kind != "decoder":
                 e["selection"] = sel
             e.pop("leave_out", None)
+            e.pop("decided_by", None)      # the person's answer (the tool marks its own after it, B11 F1)
         return f
 
     def leave(*_):
         e["leave_out"] = True
         e["integration"], e["selection"] = None, None
+        e.pop("decided_by", None)
 
     out = []
     if prop:
@@ -298,8 +306,10 @@ def stock_q(rs, key, e, h, where):
     # knows 5.x stops here and writes them in the answers file (its entry says how), then runs the same command again
     out.append(choice("stop here, so someone who knows Wazuh 5.x can say which events match, then run the same command again",
                       lambda *_: None, result=STOP))
-    return Q("one of your rules depends on a Wazuh 4.x %s that Wazuh 5.x does not have" % ("rule" if kind == "rule" else "event format"),
-             facts, out, 1, where)
+    q = Q("one of your rules depends on a Wazuh 4.x %s that Wazuh 5.x does not have" % ("rule" if kind == "rule" else "event format"),
+          facts, out, 1, where)
+    q.entry = e        # B11 (E23-cluster-rpm F1): a rule the tool left out is marked as the tool's ("decided_by")
+    return q
 
 
 def field_q(e, name, where):
@@ -386,6 +396,12 @@ def review_q(rs, hints, where):
 
 
 def flow_q(sec, e, d, path, where):
+    q = _flow_q(sec, e, d, path, where)
+    q.entry = e
+    return q
+
+
+def _flow_q(sec, e, d, path, where):
     act = lambda a: (lambda *_: e.__setitem__("action", a))
     if sec == "node-match":     # B2: a 5.x worker when the two clusters have different numbers of workers
         w4, m4, rec = e.get("workers4") or [], e.get("master4") or "", e.get("recommended")
@@ -590,7 +606,42 @@ def ask_one(q, i, n, inp, out):
     return c["result"]
 
 
-def run(command, files, inp=None, out=None):
+def decidable(q):
+    """J-A (user test, 2026-11-30): the recommended choice the tool takes by itself: one that needs nothing typed. A question
+    whose answer only the person can give (a path, the SSH access, a value) is not decidable."""
+    if not q.default:
+        return None
+    c = q.choices[q.default - 1]
+    return None if (c["ask"] or c["confirm"]) else c
+
+
+def auto_line(path, text):
+    """One line per answer the tool took, for the report (WM_AUTO_LOG)."""
+    if not path:
+        return
+    try:
+        old = os.umask(0o077)
+        with open(path, "a") as f:
+            f.write(text + "\n")
+        os.umask(old)
+    except OSError:
+        pass
+
+
+def stop_words(q):
+    """The one line a recommended "stop here" says when the tool takes it (J-A): what happened and what to do."""
+    roles = next((t for l, t in q.facts if l == "Roles"), "")
+    if q.title.startswith("indexer roles"):
+        return ("Stopped: your old alerts are loaded but not shown yet: the indexer roles %s would lose access to them. Fix "
+                "these roles on the Wazuh 5.x indexer, then run the same command again (or run it with --ask to show them "
+                "anyway)." % roles)
+    return "Stopped: %s. Run the same command again with --ask to answer it yourself." % q.title
+
+
+def run(command, files, inp=None, out=None, auto=False, can_ask=True):
+    """auto (J-A, the default run): every question with a recommended answer that needs nothing typed is answered with it
+    (said in the run's log and in WM_AUTO_LOG, never on the screen); the others are asked at the terminal (can_ask), or
+    left open (4: no terminal; the caller prints them). A recommended "stop here" stops the run with one plain line (5)."""
     next_flow = _next_flow()
     inp = inp or terminal_line
     out = out or sys.stdout
@@ -600,6 +651,44 @@ def run(command, files, inp=None, out=None):
     qs = [(f, q) for f in files for q in questions(docs[f], f)]
     if not qs:
         return 1
+    if auto:
+        left = []
+        for f, q in qs:
+            if q.when and not q.when():
+                continue
+            c = decidable(q)
+            if c is None:
+                left.append((f, q))
+                continue
+            label = re.sub(r"\s*\(recommended[^)]*\)", "", c["label"])
+            title = q.title.split(":")[0] if q.title.endswith("?") else q.title
+            if getattr(q, "name", None):
+                title = "%s (%s)" % (q.name, title)
+            line = "%s%s: %s" % (title, " (%s)" % q.where if q.where else "", label)
+            if getattr(out, "log", None):
+                out.log.write("The tool took the recommended answer: %s\n" % line)
+                out.log.flush()
+            if c["result"] == STOP:
+                for g in files:
+                    if docs[g] != next_flow.load(g):
+                        next_flow.save(g, docs[g])
+                say(out, stop_words(q))
+                return 5
+            c["apply"]([])
+            ent = getattr(q, "entry", None)
+            if isinstance(ent, dict):     # whose answer it is (the settings report never says "as you chose" for it)
+                ent["decided_by"] = "tool-recommended"
+                if hasattr(q, "name"):
+                    ent.setdefault("reason", "the tool's recommended answer")
+            auto_line(os.environ.get("WM_AUTO_LOG"), line)
+        for g in files:
+            if docs[g] != next_flow.load(g):
+                next_flow.save(g, docs[g])
+        if not left:
+            return 0
+        if not can_ask:
+            return 4
+        qs = left
     # E18-aio-same A4: at a later round of an import, parts are loaded already: Ctrl-C keeps them and drops these answers
     loaded = (os.environ.get("WM_LOADED") or "").strip()
     say(out)

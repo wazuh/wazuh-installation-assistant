@@ -8,7 +8,7 @@
                                  every policy's body and each index's policy into ism-4x.json beside it
 5.x side (import)
   import-saved-objects <ndjson> custom dashboards as a view of the migrated history
-  group-versions, feed-status, feed-wait, task-manager-repo, wpk-repo, wpk-guess   the agent upgrade (import --upgrade-agents)
+  group-versions, feed-status, feed-wait, task-manager-repo, wpk-repo, wpk-guess, repo-norm   the agent upgrade
   agents-state [OUT]            where the agents are now: connected on 5.x or 4.x, disconnected, never connected
   decisions-section, ruleset-review, ruleset-answers-differ, ruleset-open, ruleset-merge, ruleset-hints, rmig-check,
   rmig-outcome                  the ruleset tool's questions and outcomes
@@ -737,7 +737,7 @@ def run_again():
     return os.environ.get("WM_SELF") or "./wazuh-migrate.sh"
 
 
-def review_customer(text, rwork):
+def review_customer(text, rwork, recipes=None):
     """rmig's review block speaks of rmig's own commands, files and codes ("then run plan again", "`activate` stops
     (`RM-P-REVIEW-PENDING`)", "decisions.json", "out/recipes/"): the person runs only this tool and answers in its
     decisions file. The same block, with each such instruction said the way this tool takes it."""
@@ -751,7 +751,7 @@ def review_customer(text, rwork):
         (r"Apply, verify, then activate\.", lambda m: "The tool loads them, checks them against your 4.x alerts and activates them."),
         (r"Answer the entries of decisions\.json, then run plan again\.",
          lambda m: "Answer the questions listed under QUESTION, then run %s again." % run_again()),
-        (r"\(out/recipes/\)", lambda m: "(%s)" % os.path.join(rwork, "out", "recipes")),
+        (r"\(out/recipes/\)", lambda m: "(%s)" % (recipes or os.path.join(rwork, "out", "recipes"))),
         (r"`--findings mitre`: ", lambda m: ""),
         (r"`([^`]*)`", lambda m: m.group(1)),
     )
@@ -770,9 +770,11 @@ PERSON_REPORT = "report-for-you.md"
 PLAIN_ROWS = (   # (count key of review_summary, row name, what it means) in the words of a person with no Wazuh 5.x knowledge
     ("covered", "Covered by Wazuh 5.x", "Not migrated: a rule Wazuh 5.x ships for the same source detects the same kind of "
      "attack. To migrate them anyway, choose so at the review question."),
-    ("migrate", "Migrated", "Converted for Wazuh 5.x. The import loads them, checks them against your old alerts and "
-     "switches them on."),
-    ("decision", "Your answers", "The import asks you about these in the terminal and uses your answers."),
+    # E21-aio-same 1: at the review question (before loading) the row said the import "switches them on" and "asks you
+    # about these" after the person had answered: the words now hold before and after the answers of that round
+    ("migrate", "Migrated", "Converted for Wazuh 5.x. The import loads them and checks them against your old alerts, "
+     "then switches them on if every check passes, or asks you first."),
+    ("decision", "Your answers", "Your answers in the terminal decide what happens to them."),
     ("recipe", "To set up by hand", "Wazuh 5.x cannot express them as rules: the written steps for each one are in %(recipes)s."),
     ("not_applicable", "Not needed", "Nothing in them changes what Wazuh 5.x detects (they only group or adjust other "
      "rules, or Wazuh 4.x never loaded them)."),
@@ -799,7 +801,7 @@ def _decision_rows(rwork, flow, n):
         stock = (json.load(open(flow)).get("ruleset") or {}).get("stock") or {} if flow else {}
     except (OSError, ValueError, AttributeError):
         stock = {}
-    left, answered = {}, set()
+    left, answered, by_tool = {}, set(), set()
     for key, e in sorted(stock.items()):
         if not isinstance(e, dict):
             continue
@@ -807,23 +809,34 @@ def _decision_rows(rwork, flow, n):
             r = "rule " + str(u).split(":", 1)[-1]
             if e.get("leave_out"):
                 left[r] = str(key).replace(":", " ")
+                if e.get("decided_by") == "tool-recommended":
+                    by_tool.add(r)
             elif e.get("selection") or e.get("integration"):
                 answered.add(r)
     rows = []
-    lo = [r for r in named if r in left]
-    if lo:
-        rows.append(("Left out, as you chose", len(lo), "Each builds on a Wazuh 4.x rule that Wazuh 5.x does not have: %s. "
-                     "Set them up again on Wazuh 5.x if you need them." % "; ".join("%s (on the 4.x %s)" % (r, left[r]) for r in lo[:20])))
+    # B11 (E23-cluster-rpm F1): a rule the tool left out (its recommended answer, nobody was asked) is never "as you chose"
+    for label, lo in (("Left out by the tool (recommended)", [r for r in named if r in left and r in by_tool]),
+                      ("Left out, as you chose", [r for r in named if r in left and r not in by_tool])):
+        if lo:
+            rows.append((label, len(lo), "Each builds on a Wazuh 4.x rule that Wazuh 5.x does not have: %s. "
+                         "Set them up again on Wazuh 5.x if you need them." % "; ".join("%s (on the 4.x %s)" % (r, left[r]) for r in lo[:20])))
     an = [r for r in named if r in answered and r not in left]
     if an:
         rows.append(("Your answers", len(an), "Answered in the terminal: %s." % ", ".join(an[:20])))
     op = [r for r in named if r not in left and r not in answered]
     if op:
-        rows.append(("Your answers", len(op), "The import asks you about these in the terminal: %s." % ", ".join(op[:20])))
+        rows.append(("Your answers", len(op), "Your answers in the terminal decide these: %s." % ", ".join(op[:20])))
     return rows
 
 
-def person_report(rwork, flow=None):
+# E20-aio-same: the Migrated row at the activation question said the import "switches them on" while the person could
+# still keep them off: until the answer it says "if you say yes", then the result
+MIGRATED_WORDS = {"pending": "Converted for Wazuh 5.x, loaded and checked against your old alerts; switched on if you say yes.",
+                  "on": "Converted for Wazuh 5.x, checked against your old alerts and switched on.",
+                  "off": "Converted for Wazuh 5.x and checked against your old alerts; not switched on, as you chose."}
+
+
+def person_report(rwork, flow=None, activation=None):
     """E17-cluster-deb C8, E18 (A2, D2): the report the review and activation questions point to, in plain words. The
     ruleset tool's own report.md speaks of its codes, files and commands; this one is built from its counts only: what
     happened to the person's rules, what each count means, the rules left out and why, and the full report named for
@@ -852,6 +865,8 @@ def person_report(rwork, flow=None):
         if not counts.get(k):
             continue
         what = what % {"recipes": os.path.join(rwork, "out", "recipes")}
+        if k == "migrate" and activation in MIGRATED_WORDS:
+            what = MIGRATED_WORDS[activation]
         if k == "decision":
             dr = _decision_rows(rwork, flow, counts[k])
             if dr:
@@ -885,6 +900,22 @@ def person_report(rwork, flow=None):
     return out
 
 
+def publish_recipes(rwork, reports):
+    """E20-aio-same: the written steps for the rules to set up by hand, copied beside the plain report
+    (import/reports/recipes): the review question named the build's folder, the report the applied one. Its path, or
+    None when there are none."""
+    src = os.path.join(rwork, "out", "recipes")
+    if not os.path.isdir(src):
+        return None
+    dst = os.path.join(reports, "recipes")
+    try:
+        shutil.rmtree(dst, ignore_errors=True)
+        shutil.copytree(src, dst)
+    except OSError:
+        return None
+    return dst
+
+
 def publish_person_report(rwork, reports, flow=None):
     """E18-cluster-rpm R4: the plain report as reports/ruleset-report.md (the ruleset tool's own beside it as
     ruleset-report-full.md, and named so in it), as migrate.sh ruleset_reports keeps them; its path, or None."""
@@ -896,6 +927,9 @@ def publish_person_report(rwork, reports, flow=None):
         os.makedirs(reports, exist_ok=True)
         shutil.copyfile(full, os.path.join(reports, "ruleset-report-full.md"))
         text = open(src, errors="replace").read().replace(full, os.path.join(reports, "ruleset-report-full.md"))
+        pub = publish_recipes(rwork, reports)
+        if pub:
+            text = text.replace(os.path.join(rwork, "out", "recipes"), pub)
         out = os.path.join(reports, "ruleset-report.md")
         with open(out, "w") as h:
             h.write(text)
@@ -971,8 +1005,10 @@ def ruleset_review_show(rwork, flow=""):
             break
         if on:
             block.append(l)
+    reports = os.path.join(os.path.dirname(os.path.abspath(flow)), "reports") if flow else None
+    recipes = publish_recipes(rwork, reports) if reports else None
     print("---- the ruleset tool's review (%s) ----" % rep)
-    print(review_customer("\n".join(block).strip(), rwork) or "(the ruleset report has no \"Review before activate\" block: the ruleset tool is older than the one this tool needs)")
+    print(review_customer("\n".join(block).strip(), rwork, recipes) or "(the ruleset report has no \"Review before activate\" block: the ruleset tool is older than the one this tool needs)")
     k = ruleset_kinds(rwork)
     if k["covered"]:
         print("left out because stock 5.0 covers them (not built, not \"rules not active\" at the finish):")
@@ -990,8 +1026,9 @@ def ruleset_review_show(rwork, flow=""):
         h = d.get("ruleset-hints") if isinstance(d.get("ruleset-hints"), dict) else {}
         h["review"] = review_summary(rwork)
         # E18-cluster-rpm R4: the review question names the plain report where the import keeps it (import/reports)
-        h["review"]["report"] = publish_person_report(rwork, os.path.join(os.path.dirname(os.path.abspath(flow)), "reports"), flow) \
-            or h["review"].get("report")
+        h["review"]["report"] = publish_person_report(rwork, reports, flow) or h["review"].get("report")
+        if recipes:     # E20-aio-same: the one recipes folder the report names too
+            h["review"]["recipes"] = recipes
         d["ruleset-hints"] = h
         write(os.path.dirname(flow) or ".", os.path.basename(flow), d)
     return 0
@@ -1459,14 +1496,31 @@ def task_manager_set(text, values):
     return text[:e] + block + text[e:]
 
 
+def repo_norm(repo):
+    """E20-aio-same: one form for a package location, so the same place written another way is the same: no scheme for
+    https (the manager adds it), the host in lower case, one trailing slash. http:// is kept (it is another place)."""
+    r = (repo or "").strip()
+    m = re.match(r"^(https?)://", r, re.I)
+    rest = r[m.end():] if m else r
+    host, _, path = rest.partition("/")
+    path = path.strip("/")
+    return ("http://" if m and m.group(1).lower() == "http" else "") + host.lower() + "/" + (path + "/" if path else "")
+
+
+def repo_norm_cmd(repo):
+    """repo-norm <location>: the location in the form repo_norm gives (for migrate.sh's comparisons)."""
+    print(repo_norm(repo))
+    return 0
+
+
 def task_manager_repo(conf, repo):
     """task-manager-repo <wazuh-manager.conf> <repository>: exit 0 when the manager already uses that repository for agent
     upgrades (nothing written), 10 when it was written (the manager must restart: modulesd reads it at its start)."""
     text = open(conf).read()
     cur = [m.group(1).strip() for b in re.finditer(r"<task-manager>(.*?)</task-manager>", text, re.S) if _outside_comments(text, b.start())
            for m in re.finditer(r"<wpk_repository>(.*?)</wpk_repository>", b.group(1), re.S)]
-    if cur and cur[0] == repo:
-        print("agent upgrade packages: the manager already uses %s" % repo)
+    if cur and repo_norm(cur[0]) == repo_norm(repo):   # E20-aio-same: the same place written another way restarted the manager
+        print("agent upgrade packages: the manager already uses %s" % cur[0])
         return 0
     new = task_manager_set(text, {"wpk_repository": repo})
     st = os.stat(conf)
@@ -1507,12 +1561,17 @@ def wpk_repo(manifest):
 PACKAGE_FOLDERS = ("yum", "apt", "windows", "macos", "installation-assistant", "debug-symbols", "wpk", "artifact-urls")
 
 
+VERSION_SEGMENT = re.compile(r"^\d+\.(\d+|x)(\.\d+)*$")      # 5.0.0, 5.x, 5.0: a build's own folder
+
+
 def wpk_guess(manifest):
     """wpk-guess <artifact_urls.yaml>: E19-aio-same A1, E19-cluster-deb E1: a development build's list without agent
-    upgrade packages (a nightly published in pieces): where they most likely are, the wpk/ folder next to the packages it
-    lists (https://HOST/nightly/5.0.0/yum/... -> https://HOST/nightly/5.0.0/wpk/). Printed only when every package
-    address of the list shares that one place and it is not the published one (packages.wazuh.com: the manager's default
-    is used there); else exit 1."""
+    upgrade packages (a nightly published in pieces): where they most likely are, the wpk/ folder under the build's own
+    folder (https://HOST/nightly/5.0.0/yum/... -> https://HOST/nightly/5.0.0/wpk/). E20-cluster-rpm J2: that folder is
+    the address up to its version part (nightly/5.0.0/), so lines in other folders under it (the OVA under vm/) do not
+    stop the guess; an address without a version part counts up to its package folder (yum/, apt/, ...). Printed only
+    when every address of the list has the same such folder and it is not the published one (packages.wazuh.com: the
+    manager's default is used there); else exit 1."""
     bases = set()
     for line in open(manifest, errors="replace"):
         m = re.match(r'^\s*wazuh_[A-Za-z0-9_]+:\s*"?(https?://[^"\s]+)"?\s*$', line)
@@ -1520,16 +1579,24 @@ def wpk_guess(manifest):
             continue
         u = m.group(1)
         host_end = u.find("/", u.find("://") + 3)
-        ks = [k for k in (u.find("/%s/" % f, host_end) for f in PACKAGE_FOLDERS) if k >= 0] if host_end > 0 else []
+        if host_end < 0:
+            print("wpk-guess: an address without a folder: %s" % u, file=sys.stderr)
+            return 1
+        segs = u[host_end + 1:].split("/")[:-1]          # the folders, without the file name
+        k = next((i for i, x in enumerate(segs) if VERSION_SEGMENT.match(x)), None)
+        if k is not None:
+            bases.add(u[:host_end + 1] + "/".join(segs[:k + 1]) + "/")
+            continue
+        ks = [i for i, x in enumerate(segs) if x in PACKAGE_FOLDERS]
         if not ks:
             print("wpk-guess: an address in no known package folder: %s" % u, file=sys.stderr)
             return 1
-        bases.add(u[:min(ks) + 1])
+        bases.add(u[:host_end + 1] + "".join(x + "/" for x in segs[:ks[0]]))
     if len(bases) != 1:
         print("wpk-guess: %s" % ("no package address in %s" % manifest if not bases else "several places: %s" % sorted(bases)), file=sys.stderr)
         return 1
     b = bases.pop()
-    if re.match(r"^https?://packages\.wazuh\.com/", b):
+    if re.match(r"^https?://packages\.wazuh\.com/", b, re.I):
         print("wpk-guess: the published place (the manager's default is used there)", file=sys.stderr)
         return 1
     print(b + "wpk/")
@@ -1661,7 +1728,7 @@ if __name__ == "__main__":
     cmd, args = (sys.argv[1] if len(sys.argv) > 1 else ""), sys.argv[2:]
     fn = {"export-saved-objects": export_saved_objects,
           "import-saved-objects": import_saved_objects, "feed-status": feed_status, "feed-wait": feed_wait, "group-versions": group_versions, "retention-4x": retention_4x, "source-version": source_version,
-          "decisions-section": decisions_section, "wpk-repo": wpk_repo, "wpk-guess": wpk_guess, "task-manager-repo": task_manager_repo, "rmig-check": rmig_check, "ruleset-review": ruleset_review, "ruleset-answers-differ": ruleset_answers_differ, "ruleset-open": ruleset_open, "ruleset-merge": ruleset_merge, "ruleset-hints": ruleset_hints, "rmig-outcome": rmig_outcome, "cluster-nodes": cluster_nodes, "dash-probe": dash_probe, "bundle-settle": bundle_settle, "index-pattern": index_pattern, "strip-stock-examples": stock_examples, "agents-state": agents_state, }.get(cmd)
+          "decisions-section": decisions_section, "wpk-repo": wpk_repo, "wpk-guess": wpk_guess, "repo-norm": repo_norm_cmd, "task-manager-repo": task_manager_repo, "rmig-check": rmig_check, "ruleset-review": ruleset_review, "ruleset-answers-differ": ruleset_answers_differ, "ruleset-open": ruleset_open, "ruleset-merge": ruleset_merge, "ruleset-hints": ruleset_hints, "rmig-outcome": rmig_outcome, "cluster-nodes": cluster_nodes, "dash-probe": dash_probe, "bundle-settle": bundle_settle, "index-pattern": index_pattern, "strip-stock-examples": stock_examples, "agents-state": agents_state, }.get(cmd)
     if not fn:
         sys.exit(__doc__)
     sys.exit(fn(*args) or 0)

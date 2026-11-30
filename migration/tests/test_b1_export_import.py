@@ -313,7 +313,9 @@ class EncryptedFile(unittest.TestCase):
 
 # ================================================================================================ export
 class Export(_Lab):
-    def test_every_part_is_exported_while_4x_keeps_running_and_nothing_on_it_changes(self):
+    def test_every_part_is_exported_and_nothing_on_4x_changes_but_its_stop(self):
+        # B10 (J-B): the export stops the 4.x manager and Filebeat before it copies and leaves them stopped; nothing else
+        # on 4.x changes (its files, no restart, nothing disabled)
         before = tree_digest(os.path.join(self.lab.v4root, "var", "ossec"))
         os.makedirs(os.path.join(self.lab.v4root, "var/ossec/var/run"), exist_ok=True)
         open(os.path.join(self.lab.v4root, "var/ossec/var/run/wazuh-db-1234.pid"), "w").write("1234\n")   # 4.x runs
@@ -321,7 +323,9 @@ class Export(_Lab):
         f, out = self.export()
         self.assertEqual(tree_digest(os.path.join(self.lab.v4root, "var", "ossec")), before)
         calls = open(os.path.join(self.lab.v4root, "fake", "calls.log")).read()
-        self.assertNotRegex(calls, r"systemctl (stop|restart|disable)")
+        self.assertNotRegex(calls, r"systemctl (restart|disable|start)")
+        self.assertEqual(re.findall(r"systemctl stop (\S+)", calls), ["wazuh-manager", "filebeat"])
+        self.assertEqual(sorted(open(os.path.join(self.lab.v4root, "fake", "stopped")).read().split()), ["filebeat", "wazuh-manager"])
         self.assertEqual(os.stat(f).st_mode & 0o777, 0o600)
         self.assertTrue(f.startswith(os.path.join(self.lab.v4root, "root") + os.sep))
         for part in ("Agents: 3 agents, 2 groups", "Users: Server API users and roles; indexer users, roles and mappings",
@@ -349,7 +353,9 @@ class Export(_Lab):
         f, out = self.export()
         home = self.lab.home(self.lab.v4root)
         self.assertEqual(self.lab.find_secrets(home), [])
-        self.assertEqual([d for d in os.listdir(os.path.join(home, os.listdir(home)[0])) if d == "bundle"], [])
+        runs = [x for x in os.listdir(home) if x.startswith("export-2")]      # B10: the facts kept for a second export sit beside it
+        self.assertEqual(len(runs), 1)
+        self.assertEqual([d for d in os.listdir(os.path.join(home, runs[0])) if d == "bundle"], [])
         self.assertNotIn(PASS, open(os.path.join(self.lab.tmp, "v4", "fake", "calls.log")).read())
         logs = "".join(open(os.path.join(r, x), errors="replace").read() for r, _, fs in os.walk(home) for x in fs)
         self.assertNotIn(PASS, logs)
@@ -655,28 +661,48 @@ class UpgradeAgents(_Lab):
 
 # ================================================================================================ as a person sees it
 class Walk(_Lab):
-    """Export and import in a pseudo-terminal: the passphrase asked twice at export and once at import, the questions
-    asked one at a time and taken with Enter, a quiet console with the time on every line."""
+    """Export and import in a pseudo-terminal, as a person runs them. B10 (the user test of 2026-11-30, J-A and J-C): the
+    passphrase asked twice at export and once at import, no other question (the tool takes its recommended answers),
+    and the short screen of her mock-up: no time on the lines, one line per part, the end, one "To do later" list and
+    the report's name."""
 
     def test_export_and_import_in_a_terminal(self):
         rc, ex = self.lab.tty(self.lab.v4root, ["export"], [(r"Passphrase for the export file: ", PASS), (r"Type it again: ", PASS)])
         self.assertEqual(rc, 0, ex)
         f = re.search(r"The file: (\S+) \(", ex).group(1)
-        rc, im = self.lab.tty(self.lab.v5root, ["import", f], [(r"Passphrase of the export file: ", PASS)] +
-                              [(r"Your choice \[\d\]: ", "")] * 4)
+        rc, im = self.lab.tty(self.lab.v5root, ["import", f], [(r"Passphrase of the export file: ", PASS)])
         self.assertEqual(rc, 0, im)
         self.assertNotIn(PASS, ex + im)
         for t in (ex, im):
-            body = [l for l in t.splitlines() if l.strip() and not l.startswith(("Passphrase", "Type it again", "Keep this passphrase",
-                                                                                  "Question", "  ", "Answers saved", "2 questions"))]
-            self.assertTrue(all(re.match(r"^\d\d:\d\d:\d\d ", l) for l in body), [l for l in body if not re.match(r"^\d\d:\d\d:\d\d ", l)])
-            self.assertNotRegex(t, r"STEP STOPPED|Traceback|\bstep  |rmig |identity_stage|FORMAT\.json")
+            self.assertNotRegex(t, r"(?m)^\d\d:\d\d:\d\d ")                       # no time on the short screen
+            self.assertNotRegex(t, r"STEP STOPPED|Traceback|\bstep  |rmig |identity_stage|FORMAT\.json|== |The tool decided|Note:")
+            self.assertNotIn("Your choice", t)
         self.assertEqual(ex.count("Passphrase for the export file:"), 1)
         self.assertEqual(ex.count("Type it again:"), 1)
         self.assertEqual(im.count("Passphrase of the export file:"), 1)
-        self.assertIn("2 questions before the import can go on", im)
-        self.assertIn("Import finished.", im)
-        # B3: a second export and import of the same 4.x (new alerts, a rule's text changed), as the person runs them
+        self.assertNotIn("question", im)
+        lines = [l for l in im.splitlines() if l.strip()]
+        self.assertEqual(lines[1], "Importing Wazuh 4.14.11 from %s (exported %s)" % (re.search(r"Importing Wazuh 4\.14\.11 from (\S+)", im).group(1),
+                                                                                        re.search(r"\(exported (\d{4}-\d\d-\d\d \d\d:\d\d)\)", im).group(1)))
+        self.assertEqual(lines[2:9], ["  Agents        done (3)", "  Users         done", "  Settings      done",
+                                      "  Your rules    done (2, switched on)", "  Dashboards    done (2)", "  Old alerts    done (5)",
+                                      "  Archives      done (4)"])
+        self.assertEqual(lines[9:11], ["Import finished.", "To do later:"])
+        # B11 (E23 F2): every setting to set up again, in one line
+        self.assertRegex(lines[11], r"^  1\. Email alerts, the integration \(custom-acme-webhook\), syslog output and active response "
+                                    r"were not migrated: set them up again in Wazuh 5\.x if you need them\.$")
+        self.assertRegex(lines[-2], r"^  \d\. Point your agents to this machine( \(\S+\))?, then run: sudo \S+ import --upgrade-agents$")
+        self.assertRegex(lines[-1], r"^Details: \S+/root/wazuh-migrate/import/report\.md$")
+        self.assertLessEqual(len(lines), 16)
+        ex_lines = [l for l in ex.splitlines() if l.strip()]
+        self.assertRegex(ex_lines[0], r"^Exporting Wazuh 4\.14\.11 from \S+ \(Wazuh 4\.x is stopped before the copy\)$")
+        self.assertIn("  Archives      done (4)", ex_lines)
+        self.assertIn("Wazuh 4.x is stopped, so nothing arrives after the copy. To start it again meanwhile, sudo systemctl start "
+                      "wazuh-manager filebeat (then export again just before you switch).", ex_lines)
+        self.assertRegex(ex_lines[-1], r"^Details: \S+/root/wazuh-migrate/export-\d{8}-\d{6}/report\.md$")
+        self.assertLessEqual(len(ex_lines), 16)
+        # B3: a second export and import of the same 4.x (new alerts, a rule's text changed), as the person runs them;
+        # B10 (J-B): the first export left Wazuh 4.x stopped, and the second one works on it
         o = os.path.join(self.lab.v4root, "var", "ossec")
         with open(os.path.join(o, "logs", "alerts", "alerts.json"), "a") as a_:
             a_.write(json.dumps({"rule": {"id": "100100"}, "id": "walk-2"}) + "\n")
@@ -684,13 +710,16 @@ class Walk(_Lab):
         t_ = open(r_).read()
         open(r_, "w").write(t_.replace("<description>x</description>", "<description>x, second export</description>"))
         self.lab.set_world(lambda w: w["v4"]["indices"]["wazuh-alerts-4.x-2026.11.26"].append("walk-2"))
+        self.assertIn("wazuh-manager", open(os.path.join(self.lab.v4root, "fake", "stopped")).read().split())
         rc, ex2 = self.lab.tty(self.lab.v4root, ["export"], [(r"Passphrase for the export file: ", PASS), (r"Type it again: ", PASS)])
         self.assertEqual(rc, 0, ex2)
         f2 = re.search(r"The file: (\S+) \(", ex2).group(1)
-        rc, im2 = self.lab.tty(self.lab.v5root, ["import", f2], [(r"Passphrase of the export file: ", PASS)] + [(r"Your choice \[\d\]: ", "")] * 4)
+        rc, im2 = self.lab.tty(self.lab.v5root, ["import", f2], [(r"Passphrase of the export file: ", PASS)])
         self.assertEqual(rc, 0, im2)
         self.assertIn("Import finished.", im2)
         self.assertNotIn("Stopped", im2)
+        self.assertIn("  Settings      unchanged", im2)
+        ex = ex + "\n# ---- a second export, of the Wazuh 4.x the first one stopped\n\n" + ex2
         im = im + "\n# ---- a second export of the same Wazuh 4.x (new alerts, a rule's text changed), imported after the first\n\n" + im2
         d = os.environ.get("B1_TRANSCRIPT_DIR")
         if d:
@@ -804,8 +833,16 @@ class MemIndexer:
             return 200, {"acknowledged": True}
         if p.startswith("/_plugins/_ism/policies/"):
             name = p.split("/")[4]
-            if method == "GET":
-                return (200, {"_id": name, "_seq_no": self.pol_seq.get(name, 1), "_primary_term": 1, "policy": self.policies[name]}) if name in self.policies else (404, {})
+            if method == "GET":     # E20: as the real ISM, with the fields it adds (an action's retry, its own ids and times)
+                if name not in self.policies:
+                    return 404, {}
+                pol = copy.deepcopy(self.policies[name])
+                pol.update({"policy_id": name, "schema_version": 21, "last_updated_time": 1764300000000, "error_notification": None,
+                            "ism_template": None})
+                for st in pol.get("states") or []:
+                    for act in st.get("actions") or []:
+                        act.setdefault("retry", {"count": 3, "backoff": "exponential", "delay": "1m"})
+                return 200, {"_id": name, "_version": self.pol_seq.get(name, 1), "_seq_no": self.pol_seq.get(name, 1), "_primary_term": 1, "policy": pol}
             self.policies[name] = body["policy"]
             self.pol_seq[name] = self.pol_seq.get(name, 0) + 1
             return 200, {"_id": name, "_seq_no": self.pol_seq[name], "_primary_term": 1}

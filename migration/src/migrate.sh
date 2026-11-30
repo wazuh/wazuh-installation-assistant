@@ -4,16 +4,20 @@
 # cluster's other nodes.
 #
 #   sudo ./migrate.sh export [--only PARTS] [-o FILE] [--passphrase-file FILE]
-#        On the Wazuh 4.x all-in-one, or on the master of a 4.x cluster, while it keeps running: nothing on 4.x changes.
-#        On a cluster it reads the node list, asks once for the SSH user and key that reach the other nodes, and copies
-#        what each node holds. Asks for a passphrase (twice) and writes ONE encrypted file with every part (or the parts
-#        named). It says where the file is and how big.
+#        On the Wazuh 4.x all-in-one, or on the master of a 4.x cluster. On a cluster it reads the node list, asks once
+#        for the SSH user and key that reach the other nodes, and copies what each node holds. Asks for a passphrase
+#        (twice); once it and every check pass, it stops the Wazuh 4.x manager and Filebeat (every manager of a cluster)
+#        so nothing arrives after the copy, and leaves them stopped (the indexer and the dashboard keep running; the last
+#        lines give the command to start 4.x again). It writes ONE encrypted file with every part (or the parts named)
+#        and says where the file is and how big. A second export of a stopped Wazuh 4.x works.
 #   sudo ./migrate.sh import FILE [--only PARTS] [--passphrase-file FILE]
 #        On the Wazuh 5.x all-in-one, or the master of the 5.x cluster, you installed (new machines, or the same ones
-#        after removing 4.x: the tool installs and removes nothing). Asks the passphrase, checks the file, asks in the
-#        terminal what only you can decide (Enter takes the recommended answer), and loads each part: through the 5.x
-#        APIs from here, and each manager's own settings on that manager over SSH. Importing a newer export of the same
-#        4.x later adds what is new (alerts written meanwhile, new agents) and duplicates nothing.
+#        after removing 4.x: the tool installs and removes nothing). Asks the passphrase, checks the file, takes its
+#        recommended answer for each question (it asks only what it cannot guess, such as a cluster's SSH access), and
+#        loads each part: through the 5.x APIs from here, and each manager's own settings on that manager over SSH. It
+#        ends with one "To do later" list (what was not migrated and what to do) and the report file with the details.
+#        Importing a newer export of the same 4.x later adds what is new (alerts written meanwhile, new agents) and
+#        duplicates nothing.
 #   sudo ./migrate.sh import --upgrade-agents [--packages LOCATION]
 #        A separate run, once your agents reconnected to 5.x: upgrades them in waves (the agents of every manager) and
 #        reports each one. 4.x agents keep working against 5.x meanwhile. --packages: where the Wazuh 5.x agent upgrade
@@ -22,7 +26,8 @@
 #        development build has them in the wpk/ folder next to its other packages). Agents connected to 5.x from another IP address than on 4.x
 #        need no option. An agent that reaches the manager by a name: change the agent's manager address to this
 #        manager's IP address (README), then run again with --agents-moved ID,ID (the agents you changed; Wazuh 5.x
-#        cannot see which address an agent uses, so no other agent on a name is asked). Exit code 1 when no agent was
+#        cannot see which address an agent uses, so no other agent on a name is asked), or upgrade it by hand later
+#        (README, "Upgrading an agent by hand"). Exit code 1 when no agent was
 #        upgraded or one failed.
 #
 #   Import options: --alerts-retention TIME, --archives-retention TIME (how long the old alerts or archives are kept,
@@ -31,9 +36,11 @@
 #            minutes). A longer time on a later run loads the months an earlier run left out as too old.
 #
 #   Parts (all by default; --only agents,alerts): agents users settings ruleset dashboards alerts archives
-#   Options: --verbose (everything on the console), --no-prompt (no question at the terminal: open questions go into the
-#            decisions file and the run stops with exit 3; run the same command again after answering), --decisions
-#            FILE (that file; default /root/wazuh-migrate/import/decisions.json), --version, --help
+#   Options: --verbose (everything on the console), --ask (every question asked at the terminal, with the recommended
+#            answer on Enter; by default the tool takes that answer itself and asks only what it cannot guess),
+#            --no-prompt (no question at the terminal: open questions go into the decisions file and the run stops with
+#            exit 3; run the same command again after answering), --decisions FILE (that file; default
+#            /root/wazuh-migrate/import/decisions.json), --version, --help
 #   Exit codes: 0 done, 2 refused (nothing was changed), 3 a question is open, 4 the import stopped part-way (the parts
 #               it names are loaded; the same command goes on from the part that failed), 130 stopped with Ctrl-C (the
 #               same command goes on), 1 any other failure (the log says why)
@@ -84,7 +91,7 @@ RUN_T0="${RUN_T0:-$(date +%s)}"; export RUN_T0   # E15: the secret sweep searche
 HERE="$(dirname "$SELF")"
 V4=$R/var/ossec; V5=$R/var/wazuh-manager; V5ETC=$R/etc/wazuh-manager
 IDXETC="${IDXETC:-$R/etc/wazuh-indexer}"   # the indexer's certificates and published passwords (a cluster: a private copy)
-IMPORT_HOME="$WAZUH_MIGRATE_HOME/import"
+IMPORT_HOME="$WAZUH_MIGRATE_HOME/import"; export IMPORT_HOME
 PART_ORDER=(agents users settings ruleset dashboards alerts archives)
 # Directories the 4.x removal deletes, and places a reboot empties: the export file is never written there.
 UNSAFE_PATHS=(/var/ossec /var/lib/wazuh-indexer /etc/wazuh-indexer /usr/share/wazuh-indexer /var/log/wazuh-indexer
@@ -119,7 +126,7 @@ case "$CMD" in
       --packages) WPK_REPO="${2:-}"; PACKAGES_GIVEN=1; shift;; --packages=*) WPK_REPO="${1#*=}"; PACKAGES_GIVEN=1;;
       --alerts-retention) HISTORY_RETENTION="${2:-}"; shift;; --alerts-retention=*) HISTORY_RETENTION="${1#*=}";;
       --archives-retention) ARCHIVES_RETENTION="${2:-}"; shift;; --archives-retention=*) ARCHIVES_RETENTION="${1#*=}";;
-      --no-prompt) NX_PROMPT=0;; --prompt) NX_PROMPT=1;; --verbose) NX_QUIET=0;; --quiet) NX_QUIET=1;;
+      --no-prompt) NX_PROMPT=0;; --prompt|--ask) NX_PROMPT=1;; --verbose) NX_QUIET=0;; --quiet) NX_QUIET=1;;
       -h|--help) usage; exit 0;;
       -*) echo "unknown option $1 (see $ME --help)" >&2; exit 2;;
       *) if [ "$CMD" = import ] && [ -z "$IN_FILE" ]; then IN_FILE="$1"; else echo "unexpected argument $1 (see $ME --help)" >&2; exit 2; fi;;
@@ -132,9 +139,12 @@ esac
 if [ -z "${MIGRATION_DECISIONS:-}" ]; then
   if [ "$CMD" = export ]; then MIGRATION_DECISIONS="$WAZUH_MIGRATE_HOME/export-decisions.json"; else MIGRATION_DECISIONS="$IMPORT_HOME/decisions.json"; fi
 fi
-# In a terminal the questions are asked at the prompt and the console shows the outline (the detail goes to the log);
-# without one (a pipe, a script) or with --no-prompt the run stops with exit 3 on a question; --verbose prints everything.
-if [ -z "$NX_PROMPT" ]; then if [ -t 0 ] && [ -t 1 ]; then NX_PROMPT=1; else NX_PROMPT=0; fi; fi
+# J-A (user test, 2026-11-30): the default run asks nothing it can decide: it takes its recommended answer for each question
+# and lists what was not migrated at the end; only what it cannot guess (a path, a cluster's SSH access) is asked at the
+# terminal (without one, the run stops with exit 3 on it). --ask asks every question at the prompt as before; --no-prompt
+# stops with exit 3 on every question (the decisions file, for scripts). In a terminal the console is short (the detail
+# goes to the log and the report); --verbose prints everything.
+if [ -z "$NX_PROMPT" ]; then NX_PROMPT=auto; fi
 if [ -z "$NX_QUIET" ]; then if [ -t 1 ]; then NX_QUIET=1; else NX_QUIET=0; fi; fi
 export WAZUH_MIGRATE_HOME WM_ROOT V4_INSTALL_FILES_TAR IDENTITY_TOOL RMIG_DIR RMIG_FINDINGS RMIG_ENGINE_LIMITS RMIG_DECISIONS \
        RMIG_ENGINE_HELPERS RMIG_SAMPLES HISTORY_RETENTION ARCHIVES_RETENTION ACCEPT_ROLE_LOSS IDENTITY_LIMIT_MODE HISTORY_PROCS \
@@ -292,7 +302,7 @@ remote() { # remote <address> <operation> [args]: cluster/remote.sh on the node;
 nodes_of() { python3 "$HERE/next_flow.py" nodes "$NODES_FILE" "$@"; }                     # "name role address" lines
 addr_of() { nodes_of | awk -v n="$1" '$1==n{print $3; exit}'; }
 first_of() { nodes_of "$1" | awk 'NR==1{print $'"${2:-3}"'}'; }
-cl_say_nodes() { python3 -I - "$NODES_FILE" "$1" <<'PY' | say_lines
+cl_say_nodes() { python3 -I - "$NODES_FILE" "$1" <<'PY' | detail_lines
 import json, sys
 n = json.load(open(sys.argv[1]))["nodes"]
 def of(r):
@@ -334,8 +344,12 @@ cl_nodes4() { # the node list: the managers from the cluster API, the indexer an
   if [ "$(cat "$STATE/role4" 2>/dev/null)" = single ]; then   # one manager (its cluster off), the indexer on other nodes
     python3 -I -c 'import json,re,sys; t=open(sys.argv[1]).read(); m=re.search(r"<node_name>\s*([^<]*?)\s*</node_name>", t); json.dump([{"name": m.group(1) if m else sys.argv[2], "role": "master", "address": sys.argv[2]}], open(sys.argv[3], "w"))' \
       "$V4/etc/ossec.conf" "$(hostname -s 2>/dev/null || hostname)" "$WORK_DIR/managers.json"
-  else python3 "$HELPER" cluster-nodes 4 "$WORK_DIR/managers.json" >> "$RUNLOG" 2>&1 \
-    || { say "Not started: the Wazuh 4.x Server API on this master did not give the cluster's nodes (see $RUNLOG): is the manager running?"; exit 2; }; fi
+  elif ! python3 "$HELPER" cluster-nodes 4 "$WORK_DIR/managers.json" >> "$RUNLOG" 2>&1; then
+    # B10 (J-B): a 4.x cluster an earlier export stopped: its node list is the one that export kept
+    if ! systemctl is-active --quiet wazuh-manager 2>/dev/null && [ -s "$NODES_FILE" ] \
+       && python3 -I -c 'import json,sys; m=[n for n in json.load(open(sys.argv[1]))["nodes"] if n.get("role") in ("master","worker")]; m or sys.exit(1); json.dump(m, open(sys.argv[2], "w"))' "$NODES_FILE" "$WORK_DIR/managers.json" 2>> "$RUNLOG"; then
+      printf '[%s] the Wazuh 4.x manager is stopped (an earlier export stopped it): the cluster nodes of that export are used\n' "$(ts)" >> "$RUNLOG"
+    else say "Not started: the Wazuh 4.x Server API on this master did not give the cluster's nodes (see $RUNLOG): is the manager running?"; exit 2; fi; fi
   python3 "$HERE/next_flow.py" nodes4 "$NODES_FILE" "$V4_INSTALL_FILES_TAR" "$WORK_DIR/managers.json" "$R/etc/filebeat/filebeat.yml" >> "$RUNLOG" 2>&1 \
     || { say "Not started: $(grep -h '^REFUSED: ' "$RUNLOG" | tail -n1 | sed 's/^REFUSED: //')"; exit 2; }
   cl_say_nodes "The Wazuh 4.x cluster"; }
@@ -642,12 +656,28 @@ ex_out_check() { # the export file: never where the 4.x removal deletes or a reb
   if [ "$(stat -f -c %T "$d" 2>/dev/null)" = tmpfs ]; then refuse "the folder $d is in memory (tmpfs): a reboot empties it. Choose a place such as /root (-o FILE)"; fi
 }
 ex_space() { # the copy and the file both fit: the indices' size, with room to spare
-  local need free b
-  b=$(idx4 GET "/_cat/indices/wazuh-alerts-4.x-*,wazuh-archives-4.x-*?h=store.size&bytes=b" 2>/dev/null | awk '{s+=$1} END{print s+0}') || b=0
-  need=$(( b * 2 + 200 * 1048576 ))
-  free=$(df -PB1 "$WAZUH_MIGRATE_HOME" 2>/dev/null | awk 'NR==2{print $4}'); free=${free:-0}
-  echo "space: the old alerts and archives take $((b / 1048576)) MB in the indexer; $((free / 1048576)) MB free for the copy"
-  [ "$free" -ge "$need" ] || [ "$free" = 0 ] || refuse "not enough free disk for the copy and the file: about $((need / 1048576)) MB are needed in $WAZUH_MIGRATE_HOME, $((free / 1048576)) MB are free"
+  local need free b=0
+  if part_on alerts || part_on archives; then
+    b=$(idx4 GET "/_cat/indices/wazuh-alerts-4.x-*,wazuh-archives-4.x-*?h=store.size&bytes=b" 2>/dev/null | awk '{s+=$1} END{print s+0}') || b=0
+    need=$(( b * 2 + 200 * 1048576 ))
+    free=$(df -PB1 "$WAZUH_MIGRATE_HOME" 2>/dev/null | awk 'NR==2{print $4}'); free=${free:-0}
+    echo "space: the old alerts and archives take $((b / 1048576)) MB in the indexer; $((free / 1048576)) MB free for the copy"
+    [ "$free" -ge "$need" ] || [ "$free" = 0 ] || refuse "not enough free disk for the copy and the file: about $((need / 1048576)) MB are needed in $WAZUH_MIGRATE_HOME, $((free / 1048576)) MB are free"
+  fi
+}
+ex_out_space() { # B11 (E23-aio-same A1): the folder of the file itself, checked before the passphrase and before Wazuh 4.x
+  # is stopped (a full -o folder was found only by gpg, after the stop and the copy): the file is at most about the size
+  # of the old alerts and archives in the indexer, plus room to spare; on the tool's own disk the copy's check covers it
+  local b=0 od fo nf dh do_
+  if part_on alerts || part_on archives; then
+    b=$(idx4 GET "/_cat/indices/wazuh-alerts-4.x-*,wazuh-archives-4.x-*?h=store.size&bytes=b" 2>/dev/null | awk '{s+=$1} END{print s+0}') || b=0; fi
+  od=$(dirname "$OUT_FILE"); fo=$(df -PB1 "$od" 2>/dev/null | awk 'NR==2{print $4}'); fo=${fo:-0}
+  dh=$(df -P "$WAZUH_MIGRATE_HOME" 2>/dev/null | awk 'NR==2{print $6}'); do_=$(df -P "$od" 2>/dev/null | awk 'NR==2{print $6}')
+  nf=$(( ${b:-0} + 50 * 1048576 ))
+  echo "space: $((fo / 1048576)) MB free in $od for the file (about $((nf / 1048576)) MB needed at most)"
+  if { [ -n "$do_" ] && [ "$do_" != "$dh" ]; } || ! { part_on alerts || part_on archives; }; then
+    [ "$fo" -ge "$nf" ] || [ "$fo" = 0 ] || refuse "not enough free disk in $od for the file: about $((nf / 1048576)) MB are needed, $((fo / 1048576)) MB are free. Free some space there or choose another place (-o FILE)"
+  fi
 }
 identity_live_copy() { # identity_live_copy <dir>: a consistent private copy of what the identity tool reads, taken while 4.x runs.
   # The identity tool reads a STOPPED manager's files; its databases are copied with SQLite's own backup (a consistent
@@ -671,6 +701,43 @@ for src, dst in zip(sys.argv[1::2], sys.argv[2::2]):
     os.chmod(dst, 0o600)
 PY
 }
+ex_facts() { # B10 (J-B): what only a running 4.x manager tells (each agent's address, version, status), read before the
+  # stop; a 4.x an earlier export stopped gives what that export read (kept, root only)
+  local f="$BUNDLE_DIR/preflight/fleet-facts.json" kept="$WAZUH_MIGRATE_HOME/export-fleet-facts.json"
+  mkdir -p "$BUNDLE_DIR/preflight"
+  if WAZUH_API_PASSWORD="$V4_API_PASSWORD" python3 "$(stagep fleet-facts-4x.py)" --insecure --out "$f" > "$LOGS/fleet-facts.log" 2>&1; then
+    tail -n 2 "$LOGS/fleet-facts.log"; cp -f "$f" "$kept"; chmod 600 "$kept"; return 0; fi
+  tail -n 5 "$LOGS/fleet-facts.log"
+  if ! systemctl is-active --quiet wazuh-manager 2>/dev/null; then
+    if [ -s "$kept" ]; then cp -f "$kept" "$f"
+      echo "the Wazuh 4.x manager is stopped (an earlier export stopped it): what it knew of each agent comes from that export ($(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1])).get("captured_at") or "an earlier export")' "$kept" 2>/dev/null))"
+      return 0; fi
+    stop_words "The Wazuh 4.x manager is not running, and no earlier export read what it knows of your agents. Nothing was changed." \
+      "Start it (sudo systemctl start wazuh-manager), then run the same command again: the export stops it again before it copies."
+    return 2; fi
+  return 1; }
+stop_cmd4() { # the one command that starts Wazuh 4.x again (a cluster: on each manager)
+  if [ "$CLUSTER" = 1 ] && [ -n "${NODES_FILE:-}" ] && [ -n "$(nodes_of worker 2>/dev/null)" ]; then
+    # B11 (E23-cluster-deb D7): each manager with its address; the master is "this machine" (the first line names it by its
+    # host name, the node list by its node name)
+    echo "on each Wazuh 4.x manager ($(nodes_of master worker | awk '{ if ($2 == "master") printf "%s%s (this machine, %s)", (NR > 1 ? ", " : ""), $1, $3; else printf "%s%s (%s)", (NR > 1 ? ", " : ""), $1, $3 }')): sudo systemctl start wazuh-manager filebeat"
+  else echo "sudo systemctl start wazuh-manager filebeat"; fi; }
+stop_line4() { echo "Wazuh 4.x is stopped, so nothing arrives after the copy. To start it again meanwhile, $(stop_cmd4) (then export again just before you switch)."; }
+ex_stop4() { # B10 (J-B, user test of 2026-11-30): the 4.x manager and Filebeat stopped before the copy, so nothing arrives after it,
+  # and left stopped (the indexer and the dashboard keep running for the copy); on a cluster every manager, over the same SSH
+  local u was="" n r a
+  for u in wazuh-manager filebeat; do ! systemctl is-active --quiet "$u" 2>/dev/null || was+=" $u"; done
+  systemctl stop wazuh-manager || { echo "the Wazuh 4.x manager could not be stopped (systemctl stop wazuh-manager)"; return 1; }
+  systemctl stop filebeat 2>/dev/null || echo "filebeat: not stopped (not installed here?)"
+  echo "this machine: Wazuh 4.x stopped (wazuh-manager, filebeat)${was:+; they were running:$was}${was:-; they were stopped already (an earlier export)}"
+  if [ "$CLUSTER" = 1 ] && [ -n "${NODES_FILE:-}" ]; then
+    while read -r n r a; do
+      [ -n "$n" ] || continue
+      remote "$a" stop4 < /dev/null || { echo "$n ($a): Wazuh 4.x could not be stopped over SSH"; return 1; }
+    done < <(nodes_of worker)
+  fi
+  : > "$STATE/stopped4"; date -u +%Y-%m-%dT%H:%M:%SZ > "$WAZUH_MIGRATE_HOME/export-stopped-4x"
+  echo "Wazuh 4.x stays stopped: $(stop_cmd4) starts it again"; }
 ex_agents() {
   local snap="$WORK_DIR/identity-source" n
   identity_live_copy "$snap"
@@ -699,10 +766,8 @@ reg = {"source": "the 4.x registry at the export (identity bundle)",
        "agents": {"%03d" % int(a["id"]): {"name": a["name"], "groups": list(a.get("groups") or [])} for a in m.get("agents", [])}}
 json.dump(reg, open(sys.argv[2], "w"), indent=1)
 PY
-  mkdir -p "$BUNDLE_DIR/preflight"
-  WAZUH_API_PASSWORD="$V4_API_PASSWORD" python3 "$(stagep fleet-facts-4x.py)" --insecure --out "$BUNDLE_DIR/preflight/fleet-facts.json" > "$LOGS/fleet-facts.log" 2>&1 \
-    || { tail -n 20 "$LOGS/fleet-facts.log"; return 1; }
-  tail -n 2 "$LOGS/fleet-facts.log"
+  # B10 (J-B): the agents' facts were read before the stop (ex_facts)
+  [ -s "$BUNDLE_DIR/preflight/fleet-facts.json" ] || { echo "what Wazuh 4.x knows of the agents was not read before the stop"; return 1; }
   local summary; summary=$(python3 -I - "$BUNDLE_DIR" <<'PY'
 import json, os, sys
 b = sys.argv[1]
@@ -863,6 +928,9 @@ run_export() { # the export's steps (a child of the run, its output through the 
   load_v4_passwords
   if [ "$CLUSTER" = 1 ] && part_on users; then step cluster.certs "the indexer's admin certificate" ex_idx_certs; fi
   if part_on alerts || part_on archives; then step check.space "space for the copy" ex_space; fi
+  # B10 (J-B): what only a running manager tells is read first; then Wazuh 4.x is stopped, so nothing arrives after the copy
+  if part_on agents; then step agents.facts "agents: what Wazuh 4.x knows of each agent, read while it runs" ex_facts; fi
+  if [ -n "$(sed 's/\bdashboards\b//g; s/ //g' <<<"$PARTS_SEL")" ]; then step stop4 "stop Wazuh 4.x (the manager and Filebeat)" ex_stop4; fi
   local p
   for p in "${PART_ORDER[@]}"; do part_on "$p" || continue
     case "$p" in
@@ -874,6 +942,7 @@ run_export() { # the export's steps (a child of the run, its output through the 
       alerts) step alerts "alerts: the alert indices and their retention" ex_alerts;;
       archives) step archives "archives: the archive indices and their retention" ex_archives;;
     esac
+    part_end export "$p"
   done
   step format "the file's description (format and version)" ex_format
   log "=== PHASE 1 export END"
@@ -910,14 +979,20 @@ cmd_export() {
   [ -n "$OUT_FILE" ] || OUT_FILE="${WAZUH_EXPORT_DIR:-$(dirname "$WAZUH_MIGRATE_HOME")}/wazuh-export-$(hostname -s 2>/dev/null || hostname)-$EXPORT_ID.tar.gz.gpg"
   OUT_FILE=$(readlink -m "$OUT_FILE"); export OUT_FILE
   trap 'export_cleanup' EXIT
-  say "Exporting Wazuh 4.x into one encrypted file. Wazuh 4.x keeps running; nothing on it changes."
-  say "The whole output of this run is written to $RUNLOG"
+  detail "Exporting Wazuh 4.x into one encrypted file. Once the checks pass, it stops the Wazuh 4.x manager and Filebeat, so nothing arrives after the copy."
+  detail "The whole output of this run is written to $RUNLOG"
   ( ex_check ) >> "$RUNLOG" 2>&1 || { local rc=$?; say_refusal "$RUNLOG"; exit "$rc"; }
   ( ex_out_check ) >> "$RUNLOG" 2>&1 || { local rc=$?; say_refusal "$RUNLOG"; exit "$rc"; }
   [ "$(cat "$STATE/deployment" 2>/dev/null)" != cluster ] || CLUSTER=1
   NOTHING="Nothing was copied."; export CLUSTER NOTHING
-  [ "$CLUSTER" != 1 ] || say "   This is the master of a Wazuh 4.x cluster: every node is read from here; nothing on any node changes."
-  say "   Parts to export: $(sed 's/ /, /g' <<<"$PARTS_SEL")"
+  [ "$CLUSTER" != 1 ] || detail "   This is the master of a Wazuh 4.x cluster: every node is read from here; nothing on any node changes until the copy, then every manager is stopped."
+  detail "   Parts to export: $(sed 's/ /, /g' <<<"$PARTS_SEL")"
+  # B10 (J-B): a Wazuh 4.x someone stopped, that no export read while it ran: refused before anything (what the manager
+  # knows of each agent is read only while it runs)
+  if part_on agents && ! systemctl is-active --quiet wazuh-manager 2>/dev/null && [ ! -s "$WAZUH_MIGRATE_HOME/export-fleet-facts.json" ]; then
+    say "Not started: the Wazuh 4.x manager is not running, and no earlier export read what it knows of your agents. Start it (sudo systemctl start wazuh-manager), then run the same command again: the export stops it again before it copies. $NOTHING"; exit 2; fi
+  # B10 (J-C mock-up): the short screen's first line; it says Wazuh 4.x is stopped before the copy (J-B)
+  brief "Exporting Wazuh $(cat "$STATE/source.version" 2>/dev/null || echo 4.x) from $(hostname -s 2>/dev/null || hostname)$([ "$CLUSTER" != 1 ] || echo ", the master of its cluster") (Wazuh 4.x is stopped before the copy)"
   # the 4.x passwords (indexer admin, Server API) come from the 4.x assistant's install files, unless given; a cluster
   # also reads its nodes and the indexer's admin certificate there
   local need=()
@@ -935,35 +1010,48 @@ cmd_export() {
     cl_versions4
     cl_env4
   fi
+  ( ex_out_space ) >> "$RUNLOG" 2>&1 || { local rc=$?; say_refusal "$RUNLOG"; exit "$rc"; }   # B11 (A1): before the passphrase
   # the passphrase is asked now, before the copy (which can take long): it stays in this process only
   local pw=""
   if [ -n "$PASSFILE" ]; then
     python3 "$HERE/export_file.py" check-passphrase-file "$PASSFILE" 2>> "$RUNLOG" || refuse "$(python3 "$HERE/export_file.py" check-passphrase-file "$PASSFILE" 2>&1 | sed 's/^REFUSED: //')"
-    say "   The passphrase is taken from $PASSFILE."
+    detail "   The passphrase is taken from $PASSFILE."
   else
     pw=$(python3 "$HERE/export_file.py" ask-passphrase --twice) || { local rc=$?; [ "$rc" = 130 ] && exit 130; refuse "no passphrase was given: nothing was written"; }
   fi
   run_child __export || child_failed $?
   local rc=0
-  say "   Writing the encrypted file."
+  detail "   Writing the encrypted file."
   set +e
   if [ -n "$PASSFILE" ]; then python3 "$HERE/export_file.py" seal --bundle "$BUNDLE_DIR" --out "$OUT_FILE" --passphrase-file "$PASSFILE" 2>&1 | relay; rc=${PIPESTATUS[0]}
   else printf '%s\n' "$pw" | python3 "$HERE/export_file.py" seal --bundle "$BUNDLE_DIR" --out "$OUT_FILE" --passphrase-stdin 2>&1 | relay; rc=${PIPESTATUS[1]}; fi
   set -e
   pw=""
-  [ "$rc" = 0 ] || { say "The file could not be written: $(grep -h 'REFUSED' "$RUNLOG" | tail -n1 | sed 's/^.*REFUSED: //')"; exit "$rc"; }
-  export_summary | say_lines
+  if [ "$rc" != 0 ]; then   # B11 (E23-aio-same A1): a full folder in plain words, not gpg's own line
+    if grep -q 'No space left on device' "$RUNLOG" 2>/dev/null; then
+      say "The file could not be written: $(dirname "$OUT_FILE") is full. Free some space there, or choose another place (-o FILE), then run the same command again."
+    else say "The file could not be written: $(grep -h 'REFUSED' "$RUNLOG" | tail -n1 | sed 's/^.*REFUSED: //')"; fi
+    exit "$rc"; fi
+  export_summary > "$STATE/summary.txt"
+  local size stopl=""; size=$(du -h "$OUT_FILE" | cut -f1); [ ! -e "$STATE/stopped4" ] || stopl=$(stop_line4)
+  python3 "$HERE/report.py" export-end "$STATE/summary.txt" "$OUT_FILE" "$size" "$stopl" > "$STATE/todo.txt" 2>> "$RUNLOG" || true
   swept || { say "Problem: a copy of a secret was found in the work folder; see $RUNLOG"; exit 1; }
-  local size; size=$(du -h "$OUT_FILE" | cut -f1)
+  detail_lines < "$STATE/summary.txt"
   say "Export finished. The file: $OUT_FILE ($size)."
-  say "   Copy it to the machine where Wazuh 5.x runs, or to a safe place, before you remove Wazuh 4.x from this machine."
-  say "   Keep the passphrase: the file cannot be opened without it. The file holds your agents' keys and password hashes: store it like a password."
-  say "   Next, on Wazuh 5.x: sudo $ME import $(basename "$OUT_FILE")"
-  say "   The whole output of this run: $RUNLOG"
-  exit 0
+  detail "   Copy it to the machine where Wazuh 5.x runs, or to a safe place, before you remove Wazuh 4.x from this machine."
+  detail "   Keep the passphrase: the file cannot be opened without it. The file holds your agents' keys and password hashes: store it like a password."
+  [ -z "$stopl" ] || say "$stopl"
+  detail "   Next, on Wazuh 5.x: sudo $ME import $(basename "$OUT_FILE")"
+  brief "Next: copy the file to the Wazuh 5.x machine (keep it safe: it holds your agents' keys), then run there: sudo $ME import $(basename "$OUT_FILE")"
+  todo_list "$STATE/todo.txt" "To do:"
+  say "Details: $(dirname "$LOGS")/report.md"
+  detail "   The whole output of this run: $RUNLOG"
+  STOP_SAID=1; exit 0
 }
 export_cleanup() { # on any exit: nothing unencrypted with secrets stays (the bundle is swept, then removed)
   local rc=$?
+  # B10 (J-B): an export that stopped Wazuh 4.x and then failed (or was stopped) says so, with the command to start it again
+  if [ "$rc" != 0 ] && [ -z "${STOP_SAID:-}" ] && [ -e "${STATE:-/nonexistent}/stopped4" ]; then say "$(stop_line4 2>/dev/null || true)"; fi
   swept || true
   [ -z "${WORK_DIR:-}" ] || rm -rf "$WORK_DIR"
   exit "$rc"
@@ -980,13 +1068,13 @@ swept() { # swept: sweep_bundle into the run's log, with a line at least every m
   t0=$(date +%s); next=$((t0 + every))
   while kill -0 "$pid" 2>/dev/null; do
     # E17: each line the sweep wrote, in order (a step that ends within the second is said too)
-    while IFS= read -r l; do n=$((n + 1)); cur=$l; say "   $cur"; next=$(( $(date +%s) + every )); done < <(tail -n +$((n + 1)) "$st" 2>/dev/null)
+    while IFS= read -r l; do n=$((n + 1)); cur=$l; detail "   $cur"; next=$(( $(date +%s) + every )); done < <(tail -n +$((n + 1)) "$st" 2>/dev/null)
     sleep 1
     if [ "$(date +%s)" -ge "$next" ] && kill -0 "$pid" 2>/dev/null; then
       say "   Still: ${cur:-deleting the unencrypted copy and checking for secrets} ($(( $(date +%s) - t0 )) s)"; next=$((next + every)); fi
   done
   wait "$pid" || rc=$?
-  while IFS= read -r l; do n=$((n + 1)); say "   $l"; done < <(tail -n +$((n + 1)) "$st" 2>/dev/null)
+  while IFS= read -r l; do n=$((n + 1)); detail "   $l"; done < <(tail -n +$((n + 1)) "$st" 2>/dev/null)
   rm -f "$st" "$st.tmp"
   return $rc; }
 sweep_bundle() { # the bundle's secret parts overwritten and deleted, the rest (and the work folder, the logs) searched for
@@ -1350,13 +1438,18 @@ report_applied() { # report_applied <converter report.md> <copy>: the copy a per
 import json, re, sys
 dep = sys.argv[3] if len(sys.argv) > 3 else ""
 try:    # E18-aio-same A3: whose decision each row is (the person's, or the tool's when only one answer was possible)
-    DEC = json.load(open(sys.argv[4])).get("settings") or {}
+    _D = json.load(open(sys.argv[4]))
+    DEC = _D.get("settings") or {}
+    # B11 (E23-cluster-deb 3e): a worker's settings are answered under "nodes": its report said "left out, as you
+    # chose" for an answer the tool took (remote > queue_size, "decided_by": "tool")
+    NODES = [(n.get("settings") or {}) for _, n in sorted((_D.get("nodes") or {}).items()) if isinstance(n, dict)]
 except (OSError, ValueError, IndexError, AttributeError):
-    DEC = {}
+    DEC, NODES = {}, []
 def decision_of(i):
-    for k, e in DEC.items():
-        if isinstance(e, dict) and (i == k or i.startswith(k + "/") or i in (e.get("covers") or [])):
-            return e
+    for sec in [DEC] + NODES:
+        for k, e in (sec.items() if isinstance(sec, dict) else []):
+            if isinstance(e, dict) and (i == k or i.startswith(k + "/") or i in (e.get("covers") or [])):
+                return e
     return {}
 cluster_src = dep in ("", "cluster")      # unknown: as a cluster (every row listed)
 t = open(sys.argv[1], errors="replace").read()
@@ -1394,6 +1487,10 @@ def _todo(a, c, i):
     if d and decision_of(i).get("decided_by") == "tool":
         # E18-aio-same A3: "left out, as you chose" for a question the person was never asked (one possible answer)
         return "not carried: Wazuh 5.x has no such setting", "if you used it, set it up again on Wazuh 5.x"
+    if d and decision_of(i).get("decided_by") == "tool-recommended":
+        # B10 (J-A): the default run took the tool's recommended answer: never "as you chose"
+        return ({"omit": "left out (the tool's recommended answer)", "keep": "kept (the tool's recommended answer)"}.get(
+            d.group(1), "changed to the tool's recommended value"), "if you used it, set it again on Wazuh 5.x" if d.group(1) == "omit" else "nothing")
     if d:
         return {"omit": "left out, as you chose", "keep": "kept, as you chose"}.get(d.group(1), "changed, as you chose"), "nothing"
     happened = CLASS.get(c, c.replace("_", " "))
@@ -1658,7 +1755,7 @@ rmig_activate() { # rmig_activate <workdir> <ca> [--force]: 0 activated; 3 rmig 
   fi
   [ "$rc" = 0 ] && return 0
   python3 "$HELPER" rmig-outcome activate "$LOGS/rmig-7-activate.log" || orc=$?
-  [ "$rc" = 1 ] && [ "$orc" = 0 ] && { ruleset_reports "$w"; echo "WARNING: your rules are on, but some of them still need a step by hand: see $IMPORT_HOME/reports/ruleset-report.md"; return 0; }
+  [ "$rc" = 1 ] && [ "$orc" = 0 ] && { ruleset_reports "$w" on; echo "WARNING: your rules are on, but some of them still need a step by hand: see $IMPORT_HOME/reports/ruleset-report.md"; return 0; }
   if [ "$orc" != 3 ]; then local rest; rest=$(parts_after ruleset)
     stop_words "Wazuh 5.x refused to switch on your rules: they are loaded, not on (rules an earlier import switched on stay as they were)." \
       "Running the same command again meets the same refusal; its log says why. $([ -n "$rest" ] && echo "To load the rest of the file without them: $ME import $(printf %q "$IN_FILE") --only $rest")"; fi
@@ -1683,8 +1780,9 @@ im_ruleset_activate() { # verified cleanly: the tool activates; otherwise the pe
     ans=$(python3 "$HERE/next_flow.py" answer "$MIGRATION_DECISIONS" ruleset-activate activate 2>/dev/null || true)
     if [ -z "$ans" ]; then
       local rec=activate; grep -q -E 'NOT_REPRODUCED [1-9]' <<<"$sum" && rec=test
-      # E18 (A2, D2): its "Details:" is the plain report, not the ruleset tool's own
-      ruleset_reports "$w"
+      # E18 (A2, D2): its "Details:" is the plain report, not the ruleset tool's own (E20-aio-same: "switched on if you
+      # say yes" until the answer)
+      ruleset_reports "$w" pending
       python3 "$HERE/next_flow.py" ask "$MIGRATION_DECISIONS" ruleset-activate activate "$(python3 -I -c 'import json,sys; print(json.dumps({"action": None, "choices": ["activate", "test"], "recommended": sys.argv[1], "summary": sys.argv[2], "report": sys.argv[3]}))' "$rec" "$sum" "$IMPORT_HOME/reports/ruleset-report.md")" > /dev/null
       echo "a question is open: whether to activate your rules"; return 3
     fi
@@ -1693,23 +1791,29 @@ im_ruleset_activate() { # verified cleanly: the tool activates; otherwise the pe
 d=json.load(open(sys.argv[1])); e=[x for x in (d.get("ruleset-activate") or []) if isinstance(x, dict) and x.get("id") == "activate"]
 a=(e[-1].get("asked") if e else "") or ""
 print("earlier" if a and calendar.timegm(time.strptime(a, "%Y-%m-%dT%H:%M:%SZ")) < int(sys.argv[2]) - 5 else "now")' "$MIGRATION_DECISIONS" "${RUN_T0:-0}" 2>/dev/null || echo now)
+    # B10 (J-A): the default run took the tool's recommended answer: said as such, never "as you chose"
+    local chose="as you chose"
+    [ "$(python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); e=[x for x in (d.get("ruleset-activate") or []) if isinstance(x, dict) and x.get("id") == "activate"]; print(e[-1].get("decided_by", "") if e else "")' "$MIGRATION_DECISIONS" 2>/dev/null)" != tool-recommended ] || chose="as the tool recommends"
     case "$ans" in
       activate) rmig_activate "$w" "$ca" --force || return $?
-        if [ "$when" = earlier ]; then echo "your rules: activated, as you chose on an earlier import"; else echo "your rules: activated, as you chose"; fi;;
-      *) echo "your rules: loaded but not active, as you chose (to activate them later: cd $RMIG_DIR && python3 -m rmig activate --workdir $w)"; loaded ruleset "loaded but not active (as you chose); checked against your old alerts: $(plain_verify "$sum")"; part_digest ruleset > "$IMPORT_HOME/ruleset.digest"; return 0;;
+        if [ "$when" = earlier ]; then echo "your rules: activated, $chose on an earlier import"; else echo "your rules: activated, $chose"; fi;;
+      *) echo "your rules: loaded but not active, $chose (to activate them later: cd $RMIG_DIR && python3 -m rmig activate --workdir $w)"; ruleset_reports "$w" off; loaded ruleset "loaded but not active ($chose); checked against your old alerts: $(plain_verify "$sum")"; part_digest ruleset > "$IMPORT_HOME/ruleset.digest"; return 0;;
     esac
   fi
   part_digest ruleset > "$IMPORT_HOME/ruleset.digest"
   loaded ruleset "converted, checked against your old alerts ($(plain_verify "$sum")) and active"
-  ruleset_reports "$w"
+  ruleset_reports "$w" on
 }
-ruleset_reports() { # ruleset_reports <work>: E17-cluster-deb C8, the copy a person reads in plain words
-  # (import/reports/ruleset-report.md), the ruleset tool's own report beside it (ruleset-report-full.md)
-  local w=$1
+ruleset_reports() { # ruleset_reports <work> [pending|on|off]: E17-cluster-deb C8, the copy a person reads in plain words
+  # (import/reports/ruleset-report.md), the ruleset tool's own report beside it (ruleset-report-full.md). E20-aio-same:
+  # the written steps for the rules to set up by hand beside them too (import/reports/recipes), the one folder the
+  # questions and the report name; the Migrated row says whether the rules are switched on (pending: if you say yes)
+  local w=$1 act=${2:-}
   [ -s "$w/report.md" ] || return 0
   mkdir -p "$IMPORT_HOME/reports"; cp -f "$w/report.md" "$IMPORT_HOME/reports/ruleset-report-full.md"
-  python3 -I -c 'import sys; sys.path.insert(0, sys.argv[1]); import mig_helper as m; print(m.person_report(sys.argv[2], sys.argv[3]))' "$HERE" "$w" "$MIGRATION_DECISIONS" > /dev/null 2>&1 || true
-  if [ -s "$w/report-for-you.md" ]; then sed "s|$w/report.md|$IMPORT_HOME/reports/ruleset-report-full.md|" "$w/report-for-you.md" > "$IMPORT_HOME/reports/ruleset-report.md"
+  if [ -d "$w/out/recipes" ]; then rm -rf "$IMPORT_HOME/reports/recipes"; cp -a "$w/out/recipes" "$IMPORT_HOME/reports/recipes"; fi
+  python3 -I -c 'import sys; sys.path.insert(0, sys.argv[1]); import mig_helper as m; print(m.person_report(sys.argv[2], sys.argv[3], sys.argv[4] or None))' "$HERE" "$w" "$MIGRATION_DECISIONS" "$act" > /dev/null 2>&1 || true
+  if [ -s "$w/report-for-you.md" ]; then sed -e "s|$w/report.md|$IMPORT_HOME/reports/ruleset-report-full.md|" -e "s|$w/out/recipes|$IMPORT_HOME/reports/recipes|" "$w/report-for-you.md" > "$IMPORT_HOME/reports/ruleset-report.md"
   else cp -f "$w/report.md" "$IMPORT_HOME/reports/ruleset-report.md"; fi; }
 
 # --- alerts and archives
@@ -1729,7 +1833,7 @@ hload() { local c ids=carried reg=(); c=$(cluster_name5)
           [ ! -s "$BUNDLE_DIR/history-registry.json" ] || reg=(--agent-registry "$BUNDLE_DIR/history-registry.json")
           INDEXER_PASSWORD="$(idx5pw)" python3 "$(stagep history_load.py)" "$@" --bundle "$BUNDLE_DIR/history" --state-dir "$STATE/history-load" \
             --url https://$(idxhost):9200 --cacert "$IDXETC/certs/root-ca.pem" --cluster-name "${c:-wazuh}" --agent-ids "$ids" "${reg[@]}" \
-            --retention "$(history_retention)" --add; }
+            --retention "$(history_retention)" --retention-record "$IMPORT_HOME/alerts-retention-record.json" --add; }
 im_alerts_load() { idx_ready idx5 || return 1
   settle "$BUNDLE_DIR/history" > /dev/null || return 1    # a file from a tool before E14's fix: made consistent here
   echo "retention: $(retention_of "$BUNDLE_DIR/retention-4x.json" "$HISTORY_RETENTION" | paste -sd ':' | sed 's/:/: /')"
@@ -1779,7 +1883,8 @@ im_alerts_on() { # only after the proof, and only after the roles that would los
     x="; not loaded: $k alert(s) of $m, older than the retention 4.x had: to load them, run the same command again with --alerts-retention and a longer time, for example --alerts-retention 400d"; fi
   local kept="as on Wazuh 4.x"
   case "$(retention_of "$BUNDLE_DIR/retention-4x.json" "$HISTORY_RETENTION" | tail -n1)" in
-    *"deleted none"*) kept="(Wazuh 4.x deleted none; Wazuh 5.x deletes them after that: to keep them longer, run the same command again with --alerts-retention and a longer time)";;
+    # B11 (E23-cluster-deb D9): "each month, (Wazuh 4.x deleted none" read as a typo
+    *"deleted none"*) kept="as Wazuh 5.x does by default (Wazuh 4.x deleted none; Wazuh 5.x deletes them after that: to keep them longer, run the same command again with --alerts-retention and a longer time)";;
     "set explicitly"*) kept="as you set it";; esac
   # E15: the pattern a person opens in Discover, named on screen as the dashboard shows it (made when no 4.x one was rewritten)
   # E16-cluster-deb: the indexer password goes with the call, as the dashboards part passes it (a 5.x master with no
@@ -1798,7 +1903,7 @@ im_archives() { # the 4.x archives, unchanged, in monthly indices wazuh-legacy-4
   local rc=0
   WAZUH_INDEXER_PASSWORD="$(idx5pw)" python3 "$(stagep load_unchanged.py)" --bundle "$BUNDLE_DIR/archives" --url "https://$(idxhost):9200" --user admin \
     --password-env WAZUH_INDEXER_PASSWORD --cafile "$IDXETC/certs/root-ca.pem" --state-dir "$STATE/archives-load" --rollup month \
-    --rename 'wazuh-archives-4.x-=wazuh-legacy-4x-archives-' --add --retention "$ret" --retention-policy wazuh-legacy-4x-archives-retention \
+    --rename 'wazuh-archives-4.x-=wazuh-legacy-4x-archives-' --add --retention "$ret" --retention-policy wazuh-legacy-4x-archives-retention --retention-record "$IMPORT_HOME/archives-retention-record.json" \
     2>&1 | tee "$STATE/archives.load.out" || rc=${PIPESTATUS[0]}
   [ "$rc" = 0 ] || return "$rc"
   grep -h '^OLDEST ' "$STATE/archives.load.out" | tail -n1 > "$STATE/archives.oldest" || true
@@ -1827,6 +1932,7 @@ im_dashboards() {
   local how="reading your old alerts"; grep -q 'old alerts are not on yet' <<<"$code" && how="they show your old alerts once those are loaded (import the alerts part)"
   loaded dashboards "$(python3 -I -c 'import json,sys; print(sum(1 for l in open(sys.argv[1]) if l.strip() and json.loads(l).get("type") in ("dashboard","visualization","search")))' "$BUNDLE_DIR/dashboard/saved-objects.ndjson") dashboard(s), visualization(s) and saved search(es); $how"
 }
+part_end() { python3 "$HERE/report.py" part-line "$1" "$2" 2>/dev/null || true; }   # B10 (J-C): the part's one line on the short screen
 run_plan() { # the questions, before anything is loaded (a child of the run)
   log "=== PHASE 2 plan BEGIN"
   if part_on settings && [ "$MATCH" = 1 ]; then qstep plan.match "settings: which Wazuh 4.x settings go to each manager" pl_match; fi
@@ -1844,10 +1950,12 @@ run_import() { # the parts, in the order they depend on each other (a child of t
     step agents.groups_noagents "agents: groups of a Wazuh 4.x with no agent" im_groups_noagents
     step agents.groups "agents: group files" im_groups_pre
     step agents.check "agents: compare with the file" im_agents_check
+    part_end import agents
   fi
   if part_on users; then
     step users.api "users: Server API users and roles" im_users_api
     step users.indexer "users: indexer users, roles and mappings" im_users_indexer
+    part_end import users
   fi
   if part_on settings && [ "$CLUSTER" = 1 ]; then local w
     step settings.convert "settings: convert for every manager and check them together" cl_settings_convert
@@ -1855,23 +1963,26 @@ run_import() { # the parts, in the order they depend on each other (a child of t
     for w in $(nodes_of worker | awk '{print $1}'); do export CL_NODE=$w; step "settings.apply.$w" "$w: settings: apply on the worker" cl_settings_worker; done
     step settings.done "settings: what was loaded" cl_settings_done
   elif part_on settings; then step settings.apply "settings: convert and apply" im_settings; fi
+  ! part_on settings || part_end import settings
   if part_on ruleset; then
     step ruleset.apply "ruleset: load and check against your old alerts" im_ruleset
     step ruleset.activate "ruleset: activate" im_ruleset_activate
+    part_end import ruleset
   fi
   if part_on dashboards; then   # before the alerts (E14 gap 4: a failed alerts part lost them); not loaded by an earlier run: tried again
     [ -n "$(imported get dashboards | cut -f1)" ] || rm -f "$STATE/dashboards.load"
-    step dashboards.load "dashboards: load" im_dashboards; fi
+    step dashboards.load "dashboards: load" im_dashboards; part_end import dashboards; fi
   if part_on alerts; then
     # a rerun with another --alerts-retention loads again what the earlier retention left out
     if [ -s "$STATE/alerts.retention" ] && [ "$(cat "$STATE/alerts.retention")" != "$(history_retention)" ]; then rm -f "$STATE"/alerts.load "$STATE"/alerts.prove "$STATE"/alerts.on; fi
     step alerts.load "alerts: load" im_alerts_load
     step alerts.prove "alerts: count what was loaded" im_alerts_prove
     step alerts.on "alerts: check who can read them, then show them" im_alerts_on
+    part_end import alerts
   fi
   if part_on archives; then
     if [ -s "$STATE/archives.retention" ] && [ "$(cat "$STATE/archives.retention")" != "$(retention_of "$BUNDLE_DIR/archives/retention-4x.json" "$ARCHIVES_RETENTION" archives | sed -n 1p)" ]; then rm -f "$STATE/archives.load"; fi
-    step archives.load "archives: load" im_archives; fi
+    step archives.load "archives: load" im_archives; part_end import archives; fi
   log "=== PHASE 3 import END"
 }
 import_summary() { # the last lines: what was loaded, what was not and why, where to look in the dashboard
@@ -2010,18 +2121,18 @@ cmd_import() {
   mkdir -p "$STATE" "$RESULTS"; export BUNDLE_DIR LOGS JOURNAL RUNLOG STATE RESULTS PARTNOTES PARTS_SEL
   run_lock "$IMPORT_HOME"
   trap 'import_cleanup' EXIT
-  say "Importing a Wazuh 4.x export into this Wazuh 5.x."
-  say "The whole output of this run is written to $RUNLOG"
+  detail "Importing a Wazuh 4.x export into this Wazuh 5.x."
+  detail "The whole output of this run is written to $RUNLOG"
   ( im_check ) >> "$RUNLOG" 2>&1 || { local rc=$?; say_refusal "$RUNLOG"; exit "$rc"; }
   [ "$(cat "$IMPORT_HOME/deployment" 2>/dev/null)" != cluster ] || CLUSTER=1
   NOTHING="Nothing was loaded."; export CLUSTER NOTHING
   # a copy of an earlier file's content left by a cut run is deleted first
   [ ! -d "$BUNDLE_DIR" ] || swept || true
   mkdir -p "$BUNDLE_DIR"; chmod 700 "$BUNDLE_DIR"
-  say "== Opening the export file"
+  detail "== Opening the export file"
   local rc=0 out
   if [ -z "$PASSFILE" ] && [ -n "$(ls -A "$IMPORT_HOME/state" 2>/dev/null | grep -v -e '^pending$' -e '^run.pid$' -e '^agents$' || true)" ]; then
-    say "   The passphrase is asked on every run: the file's content is never kept unencrypted between runs (--passphrase-file FILE reads it from a file)."; fi
+    detail "   The passphrase is asked on every run: the file's content is never kept unencrypted between runs (--passphrase-file FILE reads it from a file)."; fi
   local try
   for try in 1 2 3; do   # E14: a mistyped passphrase is asked again (three tries), not the whole command
     set +e; im_open 2>&1 | relay "$LOGS/open.out"; rc=${PIPESTATUS[0]}; set -e
@@ -2036,7 +2147,7 @@ cmd_import() {
   # each file has its own record of the steps done: a rerun of the same file goes on where it stopped
   local eid; eid=$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1])).get("export_id","unknown"))' "$BUNDLE_DIR/FORMAT.json")
   STATE="$IMPORT_HOME/state/$eid"; mkdir -p "$STATE"; rm -rf "$IMPORT_HOME/state/pending"; export STATE
-  python3 -I - "$BUNDLE_DIR/FORMAT.json" "$PARTS_SEL" <<'PY' | say_lines
+  python3 -I - "$BUNDLE_DIR/FORMAT.json" "$PARTS_SEL" <<'PY' | detail_lines
 import json, sys
 f = json.load(open(sys.argv[1])); sel = sys.argv[2].split()
 c = [k for k in sel if (f["parts"].get(k) or {}).get("carried")]
@@ -2046,6 +2157,8 @@ print("   The file: Wazuh %s on %s, exported %s. Parts to load: %s." % (f["sourc
 if miss:
     print("   Not in the file: %s." % ", ".join(miss))
 PY
+  # B10 (J-C mock-up): the short screen's first line, once the file is open (its content is encrypted until then)
+  brief "$(python3 -I -c 'import json,sys; f=json.load(open(sys.argv[1])); s=f.get("source") or {}; print("Importing Wazuh %s from %s (exported %s)" % (s.get("version", "4.x"), s.get("host", "?"), (f.get("created") or "?").replace("T", " ")[:16]))' "$BUNDLE_DIR/FORMAT.json")"
   # a cluster's file, or a cluster here: which 4.x manager's settings go to which 5.x manager (B2)
   if [ "$CLUSTER" = 1 ] || [ "$(python3 -I -c 'import json,sys; print((json.load(open(sys.argv[1])).get("source") or {}).get("deployment", ""))' "$BUNDLE_DIR/FORMAT.json")" = cluster ]; then MATCH=1; fi
   export MATCH
@@ -2053,6 +2166,7 @@ PY
   PARTS_ASKED="$PARTS_SEL"; export PARTS_ASKED   # what the person asked for; PARTS_SEL: of those, what the file carries
   PARTS_SEL=$(python3 -I -c 'import json,sys; f=json.load(open(sys.argv[1])); print(" ".join(k for k in sys.argv[2].split() if (f["parts"].get(k) or {}).get("carried")))' "$BUNDLE_DIR/FORMAT.json" "$PARTS_SEL"); export PARTS_SEL
   if part_on ruleset; then inputs_or_ask RMIG_DIR; fi
+  AUTO_LOG="$IMPORT_HOME/answers-by-tool.txt"; export AUTO_LOG   # B10 (J-A): the answers the tool took, for the report
   trap 'import_interrupted' INT
   run_rounds __plan
   run_rounds __import
@@ -2060,35 +2174,60 @@ PY
   rm -f "$STATE/agents.now" "$STATE/agents.on4x"
   if part_on agents && ! noagents; then
     V5_API_PASSWORD="$(api5pw)" python3 "$HELPER" agents-state "$STATE/agents.now" >> "$RUNLOG" 2>&1 || rm -f "$STATE/agents.now"; fi
-  import_summary | say_lines
+  # B10 (J-C): the long lines (what was loaded, where to look, the copies kept) go to the report and the long output;
+  # the short screen ends with "Import finished.", one "To do later" list and the report's name
+  local noag=0; ! noagents || noag=1
+  import_summary > "$STATE/summary.txt" 2>> "$RUNLOG" || true
+  : > "$STATE/finish-notes.txt"
   if part_on ruleset; then   # custom rules left out by an answer, and items the ruleset tool found nothing to migrate in
-    python3 "$HERE/next_flow.py" finish-notes "$MIGRATION_DECISIONS" 2>/dev/null | grep -E '^(Not migrated|Not needed)' | sed 's/^/   /' | say_lines || true; fi
-  say "Import finished."
+    python3 "$HERE/next_flow.py" finish-notes "$MIGRATION_DECISIONS" > "$STATE/finish-notes.all" 2>/dev/null || true
+    grep -v '^Not migrated' "$STATE/finish-notes.all" > "$STATE/finish-notes.txt" || true; fi
   # E14-new M: the copies the import kept of files it replaced on Wazuh 5.x, named (root only), never left unsaid
   local kept=() k
   for k in $V5ETC/authd.pass.pre-migration* $V5/api/configuration/security/rbac.db.pre-migration; do [ ! -e "$k" ] || { chmod 600 "$k" 2>/dev/null || true; kept+=("${k#$R}"); }; done
-  [ ${#kept[@]} -eq 0 ] || say "   Kept to go back, root only: $(printf '%s, ' "${kept[@]}" | sed 's/, $//'). Delete them once Wazuh 5.x works as you want."
-  if part_on agents && ! noagents; then
+  WM_SELF_CMD="$ME" WM_HOST_IP="$(hostname -I 2>/dev/null | awk '{print $1}')" python3 "$HERE/report.py" import-end "$STATE/summary.txt" "${kept[@]}" > "$STATE/todo.txt" 2>> "$RUNLOG" || true
+  # the decrypted copy of the file goes before the last lines (its lines belong to the long output)
+  cp -f "$BUNDLE_DIR/FORMAT.json" "$STATE/format.json" 2>/dev/null || true   # what the file holds (no secret), for the lines below
+  local secret=0; swept || secret=1
+  detail_lines < "$STATE/summary.txt"
+  if part_on ruleset; then grep -E '^(Not migrated|Not needed)' "$STATE/finish-notes.all" 2>/dev/null | sed 's/^/   /' | detail_lines || true; fi
+  python3 -I - "$STATE/format.json" "${PARTS_ASKED:-}" <<'PY' 2>/dev/null | brief_lines || true
+import json, sys
+f = json.load(open(sys.argv[1]))
+for k in sys.argv[2].split():
+    if not (f["parts"].get(k) or {}).get("carried"):
+        print("  %-13s not in the file" % {"agents": "Agents", "users": "Users", "settings": "Settings", "ruleset": "Your rules",
+                                            "dashboards": "Dashboards", "alerts": "Old alerts", "archives": "Archives"}[k])
+PY
+  say "Import finished."
+  [ ${#kept[@]} -eq 0 ] || detail "   Kept to go back, root only: $(printf '%s, ' "${kept[@]}" | sed 's/, $//'). Delete them once Wazuh 5.x works as you want."
+  if part_on agents && [ "$noag" = 0 ]; then
     local n4="" nd="" nx=0
     # E18-cluster-rpm R1: an agent reconnecting after this run's restart counts as connected for what to do next
     if [ -s "$STATE/agents.now" ]; then read -r n4 nd < <(python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); print(len(d["on4"]) + len(d.get("back") or []), len(d["disconnected"]))' "$STATE/agents.now"); fi
     nx=$(cat "$STATE/agents.on4x" 2>/dev/null || echo 0)
     if [ -n "$n4" ] && [ "$n4" = 0 ] && [ "${nx:-0}" -gt 0 ]; then   # E17 C3: agents to point to 5.x first
-      say "   Next: once they show as connected in Wazuh 5.x, upgrade them to Wazuh 5.x: sudo $ME import --upgrade-agents"
-      say "   Until then they keep working as Wazuh 4.x agents."
+      detail "   Next: once they show as connected in Wazuh 5.x, upgrade them to Wazuh 5.x: sudo $ME import --upgrade-agents"
+      detail "   Until then they keep working as Wazuh 4.x agents."
     elif [ -z "$n4" ]; then
-      say "   Next: once your agents show as connected, upgrade them to Wazuh 5.x: sudo $ME import --upgrade-agents"
-      say "   Until then they keep working as Wazuh 4.x agents."
+      detail "   Next: once your agents show as connected, upgrade them to Wazuh 5.x: sudo $ME import --upgrade-agents"
+      detail "   Until then they keep working as Wazuh 4.x agents."
     elif [ "$n4" -gt 0 ]; then
-      say "   Next: upgrade the connected agents to Wazuh 5.x: sudo $ME import --upgrade-agents$([ "$nd" = 0 ] || echo " (the disconnected ones once they connect)")"
-      say "   Until then they keep working as Wazuh 4.x agents."
+      detail "   Next: upgrade the connected agents to Wazuh 5.x: sudo $ME import --upgrade-agents$([ "$nd" = 0 ] || echo " (the disconnected ones once they connect)")"
+      detail "   Until then they keep working as Wazuh 4.x agents."
     elif [ "$nd" -gt 0 ]; then
-      say "   Next: once the disconnected agents connect, upgrade them to Wazuh 5.x: sudo $ME import --upgrade-agents"
+      detail "   Next: once the disconnected agents connect, upgrade them to Wazuh 5.x: sudo $ME import --upgrade-agents"
     fi
   fi
-  say "   The whole output of this run: $RUNLOG"
+  todo_list "$STATE/todo.txt" "To do later:"
+  say "Details: $IMPORT_HOME/report.md"
+  detail "   The whole output of this run: $RUNLOG"
+  [ "$secret" = 0 ] || { say "Problem: a copy of a secret was found after the import; see $RUNLOG"; exit 1; }
   exit 0
 }
+todo_list() { # todo_list <file> <title>: B10 (J-A, J-C): the numbered list of what was not migrated and what to do, one plain line each
+  [ -s "$1" ] || return 0
+  say "$2"; local l k=0; while IFS= read -r l; do [ -n "$l" ] || continue; k=$((k + 1)); say "  $k. $l"; done < "$1"; }
 import_cleanup() { # on any exit: the decrypted content of the file does not stay (swept, then removed)
   local rc=$?
   if [ -n "${BUNDLE_DIR:-}" ] && [ -d "$BUNDLE_DIR" ]; then
@@ -2132,14 +2271,20 @@ wpk_set() { # wpk_set <repo> <up check>: this manager's <task-manager><wpk_repos
   rm -f "$c.pre-wpk"   # E14: the copy holds the whole configuration (a webhook URL, ...): not left behind
   echo "$(hostname -s 2>/dev/null || hostname): the manager restarted with the agent package repository $repo"; }
 node_wpk5() { wpk_set "$1" worker5_up; }   # on a 5.x worker (migrate.sh __node wpk5 REPO)
+wpk_keep() { # E19-cluster-rpm R2: the location kept for the later runs (the next run without --packages stopped again),
+  # with where it came from (E20-cluster-rpm J3: a location read from the package list was said "given")
+  mkdir -p "$IMPORT_HOME/fleet"; printf '%s\n%s\n' "$1" "${WPK_FROM:-given}" > "$IMPORT_HOME/fleet/packages-location"; }
 ag_wpk_repo() { # 5.x refuses an upgrade whose package repository is not its own <task-manager><wpk_repository>
   local repo="$WPK_REPO" n r a out k=0
-  case "$repo" in ""|packages.wazuh.com/5.x/wpk/|https://packages.wazuh.com/5.x/wpk/)
+  case "$([ -z "$repo" ] || python3 "$HELPER" repo-norm "$repo")" in ""|packages.wazuh.com/5.x/wpk/)
     [ -z "$repo" ] || rm -f "$IMPORT_HOME/fleet/packages-location"
     echo "agent upgrade packages: the manager's default repository"; return 0;; esac
+  # E20-aio-same: a run with no agent to upgrade never restarts a manager (it restarted one to set the location again)
+  if V5_API_PASSWORD="$(api5pw)" python3 "$HELPER" agents-state "$STATE/agents.before" > /dev/null 2>&1 \
+     && python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); sys.exit(1 if d.get("on4") or d.get("disconnected") or d.get("back") else 0)' "$STATE/agents.before"; then
+    wpk_keep "$repo"; echo "agent upgrade packages: no agent is on Wazuh 4.x, so the manager is left as it is (no restart)"; return 0; fi
   out=$(wpk_set "$repo" manager5_up) || { printf '%s\n' "$out"; return 1; }
-  # E19-cluster-rpm R2: kept for the later runs (the next run without --packages stopped again)
-  mkdir -p "$IMPORT_HOME/fleet"; printf '%s\n' "$repo" > "$IMPORT_HOME/fleet/packages-location"
+  wpk_keep "$repo"
   printf '%s\n' "$out"; ! grep -q 'restarted with the agent package repository' <<<"$out" || k=$((k + 1))
   # E15-cluster-deb (blocker): every 5.x manager checks the request of its own agents against its own setting: a worker
   # without it refused, and its agents stayed on 4.x. Set on each worker over SSH (the tool copied there, removed at the end)
@@ -2161,6 +2306,8 @@ ag_trust() { local i
     fu trust-audit > "$IMPORT_HOME/fleet/trust-audit.txt" 2>&1 || true
     grep -q "NO configuration report" "$IMPORT_HOME/fleet/trust-audit.txt" || break; sleep 15
   done
+  # B11 (E23-cluster-rpm F7): report.json says what each agent on Wazuh 5.x dials now, from this same audit
+  [ ! -s "$IMPORT_HOME/fleet/report.json" ] || python3 "$HERE/report.py" fleet-refresh "$IMPORT_HOME/fleet/report.json" "$IMPORT_HOME/fleet/trust-audit.txt" || true
   cat "$IMPORT_HOME/fleet/trust-audit.txt"; }
 ag_gate() { # a verdict for every agent: upgraded, left on 4.x (and why), or failed
   python3 -I - "$IMPORT_HOME/fleet/upgrade-state.json" "$IMPORT_HOME/fleet/trust-audit.txt" "$IMPORT_HOME/preflight/fleet-facts.json" "$ME" "$RESULTS/agents.preflight.log" <<'EOF'
@@ -2218,7 +2365,7 @@ for i, a in sorted(ags.items()):
     elif s in ("skipped", "held", "planned") and "never reported to this manager" in a.get("reason", ""):
         left[i] = "never connected, so there is nothing to upgrade (it stays as it is)"   # E15: no "skipped, still on 4.x"
     elif s == "skipped" and a.get("reason", "").startswith("change its manager address"):
-        left[i] = "%s; until then it stays on Wazuh 4.x" % a["reason"]     # E18-cluster-rpm R3: the action first
+        left[i] = "%s; it stays on 4.x until then" % a["reason"]     # E18-cluster-rpm R3: the action first (E20 J1: shorter)
     elif s in ("skipped", "held", "planned"): left[i] = "%s, still on Wazuh 4.x: %s" % ("not upgraded" if s == "skipped" else "not upgraded yet", a.get("reason", "not requested"))
     elif s == "waiting-for-agent": left[i] = "not connected, still on 4.x: its upgrade waits for it to connect (run again once it is back)"
     else: bad[i] = "not upgraded: %s" % (a.get("reason") or s)
@@ -2266,8 +2413,9 @@ cmd_upgrade_agents() {
   local mw; mw=$(sed -nE 's/.*--max-wait[ =]([0-9]+).*/\1/p' <<<"$FLEET_ARGS"); mw=${mw:-21600}
   NOTHING="No agent was upgraded."
   run_lock "$IMPORT_HOME" "upgrade $(( $(date +%s) + mw ))"
-  say "Upgrading your agents to Wazuh 5.x, in waves. Agents not connected now are upgraded by a later run."
-  say "The whole output of this run is written to $RUNLOG"
+  detail "Upgrading your agents to Wazuh 5.x, in waves. Agents not connected now are upgraded by a later run."
+  detail "The whole output of this run is written to $RUNLOG"
+  brief "Upgrading your agents to Wazuh 5.x"
   [ "$AGENTS_MOVED_BARE" != 1 ] || [ -n "$AGENTS_MOVED" ] || say "   --agents-moved needs the IDs of the agents whose manager address you changed, for example --agents-moved 003,005 (Wazuh 5.x cannot see which address an agent uses now). Agents that used a name are not upgraded in this run."
   ( im_check ) >> "$RUNLOG" 2>&1 || { local rc=$?; say_refusal "$RUNLOG"; exit "$rc"; }
   [ "$(cat "$IMPORT_HOME/deployment" 2>/dev/null)" != cluster ] || CLUSTER=1
@@ -2287,9 +2435,16 @@ cmd_upgrade_agents() {
     questions_or_stop
     WPK_REPO=""; ag_packages; run_rounds __upgrade
   fi
-  say "Agents:"
-  grep -h '^agent [0-9]' "$RESULTS/agents.gate.log" 2>/dev/null | sed -E 's/^agent ([0-9]+) +([^ ]+) +/   \1 (\2): /' | say_lines || true
-  grep -h '^not active, still on 4.x' "$RESULTS/agents.gate.log" 2>/dev/null | sed 's/^/   /' | say_lines || true
+  # B10 (J-C): each agent's line is in the long output and the report; the short screen ends with the counts, then one
+  # "To do later" list for the agents left on Wazuh 4.x (with what to do) and one line on upgrading by hand
+  detail "Agents:"
+  grep -h '^agent [0-9]' "$RESULTS/agents.gate.log" 2>/dev/null | sed -E 's/^agent ([0-9]+) +([^ ]+) +/   \1 (\2): /' | detail_lines || true
+  grep -h '^not active, still on 4.x' "$RESULTS/agents.gate.log" 2>/dev/null | sed 's/^/   /' | detail_lines || true
+  # E20 (decision of 2026-11-29): the agents that use a name may also be upgraded by hand later, without this tool: one line
+  local byhand; byhand=$(sed -nE 's/^agent ([0-9]+) +[^ ]* +change its manager address .*/\1/p' "$RESULTS/agents.gate.log" 2>/dev/null | paste -sd ',' | sed 's/,/, /g')
+  [ -z "$byhand" ] || detail "   You can also upgrade $byhand by hand later, without this tool (README, step 4)."
+  WM_SELF_CMD="$ME" python3 "$HERE/report.py" upgrade-end "$RESULTS/agents.gate.log" > "$STATE/todo.raw" 2>> "$RUNLOG" || true
+  sed -n 's/^TODO\t//p' "$STATE/todo.raw" > "$STATE/todo.txt"
   # E14 gap 5: the count is the gate's, and a run that upgraded no agent says so and exits 1
   local g up tot nv; g=$(grep -h '^gate: ' "$RESULTS/agents.gate.log" 2>/dev/null | tail -n1)
   tot=$(sed -nE 's/^gate: ([0-9]+) agent.*/\1/p' <<<"$g"); up=$(sed -nE 's/^gate: [0-9]+ agent\(s\): ([0-9]+) upgraded.*/\1/p' <<<"$g")
@@ -2298,29 +2453,36 @@ cmd_upgrade_agents() {
   [ -z "$tot" ] || tot=$(( tot - ${nv:-0} ))
   rm -f "$IMPORT_HOME/state/run.pid"
   local bad; bad=$(sed -nE 's/^gate: .* ([0-9]+) failed or unproven.*/\1/p' <<<"$g")
+  local above="; each one's reason is above" above2="each one's reason is above; "; [ "${NX_QUIET:-0}" != 1 ] || { above=""; above2=""; }
   if [ "${up:-0}" = 0 ]; then
-    say "No agent was upgraded (${tot:-0} agent(s) checked); each one's reason is above."
+    say "No agent was upgraded (${tot:-0} agent(s) checked)$above."
     if grep -q 'agent package' "$RESULTS/agents.gate.log" 2>/dev/null; then
       say "   The agent packages for this Wazuh 5.x were not found. If it is not a published release, say where they are: sudo $ME import --upgrade-agents --packages URL (or the artifact_urls.yaml Wazuh 5.x was installed with)."; fi
-    say "The whole output of this run: $RUNLOG"
-    exit 1; fi
-  # E19-cluster-rpm R1: the agents an earlier run upgraded are said as such (a run that upgraded nothing said "4 of 4 upgraded")
-  local ea ew=""; ea=$(sed -nE 's/^gate earlier: ([0-9]+) .*/\1/p' "$RESULTS/agents.gate.log" 2>/dev/null | tail -n1); ea=${ea:-0}
-  if [ "$ea" != 0 ]; then if [ "$ea" = "$up" ]; then ew=" (by an earlier run)"; else ew=" ($ea of them by an earlier run)"; fi; fi
+    upgrade_end; exit 1; fi
+  # E19-cluster-rpm R1: the agents an earlier run upgraded are said as such (a run that upgraded nothing said "4 of 4 upgraded").
+  # E21-cluster-rpm J1: they may also have been upgraded by hand: "on Wazuh 5.x (3 of them before this run)"
+  local ea ew=" upgraded"; ea=$(sed -nE 's/^gate earlier: ([0-9]+) .*/\1/p' "$RESULTS/agents.gate.log" 2>/dev/null | tail -n1); ea=${ea:-0}
+  if [ "$ea" != 0 ]; then if [ "$ea" = "$up" ]; then ew=" on Wazuh 5.x (already before this run)"; else ew=" on Wazuh 5.x ($ea of them before this run)"; fi; fi
   if [ "${bad:-0}" != 0 ]; then
-    say "Agent upgrade finished: ${up} of ${tot} agent(s) upgraded${ew}, ${bad} failed (each one's reason is above; the failed ones keep running as Wazuh 4.x agents). The whole output of this run: $RUNLOG"
-    exit 1; fi
+    say "Agent upgrade finished: ${up} of ${tot} agent(s)${ew}, ${bad} failed (${above2}the failed ones keep running as Wazuh 4.x agents)."
+    upgrade_end; exit 1; fi
   if [ "$ea" = "$up" ] && [ "$up" = "${tot:-x}" ]; then
-    say "Agent upgrade finished: the ${tot} agent(s) were already on Wazuh 5.x, so this run had nothing to upgrade. The whole output of this run: $RUNLOG"
-    exit 0; fi
-  say "Agent upgrade finished: ${up} of ${tot} agent(s) upgraded${ew}. The whole output of this run: $RUNLOG"
-  exit 0
+    say "Agent upgrade finished: the ${tot} agent(s) were already on Wazuh 5.x, so this run had nothing to upgrade."
+    upgrade_end; exit 0; fi
+  say "Agent upgrade finished: ${up} of ${tot} agent(s)${ew}."
+  upgrade_end; exit 0
 }
+upgrade_end() { # B10 (J-C): the agents left on Wazuh 4.x and what to do, the by-hand line, the report
+  todo_list "$STATE/todo.txt" "To do later:"
+  sed -n 's/^HAND\t/  /p' "$STATE/todo.raw" 2>/dev/null | brief_lines || true
+  say "Details: $IMPORT_HOME/report.md"
+  detail "The whole output of this run: $RUNLOG"; }
 wpk_stop() { # wpk_stop <list> <rc>: E19-aio-same A1, E19-cluster-deb E1: the list Wazuh 5.x was installed from names no
   # single place for the agent upgrade packages: said in plain words, with where they most likely are when it can tell
-  local f=$1 rc=$2 g m=""; [ -z "$AGENTS_MOVED" ] || m=" --agents-moved $AGENTS_MOVED"
-  if [ "$rc" = 1 ]; then say "Not started: $f, the list Wazuh 5.x was installed from, does not say where the agent upgrade packages are."
-  else say "Not started: $f, the list Wazuh 5.x was installed from, names more than one place for the agent upgrade packages."; fi
+  local f=$1 rc=$2 g m="" w="the list Wazuh 5.x was installed from"; [ -z "$AGENTS_MOVED" ] || m=" --agents-moved $AGENTS_MOVED"
+  [ "${LIST_GIVEN:-0}" != 1 ] || w="the list you gave"     # E21-aio-same 2: a list given with --packages (or as the answer) may be a copy
+  if [ "$rc" = 1 ]; then say "Not started: $f, $w, does not say where the agent upgrade packages are."
+  else say "Not started: $f, $w, names more than one place for the agent upgrade packages."; fi
   if [ "$rc" = 1 ] && g=$(python3 "$HELPER" wpk-guess "$f" 2>> "$RUNLOG"); then
     say "   A development build keeps them next to its other packages, so most likely in $g. To use that: sudo $ME import --upgrade-agents --packages $g$m"
   else say "   Give their web address: sudo $ME import --upgrade-agents --packages URL$m (README, \"Agent upgrade packages\")."; fi
@@ -2330,22 +2492,39 @@ packages_answer() { python3 "$HERE/next_flow.py" answer "$MIGRATION_DECISIONS" a
 ag_packages() { # where the 5.x agent packages are: --packages (a URL, or an artifact_urls.yaml), else an artifact_urls.yaml
   # in this folder or in /root (a Wazuh 5.x installed from development packages), else the manager's own default
   local f="" r kept=""
-  [ -n "$WPK_REPO" ] || WPK_REPO=$(packages_answer)          # the answer to the question below, from an earlier run
+  WPK_FROM=given; export WPK_FROM
+  LIST_GIVEN=$PACKAGES_GIVEN
+  [ -n "$WPK_REPO" ] || { WPK_REPO=$(packages_answer); [ -z "$WPK_REPO" ] || LIST_GIVEN=1; }   # the answer to the question below, from an earlier run
   # E19-cluster-rpm R2: the location an earlier run gave (with --packages or read from a file) and set on the managers
-  if [ -z "$WPK_REPO" ] && [ -s "$IMPORT_HOME/fleet/packages-location" ]; then WPK_REPO=$(head -n1 "$IMPORT_HOME/fleet/packages-location"); kept=1; fi
+  if [ -z "$WPK_REPO" ] && [ -s "$IMPORT_HOME/fleet/packages-location" ]; then WPK_REPO=$(head -n1 "$IMPORT_HOME/fleet/packages-location"); kept=1
+    WPK_FROM=$(sed -n 2p "$IMPORT_HOME/fleet/packages-location"); fi
   if [ -n "$WPK_REPO" ] && [ -f "$WPK_REPO" ]; then f=$WPK_REPO
   elif [ -z "$WPK_REPO" ]; then for r in "$PWD/artifact_urls.yaml" "$R/root/artifact_urls.yaml"; do [ ! -s "$r" ] || { f=$r; break; }; done; fi
   if [ -n "$f" ]; then
     r=$(python3 "$HELPER" wpk-repo "$f" 2>> "$RUNLOG") || wpk_stop "$f" $?
-    WPK_REPO=$r; export WPK_REPO; say "   The agent packages: $r (read from $f)."
-  elif [ -n "$kept" ]; then export WPK_REPO; say "   The agent packages: $WPK_REPO (the location given on an earlier run)."
+    WPK_REPO=$r; WPK_FROM=list; export WPK_REPO; say "   The agent packages: $r (read from $f)."
+  elif [ -n "$kept" ]; then export WPK_REPO
+    # E20-cluster-rpm J3: where the kept location came from
+    case "$WPK_FROM" in
+      list) say "   The agent packages: $WPK_REPO (read from the 5.x package list on an earlier run).";;
+      given) say "   The agent packages: $WPK_REPO (given on an earlier run).";;
+      *) WPK_FROM=found; say "   The agent packages: $WPK_REPO (found on an earlier run).";; esac
   elif [ -n "$WPK_REPO" ]; then say "   The agent packages: $WPK_REPO."; fi; }
 
 ###################################################################################### the run: console and questions
-say() { # a line for the person: on the quiet console in plain words with the time, else as it is; always in the run's log
-  if [ "${NX_QUIET:-0}" = 1 ]; then python3 "$HERE/console.py" --say "${RUNLOG:-/dev/null}" $([ "$CLUSTER" != 1 ] || echo --cluster) "$*" || log "$*"; else log "$*"; fi
+say() { # a line for the person: on the quiet console in plain words (B10: the short screen, no time), else as it is with
+  # the time; always in the run's log
+  if [ "${NX_QUIET:-0}" = 1 ]; then python3 "$HERE/console.py" --say "${RUNLOG:-/dev/null}" --short $([ "$CLUSTER" != 1 ] || echo --cluster) "$*" || log "$*"; else log "$*"; fi
   [ -z "${RUNLOG:-}" ] || printf '[%s] %s\n' "$(ts)" "$*" >> "$RUNLOG" 2>/dev/null || true; }
 say_lines() { local l; while IFS= read -r l; do say "$l"; done; }
+# B10 (J-C, user test of 2026-11-30: "yet too much logs"): the short screen in a terminal. detail: a line of the long output only
+# (--verbose, a pipe, a script), always in the run's log (and so in the report); brief: a line of the short screen only, as
+# it is (no time), always in the run's log
+detail() { if [ "${NX_QUIET:-0}" = 1 ]; then [ -z "${RUNLOG:-}" ] || printf '[%s] %s\n' "$(ts)" "$*" >> "$RUNLOG" 2>/dev/null || true; else say "$@"; fi; }
+detail_lines() { local l; while IFS= read -r l; do detail "$l"; done; }
+brief() { [ -z "${RUNLOG:-}" ] || printf '[%s] (screen) %s\n' "$(ts)" "$*" >> "$RUNLOG" 2>/dev/null || true
+  [ "${NX_QUIET:-0}" != 1 ] || printf '%s\n' "$*"; }
+brief_lines() { local l; while IFS= read -r l; do brief "$l"; done; }
 relay() { # relay [FILE]: the lines of the file's encryption or opening into the run's log (and FILE); its progress lines
   # (one a minute while a big file is written or read) on the console
   local l
@@ -2357,7 +2536,7 @@ say_refusal() { # the refusal line of the log, said as it is
   say "Not started: ${l:-see $1}"; }
 run_child() { # run_child <__export|__plan|__import|__upgrade>: the steps in a child process, its output through the console
   local rc=0
-  if [ "$NX_QUIET" = 1 ]; then bash "$SELF" "$1" < /dev/null 2>&1 | python3 "$HERE/console.py" "$RUNLOG" $([ "$CLUSTER" != 1 ] || echo --cluster) || rc=${PIPESTATUS[0]}
+  if [ "$NX_QUIET" = 1 ]; then bash "$SELF" "$1" < /dev/null 2>&1 | python3 "$HERE/console.py" "$RUNLOG" --short $([ "$CLUSTER" != 1 ] || echo --cluster) || rc=${PIPESTATUS[0]}
   else bash "$SELF" "$1" < /dev/null 2>&1 | tee -a "$RUNLOG" || rc=${PIPESTATUS[0]}; fi
   return "$rc"; }
 run_rounds() { # run_rounds <child>: the child, and after each round of answers at the prompt the same child again
@@ -2370,7 +2549,20 @@ run_rounds() { # run_rounds <child>: the child, and after each round of answers 
     round=$((round + 1)); [ "$round" -lt 30 ] || { say "The same questions came back 30 times: stopping. Answer them in $MIGRATION_DECISIONS"; exit 3; }
   done; }
 questions_or_stop() { # the open questions: at the prompt in a terminal (then the run goes on), else printed (exit 3)
-  if [ "$NX_PROMPT" = 1 ]; then
+  if [ "$NX_PROMPT" = auto ]; then   # J-A: the recommended answers taken; only what the tool cannot guess is asked
+    local arc=0 ac="sudo $ME import $(printf %q "${IN_GIVEN:-${IN_FILE:-FILE}}")" ald=""; [ "$CMD" != export ] || ac="sudo $ME export"; [ "$UPGRADE" != 1 ] || ac="sudo $ME import --upgrade-agents"
+    if [ "$CMD" = import ] && [ -s "${BUNDLE_DIR:-}/FORMAT.json" ]; then ald=$(file_parts 2>/dev/null | cut -f1) || ald=""; fi
+    WM_ASKING=1; WM_STOP_SAID=1 WM_LOADED="$ald" WM_ANSWER_LOG="$RUNLOG" WM_AUTO_LOG="${AUTO_LOG:-}" python3 "$HERE/next_flow.py" prompt --auto "$ac" "$MIGRATION_DECISIONS" || arc=$?
+    WM_ASKING=""
+    case "$arc" in
+      0|1) return 0;;
+      4) ;;   # left open, no terminal: printed below (exit 3)
+      5) trap - ERR; exit 3;;   # a recommended "stop here": its line is said
+      130) if [ -n "$ald" ]; then say "Stopped (Ctrl-C) at a question: these answers were not saved; what is loaded stays ($ald). To go on, run the same command again: $ac"
+           else say "Stopped (Ctrl-C) at a question: nothing was written. To go on, run the same command again: $ac"; fi; exit 3;;
+      *) say "Paused as you chose. Run the same command again when you are ready: it asks what is still open."; exit 3;;
+    esac
+  elif [ "$NX_PROMPT" = 1 ]; then
     local prc=0 c="sudo $ME import $(printf %q "${IN_GIVEN:-${IN_FILE:-FILE}}")"; [ "$CMD" != export ] || c="sudo $ME export"; [ "$UPGRADE" != 1 ] || c="sudo $ME import --upgrade-agents"
     local ld=""   # E18-aio-same A4: what this file has loaded already (a later round): Ctrl-C keeps it
     if [ "$CMD" = import ] && [ -s "${BUNDLE_DIR:-}/FORMAT.json" ]; then ld=$(file_parts 2>/dev/null | cut -f1) || ld=""; fi
@@ -2460,7 +2652,9 @@ inputs_or_ask() { # the inputs the run needs: the environment's, found, or answe
   mkdir -p "$(dirname "$MIGRATION_DECISIONS")"
   while :; do
     rc=0; out=$(WM_INPUT_COPIES="$WAZUH_MIGRATE_HOME/inputs" python3 "$HERE/next_flow.py" inputs "$MIGRATION_DECISIONS" "${a[@]}") || rc=$?
-    while IFS= read -r kv; do case "$kv" in NOTE$'\t'*) say "   ${kv#NOTE$'\t'}";; ?*) eval "export $kv";; esac; done <<<"$out"
+    # B11 (E23-cluster-rpm F4): a note on a copy the tool made of an input (the ruleset tool's folder) cannot be acted on:
+    # the log and the report's notes, not the short screen
+    while IFS= read -r kv; do case "$kv" in NOTE$'\t'*) detail "   ${kv#NOTE$'\t'}"; [ -z "${RUNLOG:-}" ] || printf '[%s] WARN  %s\n' "$(ts)" "${kv#NOTE$'\t'}" >> "$RUNLOG" 2>/dev/null || true;; ?*) eval "export $kv";; esac; done <<<"$out"
     [ "$rc" = 0 ] && return 0
     questions_or_stop
   done; }

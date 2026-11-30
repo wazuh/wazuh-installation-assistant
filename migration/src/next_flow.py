@@ -28,9 +28,10 @@ the matching of the export's managers to this 5.x's.
   next_flow.py ssh-worked FILE                    it worked on every node: the earlier "did not work" note goes
   next_flow.py match OUT FILE M4 W4 M5 W5 SAME    the 4.x manager whose settings each 5.x manager gets; exit 3 when asked
   next_flow.py node-dec get|put FILE NODE F [1]   a node's own questions as a file of their own, and back
-  next_flow.py prompt COMMAND FILE...             ask every open question at the terminal, in plain words; write the
+  next_flow.py prompt [--auto] COMMAND FILE...    ask every open question at the terminal, in plain words; write the
                                                   answers (0), nothing open (1), stopped by the person (130), stop
-                                                  here on purpose (3)
+                                                  here on purpose (3); --auto: the recommended answers taken, only the
+                                                  rest asked (4: open ones left, no terminal)
   next_flow.py ruleset-pending FILE               exit 0 when a ruleset question is open (a rule left out is not)
   next_flow.py left-out FILE                      the custom rules left out of the migration, for after it
 """
@@ -914,9 +915,14 @@ def cmd_packages_ask(path):
 
 
 def cmd_prompt(command, *files):
+    """prompt [--auto] COMMAND FILE...: --auto (J-A, the default run) takes every recommended answer that needs nothing
+    typed and asks only the rest (at the terminal; without one, exit 4 leaves them open)."""
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
     import ask_terminal
-    return ask_terminal.run(command, files_of(files))
+    auto = command == "--auto"
+    if auto:
+        command, files = files[0], files[1:]
+    return ask_terminal.run(command, files_of(files), auto=auto, can_ask=sys.stdin.isatty() and sys.stdout.isatty())
 
 
 def main(argv):

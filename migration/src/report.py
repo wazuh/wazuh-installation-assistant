@@ -1,0 +1,819 @@
+#!/usr/bin/env python3
+"""report.py - the short end of export, import and --upgrade-agents, and the one report file that holds what left the
+screen (B10, the user test of 2026-11-30: "be more concise, and think that users may not have technical background";
+"the user need to think the less as possible, so maybe just write what it couldn't be migrated and point what to do
+later"; "yet too much logs"). Python 3.8+, standard library only.
+
+    report.py part-line export|import PART   "PART <Name>: <status>" for the part that just ended ("Agents: done (3)"),
+                                              read from the run's part notes (PARTNOTES) and, at import, the record of
+                                              what an earlier run of the same file loaded; nothing when the part did not
+                                              run
+    report.py import-end SUMMARY KEPT...      import/report.md (the import's section, the agent upgrade's when there is
+                                              one); prints the "To do later" items, one per line
+    report.py export-end SUMMARY OUT SIZE STOPPED   the export's report.md beside its logs; prints its "To do" items
+    report.py upgrade-end GATE-LOG            the agent upgrade's section of import/report.md; prints its "To do later"
+    report.py fleet-refresh REPORT TRUST      import/fleet/report.json brought up to date from the run's trust audit (B11)
+                                              items (an agent left on Wazuh 4.x and what to do; one line on upgrading by
+                                              hand)
+    report.py monitoring BUNDLE               what the 4.x manager watched on its own machine (agent 000) that differs
+                                              from what the 4.x package sets: the XML a 5.x agent on that machine needs
+
+The environment of the run names the rest (BUNDLE_DIR, PARTNOTES, STATE, IMPORT_HOME, RUNLOG, MIGRATION_DECISIONS,
+CLUSTER, NODES_FILE, PARTS_SEL, AUTO_LOG, WM_SELF_CMD).
+"""
+import json
+import os
+import re
+import sys
+import time
+import xml.etree.ElementTree as ET
+
+NAMES = {"agents": "Agents", "users": "Users", "settings": "Settings", "ruleset": "Your rules", "dashboards": "Dashboards",
+         "alerts": "Old alerts", "archives": "Archives"}
+ORDER = ("agents", "users", "settings", "ruleset", "dashboards", "alerts", "archives")
+
+
+def env(k, d=""):
+    return os.environ.get(k) or d
+
+
+def jload(p, d=None):
+    try:
+        with open(p) as f:
+            return json.load(f)
+    except (OSError, ValueError, TypeError):
+        return d
+
+
+def read(p):
+    try:
+        with open(p, errors="replace") as f:
+            return f.read()
+    except (OSError, TypeError):
+        return ""
+
+
+def num(rx, s):
+    m = re.search(rx, s or "")
+    return int(m.group(1)) if m else None
+
+
+# ------------------------------------------------------------------------------------------------ one line per part
+def note_of(part, imported=True):
+    """(note, earlier): this run's note of the part, else (import) the record of an earlier run of the same file."""
+    n = jload(os.path.join(env("PARTNOTES"), part + ".json"))
+    if n is not None or not imported:
+        return n, False
+    fmt = jload(os.path.join(env("BUNDLE_DIR"), "FORMAT.json"), {}) or {}
+    rec = (jload(os.path.join(env("IMPORT_HOME"), "imported.json"), {}) or {}).get(part) or {}
+    if rec and rec.get("export_id") == fmt.get("export_id"):
+        return {"carried": True, "summary": rec.get("summary", "")}, True
+    if rec and os.path.exists(os.path.join(env("STATE"), MARK.get(part, part))):
+        # E16-aio-same A6: an earlier run of this file found the part unchanged (its step is done; the record is the
+        # earlier file's)
+        return {"carried": False, "summary": "unchanged since the import of %s" % rec.get("at", "an earlier import")}, True
+    return None, False
+
+
+MARK = {"agents": "agents.register", "users": "users.api", "settings": "settings.apply", "ruleset": "ruleset.apply",
+        "dashboards": "dashboards.load", "alerts": "alerts.on", "archives": "archives.load"}
+
+
+def rules_count(s):
+    m = re.search(r"(\d+) rule\(s\) gave the same alerts as on 4\.x, (\d+) did not, (\d+) had no old alert", s or "")
+    return sum(int(x) for x in m.groups()) if m else None
+
+
+def import_status(part):
+    n, _ = note_of(part)
+    if n is None:
+        return None
+    s = n.get("summary") or ""
+    if n.get("carried") is not True:
+        if "unchanged since" in s:
+            return "unchanged"
+        return "not loaded (see To do later)"
+    if part == "agents":
+        if s.startswith("no agents"):
+            return "done (no agents)"
+        k = num(r"^(\d+) agents?\b", s)
+        if "nothing written" in s:       # E17 S5: no line claims work that was not done
+            return "unchanged (%s)" % big(k) if k is not None else "unchanged"
+    elif part == "users":
+        if "(unchanged, kept as they were)" in s and "mappings (unchanged)" in s:
+            return "unchanged"
+        k = None
+    elif part == "ruleset":
+        if s.startswith("no rule of yours needed"):
+            return "done (none needed)"
+        k = rules_count(s)
+        on = "not switched on" if "not active" in s else "switched on"
+        return "done (%s)" % ("%d, %s" % (k, on) if k is not None else on)
+    elif part == "dashboards":
+        k = num(r"^(\d+) dashboard", s)
+    elif part == "alerts":
+        k = num(r"^(\d+) alert", s)
+        # B11 (E23-cluster-rpm F9): the export said 102,206 and the import 97,515: the alerts older than the 4.x
+        # retention were said only in the report
+        old = num(r"not loaded: (\d+) alert\(s\) of [^;]*?, older than the retention", s)
+        if k is not None and old:
+            return "done (%s; %s older than your 4.x retention were not kept)" % (big(k), big(old))
+    elif part == "archives":
+        k = num(r"^(\d+) archived event", s)
+    else:
+        k = None
+    return "done (%s)" % big(k) if k is not None else "done"
+
+
+def big(k):
+    """B11 (F9): a count as a person reads it: 97,515."""
+    return "{:,}".format(k)
+
+
+def export_status(part):
+    n, _ = note_of(part, imported=False)
+    if n is None:
+        return None
+    s = n.get("summary") or ""
+    if not n.get("carried"):
+        if s.startswith("not asked for"):
+            return None
+        if part == "archives" and "no archive indices" in s:
+            return "none on Wazuh 4.x"
+        return "not copied (see the report)"
+    k = {"agents": r"^(\d+) agents?\b", "ruleset": r"^(\d+) file", "dashboards": r"^(\d+) dashboard", "alerts": r"^(\d+) alert",
+         "archives": r"^(\d+) archived event"}.get(part)
+    k = num(k, s) if k else None
+    if k is None:
+        return "done"
+    return "done (%d file%s)" % (k, "" if k == 1 else "s") if part == "ruleset" else "done (%s)" % big(k)
+
+
+def cmd_part_line(kind, part):
+    st = export_status(part) if kind == "export" else import_status(part)
+    if st:
+        print("PART %s: %s" % (NAMES[part], st))
+    return 0
+
+
+# ------------------------------------------------------------------------------------------------ what the run logged
+def log_lines(path, rx):
+    """The lines of the run's log that match rx (time stamps and the console's copies left out), each once, in order."""
+    out, seen = [], set()
+    for l in read(path).splitlines():
+        if "(console)" in l or "(screen)" in l:
+            continue
+        b = re.sub(r"^\s*\[[^]]*\]\s*", "", l)
+        b = re.sub(r"^\[[A-Za-z0-9_.-]+\]\s+", "", b).strip()
+        m = rx.search(b)
+        if m:
+            t = m.group(1).strip().rstrip(".")
+            if t and t not in seen:
+                seen.add(t)
+                out.append(t)
+    return out
+
+
+DECIDED = re.compile(r"^decided by the tool: (.*)$")
+TOOK = re.compile(r"^The tool took the recommended answer: (.*)$")
+WARN = re.compile(r"^WARN\s+(.*)$")
+
+
+# ------------------------------------------------------------------------------------------------ agent 000 (J-D)
+MON = ("syscheck", "rootcheck", "sca", "localfile")
+
+
+def conf_root(text):
+    """The <ossec_config> blocks of an ossec.conf under one root (4.x files may hold several), or None."""
+    t = re.sub(r"<\?xml[^>]*\?>", "", text or "")
+    try:
+        return ET.fromstring("<root>%s</root>" % t)
+    except ET.ParseError:
+        return None
+
+
+def canon(e):
+    """An element as text with its children sorted, blanks folded: equal blocks compare equal."""
+    kids = sorted(canon(c) for c in e)
+    return "<%s %s>%s%s</%s>" % (e.tag, " ".join("%s=%s" % kv for kv in sorted(e.attrib.items())), re.sub(r"\s+", " ", (e.text or "").strip()),
+                                  "".join(kids), e.tag)
+
+
+def pretty(e, ind="  "):
+    """An element as XML text a person can paste into an agent's ossec.conf."""
+    a = "".join(' %s="%s"' % kv for kv in e.attrib.items())
+    t = (e.text or "").strip()
+    if not len(e):
+        return "%s<%s%s>%s</%s>" % (ind, e.tag, a, t, e.tag)
+    return "\n".join(["%s<%s%s>" % (ind, e.tag, a)] + [pretty(c, ind + "  ") for c in e] + ["%s</%s>" % (ind, e.tag)])
+
+
+def watched(conf):
+    """True when the 4.x manager watched its own machine: any of syscheck, rootcheck, sca or localfile not switched off."""
+    r = conf_root(conf)
+    if r is None:
+        return bool(re.search(r"<(syscheck|rootcheck|sca|localfile)>", conf or ""))
+    for tag in MON:
+        for e in r.iter(tag):
+            if (e.findtext("disabled") or "no").strip() != "yes" and (e.findtext("enabled") or "yes").strip() != "no":
+                return True
+    return False
+
+
+# B11 (E23-cluster-rpm F6): the stock reference is the Ubuntu (deb) package's ossec.conf; the rpm package (RHEL, Amazon
+# Linux) sets other log files, such as audit.log, which a Wazuh 5.x agent already reads (pasting it again gave "Log file
+# '/var/log/audit/audit.log' is duplicated"). A log file some 4.x Linux package (rpm or deb) sets is never listed: when
+# unsure, a stock line is left out.
+PACKAGE_LOGS = {("audit", "/var/log/audit/audit.log"), ("syslog", "/var/ossec/logs/active-responses.log"),
+                ("syslog", "/var/log/messages"), ("syslog", "/var/log/secure"), ("syslog", "/var/log/maillog"),
+                ("syslog", "/var/log/syslog"), ("syslog", "/var/log/auth.log"), ("syslog", "/var/log/dpkg.log"),
+                ("syslog", "/var/log/kern.log"), ("journald", "journald")}
+
+
+def package_log(e):
+    """True for a <localfile> that only names a log file a 4.x Linux package sets (no other option in it)."""
+    kids = {c.tag: (c.text or "").strip() for c in e}
+    if set(kids) - {"log_format", "location"} or e.attrib:
+        return False
+    return (kids.get("log_format"), kids.get("location")) in PACKAGE_LOGS
+
+
+def own_settings(conf, stock):
+    """[(section, XML)] of the 4.x manager's own monitoring that differs from what the 4.x package sets: a localfile the
+    package does not have, and each child of syscheck, rootcheck or sca that differs."""
+    r, s = conf_root(conf), conf_root(stock)
+    if r is None:
+        return []
+    out = []
+    base = {canon(e) for e in (s.iter("localfile") if s is not None else [])}
+    for e in r.iter("localfile"):
+        if canon(e) not in base and not package_log(e):
+            out.append(("localfile", pretty(e)))
+    for tag in ("syscheck", "rootcheck", "sca"):
+        sk = {}
+        for e in (s.iter(tag) if s is not None else []):
+            for c in e:
+                sk.setdefault(canon(c), 0)
+                sk[canon(c)] += 1
+        diff = []
+        for e in r.iter(tag):
+            for c in e:
+                k = canon(c)
+                if sk.get(k):
+                    sk[k] -= 1
+                else:
+                    diff.append(pretty(c, "    "))
+        if diff:
+            out.append((tag, "  <%s>\n%s\n  </%s>" % (tag, "\n".join(diff), tag)))
+    return out
+
+
+def managers4(bundle):
+    """[(name, ossec.conf text, stock ossec.conf text)] of the 4.x managers in the file (a cluster: master and workers)."""
+    fmt = jload(os.path.join(bundle, "FORMAT.json"), {}) or {}
+    src = fmt.get("source") or {}
+    master = next((n.get("name") for n in src.get("nodes") or [] if n.get("role") == "master"), src.get("host") or "the 4.x manager")
+    out = []
+    c = os.path.join(bundle, "v4", "config")
+    if os.path.isfile(os.path.join(c, "ossec.conf")):
+        out.append((master, read(os.path.join(c, "ossec.conf")), read(os.path.join(c, "stock", "ossec.conf"))))
+    nd = os.path.join(bundle, "nodes")
+    for w in sorted(os.listdir(nd)) if os.path.isdir(nd) else []:
+        c = os.path.join(nd, w, "v4", "config")
+        if os.path.isfile(os.path.join(c, "ossec.conf")):
+            out.append((w, read(os.path.join(c, "ossec.conf")), read(os.path.join(c, "stock", "ossec.conf"))))
+    return out
+
+
+def monitoring_section(bundle):
+    """(watched at all, report lines) for agent 000."""
+    mans = managers4(bundle)
+    if not any(watched(c) for _, c, _ in mans):
+        return False, []
+    lines = ["## Wazuh 4.x watched its own machine (agent 000)", "",
+             "On Wazuh 4.x the manager also watched the machine it ran on, as agent 000: file integrity (syscheck), log "
+             "collection (localfile), rootcheck and SCA. The Wazuh 5.x manager does not: its configuration has none of "
+             "these. Nothing was installed for this. To keep watching that machine, install a Wazuh agent on it (README, "
+             "\"The manager's own machine (agent 000)\"). The alerts agent 000 raised on Wazuh 4.x stay in the old alerts.", ""]
+    any_own = False
+    for name, conf, stock in mans:
+        own = own_settings(conf, stock)
+        if own:
+            any_own = True
+            lines += ["Settings of %s that differ from what the Wazuh 4.x package sets (put them in that agent's ossec.conf, "
+                      "inside <ossec_config>):" % name, "", "```xml"]
+            for _, x in own:
+                lines.append(x)
+            lines += ["```", ""]
+    if not any_own:
+        lines += ["The 4.x manager used the settings the Wazuh 4.x package sets for these: a new agent's own defaults are "
+                  "close to them.", ""]
+    return True, lines
+
+
+def cmd_monitoring(bundle):
+    w, lines = monitoring_section(bundle)
+    print("\n".join(lines) if w else "the 4.x manager did not watch its own machine")
+    return 0
+
+
+# ------------------------------------------------------------------------------------------------ the import's end
+FRIENDLY = {"email_alerts": ("Email alerts", True), "global/email_notification": ("Email alerts", True),
+            "syslog_output": ("Syslog output", False), "syslog": ("Syslog output", False), "reports": ("Email reports", True),
+            "integration": ("Integrations", True), "database_output": ("Database output", False),
+            "active-response": ("Active responses", True), "command": ("Active response commands", True)}
+
+
+def plain_name(q, ident):
+    opt = (q.get("option") or ident.split(":", 1)[-1]) if isinstance(q, dict) else ident
+    opt = re.sub(r"^/line\[[0-9]+\]/", "", opt or "")
+    return re.sub(r"\[[0-9]+\]", "", opt.replace("/ossec_config/", "", 1)).strip("/")
+
+
+def settings_left(d, names=None):
+    """The settings the import left out (an answer "omit", the person's or the tool's), in plain words, each once; with
+    names (a list), those with a plain name (syslog output, email alerts) go into it instead (B11, F2)."""
+    out, seen = [], set()
+
+    def walk(sec, where):
+        for i, e in sorted((sec or {}).items()):
+            if not isinstance(e, dict) or e.get("action") != "omit":
+                continue
+            q = e.get("question") if isinstance(e.get("question"), dict) else {}
+            name = plain_name(q, i)
+            leaf = name.rsplit("/", 1)[-1]
+            fr = FRIENDLY.get(name) or FRIENDLY.get(leaf)
+            section = "has no such section" in (q.get("allowed") or "") or leaf.endswith("_output")
+            if fr and names is not None:     # B11 (F2): said in the one line of settings to set up again
+                n = {"Email alerts": "email alerts", "Email reports": "email reports", "Syslog output": "syslog output",
+                     "Database output": "database output", "Active responses": "active response",
+                     "Active response commands": "active response"}.get(fr[0])
+                if n:
+                    if n not in names:
+                        names.append(n)
+                    continue
+            if fr:
+                key = fr[0]
+                t = "%s %s not migrated: set %s up again in Wazuh 5.x if you need %s." % (fr[0], "were" if fr[1] else "was",
+                                                                                          "them" if fr[1] else "it", "them" if fr[1] else "it")
+            elif section:
+                if names is not None:        # B11 (D1): in the one line of settings to set up again
+                    n = "the %s settings" % leaf.replace("_", " ")
+                    if n not in names:
+                        names.append(n)
+                    continue
+                key = leaf
+                t = "The %s section of %s was not migrated: Wazuh 5.x has none. Set it up again in Wazuh 5.x if you need it." % (
+                    leaf, where or os.path.basename(q.get("file") or "ossec.conf"))
+            elif names is not None:
+                # B11 (E23-cluster-deb D4: "The setting remote/queue_size was not migrated", a path and no action): Wazuh
+                # 5.x uses its own value, nothing to do; the settings report says it
+                continue
+            else:
+                key = name
+                t = "The setting %s%s was not migrated: Wazuh 5.x uses its own value. Set it again in Wazuh 5.x if you need it." % (
+                    name, " (%s)" % where if where else "")
+            if key not in seen:
+                seen.add(key)
+                out.append(t)
+    walk(d.get("settings"), "")
+    for g, ent in sorted((d.get("groups-pre-upgrade") or {}).items()):
+        if isinstance(ent, dict):
+            walk(ent, "agent group %s" % g)
+    for node, nd in sorted((d.get("nodes") or {}).items()):
+        if isinstance(nd, dict):
+            walk(nd.get("settings"), "")
+    return out
+
+
+# B11 (E23-cluster-rpm F2): every 4.x setting whose report row says "set it up again" is one name in one "To do later"
+# line ("Email alerts, the integration (custom-webhook) and active response were not migrated: ..."); only syslog was
+# listed before, the rest was said in the settings report alone
+REDO = (("email", "email alerts"), ("email_alerts", "email alerts"), ("reports", "email reports"),
+        ("syslog_output", "syslog output"), ("syslog", "syslog output"), ("database_output", "database output"),
+        ("integration", None), ("active-response", "active response"), ("command", "active response"))
+OWN_MACHINE = ("localfile", "syscheck", "rootcheck", "sca", "wodle", "rootkit_files", "rootkit_trojans")
+
+
+def integration_names(bundle):
+    names = []
+    nd = os.path.join(bundle or "", "nodes")
+    tops = [os.path.join(bundle or "", "v4")] + [os.path.join(nd, w, "v4") for w in (sorted(os.listdir(nd)) if os.path.isdir(nd) else [])]
+    for root, _, files in (x for t in tops for x in os.walk(t)):
+        for f in files:
+            if f == "ossec.conf":
+                for blk in re.findall(r"<integration>(.*?)</integration>", read(os.path.join(root, f)), re.S):
+                    m = re.search(r"<name>\s*([A-Za-z0-9_.-]+)\s*</name>", blk)
+                    if m and m.group(1) not in names:
+                        names.append(m.group(1))
+    return names
+
+
+def redo_name(setting, bundle):
+    """The plain name of a settings report row's setting ("ossec.conf: global > email_notification, smtp_server"), None for
+    a row another line of the list covers (the rules part, the manager's own monitoring: agent 000)."""
+    path = setting.split(": ", 1)[1] if ": " in setting else setting
+    sec, _, subs = path.partition(" > ")
+    sec = sec.strip()
+    if sec == "ruleset" or sec in OWN_MACHINE:
+        return None
+    if sec == "global" and "email" in subs:
+        sec = "email"
+    for k, v in REDO:
+        if sec == k:
+            if v is None:
+                n = integration_names(bundle)
+                return ("the integration (%s)" % n[0]) if len(n) == 1 else ("the integrations (%s)" % ", ".join(n)) if n else "the integrations"
+            return v
+    return "the %s settings" % sec
+
+
+def settings_redo(home, bundle):
+    """The names of the settings to set up again on Wazuh 5.x, from the settings report(s), each once, in order."""
+    out = []
+    d = os.path.join(home, "reports")
+    for x in sorted(os.listdir(d)) if os.path.isdir(d) else []:
+        if not (x.startswith("settings-report") and x.endswith(".md")):
+            continue
+        for l in read(os.path.join(d, x)).splitlines():
+            m = re.match(r"^\| (.*?) \| (.*?) \| (.*?) \|$", l)
+            if m and "set it up again" in m.group(3):
+                n = redo_name(m.group(1), bundle)
+                if n and n not in out:
+                    out.append(n)
+    return out
+
+
+def redo_line(names):
+    first = names[0][:1].upper() + names[0][1:]
+    if len(names) == 1:
+        one = not (names[0].endswith("s") or names[0].startswith("the integrations"))
+        return "%s %s not migrated: set %s up again in Wazuh 5.x if you need %s." % (
+            first, "was" if one else "were", "it" if one else "them", "it" if one else "them")
+    return "%s and %s were not migrated: set them up again in Wazuh 5.x if you need them." % (
+        ", ".join([first] + names[1:-1]), names[-1])
+
+
+def rules_left(d):
+    """The custom rules the import left out (they build on a 4.x stock rule or decoder Wazuh 5.x does not have)."""
+    rs = d.get("ruleset") if isinstance(d.get("ruleset"), dict) else {}
+    out = []
+    for k, e in sorted((rs.get("stock") or {}).items()):
+        if isinstance(e, dict) and e.get("leave_out"):
+            used = [u.replace("rule:", "rule ") for u in e.get("used_by") or []] or ["a rule of yours"]
+            one = len(used) == 1
+            names = ", ".join(used)
+            out.append("%s%s %s not migrated: %s on the Wazuh 4.x %s, which Wazuh 5.x does not have. Set %s up again in "
+                       "Wazuh 5.x if you need %s." % (names[:1].upper(), names[1:], "was" if one else "were",
+                                                      "it builds" if one else "they build", k.replace(":", " "),
+                                                      "it" if one else "them", "it" if one else "them"))
+    return out
+
+
+def agents_todo(cmd, cluster, nodes_file, ip, state, facts_path):
+    now = jload(os.path.join(state, "agents.now"))
+    if cluster:
+        m = [n for n in (jload(nodes_file, {}) or {}).get("nodes") or [] if n.get("role") in ("master", "worker")]
+        where = "the Wazuh 5.x managers (%s)" % ", ".join("%s %s" % (n["name"], n["address"]) for n in m)
+    else:
+        where = "this machine%s" % (" (%s)" % ip if ip else "")
+    up = "sudo %s import --upgrade-agents" % cmd
+    out = []
+    if now is None:
+        return ["Point your agents to %s; once they show as connected, run: %s" % (where, up)]
+    facts = (jload(facts_path, {}) or {}).get("agents", {})
+    on4x = [i for i in now.get("never", []) if (facts.get(i) or {}).get("status") == "active"]
+    n4 = len(now.get("on4", [])) + len(now.get("back") or [])
+    nd = len(now.get("disconnected", [])) + len(on4x)
+    if now.get("off5"):
+        out.append("Agent%s %s %s on Wazuh 5.x but %s not connect: the log on the agent (ossec.log) says why; most often the "
+                   "address %s for the manager is not one Wazuh 5.x accepts." % (
+                       "" if len(now["off5"]) == 1 else "s", ", ".join(now["off5"]), "is" if len(now["off5"]) == 1 else "are",
+                       "does" if len(now["off5"]) == 1 else "do", "it uses" if len(now["off5"]) == 1 else "they use"))
+    if nd and not n4:
+        out.append("Point your agents to %s, then run: %s" % (where, up))
+    elif nd and n4:
+        out.append("Point the %d agent%s not connected yet to %s, then run: %s (it upgrades the connected ones too)" % (
+            nd, "" if nd == 1 else "s", where, up))
+    elif n4:
+        out.append("Upgrade your agents to Wazuh 5.x: %s" % up)
+    return out
+
+
+def cmd_import_end(summary_path, *kept):
+    home, state, bundle = env("IMPORT_HOME"), env("STATE"), env("BUNDLE_DIR")
+    cmd = env("WM_SELF_CMD", "./wazuh-migrate.sh")
+    dec = jload(env("MIGRATION_DECISIONS"), {}) or {}
+    fmt = jload(os.path.join(bundle, "FORMAT.json"), {}) or {}
+    src = fmt.get("source") or {}
+    sel = env("PARTS_SEL").split()
+    cluster = env("CLUSTER") == "1"
+    ip = env("WM_HOST_IP")
+    todo = []
+    done = {p: import_status(p) for p in ORDER if p in sel}
+    loaded = {p for p, st in done.items() if st and st.startswith(("done", "unchanged"))}
+    # what could not be migrated, and what to do
+    mon, mon_lines = (False, [])
+    if "settings" in sel and os.path.isdir(os.path.join(bundle, "v4", "config")):
+        mon, mon_lines = monitoring_section(bundle)
+    if "settings" in loaded:
+        named = []
+        left = settings_left(dec, named)
+        redo = settings_redo(home, bundle)
+        redo += [n for n in named if n not in redo]
+        if redo:
+            todo.append(redo_line(redo))
+        todo += left
+        # B11 (E23-cluster-deb D5): "New events are not archived" asks nothing of the person: the report's "What was
+        # loaded" says it (the settings line), not the To do list
+    if "ruleset" in loaded:
+        todo += rules_left(dec)
+        hints = dec.get("ruleset-hints") if isinstance(dec.get("ruleset-hints"), dict) else {}
+        rv = hints.get("review") if isinstance(hints.get("review"), dict) else {}
+        if rv.get("recipe"):
+            todo.append("%s of your rules cannot be written as Wazuh 5.x rules: set %s up by hand with the written steps in %s." % (
+                rv["recipe"], "it" if str(rv["recipe"]) == "1" else "them", os.path.join(home, "reports", "recipes")))
+        n, _ = note_of("ruleset")
+        if n and "not active" in (n.get("summary") or ""):
+            todo.append("Your rules are loaded but not switched on: some did not give the same alerts as on Wazuh 4.x. Read %s, "
+                        "then switch them on (the command is in it)." % os.path.join(home, "reports", "ruleset-report.md"))
+    for p, opt, what in (("alerts", "--alerts-retention", "Your old alerts"), ("archives", "--archives-retention", "Your archives")):
+        n, _ = note_of(p)
+        m = re.search(r"the oldest month, (\S+), is deleted on (\d{4}-\d\d-\d\d)", (n or {}).get("summary") or "")
+        if m and "That is within a week" in n["summary"]:      # E18-cluster-deb D5: said where the person reads it
+            todo.append("%s of %s are deleted on %s, within a week: to keep them longer, run the same command again with %s and a "
+                        "longer time, for example %s 400d." % (what, m.group(1), m.group(2), opt, opt))
+    for p in ("dashboards", "users", "alerts", "archives"):
+        n, _ = note_of(p)
+        if n and n.get("carried") is False and "unchanged since" not in (n.get("summary") or "") and p in sel:
+            s = re.sub(r"^the ", "The ", n.get("summary") or "")
+            todo.append("%s were not loaded: %s." % (NAMES[p], s.rstrip(".")))
+    if mon:
+        w = [n for n, c, _ in managers4(bundle) if watched(c)]
+        if len(w) > 1:       # B11 (E23-cluster-deb D6): a cluster: the 4.x manager machines by name
+            todo.append("Wazuh 5.x does not watch its manager machines as 4.x did (agent 000 on %s). To keep watching them, install "
+                        "a Wazuh agent on each." % (", ".join(w[:-1]) + " and " + w[-1]))
+        else:
+            todo.append("Wazuh 5.x does not watch its own machine as 4.x did (agent 000). To keep watching it, install a Wazuh agent on it.")
+    if "agents" in loaded and not os.path.exists(os.path.join(bundle, "identity-noagents", "MANIFEST")):
+        todo += agents_todo(cmd, cluster, env("NODES_FILE"), ip, state, os.path.join(home, "preflight", "fleet-facts.json"))
+    # the report: one file, the import's section (and the agent upgrade's, when one ran)
+    when = time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime())
+    r = ["# Wazuh 4.x import: report", "",
+         "Wazuh %s from %s, exported %s; imported %s. The whole output of this run: %s" % (
+             src.get("version", "4.x"), src.get("host", "?"), (fmt.get("created") or "?").replace("T", " ").replace("Z", " UTC"),
+             when, env("RUNLOG")), ""]
+    r += ["## To do later", ""] + (["%d. %s" % (k, t) for k, t in enumerate(todo, 1)] or ["Nothing."]) + [""]
+    body = read(summary_path).splitlines()
+    look = [i for i, l in enumerate(body) if l.startswith("Where to look")]
+    part1, part2 = (body[:look[0]], body[look[0]:]) if look else (body, [])
+    if part1:
+        r += ["## What was loaded", ""] + bullets(part1) + [""]
+    if part2:
+        r += ["## Where to look in the Wazuh 5.x dashboard", ""] + ["- " + l.strip() for l in part2[1:] if l.strip()] + [""]
+    decided = log_lines(env("RUNLOG"), DECIDED)
+    took = log_lines(env("RUNLOG"), TOOK)
+    for l in read(env("AUTO_LOG")).splitlines():
+        if l.strip() and l.strip() not in took:
+            took.append(l.strip())
+    if decided or took:
+        r += ["## What the tool decided for you", "",
+              "The import asks no question it can answer itself: it takes its recommended answer (run it with --ask to "
+              "answer them yourself; the answers are kept in %s)." % env("MIGRATION_DECISIONS"), ""]
+        r += ["- " + l for l in decided] + ["- " + l for l in took] + [""]
+    notes = log_lines(env("RUNLOG"), WARN)
+    fin = [l for l in read(os.path.join(state, "finish-notes.txt")).splitlines() if l.strip()]
+    if notes or fin:
+        r += ["## Notes", ""] + ["- " + l for l in notes + fin] + [""]
+    r += mon_lines
+    if kept:
+        r += ["## Copies kept to go back", "",
+              "Root only. Delete them once Wazuh 5.x works as you want: %s." % ", ".join(kept), ""]
+    reps = sorted(x for x in os.listdir(os.path.join(home, "reports")) if x.endswith(".md")) if os.path.isdir(os.path.join(home, "reports")) else []
+    r += ["## The other reports", ""]
+    for x in reps:
+        if x.startswith("settings-report"):
+            r.append("- Your settings, what was done with each: %s" % os.path.join(home, "reports", x))
+        elif x == "ruleset-report.md":
+            r.append("- Your rules, in plain words: %s" % os.path.join(home, "reports", x))
+        elif x == "ruleset-report-full.md":
+            r.append("- The ruleset tool's full report, for someone who knows Wazuh 5.x: %s" % os.path.join(home, "reports", x))
+    if os.path.isdir(os.path.join(home, "reports", "recipes")):
+        r.append("- The written steps for the rules to set up by hand: %s" % os.path.join(home, "reports", "recipes"))
+    r += ["- The questions and the answers taken: %s" % env("MIGRATION_DECISIONS"), "",
+          "The passphrase is asked on every run: the file's content is never kept unencrypted between runs "
+          "(--passphrase-file FILE reads it from a file).", ""]
+    os.makedirs(os.path.join(home, "reports"), exist_ok=True)
+    write(os.path.join(home, "reports", "import-section.md"), "\n".join(r) + "\n")
+    assemble(home)
+    for t in todo:
+        print(t)
+    return 0
+
+
+def bullets(lines):
+    """The summary's lines as the report shows them: a heading ("Loaded:") in bold, each part a bullet, a line indented
+    deeper (a second sentence of the part's) kept with its bullet."""
+    out = []
+    for l in lines:
+        if not l.strip():
+            continue
+        if l.startswith("      ") and out and out[-1].startswith("- "):
+            out[-1] += " " + l.strip()
+        elif l.startswith("   "):
+            out.append("- " + l.strip())
+        else:
+            out += ["", "**%s**" % l.strip()] if out else ["**%s**" % l.strip()]
+    return out
+
+
+def write(p, text):
+    old = os.umask(0o077)
+    try:
+        tmp = p + ".tmp"
+        with open(tmp, "w") as f:
+            f.write(text)
+        os.replace(tmp, p)
+    finally:
+        os.umask(old)
+
+
+def assemble(home):
+    """import/report.md: the import's section, then the agent upgrade's (each run rewrites its own)."""
+    parts = [read(os.path.join(home, "reports", x)) for x in ("import-section.md", "upgrade-section.md")]
+    write(os.path.join(home, "report.md"), "\n".join(p.rstrip("\n") + "\n" for p in parts if p.strip()))
+
+
+# ------------------------------------------------------------------------------------------------ the agent upgrade's end
+NAME_LEFT = re.compile(r"^change its manager address to (\S+) and run again with --agents-moved (\S+) \((\S+) is not in the "
+                       r"certificate\)(?:; it stays on 4\.x until then)?$")
+
+
+def todo_agent(i, name, words, cmd):
+    """B11 (E23-cluster-rpm F8): an agent's "To do later" line: what to do first, the command alone at the end of the line
+    (a person copying it takes nothing else), no "certificate"."""
+    who = "%s%s" % (i, " (%s)" % name if name else "")
+    up = "sudo %s import --upgrade-agents" % cmd
+    m = NAME_LEFT.match(words)
+    if m:
+        return "%s uses the name %s: change its manager address to %s, then run: %s --agents-moved %s" % (
+            who, m.group(3), m.group(1), up, m.group(2))
+    w = re.sub(r"is not (?:in the Wazuh 5\.x certificate|one the Wazuh 5\.x certificate carries)", "is not one Wazuh 5.x accepts", words)
+    w = re.sub(r"\(([^()]*?) is not in the certificate\)", r"(it uses the name \1)", w)
+    w = w.replace("point it at an address in the Wazuh 5.x certificate", "point it at the manager's IP address")
+    w = re.sub(r";\s*it stays on 4\.x until then$", "", w)
+    w = re.sub(r",?\s*\b(?:then|and) run again with --agents-moved (\S+)", r", then run: %s --agents-moved \1" % up, w)
+    w = re.sub(r"\brun again with --agents-moved (\S+)", r"run: %s --agents-moved \1" % up, w)
+    w = re.sub(r"\brun the upgrade again once it is connected", "once it is connected, run: %s" % up, w)
+    w = re.sub(r"\s*\(run again once it is back\)", "; once it is back, run: %s" % up, w)
+    return "%s: %s" % (who, w)
+
+
+AGENT_TODO = re.compile(r"^\d+\. (Point your agents to |Point the \d+ agents? not connected yet to |Upgrade your agents to Wazuh 5\.x: |"
+                        r"Agents? \S.* on Wazuh 5\.x but (does|do) not connect)")
+
+
+def import_todo_after_upgrade(home):
+    """B11 (E23-cluster-deb D2): after --upgrade-agents, the import's "To do later" still said "Point your agents ..., then
+    run --upgrade-agents": the agents' lines of the import are replaced by the agent upgrade's own list (its section)."""
+    p = os.path.join(home, "reports", "import-section.md")
+    t = read(p)
+    m = re.search(r"(?ms)^## To do later\n\n(.*?)\n\n(?=## |\Z)", t)
+    if not m:
+        return
+    items = [l for l in m.group(1).splitlines() if re.match(r"^\d+\. ", l)]
+    keep = [re.sub(r"^\d+\. ", "", l) for l in items if not AGENT_TODO.match(l)]
+    if len(keep) == len(items):
+        return
+    body = ["%d. %s" % (k, x) for k, x in enumerate(keep, 1)] or ["Nothing."]
+    body.append("The agents: see \"Agent upgrade\" below.")
+    write(p, t[:m.start(1)] + "\n".join(body) + t[m.end(1):])
+
+
+def cmd_upgrade_end(gate_log):
+    home = env("IMPORT_HOME")
+    cmd = env("WM_SELF_CMD", "./wazuh-migrate.sh")
+    lines = [l for l in read(gate_log).splitlines()]
+    agents = []
+    for l in lines:
+        m = re.match(r"^agent (\d+) +(\S*) +(.*)$", l)
+        if m:
+            agents.append(m.groups())
+    todo, hand = [], []
+    for i, name, words in agents:
+        if words.startswith(("upgraded to Wazuh 5.x and connected", "already on Wazuh 5.x and connected", "never connected")):
+            continue
+        todo.append(todo_agent(i, name, words, cmd))
+        if words.startswith("change its manager address"):
+            hand.append(i)
+    r = ["## Agent upgrade", "", "The last run of --upgrade-agents, %s. Its whole output: %s" % (
+        time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime()), env("RUNLOG")), ""]
+    for i, name, words in agents:
+        r.append("- %s%s: %s" % (i, " (%s)" % name if name else "", words))
+    for l in lines:
+        if l.startswith("not active, still on 4.x"):
+            r.append("- " + l)
+    r.append("")
+    if hand:
+        r += ["Agents that use a name may also be upgraded by hand, without this tool: README, \"Upgrading an agent by hand\".", ""]
+    if todo:
+        r += ["### To do later (agents)", ""] + ["%d. %s" % (k, t) for k, t in enumerate(todo, 1)] + [""]
+    os.makedirs(os.path.join(home, "reports"), exist_ok=True)
+    write(os.path.join(home, "reports", "upgrade-section.md"), "\n".join(r) + "\n")
+    import_todo_after_upgrade(home)
+    assemble(home)
+    for t in todo:
+        print("TODO\t" + t)
+    if hand:
+        print("HAND\tYou can also upgrade %s by hand, without this tool (README, \"Upgrading an agent by hand\")." % ", ".join(hand))
+    return 0
+
+
+# ------------------------------------------------------------------------------------------------ fleet/report.json
+TRUST_LINE = re.compile(r"^(\d{3,})\s+(\S+)\s+v?(\d+)\.\S*\s+(\S+)\s+(.*)$")
+
+
+def cmd_fleet_refresh(report_json, trust_txt):
+    """B11 (E23-cluster-rpm F7): import/fleet/report.json is written while the agents upgrade; an agent this run upgraded
+    kept its 4.x address under "dialed" (and an earlier run's state and reason later on). At the end of the run, what the
+    trust audit of the same run read from each agent on Wazuh 5.x: "dialed" is what it dials now (the 4.x address kept
+    apart as "dialed_4x"), and "now" says what it is now. Nothing else in the file changes."""
+    rep = jload(report_json)
+    if not isinstance(rep, dict) or not isinstance(rep.get("agents"), dict):
+        return 0
+    seen = {}
+    for l in read(trust_txt).splitlines():
+        m = TRUST_LINE.match(l.strip())
+        if not m or int(m.group(3)) < 5:
+            continue
+        d = re.search(r"\bdials (\S+?)(?:\s|,\s|$)", m.group(5))
+        dials = [x for x in (d.group(1).split(",") if d else []) if x and x != "?"]
+        seen[m.group(1)] = (dials, "on Wazuh %s, %s%s (this run's trust audit)" % (
+            l.split()[2].lstrip("v"), m.group(4), "; " + re.sub(r"\s+<--.*$", "", m.group(5)).strip() if m.group(5).strip() else ""))
+    changed = False
+    for i, (dials, now_) in seen.items():
+        a = rep["agents"].get(i)
+        if not isinstance(a, dict):
+            continue
+        old = list(a.get("dialed") or [])
+        if dials and old != dials:
+            if old and not a.get("dialed_4x"):
+                a["dialed_4x"] = old
+            a["dialed"] = dials
+        a["now"] = now_
+        changed = True
+    if changed:
+        rep["refreshed"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+        write(report_json, json.dumps(rep, indent=1, sort_keys=True) + "\n")
+    return 0
+
+
+# ------------------------------------------------------------------------------------------------ the export's end
+def cmd_export_end(summary_path, out_file, size, stopped):
+    w = os.path.dirname(env("LOGS") or env("RUNLOG"))
+    fmt = jload(os.path.join(env("BUNDLE_DIR"), "FORMAT.json"), {}) or {}
+    todo = []
+    for p in ORDER:
+        n = (fmt.get("parts") or {}).get(p) or {}
+        s = n.get("summary") or ""
+        if n and not n.get("carried") and not s.startswith("not asked for") and "no archive indices" not in s:
+            todo.append("%s were not copied: %s." % (NAMES[p], re.sub(r"^the ", "the ", s).rstrip(".")))
+    src = fmt.get("source") or {}
+    r = ["# Wazuh 4.x export: report", "",
+         "Wazuh %s on %s, exported %s. The file: %s (%s). The whole output of this run: %s" % (
+             src.get("version", "4.x"), src.get("host", "?"), (fmt.get("created") or "?").replace("T", " ").replace("Z", " UTC"),
+             out_file, size, env("RUNLOG")), ""]
+    if todo:
+        r += ["## To do", ""] + ["%d. %s" % (k, t) for k, t in enumerate(todo, 1)] + [""]
+    if stopped:
+        r += ["## Wazuh 4.x is stopped", "", stopped, "",
+              "The export stopped the Wazuh 4.x manager and Filebeat before it copied, so nothing arrives after the copy, and "
+              "left them stopped (the indexer and the dashboard keep running). Agents keep their events while their manager is "
+              "down and send them when they reach a manager again, up to the size of their buffer.", ""]
+    body = read(summary_path).splitlines()
+    r += ["## What the file carries", ""] + bullets(body) + [""]
+    notes = log_lines(env("RUNLOG"), WARN)
+    if notes:
+        r += ["## Notes", ""] + ["- " + l for l in notes] + [""]
+    r += ["## Keep the file safe", "",
+          "Copy the file to the machine where Wazuh 5.x runs, or to a safe place, before you remove Wazuh 4.x from this "
+          "machine. Keep the passphrase: the file cannot be opened without it. The file holds your agents' keys and "
+          "password hashes: store it like a password.", ""]
+    write(os.path.join(w, "report.md"), "\n".join(r) + "\n")
+    for t in todo:
+        print(t)
+    return 0
+
+
+def main(argv):
+    if len(argv) < 2:
+        sys.exit(__doc__)
+    fn = {"part-line": cmd_part_line, "import-end": cmd_import_end, "export-end": cmd_export_end, "upgrade-end": cmd_upgrade_end,
+          "monitoring": cmd_monitoring, "fleet-refresh": cmd_fleet_refresh}.get(argv[1])
+    if not fn:
+        sys.exit(__doc__)
+    return fn(*argv[2:]) or 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

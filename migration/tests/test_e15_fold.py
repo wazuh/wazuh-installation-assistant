@@ -110,7 +110,7 @@ class TheStopSaysWhatThisFileLoadedItems2and3(_Lab):
 class IndexPatternsAsTheDashboardShowsThemItems4and5(_Lab):
     def test_the_summary_names_the_patterns_as_shown_and_the_archives_one_is_made(self):
         f, _ = self.export()
-        rc, out = self.import_(f, "--quiet")
+        rc, out = self.import_(f)      # B10 (J-C): the long output (the short screen leaves these words to the report)
         self.assertIn("Old alerts: Discover, index pattern wazuh-findings-v5*-legacy-4x.", out)
         self.assertNotIn("wazuh-findings-v5-legacy-4x (and", out)
         self.assertIn("Archives: Discover, index pattern wazuh-legacy-4x-archives-*.", out)
@@ -121,7 +121,7 @@ class IndexPatternsAsTheDashboardShowsThemItems4and5(_Lab):
 
     def test_a_dashboard_that_does_not_take_it_is_said_in_one_line(self):
         f, _ = self.export()
-        rc, out = self.import_(f, "--quiet", FAKE_NO_DASHBOARD="1")
+        rc, out = self.import_(f, FAKE_NO_DASHBOARD="1")      # B10 (J-C): the long output (the short screen leaves these words to the report)
         self.assertIn("Archives: Discover, index pattern wazuh-legacy-4x-archives-* (the dashboard did not take it: add it in "
                       "Dashboards Management > Index patterns, time field timestamp).", out)
 
@@ -137,7 +137,7 @@ class TheSweepIsShortAndSaysWhatItDoesItem6(_Lab):
         old = os.path.join(imp, "logs", "old-note.txt")                 # written before this run, checked back then
         open(old, "w").write("nothing secret\n")
         os.utime(old, (1000000000, 1000000000))
-        rc, out = self.import_(f, "--quiet")
+        rc, out = self.import_(f)      # B10 (J-C): the long output (the short screen leaves these words to the report)
         self.assertIn("Checking the ", out)
         self.assertIn("file(s) this run wrote for a copy of a secret.", out)
         log = open(sorted(os.path.join(imp, "logs", x) for x in os.listdir(os.path.join(imp, "logs")) if re.match(r"run-\d+\.log$", x))[-1]).read()
@@ -219,7 +219,7 @@ class AgentAddressesItems10and12(unittest.TestCase):
     def test_a_name_pointed_to_5x_must_be_in_the_certificate_and_says_how(self):
         e = self.preflight("mgr2.acme.example")
         # B4 (E16-cluster-rpm R1, R6): the way that works on an installed 5.x leads, with one or two usable addresses
-        self.assertIn("(it uses mgr2.acme.example, not in the certificate)", e["skip"])   # B7 words (E19 R3: shorter)
+        self.assertIn("(mgr2.acme.example is not in the certificate)", e["skip"])   # B8 words (E20 J1: shorter)
         self.assertIn("change its manager address to 198.51.100.7 and run again with --agents-moved 003", e["skip"])
 
     def test_an_address_of_this_host_the_certificate_lacks_is_refused_even_with_the_option(self):
@@ -233,7 +233,7 @@ class FailedAgentsAreVerdictsItem11(_Lab):
         f, _ = self.export()
         self.import_(f)
         self.lab.set_world(lambda w: w["v5"].__setitem__("connected", ["001", "002"]))
-        rc, out = self.lab.import_("--upgrade-agents", "--quiet", FAKE_UPGRADE_FAIL="002", FAKE_NEVER="003")
+        rc, out = self.lab.import_("--upgrade-agents", FAKE_UPGRADE_FAIL="002", FAKE_NEVER="003")      # B10 (J-C): the long output (the short screen leaves these words to the report)
         self.assertEqual(rc, 1, out)
         self.assertIn("001 (web-01): upgraded to Wazuh 5.x", out)
         self.assertIn("002 (db-01): not upgraded, still on Wazuh 4.x: its installer stopped;", out)   # B6 words (E18 R2)
@@ -250,11 +250,11 @@ class FailedAgentsAreVerdictsItem11(_Lab):
 
 class LateAlertsAreAlwaysSaidItem13(_Lab):
     def test_an_index_still_written_is_said_even_when_none_was_counted_after_the_copy(self):
-        f, out = self.export("--quiet", FAKE_LIVE="late")
+        f, out = self.export(FAKE_LIVE="late")      # B10 (J-C): the long output (the short screen leaves these words to the report)
         self.assertIn("alerts written after 2025-11-27 09:40 UTC are not in the file", out)
-        f, out = self.export("--quiet", FAKE_LIVE="1")
+        f, out = self.export(FAKE_LIVE="1")
         self.assertIn("alerts written after 2025-11-27 09:40 UTC (about 2) are not in the file", out)
-        f, out = self.export("--quiet")                            # a quiet 4.x: nothing said
+        f, out = self.export()                            # a quiet 4.x: nothing said
         self.assertNotIn("written after", out)
 
 
@@ -285,8 +285,12 @@ class WordsAndSmallItems14to18(_Lab):
         t = open(c).read()
         open(c, "w").write(t.replace("<logall_json>no</logall_json>", "<logall_json>yes</logall_json>"))
         f, _ = self.export()
-        rc, out = self.import_(f, "--quiet")
+        rc, out = self.import_(f)      # B10 (J-C): the long output (the short screen leaves these words to the report)
         self.assertIn("Wazuh 4.x kept a copy of every event (archives); Wazuh 5.x has no setting for that, so new events are not archived", out)
+        # B11 (E23-cluster-deb D5): nothing to do, so not in the To do list; the report's settings line says it
+        self.assertNotRegex(out, r"  \d\. New events are not archived")
+        rep = open(os.path.join(self.lab.home(self.lab.v5root), "import", "report.md")).read()
+        self.assertIn("new events are not archived", rep)
 
 
 # ================================================================================================ E15-cluster-deb
@@ -379,7 +383,7 @@ class PackageExamplesAndStockListsItems8_22_23_24(_Lab):
     def test_the_package_example_alone_is_not_counted_nor_migrated(self):
         import shutil
         shutil.copy(os.path.join(fakehost.SRC, "converter", "refs", "stock-local", "local_rules.xml"), self.rules)
-        f, out = self.export("--quiet")
+        f, out = self.export()      # B10 (J-C): the long output (the short screen leaves these words to the report)
         self.assertIn("Your rules: 1 file(s) of your own rules", out)          # my-list only: the two package files are not yours
         rc, out = self.import_(f, "--quiet")
         log = open(os.path.join(self.lab.home(self.lab.v5root), "import", "results", "plan.ruleset.log")).read()
@@ -414,7 +418,7 @@ class PackageExamplesAndStockListsItems8_22_23_24(_Lab):
 class NothingMigratedSaysSoItem23(_Lab):
     def test_no_rule_migrated_is_said_in_one_line(self):
         f, _ = self.export()
-        rc, out = self.import_(f, "--quiet", FAKE_RMIG_NONE="1")
+        rc, out = self.import_(f, FAKE_RMIG_NONE="1")      # B10 (J-C): the long output (the short screen leaves these words to the report)
         self.assertIn("Your rules: no rule of yours needed migrating", out)
         self.assertNotIn("reproduced every checked alert", out)
 
@@ -422,7 +426,7 @@ class NothingMigratedSaysSoItem23(_Lab):
 class AgentWithoutGroupItem7(_Lab):
     def test_an_agent_with_no_group_on_4x_is_said_in_one_line(self):
         f, _ = self.export()
-        rc, out = self.import_(f, "--quiet")
+        rc, out = self.import_(f)      # B10 (J-C): the long output (the short screen leaves these words to the report)
         self.assertIn('003 had no group on Wazuh 4.x: Wazuh 5.x puts every agent in a group, so it is in the group default', out)
 
 

@@ -44,6 +44,11 @@ class _Upgrade(_Lab):
         env.setdefault("FAKE_NEVER", "003")
         return self.lab.import_("--upgrade-agents", "--quiet", *args, **env)
 
+    def upgrade_long(self, *args, **env):
+        """B10 (J-C): the long output, which keeps each agent's line (the short screen leaves them to the report)."""
+        env.setdefault("FAKE_NEVER", "003")
+        return self.lab.import_("--upgrade-agents", *args, **env)
+
 
 # ================================================================================================ item 1 (R1)
 class ARunThatUpgradesNothingClaimsNoAgentR1(_Upgrade):
@@ -52,10 +57,10 @@ class ARunThatUpgradesNothingClaimsNoAgentR1(_Upgrade):
 
     def test_agents_an_earlier_run_upgraded_are_already_on_5x(self):
         self.connect("001", "002")
-        rc, out = self.upgrade()
+        rc, out = self.upgrade_long()
         self.assertEqual(rc, 0, out)
         self.assertIn("001 (web-01): upgraded to Wazuh 5.x", out)
-        rc, out = self.upgrade()
+        rc, out = self.upgrade_long()
         self.assertEqual(rc, 0, out)
         self.assertIn("001 (web-01): already on Wazuh 5.x and connected securely to your manager", out)
         self.assertIn("002 (db-01): already on Wazuh 5.x and connected securely to your manager", out)
@@ -67,11 +72,11 @@ class ARunThatUpgradesNothingClaimsNoAgentR1(_Upgrade):
         rc, out = self.upgrade()
         self.assertIn("Agent upgrade finished: 1 of 2 agent(s) upgraded.", out)        # the first run: no earlier one
         self.connect("001", "002")
-        rc, out = self.upgrade()
+        rc, out = self.upgrade_long()
         self.assertEqual(rc, 0, out)
         self.assertIn("001 (web-01): already on Wazuh 5.x", out)
         self.assertIn("002 (db-01): upgraded to Wazuh 5.x and connected securely to your manager", out)
-        self.assertIn("Agent upgrade finished: 2 of 2 agent(s) upgraded (1 of them by an earlier run).", out)
+        self.assertIn("Agent upgrade finished: 2 of 2 agent(s) on Wazuh 5.x (1 of them before this run).", out)   # E21 J1 words
 
 
 # ================================================================================================ item 2 (R2)
@@ -84,18 +89,18 @@ class ThePackagesLocationIsKeptR2(_Upgrade):
         rc, out = self.upgrade("--packages", "https://packages-dev.example/wpk/", FAKE_NO_PACKAGES="1")
         self.assertEqual(rc, 0, out)
         self.connect("001", "002")
-        rc, out = self.upgrade(FAKE_NO_PACKAGES="1")
+        rc, out = self.upgrade_long(FAKE_NO_PACKAGES="1")
         self.assertEqual(rc, 0, out)
-        self.assertIn("The agent packages: https://packages-dev.example/wpk/ (the location given on an earlier run).", out)
+        self.assertIn("The agent packages: https://packages-dev.example/wpk/ (given on an earlier run).", out)   # E20 J3 words
         self.assertIn("002 (db-01): upgraded to Wazuh 5.x", out)
-        self.assertNotIn("restarted once to use this package location", out)      # the manager has it already
+        self.assertNotIn("PACKAGES RESTARTED", out)      # the manager has it already (the short screen's "restarted once" line)
 
     def test_a_new_location_replaces_the_kept_one(self):
         """guard"""
         self.connect("001")
         self.upgrade("--packages", "https://packages-dev.example/wpk/", FAKE_NO_PACKAGES="1")
         self.connect("001", "002")
-        rc, out = self.upgrade("--packages", "https://other-dev.example/wpk/", FAKE_NO_PACKAGES="1")
+        rc, out = self.upgrade_long("--packages", "https://other-dev.example/wpk/", FAKE_NO_PACKAGES="1")
         self.assertIn("The agent packages: https://other-dev.example/wpk/.", out)
         self.assertIn("<wpk_repository>https://other-dev.example/wpk/</wpk_repository>",
                       open(os.path.join(self.lab.v5root, "etc/wazuh-manager/wazuh-manager.conf")).read())
@@ -161,7 +166,7 @@ class TheCtrlCLineAtTheSecondRoundA3A4(_Lab):
 
     def test_one_stop_line_with_sudo_and_the_rules_said_as_loaded_not_on(self):
         f, _ = self.export()
-        rc, scr = self.lab.tty(self.lab.v5root, ["import", f, "--passphrase-file", self.pf],
+        rc, scr = self.lab.tty(self.lab.v5root, ["import", f, "--passphrase-file", self.pf, "--ask"],     # B10: --ask asks them
                                [(r"Your choice \[\d\]: ", "")] * 2 + [(r"activate them now", "\x03")],
                                FAKE_RMIG_REPRODUCED="1", FAKE_RMIG_NO_SAMPLE="1", timeout=200)
         stops = re.findall(r"(?m)^(?:\d\d:\d\d:\d\d )?Stopped.*$", scr)
@@ -207,7 +212,7 @@ class TheRulesetReportNamesTheRulesA5(unittest.TestCase):
 
     def test_before_the_answer_it_names_the_rule_it_asks_about(self):
         t = self.report(False)
-        self.assertIn("| Your answers | 1 | The import asks you about these in the terminal: rule 100300. |", t)
+        self.assertIn("| Your answers | 1 | Your answers in the terminal decide these: rule 100300. |", t)   # E21 1 words
 
 
 class TheAgentLinesR3(unittest.TestCase):
@@ -249,9 +254,14 @@ class AFailedAgentSaysWhatToDoNextR3(_Upgrade):
 
     def test_the_last_line_says_what_to_do_next(self):
         self.connect("001", "002")
-        rc, out = self.upgrade(FAKE_UPGRADE_FAIL="002")
+        rc, scr = self.upgrade(FAKE_UPGRADE_FAIL="002")
+        # B10 (J-C): on the short screen, in the To do list, with the whole command
+        self.assertRegex(scr, r"  1\. 002 \(db-01\): not upgraded, still on Wazuh 4\.x: its installer stopped; .*Next: fix what that log "
+                              r"says \(most often: point it at the manager's IP address\), then run: sudo \S+ import "
+                              r"--upgrade-agents --agents-moved 002\n")
+        rc, out = self.upgrade_long(FAKE_UPGRADE_FAIL="002")
         self.assertEqual(rc, 1, out)
-        line = [l for l in out.splitlines() if "002 (db-01): not upgraded" in l]
+        line = [l for l in out.splitlines() if "002 (db-01): not upgraded" in l and "  1. 002" not in l]
         self.assertEqual(len(line), 1, out)
         self.assertRegex(line[0], r"Next: fix what that log says \(most often: point it at an address in the Wazuh 5\.x certificate\), "
                                   r"then run again with --agents-moved 002$")

@@ -45,7 +45,16 @@ v=$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1])).get(sys.a
     "apt-get": "#!/usr/bin/env bash\nexit 0\n",
     "systemctl": r'''#!/usr/bin/env bash
 echo "systemctl $*" >> "$WM_ROOT/fake/calls.log"
-case "$1" in is-active) echo active;; show) echo "LoadState=loaded"; echo "ActiveState=active";; esac
+# B10 (J-B): the units stopped on this host, kept in fake/stopped (start and restart bring them back)
+st="$WM_ROOT/fake/stopped"; touch "$st"
+op=$1; shift; units=(); for a in "$@"; do case "$a" in -*) ;; *) units+=("${a%.service}");; esac; done
+case "$op" in
+  is-active) q=""; for a in "$@"; do [ "$a" != --quiet ] || q=1; done
+     for u in "${units[@]}"; do if grep -qx "$u" "$st"; then [ -n "$q" ] || echo inactive; exit 3; fi; done; [ -n "$q" ] || echo active;;
+  stop) for u in "${units[@]}"; do grep -qx "$u" "$st" || echo "$u" >> "$st"; done;;
+  start|restart) for u in "${units[@]}"; do grep -vx "$u" "$st" > "$st.tmp" || true; mv -f "$st.tmp" "$st"; done;;
+  show) echo "LoadState=loaded"; echo "ActiveState=active";;
+esac
 exit 0
 ''',
     "curl": r'''#!/usr/bin/env bash
@@ -186,6 +195,7 @@ if cmd == "apply":
             print("LATER %s" % t)
             print("LATER %s" % t.replace("-alerts-", "-cloud-"))
     v5["alerts_retention"] = arg("--retention")
+    v5["history_args"] = sys.argv[1:]          # E20: what migrate.sh passes (the retention record kept across imports)
     save(w)
     print("loaded %d docs (%d created, %d already there, 0 retried after 429, 0 rejected; 0 went to the cloud family)" % (created + existing, created, existing))
     import calendar
@@ -233,6 +243,7 @@ for n in sorted(man["indices"]):
                     cur["docs"].append(i); created += 1
     print("load: loaded %s" % n)
 w["v5"]["archives_retention"] = arg("--retention")
+w["v5"]["archives_args"] = sys.argv[1:]        # E20: what migrate.sh passes
 save(w)
 print("loaded %d docs (%d created, %d already there)" % (created + existing, created, existing))
 ''',
@@ -289,6 +300,8 @@ else:
     print(json.dumps({"summary": {"agents_missing": len([i for i in want if i not in reg])}})); sys.exit(0 if ok else 1)
 ''',
     "fleet-facts-4x.py": COMMON + r'''
+if "wazuh-manager" in open(os.path.join(os.environ["WM_ROOT"], "fake", "stopped")).read().split() if os.path.exists(os.path.join(os.environ["WM_ROOT"], "fake", "stopped")) else False:
+    sys.exit("<urlopen error [Errno 111] Connection refused> (the 4.x manager is stopped)")   # B10 (J-B): no Server API
 w = world(); out = arg("--out")
 agents = {i: {"name": a[0], "version": "Wazuh v4.14.11", "os": {"platform": "ubuntu"},
               "status": "never_connected" if a[0].startswith("never") else "active",   # E17: as 4.x lists them (the lab's never-01)
@@ -308,7 +321,8 @@ elif cmd == "run":
         import time; time.sleep(float(os.environ["FAKE_UPGRADE_SLEEP"]))
     conn = w["v5"].get("connected", [])
     todo = [i for i in sorted(reg) if st["agents"].get(i, {}).get("state") != "upgraded"]
-    up = [i for i in todo if i in conn]
+    up = [i for i in todo if i in conn and not str(reg[i][2]).startswith("5")
+          and i not in [x.split(":", 1)[0] for x in os.environ.get("FAKE_NAME_AGENTS", "").split()]]
     nv = [i for i in reg if i in os.environ.get("FAKE_NEVER", "").split()]
     print("upgrade plan: %d agent(s) to upgrade in this run; %d in all, %d already on 5.x, %d never connected" % (   # as the real one (E17)
         len(up), len(reg) - len(nv), sum(1 for i in reg if st["agents"].get(i, {}).get("state") == "upgraded"), len(nv)))
@@ -317,8 +331,14 @@ elif cmd == "run":
         for i in todo:
             st["agents"][i] = {"name": reg[i][0], "state": "skipped", "reason": "could not download the Wazuh v5.0.0 agent package for ubuntu/x86_64"}
         up, todo = [], []
+    names = dict(x.split(":", 1) for x in os.environ.get("FAKE_NAME_AGENTS", "").split() if ":" in x)
     for i in todo:
-        if i in os.environ.get("FAKE_NEVER", "").split():     # E15: registered on 4.x, never connected
+        if str(reg[i][2]).startswith("5"):       # E20: on 5.x already (upgraded by hand): as the real preflight, never asked
+            st["agents"][i] = {"name": reg[i][0], "state": "already-target"}
+        elif i in names:                          # E20: an agent that uses a name the 5.x certificate lacks (the real words)
+            st["agents"][i] = {"name": reg[i][0], "state": "skipped", "reason": "change its manager address to 198.51.100.20 and "
+                               "run again with --agents-moved %s (%s is not in the certificate)" % (i, names[i])}
+        elif i in os.environ.get("FAKE_NEVER", "").split():     # E15: registered on 4.x, never connected
             st["agents"][i] = {"name": reg[i][0], "state": "skipped", "reason": "no version on record (the agent never reported to this manager); nothing to upgrade from"}
         elif i in os.environ.get("FAKE_UPGRADE_FAIL", "").split():   # E15-cluster: the agent's installer refused (error 2)
             # E17: the real reason, and the event line the real one logs when it happens
@@ -330,10 +350,10 @@ elif cmd == "run":
         else:
             st["agents"][i] = {"name": reg[i][0], "state": "waiting-for-agent", "reason": "agent is disconnected"}
     json.dump(st, open(st_p, "w")); save(w)
-elif cmd == "trust-audit":
-    for i, a in sorted(st["agents"].items()):
-        if a["state"] == "upgraded":
-            print("%s %s 5.0.0 trust verification_mode=full" % (i, a["name"]))
+elif cmd == "trust-audit":       # as the real one: every agent Wazuh 5.x lists on 5.x (E20: one upgraded by hand too)
+    for i in sorted(reg):
+        if str(reg[i][2]).startswith("5") and i in w["v5"].get("connected", []):
+            print("%s %s 5.0.0 trust verification_mode=full" % (i, reg[i][0]))
 ''',
 }
 
@@ -399,6 +419,9 @@ elif cmd == "group-versions":
 elif cmd == "cluster-nodes":         # B2: the managers of the cluster, as the master's Server API lists them
     side = "v4" if rest[0] == "4" else "v5"
     rows = w[side].get("cluster_nodes")
+    stp = os.path.join(os.environ.get("WM_ROOT", ""), "fake", "stopped")
+    if side == "v4" and os.path.exists(stp) and "wazuh-manager" in open(stp).read().split():
+        print("cluster-nodes: <urlopen error [Errno 111] Connection refused> (the 4.x manager is stopped)"); sys.exit(1)   # B10 (J-B)
     if not rows:
         print("cluster-nodes: the Server API refused /cluster/nodes (a test's failure)"); sys.exit(1)
     json.dump(rows, open(rest[1], "w")); print("cluster-nodes: %d manager(s)" % len(rows))
@@ -436,8 +459,15 @@ Two custom rules are migrated: 100100 and 100101.
 if cmd == "migrate":
     os.makedirs(os.path.join(w, "out"), exist_ok=True)
     json.dump({"version": 1, "review": None}, open(os.path.join(w, "decisions.json"), "w"))
-    open(os.path.join(w, "report.md"), "w").write(REPORT.replace("| migrate | 2 |", "| migrate | 0 |") if os.environ.get("FAKE_RMIG_NONE") else REPORT)
-    json.dump({"items": []}, open(os.path.join(w, "report.json"), "w"))
+    rep_ = REPORT.replace("| migrate | 2 |", "| migrate | 0 |") if os.environ.get("FAKE_RMIG_NONE") else REPORT
+    items = []
+    if os.environ.get("FAKE_RMIG_RECIPE"):      # E20: a rule 5.x cannot express, with its written steps in out/recipes
+        rep_ = rep_.replace("| manual recipe | 0 |", "| manual recipe | 1 |")
+        os.makedirs(os.path.join(w, "out", "recipes"), exist_ok=True)
+        open(os.path.join(w, "out", "recipes", "rule-100203.md"), "w").write("# rule 100203\n\nSteps by hand.\n")
+        items.append({"kind": "rule", "ref": "rule:100203", "state": "RECIPE"})
+    open(os.path.join(w, "report.md"), "w").write(rep_)
+    json.dump({"items": items}, open(os.path.join(w, "report.json"), "w"))
     import glob, re
     ids = sorted({"rule-" + x for f in glob.glob(os.path.join(arg("--source") or "", "rules", "*.xml")) for x in re.findall(r'rule id="(\d+)"', open(f).read())})
     json.dump(ids or ["rule-100100", "rule-100101"], open(os.path.join(w, "out", "local-ids.json"), "w"))
@@ -682,7 +712,12 @@ class Lab:
                   "WM_SCHEMA": os.path.join(SRC, "converter", "refs", "base-5.0.0-aio", "api.schema.json")})
         for k in ("V4_INDEXER_ADMIN_PASSWORD", "V4_API_PASSWORD", "MIGRATION_DECISIONS", "NX_PROMPT", "NX_QUIET"):
             e.pop(k, None)
+        # B10 (J-A): the default run takes the recommended answers; the tests written before it answer the decisions
+        # file themselves, as a script does with --no-prompt (NX_PROMPT="" runs the default, as a person does)
+        e["NX_PROMPT"] = "0"
         e.update(extra)
+        if not e.get("NX_PROMPT"):
+            e.pop("NX_PROMPT", None)
         return e
 
     def passfile(self, text=PASS, mode=0o600):
@@ -705,6 +740,7 @@ class Lab:
     def tty(self, root, args, answers, timeout=300, **extra):
         """migrate.sh in a pseudo-terminal, as a person runs it: each (prompt pattern, typed text) is answered when the
         prompt shows. Returns (exit code, the screen as the person saw it)."""
+        extra.setdefault("NX_PROMPT", "")      # B10: in a terminal, the default run (as a person runs it)
         pid, fd = pty.fork()
         if pid == 0:
             os.chdir(self.tmp)

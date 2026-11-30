@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # remote.sh - what wazuh-migrate runs on another node of a cluster, over SSH (B2). The master sends this script on the
-# SSH command line (bash -c), so nothing is written on a node unless the operation says so; standard input stays free
+# SSH command line (bash -c), so nothing is written or changed on a node unless the operation says so; standard input stays free
 # for data. Bash only; root (directly or through sudo -n).
 #
 #   remote.sh facts          what the node runs: "pkg NAME VERSION" per Wazuh package, "role4 ..." / "role5 ..." from
@@ -9,6 +9,8 @@
 #                            api.yaml, the framework's cluster.json, /etc/os-release); reads only
 #   remote.sh idx-creds      a 5.x (or 4.x) indexer node's admin certificate, CA and published passwords as a tar on
 #                            standard output; reads only
+#   remote.sh stop4          B10 (J-B): a 4.x manager's wazuh-manager and filebeat stopped before the export copies
+#                            (left stopped; the only thing the export changes on a 4.x node)
 #   remote.sh push           the tool's own folder (a tar on standard input) into the node's work folder (700): the
 #                            import's work on a 5.x worker (its settings) runs from there
 #   remote.sh run OP ARGS    the tool's own command on the node (migrate.sh __node OP ARGS), from that folder
@@ -48,6 +50,11 @@ case "$op" in
     for x in certs/root-ca.pem certs/admin.pem certs/admin-key.pem export/credentials.env; do [ ! -f "$d/$x" ] || f+=("$x"); done
     [ ${#f[@]} -gt 0 ] || { echo "no indexer certificates on this node ($d/certs)" >&2; exit 2; }
     tar -C "$d" -cf - "${f[@]}";;
+  stop4)
+    [ -f "$R/var/ossec/etc/ossec.conf" ] || { echo "no Wazuh 4.x manager on this node" >&2; exit 2; }
+    systemctl stop wazuh-manager || exit 1
+    systemctl stop filebeat 2>/dev/null || true
+    echo "Wazuh 4.x stopped on $(hostname -s 2>/dev/null || hostname) (wazuh-manager, filebeat)";;
   push)
     umask 077; mkdir -p "$NH"; chmod 700 "$NH"; rm -rf "$NH/src.part"; mkdir -p "$NH/src.part"
     tar -xzf - -C "$NH/src.part" && rm -rf "$NH/src" && mv "$NH/src.part" "$NH/src" || exit 1

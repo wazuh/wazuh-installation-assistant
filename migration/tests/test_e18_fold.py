@@ -190,20 +190,20 @@ class RetentionScreenSaysWhatIsTrueItem1(_Lab):
 
     def test_a_longer_retention_on_a_later_import_says_when_it_applies(self):
         f, _ = self.export()
-        self.import_(f, "--quiet")
+        self.import_(f)                     # B10: the long output (the short screen leaves these lines to the report)
         self.lab.set_world(lambda w: w["v4"]["indices"]["wazuh-alerts-4.x-2026.11.26"].append("e18-new"))
         f2, _ = self.export()
-        rc, out = self.import_(f2, "--quiet", "--alerts-retention", "400d")
+        rc, out = self.import_(f2, "--alerts-retention", "400d")
         self.assertIn("kept 400 days from the newest day of each month, as you set it", out)
         self.assertIn("2 months loaded earlier get it within a few minutes (the indexer applies it by itself)", out)
 
     def test_an_unchanged_retention_says_nothing_more(self):
         """guard"""
         f, _ = self.export()
-        self.import_(f, "--quiet")
+        self.import_(f)
         self.lab.set_world(lambda w: w["v4"]["indices"]["wazuh-alerts-4.x-2026.11.26"].append("e18-new"))
         f2, _ = self.export()
-        rc, out = self.import_(f2, "--quiet")
+        rc, out = self.import_(f2)
         self.assertNotIn("within a few minutes", out)
 
 
@@ -333,7 +333,7 @@ class TheRulesetReportIsPlainItem3(unittest.TestCase):
         d, text = self.report()
         for x in ("decisions", "set \"action\"", "Waiting", "run plan", "silencer", "stock", "MITRE", "tuning", "RM-", "`"):
             self.assertNotIn(x, text)
-        self.assertIn("| Your answers | 1 | The import asks you about these in the terminal and uses your answers. |", text)
+        self.assertIn("| Your answers | 1 | Your answers in the terminal decide what happens to them. |", text)   # E21 1 words
 
     def test_no_path_is_doubled(self):
         d, text = self.report()
@@ -394,7 +394,7 @@ class TheCtrlCNoteIsTrueAtEachRoundA4(_Lab):
 
     def test_the_second_round_says_what_is_loaded_stays(self):
         f, _ = self.export()
-        rc, scr = self.lab.tty(self.lab.v5root, ["import", f, "--passphrase-file", self.pf],
+        rc, scr = self.lab.tty(self.lab.v5root, ["import", f, "--passphrase-file", self.pf, "--ask"],     # B10: --ask asks them
                                [(r"Your choice \[\d\]: ", "")] * 2 + [(r"activate them now", "\x03")],
                                FAKE_RMIG_REPRODUCED="1", FAKE_RMIG_NO_SAMPLE="1", timeout=200)
         heads = re.findall(r"(?m)^\d+ questions? before the import can go on\..*$", scr)
@@ -474,15 +474,18 @@ class TheOldestMonthGoingSoonIsSaidD5(_Lab):
         f, _ = self.export()
         days = (datetime.date.today() - datetime.date(2026, 10, 31)).days + 3      # the fake's oldest month ends 2026-10-31
         self.assertGreater(days, 0)
-        rc, out = self.import_(f, "--quiet", "--alerts-retention", "%dd" % days)
+        rc, out = self.import_(f, "--alerts-retention", "%dd" % days)       # B10: the long output
         self.assertRegex(out, r"the oldest month, 2026-10, is deleted on \d{4}-\d\d-\d\d\n\S* *That is within a week: to keep it "
                               r"longer, run the same command again with --alerts-retention and a longer time, for example "
                               r"--alerts-retention 400d\.")
+        # B10 (J-A, J-C): and in the To do list, which the short screen shows
+        self.assertRegex(out, r"  \d\. Your old alerts of 2026-10 are deleted on \d{4}-\d\d-\d\d, within a week: to keep them longer, run "
+                              r"the same command again with --alerts-retention and a longer time, for example --alerts-retention 400d\.")
 
     def test_no_line_when_it_is_further_away(self):
         """guard"""
         f, _ = self.export()
-        rc, out = self.import_(f, "--quiet", "--alerts-retention", "400d")
+        rc, out = self.import_(f, "--alerts-retention", "400d")
         self.assertNotIn("within a week", out)
 
 
@@ -493,7 +496,7 @@ class AnAgentARestartCutOffIsNotToldToMoveR1(_Lab):
 
     def test_an_agent_heard_from_a_moment_ago_is_said_as_reconnecting(self):
         f, _ = self.export()
-        rc, out = self.import_(f, "--quiet", FAKE_BACK="001 002 003")
+        rc, out = self.import_(f, FAKE_BACK="001 002 003")       # B10: the long output (the short screen: its To do list)
         self.assertIn("3 reconnecting by themselves (they were connected to Wazuh 5.x a moment ago)", out)
         self.assertNotIn("point the address", out)
         self.assertIn("Next: upgrade the connected agents to Wazuh 5.x", out)

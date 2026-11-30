@@ -116,7 +116,7 @@ class RetentionChosenIsKeptItem1(_Lab):
         self.assertIn("kept 400 days from the newest day of each month, as you set it; the oldest month, 2026-10, is deleted on 2027-", out)
         self.lab.set_world(lambda w: w["v4"]["indices"]["wazuh-alerts-4.x-2026.11.26"].append("e16-new"))
         f2, _ = self.export()
-        rc, out = self.import_(f2, "--quiet")
+        rc, out = self.import_(f2)       # B10: the long output (the short screen leaves the part's words to the report)
         self.assertEqual(self.v5()["alerts_retention"], "400d")
         self.assertIn("kept 400 days from the newest day of each month, as you set it", out)
         self.assertNotIn("kept 90 days", out)
@@ -148,7 +148,7 @@ class NeverSaysToAddAPatternThatExistsItem2(_Lab):
         self.lab.set_world(lambda w: w["v4"]["saved_objects"].append(
             {"type": "index-pattern", "id": "wazuh-alerts", "attributes": {"title": "wazuh-alerts-*"}}))
         f, _ = self.export()
-        rc, out = self.import_(f, "--quiet", FAKE_NO_DASHBOARD="1")
+        rc, out = self.import_(f, FAKE_NO_DASHBOARD="1")     # B10: the long output (and the report)
         self.assertIn("Old alerts: Discover, index pattern wazuh-findings-v5*-legacy-4x.", out)
         self.assertNotIn("wazuh-findings-v5*-legacy-4x (the dashboard did not take it", out)
 
@@ -230,11 +230,15 @@ class SecondImportRestartsNothingItem3(_Lab):
         self.assertNotIn("restart wazuh-manager", open(calls).read())
         for x in ("Server API users and roles created", "Settings converted and applied", "Agents registered with their IDs and keys"):
             self.assertNotIn(x, out)
-        self.assertIn("already registered as in the file: nothing written", out)
+        # B10 (J-C): the short screen's part lines claim no work that was not done; the report has the part's words
+        for x in ("  Agents        unchanged (3)", "  Users         unchanged", "  Settings      unchanged"):
+            self.assertIn(x, out)
+        self.assertIn("already registered as in the file: nothing written",
+                      open(os.path.join(self.lab.home(self.lab.v5root), "import", "report.md")).read())
 
     def test_the_first_import_says_the_restart_in_one_line(self):
         f, _ = self.export()
-        rc, out = self.import_(f, "--quiet")
+        rc, out = self.import_(f)      # B10: the long output (and the report)
         self.assertIn("the manager restarted once to take them (connected agents reconnect within seconds)", out)
 
 
@@ -250,7 +254,7 @@ class LastLinesSayWhereTheAgentsAreItem4(_Lab):
         rc, out = self.lab.import_("--upgrade-agents", "--quiet", FAKE_NEVER="003")
         self.lab.set_world(lambda w: w["v4"]["indices"]["wazuh-alerts-4.x-2026.11.26"].append("e16-a5"))
         f2, _ = self.export()
-        rc, out = self.import_(f2, "--quiet", FAKE_NEVER="003")
+        rc, out = self.import_(f2, FAKE_NEVER="003")      # B10: the long output (and the report)
         self.assertIn("Agents: Agents management > Summary. 2 are connected and on Wazuh 5.x; 1 never connected.", out)
         for x in ("show as disconnected", "Next: once your agents", "upgrade them to Wazuh 5.x", "Until then they keep working"):
             self.assertNotIn(x, out)
@@ -258,8 +262,10 @@ class LastLinesSayWhereTheAgentsAreItem4(_Lab):
     def test_connected_4x_agents_get_the_upgrade_line(self):
         f, _ = self.export()
         self.lab.set_world(lambda w: w["v5"].__setitem__("connected", ["001"]))
-        rc, out = self.import_(f, "--quiet")
+        rc, out = self.import_(f)       # B10: the long output; the To do list says it in its own line
         self.assertIn("1 connected, still on Wazuh 4.x; 2 disconnected until they reach this manager", out)
+        self.assertRegex(out, r"  \d\. Point the 2 agents not connected yet to this machine[^,]*, then run: sudo \S+ import --upgrade-agents "
+                              r"\(it upgrades the connected ones too\)")
         self.assertIn("Next: upgrade the connected agents to Wazuh 5.x: sudo", out)
 
 
@@ -274,9 +280,9 @@ class AgentsOnANameItem5(unittest.TestCase):
 
     def preflight(self, dials_now, allow=False):
         mf = {"version": "v5.0.0", "nodes": {"node01": {
-            "type": "master", "ip": "198.51.100.14", "poll_interval": 900, "task_manager": {},
+            "type": "master", "ip": "198.51.100.17", "poll_interval": 900, "task_manager": {},
             "remote": {"legacy": {"enabled": True}, "https": {"bind_addr": "0.0.0.0", "port": 1517, "verification_mode": "none"}},
-            "tls": {"available": True, "listener": {"sans": ["127.0.0.1", "198.51.100.14", "::1", "ip-198-51-100-14", "localhost"],
+            "tls": {"available": True, "listener": {"sans": ["127.0.0.1", "198.51.100.17", "::1", "ip-198-51-100-17", "localhost"],
                                                     "seconds_until_expiry": 10 ** 9},
                     "ca_bundle": {"chain_valid": True, "matches_active_leaf": True}}}}}
         ka = time.strftime("%Y-%m-%dT%H:%M:%S+00:00", time.gmtime())
@@ -291,7 +297,7 @@ class AgentsOnANameItem5(unittest.TestCase):
         class Api:   # E17-cluster-rpm: as the real 5.x, GET /agents/{id}/config/... answers 404 (dials_now is not used)
             def call(self, method, path, *x, **k):
                 return 404, {"title": "Not Found", "detail": "404: Not Found"}
-        with mock.patch.dict(os.environ, {"FLEET_LOCAL_ADDRESSES": "198.51.100.14"}), \
+        with mock.patch.dict(os.environ, {"FLEET_LOCAL_ADDRESSES": "198.51.100.17"}), \
                 mock.patch.object(FU, "manager_facts", lambda api: mf), mock.patch.object(FU, "fleet", lambda api, *x: agents), \
                 mock.patch.object(FU, "repo_has", lambda *x, **k: (True, "")), mock.patch.object(FU, "probe_listener", lambda *x: (True, "ok", "TLSv1.3")), \
                 mock.patch.object(FU, "socket", types.SimpleNamespace(getaddrinfo=lambda *x: [], create_connection=None, gethostname=lambda: "n")):
@@ -299,7 +305,7 @@ class AgentsOnANameItem5(unittest.TestCase):
 
     def test_the_line_leads_with_the_address_change_and_names_no_loopback(self):
         e = self.preflight(None)
-        self.assertIn("change its manager address to 198.51.100.14", e["skip"])     # E17: the words of B5
+        self.assertIn("change its manager address to 198.51.100.17", e["skip"])     # E17: the words of B5
         self.assertIn("--agents-moved", e["skip"])
         for x in ("127.0.0.1", "::1", "localhost", "add the name to"):
             self.assertNotIn(x, e["skip"])
@@ -372,7 +378,7 @@ class CtrlCDuringAnImportItem7(_Lab):
         f, _ = self.export()
         self.import_(f, "--only", "agents,users,settings,ruleset")
         rc, screen = self.lab.tty(self.lab.v5root, ["import", f, "--passphrase-file", self.pf],
-                                  [(r"== Loading into Wazuh 5\.x", "\x03")], FAKE_HISTORY_SLEEP="40")
+                                  [(r"  Your rules    done", "\x03")], FAKE_HISTORY_SLEEP="40")   # B10: the short screen's part line
         self.assertEqual(rc, 130, screen)
         self.assertRegex(screen, r"Stopped \(Ctrl-C\)\. Loaded from this file: agents, users, settings, your rules[^.]*\. Not loaded yet: "
                                  r"[^.]*old alerts, archives\. Nothing is lost: to go on, run the same command again: sudo \S+ import \S+")
@@ -395,7 +401,7 @@ class NoLeftoversOfAnEarlierRunItem8(_Lab):
         rc, out = self.import_(f2, "--quiet", ok=False, FAKE_RMIG_REFUSE="1")
         self.assertEqual(rc, 4, out)
         rc, out = self.import_(f2, "--quiet")
-        self.assertRegex(out, r"\n\S+ +Settings: unchanged since the import of ")
+        self.assertIn("\n  Settings      unchanged\n", out)        # B10 (J-C): the short screen's part line
 
     def test_an_earlier_review_naming_a_stock_list_is_not_repeated(self):
         d = tempfile.mkdtemp(prefix="e16-")

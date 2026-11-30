@@ -10,6 +10,11 @@
                                     --verbose: every line on the console as well, as before.
     console.py --say LOG [--cluster] [TEXT]   the same words for the one command's own lines (TEXT, or each line of
                                     stdin); the caller writes them into LOG itself.
+    --short (B10, J-C, user test of 2026-11-30: "yet too much logs"): the screen of export, import and --upgrade-agents in a
+                                    terminal: no time on the lines, one line per part when it ends ("  Agents        done
+                                    (3)", from the run's PART lines), the progress of the long copies, loads and waits,
+                                    and the stops; the phases, the steps, the notes and what the tool decided stay in LOG
+                                    (and in the report the run writes).
 
 The full detail of a run stays in LOG (logs/run-NN.log under the bundle), named at the start and at the end of the run;
 the lines the console makes itself (progress, waits) are written into LOG too. A run of the one command goes through
@@ -47,6 +52,8 @@ STEPS = (
     (r"^alerts: the alert indices", "Old alerts copied", "copying your old alerts"),
     (r"^archives: the archive indices", "Archives copied", "copying your archives"),
     (r"^the file's description", None, "describing the file"),
+    (r"^agents: what Wazuh 4\.x knows", None, "reading what Wazuh 4.x knows of your agents"),
+    (r"^stop Wazuh 4\.x", None, "stopping Wazuh 4.x"),
     # import: the questions
     (r"^settings: which Wazuh 4.x settings go", None, "pairing the Wazuh 4.x managers with the Wazuh 5.x ones"),
     (r"^settings: compare with", None, "comparing your settings with Wazuh 5.x"),
@@ -231,6 +238,26 @@ PLAN = re.compile(r"^upgrade plan: (\d+) agent\(s\)[^;]*(?:; (\d+) in all, (\d+)
 CLOSED = re.compile(r"\[(\d{3,})\] (failed|expired|refused|upgraded-not-connecting): (.*)$")
 
 
+# B10 (J-C): what the short screen leaves to the log (and the report): the phase titles, each step's end, the notes, what
+# the tool decided by itself, the rules' own lines
+SHORT_HIDE = (re.compile(r"^=== PHASE "), re.compile(r"^done  "), re.compile(r"^(your rules|Your rules): "), re.compile(r"^WARN\s"),
+              re.compile(r"^decided by the tool: "), re.compile(r"^left for after the migration: "),
+              re.compile(r"^FAIL\s+.*\(exit \d+\); see \S+$"))     # the run's own "Stopped: ..." line says it, once
+PART = re.compile(r"^PART ([^:]+): (.*)$")
+
+
+def part_line(label, status):
+    """ "  Agents        done (3)": one line per part, the part's name in a column (J-C mock-up)."""
+    return "  %-13s %s" % (label, status)
+
+
+def bare(line):
+    """The line without the tool's time stamp and a node's [name] (as Words reads it)."""
+    s = re.sub(r"^\[[^]]*\] ?", "", line.rstrip("\n"))
+    m = re.match(r"^\s*\[([A-Za-z0-9_.-]+)\] (.*)$", s)
+    return (m.group(2) if m else s).strip()
+
+
 def at_words(hhmm, epoch):
     """E17 (C4, P6): a time on another day says the day; in UTC, as the screen's times."""
     if not epoch:
@@ -269,8 +296,9 @@ class Screen:
     """Writes a line to the console with the time, and into the run's log; a line of kind "once" already shown in this
     run (LOG.shown) is not shown again."""
 
-    def __init__(self, out, log, log_path):
-        self.out, self.log, self.last = out, log, time.time()
+    def __init__(self, out, log, log_path, stamp=True):
+        self.out, self.log, self.last, self.stamp = out, log, time.time(), stamp
+        self.open = False           # a line updated in place is on the screen (B11, F3)
         self.seen_path = (log_path + ".shown") if log_path and log_path != os.devnull else None
         self.seen = set()
         if self.seen_path:
@@ -279,7 +307,30 @@ class Screen:
             except OSError:
                 pass
 
+    def inplace(self, text):
+        """B11 (F3): a line updated in place (a terminal only): erase() clears it (the copy's or load's end); the next say()
+        keeps it and goes to the next line."""
+        self.out.write("\r" + text + "\x1b[K")
+        self.out.flush()
+        self.open = True
+        self.last = time.time()
+
+    def erase(self):
+        if self.open:
+            self.out.write("\r\x1b[K")
+            self.out.flush()
+            self.open = False
+
+    def note(self, text):
+        """A console line for the log only (B11: the progress the short screen shows in place, or every 25 %)."""
+        if self.log:
+            self.log.write("[%s] (console) %s\n" % (time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), text.strip()))
+            self.log.flush()
+
     def say(self, text, kind="line", to_log=True):
+        if self.open:       # a line in place stays (where a copy, a load or a wait was) when another line comes: Ctrl-C, a note
+            self.out.write("\n")
+            self.open = False
         if kind == "once":
             if text in self.seen:
                 return
@@ -293,7 +344,7 @@ class Screen:
                 except OSError:
                     pass
         now = time.strftime("%H:%M:%S", time.gmtime())
-        self.out.write("%s %s\n" % (now, text))
+        self.out.write(("%s %s\n" % (now, text)) if self.stamp else (text + "\n"))
         self.out.flush()
         if to_log and self.log:
             self.log.write("[%s] (console) %s\n" % (time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), text.strip()))
@@ -310,19 +361,42 @@ class Agents:
         self.screen, self.planned, self.done, self.last, self.first, self.limit = screen, set(), set(), 0.0, True, None
         self.total, self.why, self.already, self.never, self.at, self.failed = None, False, 0, 0, None, set()
         self.wave = {}              # agent id -> its wave (E18 D4: the agents of a later wave are named in the wait)
+        self.said, self.said_t = None, 0.0      # the last wait line said, and when (B11, D3)
 
-    def say(self, text):
+    AGAIN = 600     # B11 (E23-cluster-deb D3): the same wait line again only after 10 minutes
+
+    def say(self, text, wait=False):
         # E15-cluster-deb: one count rule throughout (those that never connected are left out of every line, said once
         # and only when there are some, E17 C4). E17-cluster-rpm P5: every agent is counted, those an earlier run
         # upgraded too, as the last line counts them ("1 of 1" then "1 of 4" before)
+        # B10 (E22 item 6): with agents already on Wazuh 5.x when the run began (an earlier run, or by hand), the line
+        # counts agents on Wazuh 5.x, as the last line does, and says how many were so before ("Agents upgraded: 3 of 4"
+        # counted them as upgraded by this run)
         note = ""
         if self.first:
-            note = " (%d that never connected %s not counted)" % (self.never, "is" if self.never == 1 else "are") if self.never else ""
+            bits = (["%d of them before this run" % self.already] if self.already else []) + \
+                   (["%d that never connected %s not counted" % (self.never, "is" if self.never == 1 else "are")] if self.never else [])
+            note = " (%s)" % "; ".join(bits) if bits else ""
             self.first = False
         tot = self.total if self.total is not None else len(self.planned | self.done)
         n = self.already + len(self.done)
-        self.screen.say("   Agents upgraded: %d of %d%s%s" % (n, max(tot, n), note, text))
+        line = "   %s: %d of %d%s%s" % ("Agents on Wazuh 5.x" if self.already else "Agents upgraded", n, max(tot, n), note, text)
         self.last = time.time()
+        if wait:
+            # B11 (E23-cluster-deb D3: the same wait line 14 times): a wait line is said again only when it changes, or
+            # after AGAIN seconds; in a terminal it is updated in place (the next line goes below it)
+            out = getattr(self.screen, "out", None)
+            tty = bool(getattr(self.screen, "stamp", True) is False and out is not None and getattr(out, "isatty", lambda: False)())
+            if line == self.said and (tty or time.time() - self.said_t < self.AGAIN):
+                return
+            self.said, self.said_t = line, time.time()
+            if tty and hasattr(self.screen, "inplace"):
+                self.screen.note(line)
+                self.screen.inplace(line)
+                return
+        else:
+            self.said = None
+        self.screen.say(line)
 
     def line(self, line):
         m = PLAN.search(line)
@@ -377,37 +451,69 @@ class Agents:
                 if ids and nxt:
                     ids = ids + ["then " + ", ".join(nxt)]
                 self.say("; waiting for %s%s%s" % (", ".join(ids) or "the agents", why,
-                                                   "; this run stops waiting %s at the latest" % at_words(self.limit, self.at) if self.limit else ""))
+                                                   "; this run stops waiting %s at the latest" % at_words(self.limit, self.at) if self.limit else ""),
+                         wait=True)
+                self.last = time.time()
             return True
         return False
 
 
 class Progress:
-    """The alert copy and load: a percentage at every 10 % or every 60 s, whichever comes first."""
+    """The alert copy and load: a percentage at every 10 % or every 60 s, whichever comes first.
+    B11 (E23-cluster-rpm F3: 11 and 12 lines of "Copying/Loading your old alerts: N %" for a 5 s copy): on the short
+    screen in a terminal, one line updated in place, shown only once the copy or load has taken AFTER seconds, and
+    erased at its end (the part's own line gives the count); on the short screen without a terminal, a line at each
+    25 % at most. The log keeps a line at each 10 %."""
     EVERY = 60
     SMALL = 20
+    AFTER = float(os.environ.get("WM_CONSOLE_PROGRESS_AFTER") or 10)     # (a test sets it shorter)
 
-    def __init__(self, screen):
+    def __init__(self, screen, short=False):
         self.screen, self.total, self.done, self.what, self.shown_pct, self.shown_t = screen, 0, 0, "", -1, 0.0
+        self.short = short
+        self.tty = short and bool(getattr(screen.out, "isatty", lambda: False)())
+        self.logged_pct = -1
 
     def start(self, total, verb, step=None):
         self.total, self.done, self.shown_pct, self.shown_t, self.t0 = total, 0, -1, time.time(), time.time()
+        self.logged_pct = -1
         what = "archives" if step and step.startswith("archives") else "old alerts"
         self.what = ("Copying your %s" if verb == "write" else "Loading your %s") % what
 
     def item(self):
-        if not self.total or self.total < self.SMALL:
-            return          # a few files (the last alerts after the stop): the step's own line says when it is done
+        if not self.total:
+            return
+        if self.total < self.SMALL:   # a few files (the last alerts after the stop): the step's own line says when it is done
+            self.done += 1            # B11: counted, so that a finished small copy never shows as running ("0 %") later
+            if self.done >= self.total:
+                self.total = 0
+            return
         self.done += 1
         pct = min(100, self.done * 100 // self.total)
         now = time.time()
-        if pct // 10 > self.shown_pct // 10 or now - self.shown_t >= self.EVERY or self.done == self.total:
+        if self.short:
+            self._short(pct, now)
+        elif pct // 10 > self.shown_pct // 10 or now - self.shown_t >= self.EVERY or self.done == self.total:
             if pct != self.shown_pct or self.done == self.total:
                 self.screen.say("   %s: %d %%%s" % (self.what, pct, self.left()))
             self.shown_pct, self.shown_t = pct, now
         if self.done >= self.total:
             self.total = 0
 
+    def _short(self, pct, now):
+        text = "   %s: %d %%%s" % (self.what, pct, self.left())
+        if pct // 10 > self.logged_pct // 10 or self.done == self.total:     # the log: a line at each 10 %
+            self.logged_pct = pct
+            self.screen.note(text)
+        if self.tty:
+            if self.done == self.total:
+                self.screen.erase()          # the part's line ("Old alerts    done (N)") says the count
+            elif now - self.t0 >= self.AFTER and (pct != self.shown_pct or now - self.shown_t >= 1):
+                self.screen.inplace(text)
+                self.shown_pct, self.shown_t = pct, now
+        elif pct // 25 > max(self.shown_pct, 0) // 25 and 25 <= pct < 100:     # the part's line says the end
+            self.screen.say(text, to_log=False)
+            self.shown_pct, self.shown_t = pct, now
 
     def left(self):
         """E14-new K: ", about N min left", from the pace so far (nothing until a few files are done)."""
@@ -421,6 +527,20 @@ class Progress:
         if not self.total:
             return None
         return "   %s: %d %%%s" % (self.what, min(100, self.done * 100 // self.total), self.left())
+
+    def tick(self):
+        """B11 (F3): a long wait during a copy or load on the short screen: in a terminal, the line in place (after AFTER
+        seconds); without one, a line at most every 5 minutes. True when the wait is the copy's or the load's."""
+        line = self.now_line()
+        if not line:
+            return False
+        if self.tty:
+            if time.time() - self.t0 >= self.AFTER:
+                self.screen.inplace(line)
+        elif time.time() - self.shown_t >= 300:
+            self.screen.say(line, to_log=False)
+            self.shown_t = time.time()
+        return True
 
 
 class Waits:
@@ -443,6 +563,9 @@ class Waits:
             self.phase, self.phase_since = self.words.phase, time.time()
         if not self.step or time.time() - self.screen.last < self.WAIT:
             return
+        if self.prog and self.prog.short:    # B11 (F3): in place in a terminal, rarely without one
+            if self.prog.tick():
+                return
         line = self.prog.now_line() if self.prog else None
         if line:                         # a copy or load is running: where it is and the time left (E14-new L)
             self.screen.say(line)
@@ -463,9 +586,9 @@ class Waits:
 def say_main(argv):
     """--say LOG [--cluster] [TEXT]: the one command's own lines in the same words (the caller logs them)."""
     log_path = argv[2] if len(argv) > 2 else os.devnull
-    rest = [a for a in argv[3:] if a != "--cluster"]
+    rest = [a for a in argv[3:] if a not in ("--cluster", "--short")]
     words = Words(cluster="--cluster" in argv[3:])
-    screen = Screen(sys.stdout, None, log_path)
+    screen = Screen(sys.stdout, None, log_path, stamp="--short" not in argv[3:])
     lines = [" ".join(rest)] if rest else sys.stdin.read().splitlines()
     for l in lines:
         w = words(l)
@@ -485,6 +608,7 @@ def main(argv):
     if len(argv) < 2:
         sys.exit(__doc__)
     verbose = "--verbose" in argv[2:]
+    short = "--short" in argv[2:]
     out = sys.stdout
     words = Words(cluster="--cluster" in argv[2:])
     lines = queue.Queue()
@@ -502,8 +626,8 @@ def main(argv):
     signal.signal(signal.SIGINT, ctrl_c)
     stopping = False
     with open(argv[1], "a", errors="replace") as log:
-        screen = Screen(out, log, argv[1])
-        prog, agents = Progress(screen), Agents(screen)
+        screen = Screen(out, log, argv[1], stamp=not short)
+        prog, agents = Progress(screen, short), Agents(screen)
         waits = Waits(screen, words, prog, agents)
         while True:
             try:
@@ -540,13 +664,25 @@ def main(argv):
                 continue
             if agents.line(line):
                 continue
+            b = bare(line)
+            m = PART.match(b)
+            if m:          # B10 (J-C): a part ended; shown in the short screen only (the long one has its own lines)
+                if short:
+                    screen.say(part_line(m.group(1), m.group(2)), "once", to_log=False)
+                continue
             w = words(line)
             if words.step and re.search(r"\bstep  ", line):
                 waits.started(words.step)
             elif re.search(r"\bdone  |\bFAIL  ", line):
                 waits.step = None
+                if prog.total and short:      # B11: a step's end ends its copy or load (its line in place is cleared)
+                    prog.total = 0
+                    screen.erase()
+            if short and any(r.search(b) for r in SHORT_HIDE):
+                continue
             if w and w is not HIDDEN:
                 screen.say(w[1], w[0], to_log=False)
+        screen.erase()
     return 0
 
 

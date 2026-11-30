@@ -645,6 +645,13 @@ def dials_now(api, aid):
     return out or None
 
 
+def dialed_on_target(old, now_):
+    """B10 (E22 item 5): (what an agent already on the target dials, as read from it now or [] when it cannot be read;
+    the address it dialed on 4.x when that differs, or None)."""
+    cur = list(now_ or [])
+    return cur, (list(old) if old and list(old) != cur else None)
+
+
 def plain_names(names, nodes=None):
     """R6: the addresses of the certificate a person can give an agent: no loopback, no localhost; the managers' own
     IP addresses first; at most two."""
@@ -661,7 +668,8 @@ def plain_names(names, nodes=None):
 
 # E18-cluster-rpm R3: the action first, shorter (was 279 characters with the agent's name)
 # E19-cluster-rpm R3: 214 characters with the "003 (acme-w-01): " prefix and the "until then" end: shorter, action first
-NAME_WORDS = "change its manager address to %s and run again with --agents-moved %s (it uses %s, not in the certificate)"
+# E20-cluster-rpm J1: 180-182 with the prefix (163 without): under 180 also for the longest IPv4 address and longer names
+NAME_WORDS = "change its manager address to %s and run again with --agents-moved %s (%s is not in the certificate)"
 
 
 def parse_node_addresses(items):
@@ -757,6 +765,11 @@ def preflight(api, a, facts_4x):
             e["skip"] = "no version on record (the agent never reported to this manager); nothing to upgrade from"
         elif v >= tt:
             e["skip"] = "already-target"
+            # B10 (E22 item 5): an agent already on the target (upgraded by hand) dials another address now; the 4.x one
+            # is kept apart, never shown as what it dials (report.json kept the old name under "dialed")
+            e["dialed"], old4 = dialed_on_target(e["dialed"], dials_now(api, aid) if ag.get("status") == "active" else None)
+            if old4:
+                e["dialed_4x"] = old4
         elif v < (3, 0, 0):
             e["skip"] = "agent below v3.0.0: not upgradable remotely (error 1820)"
         fam, why = package_family(platform, osd.get("major"))
@@ -986,6 +999,13 @@ def event(st, aid, what, detail=""):
     log(f"[{aid}] {what}{': ' + detail if detail else ''}")
 
 
+def already_why(e):
+    """The report's reason for an agent this run's preflight found on the target version already (by an earlier run, by
+    hand, or never on 4.x): this run's state, not an earlier run's."""
+    v = str(e.get("version") or "").lstrip("v")
+    return f"already on Wazuh {v or 'the target version'} when this run started: nothing to ask"
+
+
 def merge_plan(st, p):
     """Bring a fresh preflight into the state without losing what was already done."""
     st.update(target=p["target"], poll_interval=p["poll_interval"], task_ttl=p["task_ttl"])
@@ -994,14 +1014,25 @@ def merge_plan(st, p):
         done_steps = s.get("step", 0)
         s.update(name=e["name"], platform=e["platform"], arch=e["arch"], os=e["os"], dialed=e["dialed"], warn=e["warn"],
                  no_openssl=bool(e.get("no_openssl")))
+        if e.get("dialed_4x"):             # B10 (E22 item 5): refreshed by every run; the 4.x address kept apart
+            s["dialed_4x"] = e["dialed_4x"]
+        else:
+            s.pop("dialed_4x", None)
         if e.get("give"):
             s["give"] = e["give"]
+        if e["skip"] == "already-target" and s["state"] == "already-target":
+            s["reason"] = already_why(e)   # E21-cluster-rpm J2: an earlier run's reason ("change its manager address") is gone
+            s.pop("give", None)
+            continue
         if s["state"] in TERMINAL_OK or s["state"] in OPEN:
             continue                       # finished or in flight: the new plan does not touch it
         if s["state"] == "upgraded-not-connecting":
             continue                       # cannot be reached over the legacy channel any more: manual
         if e["skip"] == "already-target":
             s["state"] = "already-target" if not s["requests"] else "upgraded"
+            s["reason"] = already_why(e)   # E21-cluster-rpm J2: upgraded by hand, the report kept the reason of a run before
+            s.pop("guard", None); s.pop("give", None)
+            event(st, i, "already-target", s["reason"])    # never "upgraded": the console counts those as this run's
             continue
         if e["skip"]:
             if s["state"] != "skipped" or s.get("reason") != e["skip"]:

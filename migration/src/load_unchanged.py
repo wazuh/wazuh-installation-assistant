@@ -304,7 +304,31 @@ def change_to(c, a, t, pending=False):
                 time.sleep(ISM_POLL_S)
     print("UNCHECKED %s" % t, flush=True)
     log("retention: %s could not be checked now; the next import checks it again" % t)
+    a.unchecked = getattr(a, "unchecked", 0) + 1
     return 0
+
+
+def same_policy(cur, body):
+    """E20-aio-same: the policy on the indexer deletes at the age this run sets, with the same states (ISM adds its own
+    fields when it returns a policy, so the bodies are not compared whole)."""
+    def age(p):
+        for s_ in (p or {}).get("states") or []:
+            for tr in s_.get("transitions") or []:
+                v = (tr.get("conditions") or {}).get("min_index_age")
+                if v:
+                    return v
+        return None
+    have, want = (cur or {}).get("policy") or {}, body["policy"]
+    return (age(have) == age(want) and have.get("default_state") == want["default_state"]
+            and [x.get("name") for x in have.get("states") or []] == [x["name"] for x in want["states"]])
+
+
+def read_record(p):
+    try:
+        r = json.load(open(p)) if p else {}
+    except (OSError, ValueError):
+        return {}
+    return r if isinstance(r, dict) else {}
 
 
 def retention(c, a, targets):
@@ -320,8 +344,18 @@ def retention(c, a, targets):
                                   {"name": "delete", "actions": [{"delete": {}}], "transitions": []}]}}
     st, cur = c.request("GET", "/_plugins/_ism/policies/%s" % q(a.retention_policy), ok=(200, 404))
     qs = "?if_seq_no=%s&if_primary_term=%s" % (cur["_seq_no"], cur["_primary_term"]) if st == 200 else ""
-    put = c.request("PUT", "/_plugins/_ism/policies/%s%s" % (q(a.retention_policy), qs), body, ok=(200, 201))
-    seq = put[1].get("_seq_no") if isinstance(put, tuple) and isinstance(put[1], dict) else None
+    # E20-aio-same: the same retention is not written again (see history_load.py same_policy, settled)
+    kept = st == 200 and same_policy(cur, body)
+    if kept:
+        seq, term = cur.get("_seq_no"), cur.get("_primary_term")
+        log("retention: policy %s unchanged (%s), not written again" % (a.retention_policy, a.retention))
+    else:
+        put = c.request("PUT", "/_plugins/_ism/policies/%s%s" % (q(a.retention_policy), qs), body, ok=(200, 201))
+        seq = put[1].get("_seq_no") if isinstance(put, tuple) and isinstance(put[1], dict) else None
+        term = put[1].get("_primary_term") if isinstance(put, tuple) and isinstance(put[1], dict) else None
+    rec = read_record(getattr(a, "retention_record", None))
+    settled = kept and seq is not None and rec.get("retention") == a.retention and rec.get("seq") == seq and rec.get("term") == term
+    a.unchecked = 0
     # E16-aio-same: every index of this kind on the indexer follows the retention this run sets, those an earlier file
     # loaded too (ISM keeps the policy version an index was attached with until change_policy moves it)
     m = re.match(r"^(.*-)\d{4}\.\d{2}(\.\d{2})?$", targets[0]) if targets else None
@@ -357,7 +391,10 @@ def retention(c, a, targets):
             log("retention: %s follows a retention rule set on Wazuh 5.x by someone else (%s): left as it is" % (t, pid))
             continue
         have = e.get("policy_seq_no")
-        if have is None:
+        if have is None and settled:
+            # E20-aio-same: not started yet, attached at this same version by an earlier import: it starts on this retention
+            log("retention: %s not started by the indexer yet; it starts on this same retention (%s)" % (t, a.retention))
+        elif have is None:
             # E18-aio-same: attached by an earlier import and not started yet by ISM, which starts it on the version it
             # was attached with (an earlier retention), not on this run's
             moved += change_to(c, a, t, pending=True)
@@ -367,6 +404,14 @@ def retention(c, a, targets):
     log("retention: policy %s deletes each target %s after the newest day it holds; attached to %d target(s), moved %d "
         "to this retention, %d under another rule, %d had it already" % (a.retention_policy, a.retention, n, moved, len(other),
                                                                          len(targets) - n - moved - len(other)))
+    if getattr(a, "retention_record", None):      # the record a later import reads: every target handled at this version
+        if a.unchecked or seq is None:
+            try:
+                os.unlink(a.retention_record)
+            except FileNotFoundError:
+                pass
+        else:
+            write_json(a.retention_record, {"retention": a.retention, "seq": seq, "term": term})
     # E16: the month the retention deletes first, and when (migrate.sh says it on screen)
     if m:
         st_, cd = c.request("GET", "/%s*/_settings/index.creation_date?expand_wildcards=all" % q(m.group(1)), ok=(200, 404))
@@ -422,6 +467,8 @@ def main():
     ap.add_argument("--add", action="store_true", help="B1: add to target indices an earlier import of this tool made")
     ap.add_argument("--retention", help="B1: 30d: delete each target that long after its creation date (with --retention-policy)")
     ap.add_argument("--retention-policy", help="B1: the ISM policy's name")
+    ap.add_argument("--retention-record", help="E20: where the policy version every target was handled at is recorded "
+                    "(kept across imports, so an unchanged retention moves nothing)")
     ap.add_argument("--no-creation-date", action="store_true",
                     help="create the target indices with today's creation date (default: the source's, so ISM ages count from it)")
     ap.add_argument("--stop-after-files", type=int, help="TEST ONLY: exit hard after N files")
