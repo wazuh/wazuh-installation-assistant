@@ -36,8 +36,10 @@ On a cluster, run it on the Wazuh 5.0.0 master. It upgrades the agents of every 
 ### The wait
 
 A Wazuh 4.x agent gets its upgrade when it next checks in with the manager, every 15 minutes by default. So a run can
-wait that long for an agent. The screen says so, with the time this run stops waiting at the latest: six hours after
-it starts. The time is in UTC, as all the times on the screen, with the day when it is not today.
+wait that long for each wave of agents. The screen says so, with how long it should take at most: one check-in and a
+couple of minutes for each wave still waited for, for example "it should end within about 20 min". A run gives up
+waiting after six hours; the screen says that time only when it comes first, in UTC, with the day when
+it is not today.
 
 - The wait's line is said again only when it changes (an agent upgraded, another agent waited for), or after ten
   minutes. In a terminal it is updated in place.

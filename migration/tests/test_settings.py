@@ -916,6 +916,21 @@ class EnrollmentKeepsTheWazuh500Rule(_Lab):
         self.assertIn(line, report)
         self.assertEqual(report.count(line), 1)
 
+    def test_a_rerun_after_a_stop_keeps_the_line(self):
+        """A run that stopped after the settings (here at the agents) deletes the file's decrypted copy at its end, the
+        settings folder with it; the run that goes on skips the settings step, and its To do list lost the line."""
+        conf = os.path.join(self.lab.v4root, "var", "ossec", "etc", "ossec.conf")
+        t = open(conf).read()
+        open(conf, "w").write(re.sub(r"<use_password>[^<]*</use_password>", "<use_password>no</use_password>", t))
+        f, _ = self.export()
+        rc, out = self.import_(f, ok=False, FAKE_IDENTITY_FAIL="1")
+        self.assertEqual(rc, 4, out)
+        self.assertFalse(os.path.isdir(os.path.join(self.lab.home(self.lab.v5root), "import", "file", "settings")))
+        rc, out = self.import_(f)
+        report = re.sub(r"\s+", " ", open(os.path.join(self.lab.home(self.lab.v5root), "import", "report.md")).read())
+        for text in (re.sub(r"\s+", " ", out), report):
+            self.assertIn("Wazuh 4.x let new agents enroll without a password; Wazuh 5.0.0 keeps asking for one.", text)
+
     def test_with_a_password_on_4x_nothing_changes(self):
         value, rows, report, out = self.run_with("yes")
         self.assertEqual(value, "yes")

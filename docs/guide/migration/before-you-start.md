@@ -71,6 +71,16 @@ You need the same file on the Wazuh 4.x machine and on the Wazuh 5.0.0 machine. 
 sudo chmod 700 wazuh-migrate.sh
 ```
 
+On the Wazuh AMI you log in as `wazuh-user`, who cannot open `/root`. Put the file in `/home/wazuh-user`, and run the
+same commands there with `sudo`:
+
+```
+sudo chmod 700 wazuh-migrate.sh
+sudo ./wazuh-migrate.sh --version
+```
+
+A new Wazuh 5.0.0 AMI answers SSH only about six minutes after it starts. Until then, SSH says "Connection refused".
+
 ## Check the tool
 
 Two commands check the file. Neither changes anything.

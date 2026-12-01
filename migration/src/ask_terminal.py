@@ -663,6 +663,32 @@ def stop_words(q):
     return "Stopped: %s. Run the same command again with --ask to answer it yourself." % q.title
 
 
+def env_int(name):
+    try:
+        return max(0, int(os.environ.get(name) or 0))
+    except ValueError:
+        return 0
+
+
+def asked_before():
+    """How many questions this run asked at the terminal before this round (WM_Q_ASKED_FILE), 0 when none or not kept."""
+    p = os.environ.get("WM_Q_ASKED_FILE")
+    try:
+        return max(0, int(open(p).read().strip() or 0)) if p else 0
+    except (OSError, ValueError):
+        return 0
+
+
+def asked_now(n):
+    p = os.environ.get("WM_Q_ASKED_FILE")
+    if p:
+        try:
+            with open(p, "w") as f:
+                f.write("%d\n" % n)
+        except OSError:
+            pass
+
+
 def run(command, files, inp=None, out=None, auto=False, can_ask=True):
     """auto (J-A, the default run): every question with a recommended answer that needs nothing typed is answered with it
     (said in the run's log and in WM_AUTO_LOG, never on the screen); the others are asked at the terminal (can_ask), or
@@ -716,9 +742,14 @@ def run(command, files, inp=None, out=None, auto=False, can_ask=True):
         qs = left
     # E18-aio-same A4: at a later round of an import, parts are loaded already: Ctrl-C keeps them and drops these answers
     loaded = (os.environ.get("WM_LOADED") or "").strip()
+    # One count for the whole run: the questions a run asks in separate rounds (the Wazuh 5.0.0 dashboard's address,
+    # then the SSH access) are numbered on from the ones asked before (WM_Q_ASKED_FILE keeps how many), and a round that
+    # knows more come after it counts them too (WM_Q_MORE)
+    before, more = asked_before(), env_int("WM_Q_MORE")
     say(out)
-    say(out, "%d question%s before the %s can go on. Press Enter to take the recommended answer; Ctrl-C stops %s." % (
-        len(qs), "" if len(qs) == 1 else "s", "export" if " export" in " " + command else "import",
+    say(out, "%d %squestion%s before the %s can go on. Press Enter to take the recommended answer; Ctrl-C stops %s." % (
+        len(qs) + more, "more " if before else "", "" if len(qs) + more == 1 else "s",
+        "export" if " export" in " " + command else "import",
         "here: what is loaded stays (%s), these answers are not saved" % loaded if loaded else "without writing anything"))
     result = None
     try:
@@ -728,7 +759,8 @@ def run(command, files, inp=None, out=None, auto=False, can_ask=True):
                 continue        # an earlier answer made it no question (a field of a rule left out)
             i += 1
             n = i + sum(1 for _, q2 in qs[k + 1:] if not q2.when or q2.when())   # counted again after each answer
-            r = ask_one(q, i, n, inp, out)
+            r = ask_one(q, before + i, before + n + more, inp, out)
+            asked_now(before + i)
             if r in (STOP, BACK):
                 result = r
                 break

@@ -179,8 +179,10 @@ class TheCtrlCNoteIsTrueAtEachRound(_Lab):
         rc, scr = self.lab.tty(self.lab.v5root, ["import", f, "--passphrase-file", self.pf, "--ask"],     # --ask asks them
                                [(r"Your choice \[\d\]: ", "")] * 2 + [(r"activate them now", "\x03")],
                                FAKE_RMIG_REPRODUCED="1", FAKE_RMIG_NO_SAMPLE="1", timeout=200)
-        heads = re.findall(r"(?m)^\d+ questions? before the import can go on\..*$", scr)
+        heads = re.findall(r"(?m)^\d+ (?:more )?questions? before the import can go on\..*$", scr)
         self.assertEqual(len(heads), 2, scr)
+        self.assertTrue(heads[1].startswith("1 more question before the import can go on."), heads[1])   # one count per run
+        self.assertIn("Question 3 of 3:", scr)
         self.assertIn("Ctrl-C stops without writing anything", heads[0])
         self.assertNotIn("without writing anything", heads[1])
         self.assertIn("Ctrl-C stops here: what is loaded stays (users, settings), these answers are not saved", heads[1])   # The agents after the rules
@@ -535,7 +537,7 @@ class TheWaitSaysTheRealLimit(unittest.TestCase):
                            stdout=subprocess.PIPE, universal_newlines=True)
         out = [re.sub(r"^\d\d:\d\d:\d\d ", "", l) for l in p.stdout.splitlines()]
         self.assertEqual(out, ["   Agents upgraded: 0 of 3; waiting for 003, 004: a Wazuh 4.x "
-                               "agent gets its upgrade when it next checks in, every 15 min; this run stops waiting at 19:30 at the latest",
+                               "agent gets its upgrade when it next checks in, every 15 min; it should end within about 20 min",
                                "   Agents upgraded: 1 of 3"])
 
 
@@ -608,7 +610,7 @@ class OneCountAndWhyItWaits(unittest.TestCase):
                            stdout=subprocess.PIPE, universal_newlines=True)
         out = [re.sub(r"^\d\d:\d\d:\d\d ", "", l) for l in p.stdout.splitlines()]
         self.assertEqual(out, ["   Agents upgraded: 0 of 2; waiting for 003, 004: a Wazuh "
-                               "4.x agent gets its upgrade when it next checks in, every 15 min; this run stops waiting at 22:45 at the latest",
+                               "4.x agent gets its upgrade when it next checks in, every 15 min; it should end within about 35 min",
                                "   Agents upgraded: 1 of 2", "   Agents upgraded: 2 of 2"])
 
 
@@ -739,9 +741,33 @@ class TheWaitSaysWhyAndWhen(unittest.TestCase):
         first, second = a.screen.lines
         # With agents already on Wazuh 5.0.0, the line counts agents on Wazuh 5.0.0, as the last line does
         self.assertEqual(first, "   Agents on Wazuh 5.0.0: 2 of 3 (2 of them before this run); waiting for 003: a Wazuh 4.x agent gets "
-                                "its upgrade when it next checks in, every 15 min; this run stops waiting tomorrow at 02:22 UTC at the latest")
-        self.assertEqual(second, "   Agents on Wazuh 5.0.0: 2 of 3; waiting for 003 (it checks in every 15 min); this run stops waiting "
-                                 "tomorrow at 02:22 UTC at the latest")
+                                "its upgrade when it next checks in, every 15 min; it should end within about 20 min")
+        self.assertEqual(second, "   Agents on Wazuh 5.0.0: 2 of 3; waiting for 003 (it checks in every 15 min); it should end within "
+                                 "about 20 min")
+
+    def test_the_bound_is_what_the_waves_need_and_the_six_hours_only_when_they_come_first(self):
+        """The line said "this run stops waiting tomorrow at 02:12 UTC at the latest" (six hours ahead) for an upgrade
+        that ended in two minutes: it says how long the waves still waited for should take, one check-in and the
+        install each, and the run's own limit only when that comes first or the check-in interval is not known."""
+        a = CON_2.Agents(_Screen_2())
+        soon = int(time.time()) + 600
+        a.line("wait limit: %s at %d (--max-wait 600s)" % (time.strftime("%H:%M", time.gmtime(soon)), soon))
+        for l in ("  wave 0 (one canary per operating system): 001", "  wave 1: 002", "  wave 2: 003"):
+            a.line(l)
+        a.last = 0
+        a.line("2026-11-30T20:13:30Z waiting for 1 agent(s): 001 (lin) requested, due by 2026-11-30T20:30:00Z; the manager "
+               "offers an upgrade to a 4.x agent on its poll, every 900s")
+        self.assertTrue(a.screen.lines[-1].endswith("; this run stops waiting %s" % CON_2.at_words(time.strftime("%H:%M", time.gmtime(soon)), soon)),
+                        a.screen.lines[-1])
+        b = CON_2.Agents(_Screen_2())
+        b.line("wait limit: 02:12 at %d (--max-wait 21600s)" % (int(time.time()) + 21600))
+        for l in ("  wave 0 (one canary per operating system): 001", "  wave 1: 002", "  wave 2: 003"):
+            b.line(l)
+        b.last = 0
+        b.line("2026-11-30T20:13:30Z waiting for 1 agent(s): 001 (lin) requested, due by 2026-11-30T20:30:00Z; the manager "
+               "offers an upgrade to a 4.x agent on its poll, every 300s")
+        self.assertTrue(b.screen.lines[-1].endswith("; it should end within about 25 min"), b.screen.lines[-1])   # 3 x (5 + 2)
+        self.assertNotIn("02:12", b.screen.lines[-1])
 
     def test_never_connected_is_said_only_when_there_are_some(self):
         a = self.agents()
@@ -808,7 +834,7 @@ class TheReportIsThisRuns(unittest.TestCase):
     reason "change its manager address ... --agents-moved 004" for agents upgraded by hand since: the state kept the
     reason of the run before."""
 
-    STALE = "change its manager address to 198.51.100.21 and run again with --agents-moved 004 (mgr2.acme.lab is not in the certificate)"
+    STALE = "change its manager address to 198.51.100.23 and run again with --agents-moved 004 (mgr2.acme.lab is not in the certificate)"
 
     def plan(self):
         return {"target": "v5.0.0", "poll_interval": 900, "task_ttl": 3600,
@@ -816,7 +842,7 @@ class TheReportIsThisRuns(unittest.TestCase):
                                  "warn": [], "skip": "already-target", "version": "v5.0.0", "steps": []}}}
 
     def state(self, state):
-        return {"agents": {"004": {"name": "acme-w-02", "state": state, "reason": self.STALE, "give": "198.51.100.21",
+        return {"agents": {"004": {"name": "acme-w-02", "state": state, "reason": self.STALE, "give": "198.51.100.23",
                                    "step": 0, "requests": [], "evidence": {}}}, "events": []}
 
     def check(self, st):
@@ -1418,7 +1444,9 @@ class TheDeploymentsPage(unittest.TestCase):
     def test_the_tools_refusals_name_it(self):
         src = open(os.path.join(SRC, "migrate.sh")).read()
         self.assertIn('NOT_HERE="Wazuh in Docker or Kubernetes is not migrated with this tool: see the migration guide, \\"Deployment types\\""', src)
-        self.assertEqual(src.count("$NOT_HERE"), 3)          # the container line, the export's and the import's "not installed"
+        # the container line; the export's and the import's "not installed", said first (installed_check) and kept in
+        # the export's and the import's own checks
+        self.assertEqual(src.count("$NOT_HERE"), 5)
 
     def test_no_section_waits_for_the_lab(self):
         """Fails while a section still holds the lab's placeholder: the AMI and OVA results fill it before the page ships."""
@@ -1451,3 +1479,32 @@ class EachAgentIsCountedOnce(unittest.TestCase):
             n, tot = map(int, re.search(r": (\d+) of (\d+)", l).groups())
             self.assertLessEqual(n, tot, l)
             self.assertEqual(tot, 3, l)
+
+
+class TheAmiAndAnsibleStepsAsTheLabRanThem(unittest.TestCase):
+    """What the AMI and Ansible lab runs needed that the pages did not say: the AMI user cannot open /root, the 5.0.0 AMI
+    answers SSH only minutes after it starts, a nightly's package list goes to /root before the import (after it, the
+    first --upgrade-agents restarts the manager once), on Ansible too, and archives written to files but not indexed."""
+
+    def test_before_you_start_says_where_the_tool_goes_on_the_ami(self):
+        w = guide("before-you-start")
+        for text in ("On the Wazuh AMI you log in as `wazuh-user`, who cannot open `/root`. Put the file in `/home/wazuh-user`",
+                     "sudo chmod 700 wazuh-migrate.sh", "sudo ./wazuh-migrate.sh --version",
+                     "A new Wazuh 5.0.0 AMI answers SSH only about six minutes after it starts."):
+            self.assertIn(text, w)
+
+    def test_the_package_list_goes_to_root_before_the_import(self):
+        w = guide("deployments")
+        self.assertIn("put the build's `artifact_urls.yaml` in `/root` **before the import** (step 4)", w)
+        self.assertNotIn("in `/root` before `--upgrade-agents`", w)
+        self.assertIn("the first `--upgrade-agents` restarts the manager once to set it", w)
+        ans = w[w.index("## Ansible"):w.index("## Docker and Kubernetes")]
+        self.assertIn("copy `roles/vars/artifact_urls.yaml` from your 5.0.0 clone to `/root` on the Wazuh 5.0.0 master first", ans)
+        self.assertIn("the Wazuh 5.0.0 master resolve the name", ans)
+        self.assertIn("written to files but not indexed", ans)
+        self.assertNotIn('the export says "none"', ans)
+
+    def test_the_wait_is_said_as_a_bound(self):
+        w = guide("upgrade-agents")
+        self.assertIn('"it should end within about 20 min"', w)
+        self.assertNotIn("with the time this run stops waiting at the latest: six hours after it starts", w)

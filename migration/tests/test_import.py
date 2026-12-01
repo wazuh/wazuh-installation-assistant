@@ -1295,3 +1295,108 @@ class ABareFileNameIsFound(_Lab):
         self.assertEqual(rc, 2, out)
         self.assertIn("%s is not in this folder; the export wrote it to %s: sudo " % (os.path.basename(f), os.path.dirname(here)), out)
         self.assertIn("import %s" % here, out)
+
+
+class TheImagesOwnAgentWaitsWithoutTheVariable(_Lab):
+    """On every Wazuh 5.0.0 image (AMI, OVA) the import stopped right after removing the image's own agent, with
+    "Stopped (exit 2)" and no reason, and every run again the same: the purge wait read authd.purge_delay with one sed
+    over local_internal_options.conf, which Wazuh 5.0.0 does not install, under errexit and pipefail. The earlier cases
+    set AGENT_PURGE_WAIT, so that read never ran. Here it runs, with the file absent and present."""
+
+    def setUp(self):
+        super().setUp()
+        r = self.lab.v5root
+        pk = os.path.join(r, "fake", "packages.json")
+        p = json.load(open(pk)); p["wazuh-agent"] = "5.0.0-1"; json.dump(p, open(pk, "w"))
+        fakehost.write(os.path.join(r, "var", "ossec", "etc", "client.keys"), "001 wazuh any 0123456789abcdef\n", 0o640)
+        self.lab.set_world(lambda w: w["v5"].setdefault("agents", {}).__setitem__("001", ["wazuh", "image-key", "5.0.0"]))
+        self.etc = os.path.join(r, "etc", "wazuh-manager")
+
+    def options(self, name, text):
+        open(os.path.join(self.etc, name), "a").write(text)
+
+    def registered(self, rc, out):
+        self.assertEqual(rc, 0, out)
+        self.assertNotIn("Stopped", out)
+        self.assertEqual(self.v5()["deleted"], ["001"])
+        self.assertEqual(self.v5()["agents"]["001"][0], "web-01")
+
+    def test_without_local_internal_options_the_installed_value_is_used(self):
+        self.assertFalse(os.path.exists(os.path.join(self.etc, "local_internal_options.conf")))
+        self.options("wazuh-manager-internal-options.conf", "authd.purge_delay=0\n")
+        f, _ = self.export()
+        rc, out = self.import_(f, ok=False)
+        self.registered(rc, out)
+
+    def test_local_internal_options_comes_first(self):
+        self.options("wazuh-manager-internal-options.conf", "authd.purge_delay=600\n")
+        self.options("local_internal_options.conf", "# the person's own\nauthd.purge_delay=0\n")
+        f, _ = self.export()
+        rc, out = self.import_(f, ok=False)
+        self.registered(rc, out)
+
+    def test_the_screen_says_it_in_one_plain_line(self):
+        self.options("wazuh-manager-internal-options.conf", "authd.purge_delay=0\n")
+        f, _ = self.export()
+        rc, out = self.import_(f, ok=False, **SHORT)
+        self.assertEqual(rc, 0, out)
+        line = ("This machine's own Wazuh agent (wazuh, ID 001) holds an ID your agents need: the import removes it now and "
+                "enrolls it again with a new ID after your agents.")
+        self.assertEqual([l.strip() for l in out.splitlines() if "own Wazuh agent" in l], [line])
+
+    def test_an_unexpected_stop_says_why_on_the_screen(self):
+        """Any stop outside a step says where it happened, never a bare "Stopped (exit N)"."""
+        self.options("wazuh-manager-internal-options.conf", "authd.purge_delay=0\n")
+        os.makedirs(os.path.join(self.lab.home(self.lab.v5root), "import", "local-agent-out"))    # unreadable as a file
+        f, _ = self.export()
+        rc, out = self.import_(f, ok=False, **SHORT)
+        self.assertEqual(rc, 4, out)
+        self.assertRegex(out, r"Stopped: the tool met an error it did not expect \(exit \d+ at line \d+ of migrate\.sh, in "
+                              r"local_agent_wait\)\. Its log: \S+run-01\.log")
+        self.assertIn("Run the same command again: what is done is not done again. If it stops at the same place, the log "
+                      "names the command that failed.", out)
+        self.assertNotRegex(out, r"Stopped \(exit \d+\)")
+
+
+class ThePurgeWaitReadsOnlyTheFilesThatExist(unittest.TestCase):
+    """local_agent_wait under the tool's own errexit and pipefail, with no AGENT_PURGE_WAIT: each way the two option
+    files can be, and the wait it takes (sleep is a stub that records its seconds)."""
+
+    def setUp(self):
+        # every function of the tool (up to its main part), sourced as a child of the run is
+        self.sh = helpers.Shell(os.path.join(SRC, "migrate.sh"), stop_marker="###### main\n")
+        self.addCleanup(self.sh.close)
+        lib = open(self.sh.lib).read()
+        open(self.sh.lib, "w").write("set -- __step\n" + lib)
+        self.sh.stub("sleep")
+        self.etc = os.path.join(self.sh.root, "etc", "wazuh-manager")
+
+    def wait(self, local=None, installed=None):
+        os.makedirs(self.etc, exist_ok=True)
+        for name, text in (("local_internal_options.conf", local), ("wazuh-manager-internal-options.conf", installed)):
+            if text is not None:
+                open(os.path.join(self.etc, name), "w").write(text)
+        rc, out = self.sh.run('set -Eeuo pipefail; unset AGENT_PURGE_WAIT; LOCAL_AGENT=$STATE/local-agent-out\n'
+                              'printf "001 wazuh %s\\n" "$(date +%s)" > "$LOCAL_AGENT"\nlocal_agent_wait\necho REACHED',
+                              env={"STATE": os.path.join(self.sh.tmp, "state"), "LOGS": os.path.join(self.sh.tmp, "logs"),
+                                   "RESULTS": os.path.join(self.sh.tmp, "results")})
+        self.assertEqual(rc, 0, out)
+        self.assertIn("REACHED", out)
+        slept = [int(l.split()[1]) for l in self.sh.called() if l.startswith("sleep ")]
+        self.assertEqual(len(slept), 1, out)
+        return slept[0]
+
+    def test_neither_file_waits_the_default(self):
+        self.assertIn(self.wait(), (124, 125))
+
+    def test_only_the_installed_file(self):
+        self.assertIn(self.wait(installed="# 5.x internal options\nauthd.purge_delay=30\n"), (34, 35))
+
+    def test_only_the_persons_own_file(self):
+        self.assertIn(self.wait(local="authd.purge_delay=10\n"), (14, 15))
+
+    def test_both_files_the_persons_own_first(self):
+        self.assertIn(self.wait(local="authd.purge_delay=10\n", installed="authd.purge_delay=30\n"), (14, 15))
+
+    def test_files_without_the_option_wait_the_default(self):
+        self.assertIn(self.wait(local="# nothing\n", installed="remoted.debug=0\n"), (124, 125))

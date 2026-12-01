@@ -152,7 +152,7 @@ def export_status(part):
         if s.startswith("not asked for"):
             return None
         if part == "archives" and "no archive indices" in s:
-            return "none on Wazuh 4.x"
+            return "written to files, not indexed: not carried" if "written to files" in s else "none on Wazuh 4.x"
         return "not copied (see the report)"
     k = {"agents": r"^(\d+) agents?\b", "ruleset": r"^(\d+) file", "dashboards": r"^(\d+) dashboard", "alerts": r"^(\d+) alert",
          "archives": r"^(\d+) archived event"}.get(part)
@@ -601,11 +601,14 @@ def todo_union(home, groups, sel):
     return [l for g in TODO_GROUPS for l in (saved.get(g) or [])]
 
 
-def enrollment_todo(bundle):
+def enrollment_todo(bundle, home=""):
     """Wazuh 4.x let agents enroll without a password, and Wazuh 5.0.0 kept its own rule (settings_stage.py
-    keep_5x_enrollment): one line saying what that means and how a new agent enrolls."""
-    kept = [jload(p, {}) or {} for p in glob.glob(os.path.join(bundle, "settings", "candidate", "auth-kept-5x.json"))
-            + glob.glob(os.path.join(bundle, "settings", "nodes", "*", "candidate", "auth-kept-5x.json"))]
+    keep_5x_enrollment): one line saying what that means and how a new agent enrolls. Read from the import's own state
+    (home/enrollment-kept, written by the settings step), which a stopped run's cleanup leaves in place, and from the
+    candidate folders when this run still has them."""
+    kept = [jload(p, {}) or {} for p in glob.glob(os.path.join(home, "enrollment-kept", "*.json")) if home] + \
+        [jload(p, {}) or {} for p in glob.glob(os.path.join(bundle, "settings", "candidate", "auth-kept-5x.json"))
+         + glob.glob(os.path.join(bundle, "settings", "nodes", "*", "candidate", "auth-kept-5x.json"))]
     if not any(k.get("use_password") or k.get("disabled") for k in kept):
         return []
     return ["Wazuh 4.x let new agents enroll without a password; Wazuh 5.0.0 keeps asking for one. Your agents already "
@@ -646,7 +649,7 @@ def cmd_import_end(summary_path, *kept):
         if redo:
             todo.append(redo_line(redo))
         todo += left
-        todo += enrollment_todo(bundle)
+        todo += enrollment_todo(bundle, home)
         groups["settings"], todo = todo, []
         # B11 (E23-cluster-deb D5): "New events are not archived" asks nothing of the person: the report's "What was
         # loaded" says it (the settings line), not the To do list

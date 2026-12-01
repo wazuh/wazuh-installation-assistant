@@ -431,6 +431,24 @@ class Export(_Lab_2):
         f, out = self.export()
         self.assertIn("Archives: Wazuh 4.x has no archive indices (archiving was not switched on)", out)
 
+    def test_archives_written_to_files_but_not_indexed_are_said_so(self):
+        """A 4.x with logall_json yes whose Filebeat did not index the archives (the 4.x Ansible role): the report said
+        "archiving was not switched on". Its archives were written to files, not indexed, and so not carried."""
+        conf = os.path.join(self.lab.v4root, "var", "ossec", "etc", "ossec.conf")
+        t = open(conf).read()
+        open(conf, "w").write(re.sub(r"<logall_json>[^<]*</logall_json>", "<logall_json>yes</logall_json>", t, count=1))
+        self.lab.set_world(lambda w: w["v4"]["indices"].pop("wazuh-archives-4.x-2026.11.26"))
+        f, out = self.export()
+        said = ("Wazuh 4.x has no archive indices (its archives were written to files but not indexed, so they cannot be carried: "
+                "the files stay in /var/ossec/logs/archives on Wazuh 4.x)")
+        self.assertIn("Archives: " + said, out)
+        self.assertNotIn("archiving was not switched on", out)
+        out = self.import_ok(f, "--only", "settings")
+        report = re.sub(r"\s+", " ", open(os.path.join(self.lab.home(self.lab.v5root), "import", "report.md")).read())
+        self.assertNotIn("archiving was not switched on", report + out)
+        self.assertNotIn("the old archives are loaded with the archives part", report + out)
+        self.assertIn("the old archives were written to files on Wazuh 4.x but not indexed, so they are not in the file", report)
+
     def test_the_file_never_goes_where_the_4x_removal_or_a_reboot_deletes_it(self):
         for where in ("var/ossec/x.gpg", "etc/wazuh-indexer/x.gpg", "tmp/x.gpg"):
             rc, out = self.lab.export("--passphrase-file", self.pf, "-o", os.path.join(self.lab.v4root, where))
@@ -733,7 +751,7 @@ class BundleSecretsSweep(unittest.TestCase):
         shutil.rmtree(os.path.join(self.b, "v4", "etc"))
         self.tgz(os.path.join(self.b, "v4", "rollback", "var-ossec.tar.gz"),
                  {"var/ossec/etc/client.keys": ("002 ag2 any %s\n" % self.KEY).encode(),
-                  "var/ossec/etc/ossec.conf": b"<ossec_config><cluster><key>1123456789abcdef0123456789abcdef</key></cluster></ossec_config>",
+                  "var/ossec/etc/ossec.conf": b"<ossec_config><cluster><key>2123456789abcdef0123456789abcdef</key></cluster></ossec_config>",
                   "var/ossec/etc/authd.pass": b"enrollment-password-28-bytes\n"})
         vals = BS_4.carried_values(self.b)
         self.assertEqual(sorted(vals), ["4.x cluster key", "enrollment password", "key of agent 002"])
@@ -865,6 +883,30 @@ class DeploymentsTheToolDoesNotCover(_Lab_2):
                 self.assertEqual(open(os.path.join(root, "fake", "calls.log")).read(), "")
                 p = os.path.join(root, rel.rstrip("/"))
                 shutil.rmtree(p) if os.path.isdir(p) else os.remove(p)
+
+    def test_no_package_is_refused_before_any_line_or_folder(self):
+        """The refusal came after "Exporting Wazuh 4.x ... it stops the Wazuh 4.x manager and Filebeat" and after the run's
+        folder /root/wazuh-migrate/export-<time>/ was made: now it is the first and only line, and nothing is made."""
+        json.dump({}, open(os.path.join(self.lab.v4root, "fake", "packages.json"), "w"))
+        for env in ({}, SHORT):
+            rc, out = self.lab.export("--passphrase-file", self.pf, **env)
+            self.assertEqual(rc, 2, out)
+            self.assertEqual([l for l in out.splitlines() if l.strip()], [
+                "Not started: Wazuh 4.x is not installed on this machine (no wazuh-manager package): run the export on your "
+                "Wazuh 4.x all-in-one. " + self.POINTER + ". Nothing was changed."])
+            self.assertFalse(os.path.exists(self.lab.home(self.lab.v4root)))
+
+    def test_without_wazuh_500_the_import_says_so_first(self):
+        """--upgrade-agents said "your agents are not loaded on this machine yet ... Load them first"; an import of a file
+        that is not there said "... is not a file": on a machine without Wazuh 5.0.0 both say that first, with the page."""
+        json.dump({}, open(os.path.join(self.lab.v5root, "fake", "packages.json"), "w"))
+        line = ("Not started: Wazuh 5.0.0 is not installed on this machine: install it first (the tool installs nothing), then "
+                "import. " + self.POINTER + ". Nothing was changed.")
+        for args in (["--upgrade-agents"], [os.path.join(self.lab.tmp, "none.gpg"), "--passphrase-file", self.pf]):
+            rc, out = self.lab.import_(*args)
+            self.assertEqual(rc, 2, out)
+            self.assertEqual([l for l in out.splitlines() if l.strip()], [line], args)
+            self.assertFalse(os.path.exists(self.lab.home(self.lab.v5root)), args)
 
     def test_a_container_that_runs_systemd_is_a_machine(self):
         self.marker(self.lab.v4root, ".dockerenv")

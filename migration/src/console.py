@@ -221,7 +221,8 @@ def no_json(text):
     return RAW_JSON.sub(" (the details are in the log)", text) if RAW_JSON.search(text) else text
 
 
-HIDE = (re.compile(r"STEP STOPPED: "), re.compile(r"stopped at: the command "), re.compile(r"^(skip|stop)  "))
+HIDE = (re.compile(r"STEP STOPPED: "), re.compile(r"RUN STOPPED: "), re.compile(r"stopped at: the command "), re.compile(r"^(skip|stop)  "),
+        re.compile(r"^screen: "))
 # lines already in plain words, shown as they are
 SHOW_AS_IS = (
     re.compile(r"^=== (FAILED|PAUSED|STOPPED|WAITING)"),
@@ -237,6 +238,7 @@ UPGRADED = re.compile(r"\[(\d{3,})\] upgraded: ")
 WAITING = re.compile(r"waiting for \d+ agent\(s\): (.*?); the manager offers an upgrade to a 4\.x agent on its poll(?:, every (\d+)s)?")
 LIMIT = re.compile(r"^wait limit: (\d\d:\d\d)(?: at (\d+))?")
 PLAN = re.compile(r"^upgrade plan: (\d+) agent\(s\)[^;]*(?:; (\d+) in all, (\d+) already on Wazuh 5\.0\.0, (\d+) never connected)?")
+INSTALL_S = 120     # an agent's own download, install and reconnection after it gets its upgrade (about 1-2 min in the labs)
 CLOSED = re.compile(r"\[(\d{3,})\] (failed|expired|refused|upgraded-not-connecting): (.*)$")
 
 
@@ -246,6 +248,7 @@ SHORT_HIDE = (re.compile(r"^=== PHASE "), re.compile(r"^done  "), re.compile(r"^
               re.compile(r"^decided by the tool: "), re.compile(r"^left for after the migration: "),
               re.compile(r"^FAIL\s+.*\(exit \d+\); see \S+$"))     # the run's own "Stopped: ..." line says it, once
 PART = re.compile(r"^PART ([^:]+): (.*)$")
+SCREEN = re.compile(r"^screen: (.*)$")      # a step's line meant for the short screen (the long output has its own)
 # B12 (E24-events): the wait before the agents come in, until the manager uses the person's rules: one line once it has
 # lasted SYNC_AFTER seconds (nothing for a quick one), in place in a terminal and cleared at its end; no "Still ..." line
 # meanwhile
@@ -479,14 +482,28 @@ class Agents:
                 if poll and why == "":
                     # E19-cluster-rpm R3: "waiting for 003, 004, 005 (it checks in ...)": "they" for several agents
                     why = " (%s every %s)" % ("they check in" if len(ids) + len(nxt) > 1 or not ids else "it checks in", every)
+                bound = self.bound(poll, ids, nxt)
                 if ids and nxt:     # by design: the first agent of each system tries the package before the others
                     ids = ids + ["then " + ", ".join(nxt) + ", after the first agent of the same system"]
-                self.say("; waiting for %s%s%s" % (", ".join(ids) or "the agents", why,
-                                                   "; this run stops waiting %s at the latest" % at_words(self.limit, self.at) if self.limit else ""),
-                         wait=True)
+                self.say("; waiting for %s%s%s" % (", ".join(ids) or "the agents", why, bound), wait=True)
                 self.last = time.time()
             return True
         return False
+
+
+    def bound(self, poll, ids, nxt):
+        """How long the wait should last at most, in plain words: each wave still waited for gets its upgrade within one
+        check-in (poll) and a couple of minutes to install, so "it should end within about N min" (rounded up to 5 min).
+        The run's own limit (six hours by default) is said only when it comes first, or when the check-in
+        interval is not known."""
+        late = at_words(self.limit, self.at) if self.limit else ""
+        if not poll:
+            return "; this run stops waiting %s at the latest" % late if late else ""
+        waves = len({self.wave.get(x, 0) for x in list(ids) + list(nxt)}) or 1
+        secs = waves * (poll + INSTALL_S)
+        if self.at and int(self.at) < time.time() + secs:
+            return "; this run stops waiting %s" % late
+        return "; it should end within about %d min" % (5 * -(-secs // 300))
 
 
 class Progress:
@@ -727,6 +744,11 @@ def main(argv):
             if m:
                 waits.quiet = True
                 waits.sync = [sync_words(m.group(1)), time.time(), False]
+                continue
+            m = SCREEN.match(b)
+            if m:          # a line of the short screen only, as it is (the long output has the tool's own line for it)
+                if short:
+                    screen.say("   " + m.group(1), "once", to_log=False)
                 continue
             m = PART.match(b)
             if m:          # B10 (J-C): a part ended; shown in the short screen only (the long one has its own lines)

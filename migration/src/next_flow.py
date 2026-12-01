@@ -1040,6 +1040,16 @@ def cmd_ssh(inventory, path, *only):
     return 3
 
 
+def cmd_ssh_open(inventory, path):
+    """ssh-open INVENTORY FILE: exit 0 when the SSH access to the other nodes is still to be asked (no answer in the
+    decisions file, none in the inventory), 1 when it is known: a question asked before it can count it."""
+    e = flow_entry(load(path), "ssh-access", "ssh")
+    if e is not None:
+        return 0 if flow_open(e) else 1
+    ssh = load(inventory).get("ssh") or {}
+    return 1 if ssh.get("user") and ssh.get("key") else 0
+
+
 DASHBOARD5_QUESTION = ("Where is the Wazuh 5.0.0 dashboard? The tool did not find it: DASHBOARD5_URL is not set, no installation "
                       "files on this machine name it, and no node of this cluster answers as a dashboard. Your dashboards are "
                       "loaded through it.")
@@ -1120,7 +1130,7 @@ def main(argv):
     if len(argv) < 2:
         sys.exit(__doc__)
     fn = {"question": cmd_question, "open": cmd_open, "answer": cmd_answer, "ask": cmd_ask, "role-loss": cmd_role_loss, "inputs": cmd_inputs, "dashboard5": cmd_dashboard5, "input-found": cmd_input_found, "filebeat-admin": cmd_filebeat_admin, "finish-notes": cmd_finish_notes, "last-failure": cmd_last_failure, "cluster-role": cmd_cluster_role,
-          "nodes4": cmd_nodes4, "nodes5": cmd_nodes5, "nodes": cmd_nodes, "ssh": cmd_ssh, "ssh-args": cmd_ssh_args,
+          "nodes4": cmd_nodes4, "nodes5": cmd_nodes5, "nodes": cmd_nodes, "ssh": cmd_ssh, "ssh-open": cmd_ssh_open, "ssh-args": cmd_ssh_args,
           "ssh-refused": cmd_ssh_refused, "ssh-worked": cmd_ssh_worked, "match": cmd_match, "node-dec": cmd_node_dec, "packages-ask": cmd_packages_ask,
           "ruleset-pending": cmd_ruleset_pending, "left-out": cmd_left_out, "prompt": cmd_prompt, }.get(argv[1])
     if not fn:

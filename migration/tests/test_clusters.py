@@ -677,12 +677,12 @@ class NoKeptCopyHoldsTheClusterKey(_C):
 
 
 class CertificatePreflightPerNode(unittest.TestCase):
-    NODES = {"wazuh-1": {"ip": "198.51.100.17"}, "wazuh-2": {"ip": "198.51.100.16"}}
-    SANS = {"wazuh-1": ["198.51.100.17", "wazuh-1"], "wazuh-2": ["198.51.100.16", "wazuh-2"]}
+    NODES = {"wazuh-1": {"ip": "198.51.100.19"}, "wazuh-2": {"ip": "198.51.100.18"}}
+    SANS = {"wazuh-1": ["198.51.100.19", "wazuh-1"], "wazuh-2": ["198.51.100.18", "wazuh-2"]}
 
     def test_a_node_address_reaches_only_that_node(self):
-        self.assertEqual(FU.nodes_reached("198.51.100.17", self.NODES, resolve=False), ["wazuh-1"])
-        self.assertEqual(FU.cert_missing("198.51.100.17", self.SANS, self.NODES, resolve=False), [])
+        self.assertEqual(FU.nodes_reached("198.51.100.19", self.NODES, resolve=False), ["wazuh-1"])
+        self.assertEqual(FU.cert_missing("198.51.100.19", self.SANS, self.NODES, resolve=False), [])
 
     def test_a_balancer_name_reaches_every_node(self):
         self.assertEqual(FU.nodes_reached("lb.example", self.NODES, resolve=False), ["wazuh-1", "wazuh-2"])
@@ -701,7 +701,7 @@ class CertificatePreflightPerNode(unittest.TestCase):
         ka = time.strftime("%Y-%m-%dT%H:%M:%S+00:00", time.gmtime())
         agents = [{"id": "002", "name": "ag1", "version": "Wazuh v4.14.10", "status": "active", "lastKeepAlive": ka,
                    "os": {"platform": "ubuntu", "arch": "x86_64", "major": "24", "name": "Ubuntu", "version": "24.04"}}]
-        facts = {"002": {"dialed": ["198.51.100.17"], "openssl": "3.0.13", "curl": "8.5"}}
+        facts = {"002": {"dialed": ["198.51.100.19"], "openssl": "3.0.13", "curl": "8.5"}}
         a = types.SimpleNamespace(target="v5.0.0", poll_interval=None, wpk_repo="repo", step_wpk_repo=None, agents=None, groups=None,
                                   package_type=None, step_version=None, include_stale=False, include_disconnected=False,
                                   allow_cert_mismatch=False, listener_host="h", api="https://localhost:55000", canary_key="platform",
@@ -797,8 +797,8 @@ class EachAgentGoesToItsOwn5xManager(unittest.TestCase):
         json.dump({"pairs": {"manager5-master": "wazuh-1", "manager5-worker": "wazuh-2"}},
                   open(os.path.join(self.state, "match.json"), "w"))
         self.nodes = os.path.join(self.t, "nodes.json")
-        json.dump({"nodes": [{"name": "manager5-master", "role": "master", "address": "198.51.100.15"},
-                             {"name": "manager5-worker", "role": "worker", "address": "198.51.100.18"}]}, open(self.nodes, "w"))
+        json.dump({"nodes": [{"name": "manager5-master", "role": "master", "address": "198.51.100.17"},
+                             {"name": "manager5-worker", "role": "worker", "address": "198.51.100.20"}]}, open(self.nodes, "w"))
 
     def todo(self, mod, facts):
         p = os.path.join(self.t, "facts.json")
@@ -809,7 +809,7 @@ class EachAgentGoesToItsOwn5xManager(unittest.TestCase):
         rp = helpers.load(os.path.join(helpers.SRC, "report.py"), "report_b15", extra_path=helpers.SRC)
         out = self.todo(rp, {"002": {"name": "acme-m-01", "node4": "wazuh-1"}, "003": {"name": "acme-w-01", "node4": "wazuh-2"},
                              "004": {"name": "acme-win-01", "node4": "wazuh-2"}})
-        self.assertIn("002 to manager5-master 198.51.100.15; 003, 004 to manager5-worker 198.51.100.18", out)
+        self.assertIn("002 to manager5-master 198.51.100.17; 003, 004 to manager5-worker 198.51.100.20", out)
 
     def test_the_count_and_the_list_agree(self):
         """The To-do said "Point the 3 agents not connected yet" and listed 4: one was already connected."""
@@ -820,14 +820,14 @@ class EachAgentGoesToItsOwn5xManager(unittest.TestCase):
                              "003": {"name": "acme-w-01", "node4": "wazuh-2", "status": "active"},
                              "004": {"name": "acme-win-01", "node4": "wazuh-2", "status": "active"},
                              "005": {"name": "acme-p-01", "node4": "wazuh-2", "status": "active"}})
-        self.assertIn("Point the 3 agents not connected yet to their Wazuh 5.0.0 manager: 002 to manager5-master 198.51.100.15; "
-                      "003, 004 to manager5-worker 198.51.100.18, then run:", out)
+        self.assertIn("Point the 3 agents not connected yet to their Wazuh 5.0.0 manager: 002 to manager5-master 198.51.100.17; "
+                      "003, 004 to manager5-worker 198.51.100.20, then run:", out)
         self.assertNotIn("005", out)
 
     def test_an_older_file_says_which_manager_took_which_place(self):
         rp = helpers.load(os.path.join(helpers.SRC, "report.py"), "report_b15b", extra_path=helpers.SRC)
         out = self.todo(rp, {"002": {"name": "acme-m-01"}, "003": {"name": "acme-w-01"}})
-        self.assertIn("wazuh-1's agents to manager5-master 198.51.100.15; wazuh-2's agents to manager5-worker 198.51.100.18", out)
+        self.assertIn("wazuh-1's agents to manager5-master 198.51.100.17; wazuh-2's agents to manager5-worker 198.51.100.20", out)
 
     def test_the_export_reads_each_agents_4x_manager(self):
         t = open(os.path.join(helpers.SRC, "fleet-facts-4x.py")).read()
@@ -1004,3 +1004,107 @@ class TheDashboardOnItsOwnHost(_C):
         self.assertIn("Dashboards: 2 dashboard(s)", out)
         self.assertNotIn("not known", out)
         self.assertEqual(open(os.path.join(self.lab.home(self.lab.v5root), "import", "dashboard5-url")).read().strip(), "https://198.51.100.99:443")
+
+
+class TheNameIsCheckedOnTheAgentsOwnNode(unittest.TestCase):
+    """Ansible, one name per manager host (agent_san): 001 dials wazuh-manager.acme.lab (the master), 002
+    wazuh-worker.acme.lab (the worker), each name in its own node's certificate, and only the agents resolve them (their
+    hosts files). The master could not resolve them, so each name had to be in EVERY node's certificate: 0 of 2 upgraded,
+    and the To do sent 001 to the worker's address and 002 to the master's, the opposite of the import's own To do. The
+    node an agent uses is the one the import paired with its 4.x manager (fleet facts "node5"); when the tool cannot
+    tell, it says the master must resolve the name and gives no node's address."""
+    NODES = {"master-5": {"ip": "198.51.100.14"}, "worker-5": {"ip": "198.51.100.13"}}
+    SANS = {"master-5": ["wazuh-manager.acme.lab"], "worker-5": ["wazuh-worker.acme.lab"]}
+
+    def preflight(self, mod, facts, moved=None):
+        node = lambda name: {"type": "master", "ip": self.NODES[name]["ip"], "poll_interval": 900, "task_manager": {},
+                             "remote": {"legacy": {"enabled": True}, "https": {"bind_addr": "0.0.0.0", "port": 1517, "verification_mode": "none"}},
+                             "tls": {"available": True, "listener": {"sans": self.SANS[name], "seconds_until_expiry": 10 ** 9},
+                                     "ca_bundle": {"chain_valid": True, "matches_active_leaf": True}}}
+        mf = {"version": "v5.0.0", "nodes": {n: node(n) for n in self.NODES}}
+        ka = time.strftime("%Y-%m-%dT%H:%M:%S+00:00", time.gmtime())
+        osd = {"platform": "ubuntu", "arch": "x86_64", "major": "24", "name": "Ubuntu", "version": "24.04"}
+        agents = [{"id": i, "name": n, "version": "Wazuh v4.14.11", "status": "active", "lastKeepAlive": ka, "os": osd}
+                  for i, n in (("001", "acme-m-01"), ("002", "acme-win-01"))]
+        a = types.SimpleNamespace(target="v5.0.0", poll_interval=None, wpk_repo="repo", step_wpk_repo=None, agents=None, groups=None,
+                                  package_type=None, step_version=None, include_stale=False, include_disconnected=False,
+                                  allow_cert_mismatch=False, listener_host="h", api="https://localhost:55000", canary_key="platform",
+                                  batch_size=50, macos_anchor_placed=False, node_address=None, moved=moved)
+        mod._RESOLVED.clear()
+        with mock.patch.object(mod, "manager_facts", lambda api: mf), mock.patch.object(mod, "fleet", lambda api, *x: agents), \
+                mock.patch.object(mod, "repo_has", lambda *x, **k: (True, "")), mock.patch.object(mod, "probe_listener", lambda *x: (True, "ok", "TLSv1.3")), \
+                mock.patch.object(mod, "dials_now", lambda *x: None), \
+                mock.patch.object(mod, "socket", types.SimpleNamespace(getaddrinfo=lambda *x: [], create_connection=None, gethostname=lambda: "m")):
+            plan = mod.preflight(None, a, facts)["plan"]
+        mod._RESOLVED.clear()
+        return plan["001"]["skip"], plan["002"]["skip"]
+
+    FACTS = {"001": {"dialed": ["wazuh-manager.acme.lab"], "node4": "master-4", "node5": "master-5", "openssl": "3", "curl": "8"},
+             "002": {"dialed": ["wazuh-worker.acme.lab"], "node4": "worker-4", "node5": "worker-5", "openssl": "3", "curl": "8"}}
+
+    def test_each_name_is_in_its_own_nodes_certificate_so_both_are_upgraded(self):
+        self.assertEqual(self.preflight(FU, self.FACTS), (None, None))
+
+    def test_a_name_missing_from_its_own_node_points_to_that_node_never_the_other(self):
+        facts = json.loads(json.dumps(self.FACTS))
+        facts["001"]["dialed"] = ["wazuh.acme.lab"]          # in no certificate
+        s1, s2 = self.preflight(FU, facts)
+        self.assertIsNone(s2)
+        self.assertNotIn(self.NODES["worker-5"]["ip"], s1)
+        self.assertNotIn("wazuh-worker.acme.lab", s1)
+
+    def test_without_the_agents_node_it_says_the_master_must_resolve_the_name(self):
+        facts = {i: {k: v for k, v in f.items() if k != "node5"} for i, f in self.FACTS.items()}
+        s1, s2 = self.preflight(FU, facts)
+        for s, name in ((s1, "wazuh-manager.acme.lab"), (s2, "wazuh-worker.acme.lab")):
+            self.assertEqual(s, FU.UNRESOLVED_WORDS % (name, name))
+            for ip in (n["ip"] for n in self.NODES.values()):
+                self.assertNotIn(ip, s)
+        self.assertIn("which this Wazuh 5.0.0 master cannot resolve, so the tool cannot tell which manager it reaches: make "
+                      "the Wazuh 5.0.0 master resolve wazuh-manager.acme.lab (DNS, or its hosts file) to the node the agent "
+                      "uses, then run again", s1)
+
+    def test_a_name_the_master_resolves_to_its_node_needs_nothing_more(self):
+        facts = {i: {k: v for k, v in f.items() if k != "node5"} for i, f in self.FACTS.items()}
+        res = {"wazuh-manager.acme.lab": [(0, 0, 0, "", ("198.51.100.14", 0))], "wazuh-worker.acme.lab": [(0, 0, 0, "", ("198.51.100.13", 0))]}
+        FU._RESOLVED.clear()
+        with mock.patch.object(FU, "_resolve", lambda n: frozenset(x[4][0] for x in res.get(n, []))):
+            self.assertEqual(FU.nodes_reached("wazuh-worker.acme.lab", self.NODES), ["worker-5"])
+            self.assertEqual(FU.cert_missing("wazuh-manager.acme.lab", self.SANS, self.NODES), [])
+
+
+class TheQuestionsOfOneRunAreCountedTogether(unittest.TestCase):
+    """The import asked the Wazuh 5.0.0 dashboard's address, then the SSH access, each titled "Question 1 of 1". One run's
+    questions are counted together: "Question 1 of 2" (the SSH access is known to come), then "Question 2 of 2"."""
+
+    def setUp(self):
+        self.AT = helpers.load(os.path.join(SRC, "ask_terminal.py"), "b19_ask_terminal", extra_path=SRC)
+        self.t = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.t, True)
+        self.dec = os.path.join(self.t, "decisions.json")
+        self.inv = os.path.join(self.t, "nodes5.json")
+        json.dump({"nodes": [{"name": "worker-5", "role": "worker", "address": "10.0.0.22"}]}, open(self.inv, "w"))
+        self.key = os.path.join(self.t, "key")
+        open(self.key, "w").write(PRIVATE_KEY)
+        self.asked = os.path.join(self.t, "run-01.log.asked")
+
+    def round(self, answers, more=0):
+        feed = iter(answers)
+        out = io.StringIO()
+        with mock.patch.dict(os.environ, {"WM_Q_ASKED_FILE": self.asked, "WM_Q_MORE": str(more)}):
+            rc = self.AT.run("sudo ./wazuh-migrate.sh import F", [self.dec], inp=lambda: next(feed), out=out, auto=True, can_ask=True)
+        self.assertEqual(rc, 0, out.getvalue())
+        return out.getvalue()
+
+    def test_two_rounds_count_as_one(self):
+        self.assertEqual(NF_6.cmd_dashboard5(self.dec), 3)
+        self.assertEqual(NF_6.cmd_ssh_open(self.inv, self.dec), 0)          # the SSH access is still to be asked
+        first = self.round(["\n", "198.51.100.9\n"], more=1)
+        self.assertIn("2 questions before the import can go on.", first)
+        self.assertIn("Question 1 of 2: where the Wazuh 5.0.0 dashboard is", first)
+        self.assertEqual(NF_6.cmd_ssh(self.inv, self.dec), 3)
+        second = self.round(["ubuntu\n", self.key + "\n", "\n"])
+        self.assertIn("1 more question before the import can go on.", second)
+        self.assertIn("Question 2 of 2: how this host reaches the other nodes over SSH", second)
+        self.assertNotIn("of 1", first + second)
+        self.assertEqual(NF_6.cmd_ssh_open(self.inv, self.dec), 1)          # answered: nothing more to count

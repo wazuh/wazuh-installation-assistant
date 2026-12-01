@@ -6,6 +6,10 @@ When a run stops, the screen says in plain words what happened and what to do. I
 again only when that can help. Most often, the same command goes on from where it stopped, and what is already loaded
 is not loaded again.
 
+An error the tool did not expect also says where it happened, for example "Stopped: the tool met an error it did not
+expect (exit 2 at line 2199 of migrate.sh, in local_agent_wait)", with the run's log. The log names the command that
+failed. Keep it if you report the problem.
+
 ## Exit codes
 
 | Code | Meaning | What to do |

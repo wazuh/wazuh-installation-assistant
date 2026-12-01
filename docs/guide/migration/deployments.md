@@ -27,7 +27,8 @@ machine. The steps are the ones of [All in one](./all-in-one.md), with these dif
 **On a new machine** (the 4.x AMI, then a new 5.0.0 AMI):
 
 1. **Launch the Wazuh 5.0.0 AMI on an address your agents do not use.** Keep the Elastic IP (or the DNS name) on the
-   4.x machine until you switch. Do not point any agent to the new machine yet.
+   4.x machine until you switch. Do not point any agent to the new machine yet. It answers SSH about six minutes after
+   it starts. Copy the tool to `/home/wazuh-user` on both machines (see [Get the tool](./before-you-start.md#get-the-tool)).
 2. **Export, on the 4.x AMI.** The 4.x AMI has no `wazuh-install-files.tar`, so the export asks for the Wazuh 4.x
    passwords of the indexer user `admin` and of the Server API user `wazuh`. Unless you changed them, both are the
    machine's EC2 instance ID with its first letter in capitals: `I-` and the rest of the ID, where the ID is `i-` and
@@ -39,14 +40,16 @@ machine. The steps are the ones of [All in one](./all-in-one.md), with these dif
    sudo install -m 600 -o wazuh-user /root/wazuh-export-<machine>-<time>.tar.gz.gpg ~wazuh-user/
    ```
 
-4. **Import, on the Wazuh 5.0.0 AMI**, with the place of the file:
+4. **Import, on the Wazuh 5.0.0 AMI**, with the place of the file (for a nightly or pre-release Wazuh 5.0.0, step 7
+   first):
 
    ```
    sudo ./wazuh-migrate.sh import ~/wazuh-export-<machine>-<time>.tar.gz.gpg
    ```
 
    The Wazuh 5.0.0 AMI enrolls an agent of its own as ID `001`, an ID your agents need. The import moves it out of the
-   way and enrolls it again with a new ID after your agents (see [This machine's own agent](./import.md#this-machines-own-agent)).
+   way and enrolls it again with a new ID after your agents, and says so in one line (see
+   [This machine's own agent](./import.md#this-machines-own-agent)).
 5. **Switch:** move the Elastic IP to the new machine
    (`aws ec2 associate-address --allocation-id <allocation> --instance-id <new instance> --allow-reassociation`), or
    move the DNS name. Your agents reconnect with their IDs and keys within seconds.
@@ -55,7 +58,9 @@ machine. The steps are the ones of [All in one](./all-in-one.md), with these dif
    [The address your agents dial is not in the certificate](./upgrade-agents.md#the-address-your-agents-dial-is-not-in-the-certificate).
    `--upgrade-agents` names every agent that needs it and upgrades none of them until then.
 7. **A Wazuh 5.0.0 AMI that is not a published release** (nightly or pre-release) has no agent package list: put the
-   build's `artifact_urls.yaml` in `/root` before `--upgrade-agents` (see
+   build's `artifact_urls.yaml` in `/root` **before the import** (step 4). The import then sets the package location
+   before your agents come in. Put there after the import, the first `--upgrade-agents` restarts the manager once to
+   set it, and the connected agents lose a few events (see
    [Agent upgrade packages](./upgrade-agents.md#agent-upgrade-packages)).
 
 The export stops and disables the Wazuh 4.x manager and Filebeat, so a restart of the 4.x machine does not start them
@@ -109,8 +114,11 @@ Wazuh 4.x deployed with the `wazuh-ansible` 4.x playbooks, and Wazuh 5.0.0 deplo
    at the terminal. It writes the passwords nowhere. The dashboard's address is not in any file of the master: give it
    with `DASHBOARD4_URL=https://ADDRESS`, or your dashboards are not exported (the export says so).
 
-4. **Import, on the Wazuh 5.0.0 master.** When the Wazuh 5.0.0 dashboard is on a host of its own, the import asks
-   for its address once, and loads your dashboards in the same run.
+4. **Import, on the Wazuh 5.0.0 master.** When Wazuh 5.0.0 was deployed from a nightly or pre-release (a `source`
+   other than the published packages), copy `roles/vars/artifact_urls.yaml` from your 5.0.0 clone to `/root` on the
+   Wazuh 5.0.0 master first: the import then sets the agent package location before your agents come in (see
+   [Agent upgrade packages](./upgrade-agents.md#agent-upgrade-packages)). When the Wazuh 5.0.0 dashboard is on a host of
+   its own, the import asks for its address once, and loads your dashboards in the same run.
 
 5. **Run your 5.0.0 playbooks again whenever you want.** They change nothing the import carried (`changed=0` on every
    host): the manager settings, the users, the agents, the enrollment password and the certificates stay. You add
@@ -124,7 +132,13 @@ Also:
   alive about once a minute, so with 20 seconds they would show as disconnected most of the time. The import sets a
   time under 3 minutes to the Wazuh 5.0.0 default, `15m`, and the settings report says so.
 - **Archives.** The 4.x Filebeat role keeps archives off, also with `wazuh_manager_logall_json: yes`. So the 4.x
-  indexer has no archives, the export says "none", and there are none to carry.
+  manager writes its archives to files but the 4.x indexer has none. The export says they were written to files but
+  not indexed: the tool carries only indexed archives, so they are not carried. The files stay in
+  `/var/ossec/logs/archives` on the 4.x manager.
+- **The names your agents dial.** `--upgrade-agents` checks each agent's name against the certificate of the Wazuh
+  5.0.0 node that agent uses: the node the import gave the settings of the agent's 4.x manager. With `agent_san` as in
+  step 1, nothing else is needed. If it cannot tell the node, it names the agent and asks that the Wazuh 5.0.0 master
+  resolve the name (DNS, or its hosts file) to that node; it never sends an agent to another node.
 
 ## Docker and Kubernetes
 

@@ -355,7 +355,7 @@ elif cmd == "run":
         if str(reg[i][2]).startswith("5"):       # E20: on 5.x already (upgraded by hand): as the real preflight, never asked
             st["agents"][i] = {"name": reg[i][0], "state": "already-target"}
         elif i in names:                          # E20: an agent that uses a name the 5.x certificate lacks (the real words)
-            st["agents"][i] = {"name": reg[i][0], "state": "skipped", "reason": "change its manager address to 198.51.100.22 and "
+            st["agents"][i] = {"name": reg[i][0], "state": "skipped", "reason": "change its manager address to 198.51.100.24 and "
                                "run again with --agents-moved %s (%s is not in the certificate)" % (i, names[i])}
         elif i in os.environ.get("FAKE_NEVER", "").split():     # E15: registered on 4.x, never connected
             st["agents"][i] = {"name": reg[i][0], "state": "skipped", "reason": "no version on record (the agent never reported to this manager); nothing to upgrade from"}

@@ -544,7 +544,7 @@ def san_covers(sans, address):
     return False
 
 
-def nodes_reached(addr, nodes, node_addresses=None, resolve=True):
+def nodes_reached(addr, nodes, node_addresses=None, resolve=True, home=None):
     """E2-cluster gap 5: the manager nodes an agent that dials `addr` can reach. One node when the address is that node's
     own: its name, its cluster address (/cluster/nodes "ip"), an address given with --node-address NODE=ADDR, or a name
     that resolves only to that node's address. Every node otherwise: a balancer, or a name the nodes share, can hand the
@@ -563,7 +563,23 @@ def nodes_reached(addr, nodes, node_addresses=None, resolve=True):
         hit = [name for name, s in own.items() if ips and ips <= s]
         if len(hit) == 1:
             return hit
+        if not ips and home in nodes:
+            # a name this master cannot resolve (only the agents' network does: their hosts files, a split DNS): the
+            # agent reaches the Wazuh 5.0.0 manager that took the settings of the 4.x manager it reported to (the import's
+            # pairing), so that node's certificate must carry the name, not every node's
+            return [home]
     return sorted(nodes)
+
+
+def unresolved_shared(addr, nodes, node_addresses=None, home=None):
+    """True when the tool cannot tell which node an agent that dials `addr` reaches: a name this master cannot resolve,
+    no node's own, and no Wazuh 5.0.0 node known for the agent. Then no node's address is given to it."""
+    a = addr.lower().strip("[]")
+    if is_ip(a) or len(nodes) < 2 or home in nodes:
+        return False
+    own = {x for name, n in nodes.items() for x in ({name.lower(), str(n.get("ip") or "").lower()}
+                                                    | {y.lower() for y in (node_addresses or {}).get(name, [])})}
+    return a not in own and not _resolve(a)
 
 
 _RESOLVED = {}
@@ -579,9 +595,9 @@ def _resolve(name):
     return _RESOLVED[name]
 
 
-def cert_missing(addr, sans_by_node, nodes, node_addresses=None, resolve=True):
+def cert_missing(addr, sans_by_node, nodes, node_addresses=None, resolve=True, home=None):
     """The reachable nodes (nodes_reached) whose listener certificate does not carry `addr`."""
-    return [n for n in nodes_reached(addr, nodes, node_addresses, resolve) if n in sans_by_node and not san_covers(sans_by_node[n], addr)]
+    return [n for n in nodes_reached(addr, nodes, node_addresses, resolve, home) if n in sans_by_node and not san_covers(sans_by_node[n], addr)]
 
 
 def local_addresses():
@@ -674,6 +690,10 @@ CERT_WORDS = ("it reaches the manager at %s, which the Wazuh 5.0.0 certificate d
               "Windows agent would upgrade and then not connect): add %s to the certificate "
               "(migration guide, \"The address your agents dial is not in the certificate\"), "
               "then run again; if you changed its manager address to one the certificate carries, run again with --agents-moved %s")
+
+
+UNRESOLVED_WORDS = ("it uses the name %s, which this Wazuh 5.0.0 master cannot resolve, so the tool cannot tell which manager it "
+                    "reaches: make the Wazuh 5.0.0 master resolve %s (DNS, or its hosts file) to the node the agent uses, then run again")
 
 
 def parse_node_addresses(items):
@@ -827,7 +847,8 @@ def preflight(api, a, facts_4x):
             for addr in e["dialed"]:
                 dialed_all.setdefault(addr, []).append(aid)
                 # only the nodes this address can reach must carry it
-                missing = cert_missing(addr, sans_by_node, mf["nodes"], parse_node_addresses(getattr(a, "node_address", None)))
+                home = fx.get("node5") or None     # the Wazuh 5.0.0 node the import paired with its 4.x manager
+                missing = cert_missing(addr, sans_by_node, mf["nodes"], parse_node_addresses(getattr(a, "node_address", None)), home=home)
                 if missing:
                     msg = (f"dials '{addr}', which is not in the listener certificate of node(s) {','.join(missing)}: "
                            + ("the Windows installer does not check; the agent would upgrade and then refuse the manager"
@@ -846,7 +867,7 @@ def preflight(api, a, facts_4x):
                     if now_ is not None:
                         # E16-cluster-rpm: what the agent dials now, from the agent: --agents-moved no longer requests an
                         # agent still on the name (a 14-minute "error 2"), and one already moved needs no option
-                        still = [x for x in now_ if cert_missing(x, sans_by_node, mf["nodes"], parse_node_addresses(getattr(a, "node_address", None)))]
+                        still = [x for x in now_ if cert_missing(x, sans_by_node, mf["nodes"], parse_node_addresses(getattr(a, "node_address", None)), home=home)]
                         if still:
                             e["skip"] = NAME_WORDS % (give, aid, still[0])
                             e["skip_detail"] = msg + "; the agent's <client> now: %s" % ", ".join(now_)
@@ -854,6 +875,14 @@ def preflight(api, a, facts_4x):
                         e["warn"].append(msg + " [requested: the agent dials %s now, which the certificate carries]" % ", ".join(now_))
                         continue
                     moved_ids = {x.strip().lstrip("0") or "0" for x in (getattr(a, "moved", None) or "").split(",") if x.strip()}
+                    if why == "name" and aid.lstrip("0") not in moved_ids and \
+                            unresolved_shared(addr, mf["nodes"], parse_node_addresses(getattr(a, "node_address", None)), home):
+                        # the tool cannot tell which node this agent reaches: it names no node's address (another node's
+                        # would send the agent away from its own); the Wazuh 5.0.0 master must resolve the name
+                        e["skip"] = UNRESOLVED_WORDS % (addr, addr)
+                        e["skip_detail"] = msg
+                        e.pop("give", None)
+                        continue
                     if why == "name" and ag.get("status") == "active":
                         # E17-cluster-rpm P1: Wazuh 5.0.0 cannot read what a 4.x agent dials now (GET /agents/{id}/config/...
                         # answers 404, as fleet-facts-4x.py already said), so an agent that used a name is "unknown",

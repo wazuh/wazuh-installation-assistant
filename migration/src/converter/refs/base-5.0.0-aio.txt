@@ -435,7 +435,7 @@ host: ['127.0.0.1', '::1']
 #
 # This file will not be overwritten during upgrades.
 
-=== wazuh-manager.conf 2321 c5f8afeb3e38237b4afa1f7635f991a5550b2708d22adfc7018a437445c21550
+=== wazuh-manager.conf 2321 c3723177d387280250812bae3bee4a7f89ef2ec1ddaf61606580d537702b3696
 <!--
   Wazuh - Manager - Default configuration for ubuntu 24.04
   More info at: https://documentation.wazuh.com
@@ -509,7 +509,7 @@ host: ['127.0.0.1', '::1']
     <name>wazuh</name>
     <node_name>node01</node_name>
     <node_type>master</node_type>
-    <key>2123456789abcdef0123456789abcdef</key>
+    <key>1123456789abcdef0123456789abcdef</key>
     <port>1516</port>
     <bind_addr>127.0.0.1</bind_addr>
     <nodes>
