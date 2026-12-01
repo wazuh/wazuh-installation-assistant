@@ -1495,7 +1495,7 @@ class TheAmiAndAnsibleStepsAsTheLabRanThem(unittest.TestCase):
 
     def test_the_package_list_goes_to_root_before_the_import(self):
         w = guide("deployments")
-        self.assertIn("put the build's `artifact_urls.yaml` in `/root` **before the import** (step 4)", w)
+        self.assertIn("put one in `/root` as `artifact_urls.yaml` **before the import** (step 4)", w)
         self.assertNotIn("in `/root` before `--upgrade-agents`", w)
         self.assertIn("the first `--upgrade-agents` restarts the manager once to set it", w)
         ans = w[w.index("## Ansible"):w.index("## Docker and Kubernetes")]
@@ -1508,3 +1508,46 @@ class TheAmiAndAnsibleStepsAsTheLabRanThem(unittest.TestCase):
         w = guide("upgrade-agents")
         self.assertIn('"it should end within about 20 min"', w)
         self.assertNotIn("with the time this run stops waiting at the latest: six hours after it starts", w)
+
+
+class TheGuideSaysWhatTheToolNowCarriesOrNames(unittest.TestCase):
+    """QA batch 1: each change in behaviour is on the page a person reads: what the import cannot carry and says, the
+    Server API users a later import replaces, what the export cannot copy, every alert index loaded, FIPS hosts, the
+    two dead-end lines; and (E31-ami) where a nightly AMI's package list comes from."""
+
+    def test_the_ami_page_says_where_the_package_list_comes_from(self):
+        w = guide("deployments")
+        self.assertIn("none ships with the AMI", w)
+        self.assertIn("`https://ADDRESS/nightly/5.0.0/artifact-urls/artifact_urls_5.0.0-latest.yaml`", w)
+        self.assertIn("A published release needs no list.", w)
+        self.assertIn("The Wazuh 4.14 OVA runs in FIPS mode", w)
+
+    def test_the_import_page_names_what_it_cannot_carry(self):
+        w = guide("import")
+        for text in ("## What the import cannot carry", "An enrollment password shorter than 16 characters.",
+                     "A group whose `agent.conf` is not well-formed XML", "Wazuh 5.0.0 has no syslog listener",
+                     "A setting written in two `<ossec_config>` blocks is one setting"):
+            self.assertIn(text, w)
+
+    def test_export_again_warns_about_users_made_on_wazuh_5(self):
+        w = guide("export-again")
+        self.assertIn("rbac.db.before-import-<time>", w)
+        self.assertIn("make them after the last import, or import the last file without users", w)
+
+    def test_the_export_page_says_what_it_cannot_copy(self):
+        w = guide("export")
+        for text in ("A **closed** alert or archive index", "outside `wazuh-alerts-4.x-*` and `wazuh-archives-4.x-*`",
+                     "`<rule_dir>`, `<decoder_dir>`, `<list>`, `<rule_include>`, `<decoder_include>`",
+                     "shorter than 16 characters"):
+            self.assertIn(text, w)
+
+    def test_old_alerts_and_troubleshooting(self):
+        self.assertIn("a monthly one\n(`wazuh-alerts-4.x-2026.10`", open_guide_raw("old-alerts"))
+        w = guide("troubleshooting")
+        self.assertIn("Running the same command again ends the same way.", w)
+        self.assertIn("cannot compute the ... hash the tool needs", w)
+
+
+def open_guide_raw(page):
+    import cases
+    return open(os.path.join(cases.DOCS, "guide", "migration", page + ".md")).read()

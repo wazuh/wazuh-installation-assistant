@@ -97,7 +97,14 @@ def clean(data, report, source='agent.conf'):
     try:
         roots = parse_xml(data)
     except InputError as exc:
-        report.add(source, '/$syntax', DECIDE, GROUPS, str(exc), rule='agent.syntax', option=False)
+        # A file 4.x keeps and serves although it is not well-formed (edited by hand): it cannot be cleaned or carried.
+        # Omit is the only answer and it closes the question: no agent.conf is written for the group, which is still
+        # created with its agents assigned (the 5.0 default agent.conf stays); a person corrects the file later.
+        row = report.add(source, '/$syntax', DECIDE, GROUPS, str(exc) + ' The file cannot be carried: omit leaves it out; the group and its agents are carried.',
+                         rule='agent.syntax', option=False)
+        choice = report.decide(row, '')
+        if choice and choice[0] != 'omit':
+            raise InputError('A malformed agent.conf cannot be kept or replaced here; omit leaves it out, or correct it on 4.x and export again.')
         return None
     if any(root.tag != 'agent_config' for root in roots):
         for root in roots:

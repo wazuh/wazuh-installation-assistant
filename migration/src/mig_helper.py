@@ -17,6 +17,8 @@ Clusters (B2)
   dash-probe <url>              exit 0 when a dashboard answers there
 Both
   bundle-settle <dump dir>      a dump of a running 4.x made consistent: the files' own documents counted, the cut said
+  hash-check                    every hash the run uses works here (a FIPS host refuses some): before anything is stopped
+  merged-sums <shared dir>      the md5 of each group's merged.mg, as JSON (what a 4.x agent compares)
 
 Credentials come from the environment, never from the command line:
   V4_API_PASSWORD, V4_INDEXER_ADMIN_PASSWORD (4.x);  the Wazuh 5.0.0 ones are read from the export/credentials.env files.
@@ -110,6 +112,49 @@ def envfile(path, key):
 
 def sha(b):
     return hashlib.sha256(b if isinstance(b, bytes) else b.encode()).hexdigest()
+
+
+# Hashes that work on a host in FIPS mode (the 4.14 OVA, RHEL or Amazon Linux in FIPS mode): there OpenSSL refuses
+# blake2b with a digest size and md5 for security use, and the run stopped after Wazuh 4.x was stopped. Every hash the
+# run uses goes through these, and hash-check tries them before anything is stopped or changed.
+def id_digest(text):
+    """A short fixed-size digest of a document id, to count distinct ids in little memory."""
+    return hashlib.sha256(text.encode()).digest()[:12]
+
+
+def md5_hex(data):
+    """The md5 a 4.x agent compares its group files with (a checksum, not security): allowed under FIPS when marked so."""
+    try:
+        return hashlib.md5(data, usedforsecurity=False).hexdigest()
+    except TypeError:                     # a Python without the keyword (before 3.9) has no FIPS restriction on it either
+        return hashlib.md5(data).hexdigest()
+
+
+def hash_check():
+    """Every hash the run uses, tried once: exit 0, or one plain line naming the one this machine refuses (FIPS mode)."""
+    tries = (("sha256", lambda: hashlib.sha256(b"x").digest()), ("sha1", lambda: hashlib.sha1(b"x").digest()),
+             ("the document id digest", lambda: id_digest("x")), ("md5 (group file checksums)", lambda: md5_hex(b"x")))
+    for name, fn in tries:
+        try:
+            fn()
+        except (ValueError, TypeError, AttributeError) as e:
+            fips = ""
+            try:
+                fips = " (FIPS mode is on)" if open("/proc/sys/crypto/fips_enabled").read().strip() == "1" else ""
+            except OSError:
+                pass
+            print("REFUSED: this machine's Python cannot compute the %s hash the tool needs%s: %s. Nothing was changed." % (name, fips, e))
+            return 1
+    print("hashes: every hash the run uses works on this machine")
+    return 0
+
+
+def merged_sums(shared):
+    """{group: md5 of its merged.mg} as JSON, for the groups of a 4.x shared folder that have one."""
+    print(json.dumps({g: md5_hex(open(os.path.join(shared, g, "merged.mg"), "rb").read())
+                      for g in sorted(os.listdir(shared)) if os.path.isfile(os.path.join(shared, g, "merged.mg"))},
+                     indent=1, sort_keys=True))
+    return 0
 
 
 def now_iso():
@@ -836,7 +881,19 @@ def _decision_rows(rwork, flow, n):
 # still keep them off: until the answer it says "if you say yes", then the result
 MIGRATED_WORDS = {"pending": "Converted for Wazuh 5.0.0, loaded and checked against your old alerts; switched on if you say yes.",
                   "on": "Converted for Wazuh 5.0.0, checked against your old alerts and switched on.",
-                  "off": "Converted for Wazuh 5.0.0 and checked against your old alerts; not switched on, as you chose."}
+                  "off": "Converted for Wazuh 5.0.0 and checked against your old alerts; not switched on, as you chose.",
+                  # the default run asked nothing: the tool kept them off (some did not give the same alerts)
+                  "off-tool": "Converted for Wazuh 5.0.0 and checked against your old alerts; not switched on, as the tool recommends: "
+                              "some did not give the same alerts as on Wazuh 4.x."}
+
+
+def activation_by_tool(flow):
+    """True when the answer to "switch your rules on?" was the tool's (nobody was asked)."""
+    try:
+        e = [x for x in (json.load(open(flow)).get("ruleset-activate") or []) if isinstance(x, dict) and x.get("id") == "activate"]
+    except (OSError, ValueError, TypeError, AttributeError):
+        return False
+    return bool(e) and e[-1].get("decided_by") in ("tool", "tool-recommended")
 
 
 def person_report(rwork, flow=None, activation=None):
@@ -869,7 +926,7 @@ def person_report(rwork, flow=None, activation=None):
             continue
         what = what % {"recipes": os.path.join(rwork, "out", "recipes")}
         if k == "migrate" and activation in MIGRATED_WORDS:
-            what = MIGRATED_WORDS[activation]
+            what = MIGRATED_WORDS["off-tool" if activation == "off" and flow and activation_by_tool(flow) else activation]
         if k == "decision":
             dr = _decision_rows(rwork, flow, counts[k])
             if dr:
@@ -1750,7 +1807,7 @@ def bundle_settle(bundle):
             with gzip.open(os.path.join(bundle, f["file"]), "rb") as g:
                 for k, line in enumerate(g):
                     if k % 2 == 0 and line.strip():
-                        ids.add(hashlib.blake2b(json.loads(line)["_id"].encode(), digest_size=12).digest())
+                        ids.add(id_digest(json.loads(line)["_id"]))
         if "docs_counted_end" not in ent:           # first settle: what the index held when the dump ended
             ent["docs_counted_end"] = ent.get("docs_expected", len(ids))
         after = max(0, int(ent["docs_counted_end"]) - len(ids)) if not ent.get("complete", True) or ent.get("cut") else 0
@@ -1820,7 +1877,7 @@ if __name__ == "__main__":
     cmd, args = (sys.argv[1] if len(sys.argv) > 1 else ""), sys.argv[2:]
     fn = {"export-saved-objects": export_saved_objects,
           "import-saved-objects": import_saved_objects, "feed-status": feed_status, "feed-wait": feed_wait, "sync-seen": sync_seen, "group-versions": group_versions, "retention-4x": retention_4x, "source-version": source_version,
-          "decisions-section": decisions_section, "wpk-repo": wpk_repo, "wpk-guess": wpk_guess, "repo-norm": repo_norm_cmd, "task-manager-repo": task_manager_repo, "rmig-check": rmig_check, "ruleset-review": ruleset_review, "ruleset-answers-differ": ruleset_answers_differ, "ruleset-open": ruleset_open, "ruleset-merge": ruleset_merge, "ruleset-hints": ruleset_hints, "rmig-outcome": rmig_outcome, "cluster-nodes": cluster_nodes, "dash-probe": dash_probe, "login-check": login_check, "agent-delete5": agent_delete5, "bundle-settle": bundle_settle, "index-pattern": index_pattern, "strip-stock-examples": stock_examples, "agents-state": agents_state, }.get(cmd)
+          "decisions-section": decisions_section, "wpk-repo": wpk_repo, "wpk-guess": wpk_guess, "repo-norm": repo_norm_cmd, "task-manager-repo": task_manager_repo, "rmig-check": rmig_check, "ruleset-review": ruleset_review, "ruleset-answers-differ": ruleset_answers_differ, "ruleset-open": ruleset_open, "ruleset-merge": ruleset_merge, "ruleset-hints": ruleset_hints, "rmig-outcome": rmig_outcome, "cluster-nodes": cluster_nodes, "dash-probe": dash_probe, "login-check": login_check, "agent-delete5": agent_delete5, "bundle-settle": bundle_settle, "hash-check": hash_check, "merged-sums": merged_sums, "index-pattern": index_pattern, "strip-stock-examples": stock_examples, "agents-state": agents_state, }.get(cmd)
     if not fn:
         sys.exit(__doc__)
     sys.exit(fn(*args) or 0)

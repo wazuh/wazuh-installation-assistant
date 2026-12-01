@@ -1881,8 +1881,10 @@ def legacy_status(api):
           "NO" + (" - agents below 5.0 remain on record (a disconnected one will dial 1514 when it returns)" if old else " - sessions are still open")))
 
 
-def trust_audit(api, node_addresses=None):
-    """Every Wazuh 5.0.0 agent and the TLS verification it reports for itself."""
+def trust_audit(api, node_addresses=None, facts=None):
+    """Every Wazuh 5.0.0 agent and the TLS verification it reports for itself. A name the master cannot resolve is checked
+    against the certificate of the agent's own Wazuh 5.0.0 node (its node5 in the kept fleet facts, the import's pairing),
+    as the check before the upgrade does: the two checks never disagree about the same agent."""
     if not INDEXER:
         sys.exit("trust-audit needs --indexer: the manager API does not expose what an agent verifies")
     modes = INDEXER.tls_modes()
@@ -1897,7 +1899,8 @@ def trust_audit(api, node_addresses=None):
         elif not m:
             verdict = "NO configuration report in wazuh-agent-config: unknown"
         else:
-            miss = [d for d in m["dials"] if cert_missing(d, sans, nodes, node_addresses)]   # per node
+            home = ((facts or {}).get(x["id"]) or {}).get("node5") or None
+            miss = [d for d in m["dials"] if cert_missing(d, sans, nodes, node_addresses, home=home)]   # per node
             verdict = f"verification_mode={m['mode']}, CA {m['ca'] or 'none'}, dials {','.join(m['dials']) or '?'}"
             if m["mode"] in (None, "none"):
                 verdict += "  <-- VERIFIES NOTHING"
@@ -2042,7 +2045,7 @@ def main():
             sys.exit("no indexer password: set WAZUH_INDEXER_PASSWORD or --indexer-password-file")
         INDEXER = Indexer(a.indexer, a.indexer_user, ipw, a.indexer_ca, a.indexer_insecure)
     if a.command == "trust-audit":
-        return trust_audit(api, parse_node_addresses(a.node_address))
+        return trust_audit(api, parse_node_addresses(a.node_address), facts)
     if a.command == "conf-plan":
         return conf_plan(api, facts, a.agents)
     if a.command == "preflight":

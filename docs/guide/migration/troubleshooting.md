@@ -120,6 +120,15 @@ Nothing unencrypted that holds a secret stays on disk after an export or an impo
   with `sudo ./wazuh-migrate.sh import FILE --only agents`. `--upgrade-agents` refuses until they are loaded.
 - **"the embedded tool does not match its sha256 ... the file is damaged or was changed"**: get `wazuh-migrate.sh`
   again, and check it with `sudo ./wazuh-migrate.sh --self-test`.
+- **"this machine's Python cannot compute the ... hash the tool needs"**: the machine refuses a hash the tool uses (FIPS
+  mode). The run stopped before it changed anything. Report it to Wazuh support with that line.
+- **"The settings of ... could not be converted"**: a setting of yours the converter cannot finish although every
+  question has an answer. Running the same command again ends the same way. The line gives the command that loads the
+  other parts meanwhile; the settings stay as Wazuh 5.0.0 installed them. Report it to Wazuh support with that line.
+- **"the Wazuh 5.0.0 indexer is a different build from the one this tool was checked with"**: the old alerts stop
+  before anything of them is loaded, because that indexer lacks a field the old alerts need or stores it as another kind
+  (a date as text). The other parts are not affected: the line gives the command that loads them meanwhile. A field
+  stored as another type of the same kind (text or keyword) does not stop the load: it is one note in the log.
 - **The export refuses the version**: the tool exports Wazuh 4.14.x only, any release. Upgrade Wazuh 4.13 or older to
   Wazuh 4.14.x first. On a machine that already runs Wazuh 5.0.0 or later, there is nothing to export: run the export
   on your Wazuh 4.14.x.

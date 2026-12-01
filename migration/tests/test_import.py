@@ -45,6 +45,46 @@ class SecondImportKeepsItsUsers(_Lab):
         self.assertIn("refused          internalusers/analyst", out)
 
 
+class ALaterUsersImportNeverDeletesWithoutAWord(_Lab):
+    """QA: a later users import (export again, or a second 4.x) replaced the whole Wazuh 5.0.0 Server API database and
+    deleted the users, roles and policies made on Wazuh 5.0.0, with exit 0 and no word. Each import now keeps the database
+    it replaces (timestamped, root only) and names what the file does not hold, on screen and in the To do list."""
+
+    def rbac(self, root):
+        return os.path.join(root, "var/wazuh-manager/api/configuration/security/rbac.db") if root == self.lab.v5root else \
+            os.path.join(root, "var/ossec/api/configuration/security/rbac.db")
+
+    def test_the_users_made_on_wazuh_5_are_named_and_kept_in_a_copy(self):
+        import glob, sqlite3
+        f, out = self.export()
+        rc, out = self.import_(f)
+        self.assertIn("Server API: the users, roles and policies Wazuh 5.0.0 had are kept in /var/wazuh-manager/api/configuration/"
+                      "security/rbac.db.before-import-", out)
+        self.assertIn("Kept to go back, root only: /var/wazuh-manager/api/configuration/security/rbac.db.pre-migration, "
+                      "/var/wazuh-manager/api/configuration/security/rbac.db.before-import-", out)
+        c = sqlite3.connect(self.rbac(self.lab.v5root))
+        c.execute("INSERT INTO users VALUES (150, 'created-on-5x', 'pbkdf2:sha256:600000$eeee$ffff')")
+        c.commit(); c.close()
+        c = sqlite3.connect(self.rbac(self.lab.v4root))
+        c.execute("INSERT INTO users VALUES (101, 'added-on-4x-later', 'pbkdf2:sha256:600000$gggg$hhhh')")
+        c.commit(); c.close()
+        time.sleep(1.1)                                               # the copies are named by the second
+        f2, _ = self.export("--only", "users")
+        rc, out = self.import_(f2, "--only", "users")
+        self.assertIn("Server API: Wazuh 5.0.0 had users, roles or policies this file does not hold, now replaced (users "
+                      "created-on-5x). A copy of them is kept: /var/wazuh-manager/api/configuration/security/rbac.db.before-import-", out)
+        copies = sorted(glob.glob(self.rbac(self.lab.v5root) + ".before-import-*"))
+        self.assertEqual(len(copies), 2)
+        self.assertEqual(os.stat(copies[-1]).st_mode & 0o777, 0o600)
+        c = sqlite3.connect(copies[-1])
+        self.assertIn(("created-on-5x",), c.execute("SELECT username FROM users").fetchall())
+        c.close()
+        report = open(os.path.join(self.lab.home(self.lab.v5root), "import", "report.md")).read()
+        self.assertIn("The users import replaced the Server API users, roles and policies Wazuh 5.0.0 had, and these are not in the "
+                      "file: users created-on-5x.", report)
+        self.assertIn("rbac.db.before-import-", report.split("## Copies kept to go back", 1)[1])
+
+
 class DashboardsDoNotWaitForTheAlerts(_Lab):
     def test_the_dashboards_are_loaded_when_the_alerts_part_fails(self):
         f, _ = self.export()
@@ -63,6 +103,63 @@ class KeptCopiesNamed(_Lab):
         rc, out = self.import_(f)
         self.assertIn("Kept to go back, root only: /var/wazuh-manager/api/configuration/security/rbac.db.pre-migration", out)
         self.assertEqual(os.stat(os.path.join(self.lab.v5root, "var/wazuh-manager/api/configuration/security/rbac.db.pre-migration")).st_mode & 0o777, 0o600)
+
+
+class OneBrokenGroupFileEndToEnd(_Lab_2):
+    """QA (one group with a malformed agent.conf blocked every agent): the export says it, the import registers every
+    agent and carries the group without that file, and the To do list names the group."""
+
+    def test_every_agent_is_registered_and_the_group_is_named(self):
+        import sqlite3
+        o = os.path.join(self.lab.v4root, "var", "ossec")
+        write(os.path.join(o, "etc", "shared", "bad-xml", "agent.conf"),
+              "<agent_config>\n  <localfile>\n    <location>/var/log/broken.log\n  </localfile>\n</agent_config>\n")
+        c = sqlite3.connect(os.path.join(o, "queue", "db", "global.db"))
+        c.execute("INSERT INTO `group` VALUES (9, 'bad-xml')")
+        c.execute("INSERT INTO belongs VALUES (2, 9, 1)")
+        c.commit()
+        c.close()
+        f, out = self.export()
+        self.assertIn("Group bad-xml: its agent.conf is not well-formed XML (line 4): the import carries the group and its agents "
+                      "without it.", out)
+        out = self.import_ok(f)
+        v5 = self.v5()
+        self.assertEqual(sorted(v5["agents"]), sorted(self.lab.agents))
+        self.assertIn("bad-xml", v5["groups"])
+        report = open(os.path.join(self.lab.home(self.lab.v5root), "import", "report.md")).read()
+        self.assertIn("The agent group bad-xml was carried without its agent.conf, which is not well-formed XML (line 4)", report)
+        self.assertIn("The agent group bad-xml was carried without its agent.conf", out)
+
+
+class AShortEnrollmentPasswordNeverBlocksTheAgents(_Lab_2):
+    """QA: a 4.x enrollment password under 16 bytes (allowed on 4.x, common) stopped the agents part with exit 4 on every
+    run, after Wazuh 4.x was gone. With agents, the import now does as it does without them: the agents are registered
+    with their keys, Wazuh 5.0.0 keeps its own password, and the screen, the report and the To do list say so. The export
+    says it while Wazuh 4.x is still there."""
+
+    def test_the_agents_are_registered_and_the_password_is_said(self):
+        o = os.path.join(self.lab.v4root, "var", "ossec", "etc", "authd.pass")
+        write(o, "Wazuh12345\n")
+        f, out = self.export()
+        self.assertIn("Your enrollment password is 10 characters; Wazuh 5.0.0 needs at least 16, so the import keeps the Wazuh "
+                      "5.0.0 one", out)
+        out = self.import_ok(f)
+        self.assertEqual(sorted(self.v5()["agents"]), sorted(self.lab.agents))
+        self.assertNotIn("BLOCKER", out)
+        self.assertIn("Your Wazuh 4.x enrollment password is 10 characters, shorter than the 16 Wazuh 5.0.0 needs: Wazuh 5.0.0 keeps "
+                      "its own.", out)
+        p5 = os.path.join(self.lab.v5root, "etc", "wazuh-manager", "authd.pass")
+        self.assertFalse(os.path.isfile(p5) and "Wazuh12345" in open(p5).read())
+        report = open(os.path.join(self.lab.home(self.lab.v5root), "import", "report.md")).read()
+        self.assertIn("Your Wazuh 4.x enrollment password was not carried: it is 10 characters, and Wazuh 5.0.0 needs at least 16", report)
+        self.assertIn("the 4.x enrollment password is 10 characters, shorter than the 16 Wazuh 5.0.0 accepts: it is not carried", report)
+
+    def test_a_long_password_is_still_carried(self):
+        """guard"""
+        f, _ = self.export()
+        out = self.import_ok(f)
+        self.assertNotIn("enrollment password was not carried", out)
+        self.assertFalse(os.path.exists(os.path.join(self.lab.home(self.lab.v5root), "import", "enrollment-short.json")))
 
 
 class Import(_Lab_2):
@@ -1342,7 +1439,26 @@ class TheImagesOwnAgentWaitsWithoutTheVariable(_Lab):
         self.assertEqual(rc, 0, out)
         line = ("This machine's own Wazuh agent (wazuh, ID 001) holds an ID your agents need: the import removes it now and "
                 "enrolls it again with a new ID after your agents.")
-        self.assertEqual([l.strip() for l in out.splitlines() if "own Wazuh agent" in l], [line])
+        back = ("This machine's own Wazuh agent (wazuh, ID 001 before) is enrolled again with a new ID: the agent named wazuh "
+                "with the next free ID is this machine's own, not one of yours.")
+        self.assertEqual([l.strip() for l in out.splitlines() if "own Wazuh agent" in l], [line, back])
+
+    def test_a_rerun_after_a_stop_says_the_new_id_is_this_machines_own_agent(self):
+        """E31-ami: a run stopped after it removed the image's agent; the rerun enrolled it again and its screen said
+        nothing about it (the log only), so 003 read as a stranger. The rerun's screen says it now."""
+        self.options("wazuh-manager-internal-options.conf", "authd.purge_delay=0\n")
+        f, _ = self.export()
+        # as the stopped run left it: the agent removed from Wazuh 5.0.0, its keys emptied, the record of it kept
+        self.lab.set_world(lambda w: w["v5"]["agents"].pop("001", None))
+        open(os.path.join(self.lab.v5root, "var", "ossec", "etc", "client.keys"), "w").close()
+        home = os.path.join(self.lab.home(self.lab.v5root), "import")
+        os.makedirs(home, exist_ok=True)
+        open(os.path.join(home, "local-agent-out"), "w").write("001 wazuh %d\n" % (time.time() - 3600))
+        rc, out = self.import_(f, ok=False, **SHORT)
+        self.assertEqual(rc, 0, out)
+        self.assertEqual([l.strip() for l in out.splitlines() if "own Wazuh agent" in l], [
+            "This machine's own Wazuh agent (wazuh, ID 001 before) is enrolled again with a new ID: the agent named wazuh with the "
+            "next free ID is this machine's own, not one of yours."])
 
     def test_an_unexpected_stop_says_why_on_the_screen(self):
         """Any stop outside a step says where it happened, never a bare "Stopped (exit N)"."""

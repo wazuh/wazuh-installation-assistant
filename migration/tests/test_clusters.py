@@ -1073,6 +1073,47 @@ class TheNameIsCheckedOnTheAgentsOwnNode(unittest.TestCase):
             self.assertEqual(FU.cert_missing("wazuh-manager.acme.lab", self.SANS, self.NODES), [])
 
 
+class TheCheckAfterTheUpgradeUsesTheAgentsOwnNodeToo(unittest.TestCase):
+    """E31-ansible: the check before the upgrade used each agent's own node, the check after it (trust-audit) did not:
+    001 and 002 upgraded and connected with verification full, then were reported "upgraded, but it was not seen checking
+    the manager's identity ... not in the listener certificate", "No agent was upgraded", exit 1. Both checks now read the
+    agent's node from the kept fleet facts and agree."""
+    NODES, SANS, FACTS = TheNameIsCheckedOnTheAgentsOwnNode.NODES, TheNameIsCheckedOnTheAgentsOwnNode.SANS, TheNameIsCheckedOnTheAgentsOwnNode.FACTS
+    preflight = TheNameIsCheckedOnTheAgentsOwnNode.preflight
+
+    def audit(self, facts):
+        nodes = {n: {"ip": self.NODES[n]["ip"], "tls": {"listener": {"sans": self.SANS[n]}}} for n in self.NODES}
+        agents = [{"id": i, "name": n, "version": "Wazuh v5.0.0", "status": "active"} for i, n in (("001", "acme-m-01"), ("002", "acme-win-01"))]
+        modes = {"001": {"mode": "full", "ca": "/etc/ca.pem", "dials": ["wazuh-manager.acme.lab"]},
+                 "002": {"mode": "full", "ca": "/etc/ca.pem", "dials": ["wazuh-worker.acme.lab"]}}
+        FU._RESOLVED.clear()
+        buf = io.StringIO()
+        with mock.patch.object(FU, "INDEXER", types.SimpleNamespace(tls_modes=lambda: modes)), \
+                mock.patch.object(FU, "manager_facts", lambda api: {"nodes": nodes}), mock.patch.object(FU, "fleet", lambda api, *x: agents), \
+                mock.patch.object(FU, "_resolve", lambda n: frozenset()), contextlib.redirect_stdout(buf):
+            FU.trust_audit(None, None, facts)
+        FU._RESOLVED.clear()
+        return buf.getvalue()
+
+    def test_the_two_checks_agree_and_the_upgraded_agents_count_as_upgraded(self):
+        self.assertEqual(self.preflight(FU, self.FACTS), (None, None))
+        out = self.audit(self.FACTS)
+        self.assertNotIn("not in the listener certificate", out, out)
+        self.assertIn("verification_mode=full", out)
+
+    def test_a_name_missing_from_its_own_node_is_still_named(self):
+        """guard: the after-check still names a name that is not in its own node's certificate"""
+        facts = json.loads(json.dumps(self.FACTS))
+        facts["002"]["node5"] = "master-5"        # 002's name is in the worker's certificate only
+        out = self.audit(facts)
+        self.assertIn("dials wazuh-worker.acme.lab, not in the listener certificate", out)
+        self.assertNotIn("dials wazuh-manager.acme.lab, not in", out)
+
+    def test_the_command_passes_the_fleet_facts_to_the_audit(self):
+        src = open(os.path.join(SRC, "fleet-upgrade.py")).read()
+        self.assertIn("return trust_audit(api, parse_node_addresses(a.node_address), facts)", src)
+
+
 class TheQuestionsOfOneRunAreCountedTogether(unittest.TestCase):
     """The import asked the Wazuh 5.0.0 dashboard's address, then the SSH access, each titled "Question 1 of 1". One run's
     questions are counted together: "Question 1 of 2" (the SSH access is known to come), then "Question 2 of 2"."""

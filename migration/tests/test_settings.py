@@ -673,13 +673,216 @@ class OneQuestionPerDuplicateInCustomerWords(unittest.TestCase):
             self.assertEqual(INTERNAL.findall(text), [], text)
 
 
+SYSLOG_REMOTE = ("  <remote>\n    <connection>syslog</connection>\n    <port>514</port>\n    <protocol>udp</protocol>\n"
+                 "    <allowed-ips>198.51.100.25/24</allowed-ips>\n  </remote>\n")
+LISTENER_ENTRY = "ossec.conf:/ossec_config[1]/remote[2]"
+
+
+class ARepeatedSectionIsNeverAQuestionNoAnswerCloses(unittest.TestCase):
+    """QA: a second <remote> (syslog) or a second <global> block made the settings part fail: the converter marked the
+    whole repeated section as a duplicate and never used an answer for it, so every answer was refused ("Unused decision
+    ids") and no wazuh-manager.conf was written; the stage then said "0 question(s) open" over that unfinished candidate.
+    Now the first secure <remote> is carried as usual, the syslog one is one question whose only answer (omit) the tool
+    takes and the To do list names, and an option set in two <global> blocks is one duplicate that omit closes."""
+
+    def setUp(self):
+        self.t = tempfile.mkdtemp(prefix="b20-repeat-")
+        self.addCleanup(shutil.rmtree, self.t, True)
+        self.v4 = os.path.join(self.t, "v4")
+        shutil.copytree(os.path.join(FX, "e1x-aio"), self.v4)
+        os.unlink(os.path.join(self.v4, "decisions.json"))
+        conf = os.path.join(self.v4, "ossec.conf")
+        text = open(conf).read()
+        text = text.replace("  </remote>\n", "  </remote>\n\n" + SYSLOG_REMOTE, 1)
+        text = text.replace("</ossec_config>", "  <global>\n    <agents_disconnection_time>20m</agents_disconnection_time>\n  </global>\n</ossec_config>", 1)
+        open(conf, "w").write(text)
+        self.dec = os.path.join(self.t, "decisions.json")
+        SS_6.REFUSED[:] = []
+        SS_6.DECIDED[:] = []
+
+    def plan(self):
+        return quiet(SS_6.main, ["plan", "--v4", self.v4, "--stock", STOCK, "--base", BASE, "--decisions", self.dec,
+                                 "--work", os.path.join(self.t, "work")])
+
+    def answer_day_wait(self):
+        d = json.load(open(self.dec))
+        d["settings"][DAY_WAIT].update(action="replace", value=10, reason="r")
+        json.dump(d, open(self.dec, "w"))
+
+    def test_the_only_question_left_is_a_real_one_and_the_second_round_ends(self):
+        rc, out = self.plan()
+        self.assertEqual(rc, 3, out)
+        self.assertNotIn("REFUSED", out)
+        d = json.load(open(self.dec))["settings"]
+        self.assertEqual([k for k, e in d.items() if e.get("action") is None], [DAY_WAIT], out)
+        e = d[LISTENER_ENTRY]
+        self.assertEqual((e["action"], e["decided_by"], len(e["covers"])), ("omit", "tool", 4))
+        self.assertIn("decided by the tool: the syslog listener of the 4.x ossec.conf (a <remote> receiving syslog on port 514/udp): "
+                      "it is left out. Wazuh 5.0.0 has no syslog listener.", out)
+        self.assertIn("decided by the tool: global/agents_disconnection_time in ossec.conf is set more than once", out)
+        self.answer_day_wait()
+        rc, out = self.plan()
+        self.assertEqual(rc, 0, out)
+        self.assertIn("0 question(s) open", out)
+        self.assertNotIn("REFUSED", out)
+
+    def test_the_candidate_is_written_with_the_secure_listener_only(self):
+        self.plan()
+        self.answer_day_wait()
+        cand = os.path.join(self.t, "cand")
+        rc, out = quiet(SS_6.main, ["convert", "--v4", self.v4, "--stock", STOCK, "--base", BASE, "--decisions", self.dec, "--out", cand])
+        self.assertEqual(rc, 0, out)
+        conf = open(os.path.join(cand, "wazuh-manager.conf")).read()
+        self.assertIn("<port>1514</port>", conf)
+        self.assertNotIn("514</port>\n      <protocol>udp", conf)
+        self.assertNotIn("syslog", conf)
+        self.assertEqual(conf.count("<remote>"), 1)
+
+    def test_the_entries_an_earlier_tool_left_do_not_block(self):
+        """The decisions file of a run with the earlier tool: one grouped entry per repeated option, answered omit, and a
+        reopened entry per copy. A rerun with this tool ends."""
+        old = {"settings": {}}
+        for opt in ("connection", "port", "protocol"):
+            ids = ["ossec.conf:/ossec_config[1]/remote[%d]/%s[1]" % (n, opt) for n in (1, 2)]
+            old["settings"]["ossec.conf:/ossec_config/remote/" + opt] = {"action": "omit", "reason": "r", "decided_by": "tool", "covers": ids}
+            for i in ids:
+                old["settings"][i] = {"action": None, "reason": "", "refused": {"answer": {"action": "omit"}, "why": "Unused decision ids"}}
+        old["settings"][DAY_WAIT] = {"action": "replace", "value": "10", "reason": "r"}
+        json.dump(old, open(self.dec, "w"))
+        rc, out = self.plan()
+        self.assertEqual(rc, 0, out)
+        self.assertNotIn("REFUSED", out)
+
+    def test_a_refused_covering_answer_reopens_its_entry_and_is_never_taken_again(self):
+        """The stage's own guard: a converter that refuses the answer of an entry covering several ids (as the earlier
+        converter did) leaves that entry open, with the refused answer beside it; never "0 question(s) open" over a
+        conversion that did not finish, and the tool does not take the same answer again (it looped 30 times)."""
+        fake = os.path.join(self.t, "fake_converter.py")
+        open(fake, "w").write(textwrap_fake())
+        d = {}
+        rc, out, opened = quiet(SS_6.two_pass, ["python3", fake], d, "settings", os.path.join(self.t, "w"), "manager")[0]
+        self.assertEqual(rc, 2)
+        self.assertEqual(opened, ["ossec.conf:/ossec_config/remote/port"])
+        e = d["settings"]["ossec.conf:/ossec_config/remote/port"]
+        self.assertIsNone(e["action"])
+        self.assertIn("Unused decision ids", e["refused"]["why"])
+        self.assertEqual([k for k in d["settings"] if "[" in k], [])        # no entry per copy that the grouped one hides
+
+    def test_the_to_do_names_the_syslog_listener_and_what_to_do(self):
+        self.plan()
+        d = json.load(open(self.dec))
+        rep = helpers.load(os.path.join(SRC, "report.py"), "b20_report_listener", extra_path=SRC)
+        lines = rep.listeners_left(d)
+        self.assertEqual(lines, ["The syslog listener of the 4.x ossec.conf (a <remote> receiving syslog on port 514/udp) was not "
+                                 "migrated. Wazuh 5.0.0 has no syslog listener. To keep receiving those logs, send them to a syslog "
+                                 "server (rsyslog, for example) that writes them to a file, and read that file with a Wazuh agent."])
+        self.assertEqual(rep.settings_left(d, []), [])       # said once, not again as "the remote settings"
+
+
+BAD_XML = "<agent_config>\n  <localfile>\n    <location>/var/log/broken.log\n  </localfile>\n</agent_config>\n"
+
+
+class OneBrokenGroupFileNeverHoldsTheAgentsBack(unittest.TestCase):
+    """QA: one group whose agent.conf is not well-formed XML (edited by hand; 4.x keeps and serves it) asked a question
+    that every answer failed ("Unused decision ids", 30 rounds) and no agent was registered. Omit is now the only answer
+    and closes it: the group is carried and its agents assigned without that file, the other groups as usual, and the To
+    do list names the group and what to fix."""
+
+    def setUp(self):
+        self.t = tempfile.mkdtemp(prefix="b20-badxml-")
+        self.addCleanup(shutil.rmtree, self.t, True)
+        self.v4 = os.path.join(self.t, "v4")
+        shutil.copytree(os.path.join(FX, "e1x-aio"), self.v4)
+        os.unlink(os.path.join(self.v4, "decisions.json"))
+        self.groups = os.path.join(self.t, "groups4")
+        shutil.copytree(os.path.join(FX, "groups"), self.groups)
+        os.makedirs(os.path.join(self.groups, "bad-xml"))
+        with open(os.path.join(self.groups, "bad-xml", "agent.conf"), "w") as f:
+            f.write(BAD_XML)
+        self.dec = os.path.join(self.t, "decisions.json")
+        SS_6.REFUSED[:] = []
+        SS_6.DECIDED[:] = []
+
+    def plan(self):
+        return quiet(SS_6.main, ["plan", "--v4", self.v4, "--stock", STOCK, "--base", BASE, "--decisions", self.dec,
+                                 "--work", os.path.join(self.t, "work"), "--groups", self.groups])
+
+    def test_the_group_question_is_closed_by_the_tool_and_the_plan_ends(self):
+        rc, out = self.plan()
+        self.assertEqual(rc, 3, out)
+        with open(self.dec) as f:
+            d = json.load(f)
+        for phase in ("groups-pre-upgrade", "groups-post-upgrade"):
+            e = d[phase]["bad-xml"]["agent.conf:/$syntax"]
+            self.assertEqual((e["action"], e["decided_by"]), ("omit", "tool"))
+        self.assertEqual(out.count("decided by the tool: group bad-xml, agent.conf is not well-formed XML (line 4): the group is "
+                                   "carried and its agents assigned, without that file"), 1, out)
+        d["settings"][DAY_WAIT].update(action="replace", value=10, reason="r")
+        with open(self.dec, "w") as f:
+            json.dump(d, f)
+        rc, out = self.plan()
+        self.assertEqual(rc, 0, out)
+        self.assertNotIn("REFUSED", out)
+
+    def test_the_group_pass_carries_the_other_groups_and_leaves_that_file_out(self):
+        self.plan()
+        shared = os.path.join(self.t, "shared")
+        os.makedirs(shared)
+        rc, out = quiet(SS_6.main, ["groups", "--phase", "pre-upgrade", "--groups", self.groups, "--decisions", self.dec,
+                                    "--work", os.path.join(self.t, "gw"), "--shared", shared, "--dry-run"])
+        self.assertEqual(rc, 0, out)
+        res = json.loads(out.strip().splitlines()[-1])
+        self.assertEqual({a["group"]: a["actions"] for a in res["applied"]}["bad-xml"], [])
+        self.assertIn(["upload", "agent.conf"], {a["group"]: a["actions"] for a in res["applied"]}["acme-web"])
+
+    def test_the_cleaner_takes_omit_and_refuses_keep(self):
+        conf = os.path.join(self.groups, "bad-xml", "agent.conf")
+        for action, want in (("omit", 0), ("keep", 1)):
+            dec = os.path.join(self.t, action + ".json")
+            with open(dec, "w") as f:
+                json.dump({"agent.conf:/$syntax": {"action": action, "reason": "r"}}, f)
+            p = subprocess.run(["python3", os.path.join(SRC, "converter", "clean_agent_conf.py"), conf, "--phase", "pre-upgrade",
+                                "--out", os.path.join(self.t, "o-" + action), "--decisions", dec], capture_output=True, text=True)
+            self.assertEqual(p.returncode, want, p.stdout + p.stderr)
+        self.assertFalse(os.path.exists(os.path.join(self.t, "o-omit", "agent.conf")))
+
+    def test_the_to_do_names_the_group_and_what_to_fix(self):
+        self.plan()
+        with open(self.dec) as f:
+            d = json.load(f)
+        rep = helpers.load(os.path.join(SRC, "report.py"), "b20_report_groups", extra_path=SRC)
+        self.assertEqual(rep.group_files_left(d, "/root/wazuh-migrate/import"), [
+            "The agent group bad-xml was carried without its agent.conf, which is not well-formed XML (line 4): its agents get the "
+            "Wazuh 5.0.0 default group settings. Correct the file (a copy: /root/wazuh-migrate/import/groups4/bad-xml/agent.conf) "
+            "and set it on the group in Wazuh 5.0.0 if you need what it set."])
+
+
+def textwrap_fake():
+    """A converter that asks about one option set in two <remote> blocks and refuses any answer for it, as the earlier
+    converter did ("Unused decision ids")."""
+    return (
+        "import json, os, sys\n"
+        "a = sys.argv[1:]\n"
+        "out = a[a.index('--out') + 1]\n"
+        "dec = json.load(open(a[a.index('--decisions') + 1])) if '--decisions' in a else {}\n"
+        "if dec:\n"
+        "    print('Conversion refused: Unused decision ids: check the input fingerprint and option paths.'); sys.exit(1)\n"
+        "os.makedirs(out)\n"
+        "ids = ['ossec.conf:/ossec_config[1]/remote[%d]/port[1]' % n for n in (1, 2)]\n"
+        "rows = [dict(id=i, source='ossec.conf', option=i.split(':', 1)[1], rule='xml.duplicate', action='Duplicate', "
+        "classification='needs_decision', resolved=False) for i in ids]\n"
+        "json.dump({'options': rows}, open(os.path.join(out, 'report.json'), 'w'))\n"
+        "json.dump({i: {'action': None, 'reason': ''} for i in ids}, open(os.path.join(out, 'decisions.required.json'), 'w'))\n"
+        "sys.exit(2)\n")
+
+
 class TheConvertersOwnTests(unittest.TestCase):
     def test_the_converters_own_tests_pass(self):
         p = subprocess.run(["python3", "-m", "unittest", "discover", "-s", "tests", "-t", "."], cwd=os.path.join(SRC, "converter"),
                            env=dict(os.environ, PYTHONDONTWRITEBYTECODE="1"), stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         out = p.stdout.decode()
         self.assertEqual(p.returncode, 0, out[-2000:])
-        self.assertIn("Ran 230 tests", out)
+        self.assertIn("Ran 232 tests", out)
 
 
 class PlanAndDecisions(_Tmp):

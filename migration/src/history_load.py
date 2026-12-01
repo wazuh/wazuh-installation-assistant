@@ -53,6 +53,8 @@ TEMPLATE = PIPELINE = "wazuh-legacy-4x-history"
 POLICY = "wazuh-legacy-4x-retention"
 MARK = {"managed_by": "wazuh-migration-h1", "version": "0.3-m2", "field_map_sha256": MAP_SHA256}
 DAY = re.compile(r"^(.*?)(\d{4})\.(\d{2})\.(\d{2})$")
+MONTH = re.compile(r"^(.*?)(\d{4})\.(\d{2})$")         # a monthly index (Filebeat's wazuh-alerts-4.x-%{+yyyy.MM})
+STAMP = re.compile(r"^(\d{4})-(\d{2})-(\d{2})")
 FINDINGS = ["wazuh-findings-v5*", "wazuh-findings-v5-cloud-services*"]
 
 
@@ -165,24 +167,86 @@ def write_json(path, obj):
 
 
 # ------------------------------------------------------------------------------------------- bundle
+def _day(y, mo, d):
+    """(y, mo, d) as ints when it is a real date, else None."""
+    try:
+        y, mo, d = int(y), int(mo), int(d)
+        calendar.timegm((y, mo, d, 0, 0, 0))
+        return (y, mo, d) if 1 <= mo <= 12 and 1 <= d <= calendar.monthrange(y, mo)[1] else None
+    except (ValueError, TypeError):
+        return None
+
+
 class Bundle:
+    """Every alert index of the file has a month: a daily index (wazuh-alerts-4.x-YYYY.MM.DD) the month of its name, a
+    monthly one (YYYY.MM, a Filebeat rotation by month) that month with its last day as the newest, and an index whose
+    name has no date (weekly, rollover) the month of its newest alert's @timestamp. All its documents go to that month's
+    index, so every alert the file carries is loaded and counted. What is still left out is in `skipped` with its reason
+    (`why`), and said."""
+
     def __init__(self, path):
         self.path = os.path.abspath(path)
         self.man = json.load(open(os.path.join(self.path, "manifest.json")))
         self.months = {}          # "YYYY.MM" -> {"srcs": [index...], "docs": n, "cd": epoch ms of the newest day}
         self.skipped = []
+        self.why = {}             # skipped index -> the reason, in plain words
+        self.src_month = {}       # index -> "YYYY.MM"
         for n, ent in sorted(self.man["indices"].items()):
-            m = DAY.match(n)
-            if not m or "alerts" not in m.group(1):
+            m, mm = DAY.match(n), MONTH.match(n)
+            day = _day(*m.groups()[1:]) if m else None
+            if "alerts" not in n:
                 self.skipped.append(n)
+                self.why[n] = "not an alert index"
                 continue
-            _, y, mo, d = m.groups()
-            e = self.months.setdefault("%s.%s" % (y, mo), {"srcs": [], "docs": 0, "cd": 0})
+            if day is None and mm and _day(mm.group(2), mm.group(3), 1):
+                y, mo = int(mm.group(2)), int(mm.group(3))
+                day = (y, mo, calendar.monthrange(y, mo)[1])
+            if day is None:
+                day = self.newest_day(n, ent)
+            if day is None:
+                if not ent.get("docs_expected"):
+                    continue                     # an empty index whose name has no date: nothing to load
+                self.skipped.append(n)
+                self.why[n] = "its name has no date and no alert in it has a readable @timestamp"
+                continue
+            y, mo, d = day
+            k = "%04d.%02d" % (y, mo)
+            self.src_month[n] = k
+            e = self.months.setdefault(k, {"srcs": [], "docs": 0, "cd": 0})
             e["srcs"].append(n)
             e["docs"] += ent["docs_expected"]
-            e["cd"] = max(e["cd"], calendar.timegm((int(y), int(mo), int(d), 23, 59, 59)) * 1000)
+            e["cd"] = max(e["cd"], calendar.timegm((y, mo, d, 23, 59, 59)) * 1000)
+
+    def newest_day(self, n, ent):
+        """The newest @timestamp day of an index's alerts in the file, read once and kept beside the manifest."""
+        cache = os.path.join(self.path, "undated-index-days.json")
+        try:
+            known = json.load(open(cache))
+        except (OSError, ValueError):
+            known = {}
+        key = "%s %s" % (n, ",".join(f.get("sha256", "") for f in ent.get("files", [])))
+        if key not in known:
+            best = None
+            for f in ent.get("files", []):
+                try:
+                    for _, src in _docs_of_file(self, f):
+                        s = STAMP.match(str(src.get("@timestamp") or src.get("timestamp") or ""))
+                        if s and _day(*s.groups()) and (best is None or s.group(0) > best):
+                            best = s.group(0)
+                except (OSError, ValueError, RuntimeError):
+                    best = None
+                    break
+            known[key] = best
+            try:
+                write_json(cache, known)
+            except OSError:
+                pass
+        s = STAMP.match(known[key] or "")
+        return _day(*s.groups()) if s else None
 
     def month_of(self, index):
+        if index in self.src_month:
+            return self.src_month[index]
         m = DAY.match(index)
         return "%s.%s" % (m.group(2), m.group(3))
 
@@ -294,6 +358,15 @@ def classify_months(api, a, b, j, now_ms, quiet=False):
 
 
 # ------------------------------------------------------------------------------------------ template
+KINDS = ({"text", "match_only_text", "keyword", "wildcard", "constant_keyword"},
+         {"long", "integer", "short", "byte", "double", "float", "half_float", "scaled_float", "unsigned_long"})
+
+
+def type_kind(t):
+    """The kind of an indexer field type: text-like and number types are each one kind; any other type its own."""
+    return next((i for i, k in enumerate(KINDS) if t in k), t)
+
+
 def build_template(api, b, priority, agent_ids, registry=None):
     """WCS field types from the installed findings template; the 4.x mapping (from the bundle) under legacy.alert."""
     types, fset = wcs_types(api)
@@ -309,17 +382,29 @@ def build_template(api, b, priority, agent_ids, registry=None):
     if registry:
         wanted.add("wazuh.agent.groups")   # group stamp
     missing = sorted(w for w in wanted if w not in types)
-    if missing:
-        raise SystemExit("ERROR: not in the installed findings schema (the shape map is for another build): %s" % missing)
     expected = LoaderMapper().spec['target_schema']
-    drift = [w for w in wanted if w in expected and types[w].get('type') != expected[w]['type']]
-    if drift:
-        raise SystemExit("ERROR: installed findings types differ from the tested map: %s" % sorted(drift))
+    drift = sorted(w for w in wanted if w in expected and w in types and types[w].get('type') != expected[w]['type'])
+    # A field the Wazuh 5.0.0 indexer stores in another type of the same kind (text or keyword, one number type or
+    # another) still takes every value: the old alerts are loaded with the indexer's own type, and the difference is said.
+    # A field it lacks, or stores as another kind (a date as text, a number as an address), would refuse documents or
+    # make them unsearchable: then nothing is loaded and the stop says why in plain words.
+    hard = missing + [w for w in drift if type_kind(types[w].get('type')) != type_kind(expected[w]['type'])]
+    if hard:
+        raise SystemExit("STOP: the Wazuh 5.0.0 indexer is a different build from the one this tool was checked with: it %s, so "
+                         "the old alerts cannot be loaded as they should. Nothing of the old alerts was loaded." % "; ".join(
+                             ["has no field %s" % w for w in missing] +
+                             ["stores %s as %s, not %s" % (w, types[w].get('type'), expected[w]['type']) for w in drift if w not in missing
+                              and type_kind(types[w].get('type')) != type_kind(expected[w]['type'])]))
+    for w in drift:
+        out("note: the Wazuh 5.0.0 indexer stores %s as %s (this tool was checked with %s, the same kind of field): the old "
+            "alerts are loaded with the indexer's own type" % (w, types[w].get('type'), expected[w]['type']))
     props = {}
     for w in sorted(wanted):
         leaf = dict(types[w])
         if leaf.get("type") in LENIENT:
             leaf["ignore_malformed"] = True
+        if w in drift and leaf.get("type") == "keyword" and "ignore_above" not in leaf:
+            leaf["ignore_above"] = 8191    # a long value of a text field kept in the alert, not refused (keyword's term limit)
         put_path(props, w, leaf)
     old, extra, df4 = {}, {}, []
     conflicts = []
@@ -440,8 +525,8 @@ def precheck(api, b, a):
     cluster = a.cluster_name or detect_cluster(api)
     if not cluster:
         fails.append("cannot tell the 5.0 cluster name (no native document yet): pass --cluster-name")
-    if b.skipped:
-        out("not alert indices, left in the bundle and not loaded: %s" % ", ".join(b.skipped[:6]))
+    for n in b.skipped:      # said with its count and why, and counted apart (never as loaded)
+        out("NOT LOADED %s: %d alert(s): %s" % (n, b.man["indices"][n].get("docs_expected", 0), b.why.get(n, "not an alert index")))
     if fails:
         for f in fails:
             out("  REFUSE " + f)
@@ -1365,6 +1450,8 @@ def cmd_prove(api, a, b):
             break
         out("  (a history index was deleted while counting: counting again)")
     exp_total = sum(want.values())
+    for n in b.skipped:        # never counted as loaded: said here as at the load
+        out("  info not loaded: %s (%d documents): %s" % (n, b.man["indices"][n].get("docs_expected", 0), b.why.get(n, "not an alert index")))
     if expired:
         out("  info not expected: %s, expired before the load (%d documents, retention %s)" % (
             ", ".join(expired), sum(b.months[k]["docs"] for k in expired), a.retention))

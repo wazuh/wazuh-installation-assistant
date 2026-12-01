@@ -90,7 +90,8 @@ ANSWERS = {
                "replace": "write the value given in \"value\" instead",
                "omit": "remove the option from the group's agent.conf"},
 }
-OMIT_ONLY = ("xml.duplicate", "internal.syntax")     # the converter accepts only omit for these (convert_manager_conf.py)
+OMIT_ONLY = ("xml.duplicate", "internal.syntax", "remote.syslog", "remote.second-listener", "agent.syntax")   # the converter accepts only omit
+LISTENER = ("remote.syslog", "remote.second-listener")   # a <remote> Wazuh 5.0.0 cannot carry: one question for the whole block
 NO_REASON = "no reason given"                        # what the converter's report records for an answer given without one
 DECIDED = []                                         # one line per question with one possible answer, answered by the stage
 
@@ -148,12 +149,20 @@ def tool_decides(e, key, q, group=None):
     ans = list((q or {}).get("answers") or {})
     if len(ans) != 1 or answered(e):
         return False
+    if ((e.get("refused") or {}).get("answer") or {}).get("action") == ans[0]:
+        return False                         # the converter refused that very answer: taking it again would loop
     e.update({"action": ans[0], "decided_by": "tool", "reason": e.get("reason") or "the only possible answer"})
     opt = (q or {}).get("option") or key
     src = (q or {}).get("file") or (key.split(":", 1)[0] if ":" in key else "ossec.conf")
     name = re.sub(r"\[[0-9]+\]", "", opt.replace("/ossec_config/", "", 1)).strip("/")
     where = ("group %s, " % group) if group else ""
-    if (q or {}).get("rule") == "xml.duplicate" or "accepts the option once" in ((q or {}).get("allowed") or ""):
+    if (q or {}).get("rule") == "agent.syntax":
+        DECIDED.append("%sagent.conf is not well-formed XML%s: the group is carried and its agents assigned, without that file "
+                       "(Wazuh 5.0.0 keeps its default agent.conf for the group). Correct the file and set it on the group in Wazuh 5.0.0 "
+                       "if you need what it set" % (where, (" (line %s)" % q["line"]) if q.get("line") else ""))
+    elif (q or {}).get("rule") in LISTENER:
+        DECIDED.append("%s%s: it is left out. %s" % (where, q.get("what_left") or "a <remote> listener in %s" % src, q.get("todo") or ""))
+    elif (q or {}).get("rule") == "xml.duplicate" or "accepts the option once" in ((q or {}).get("allowed") or ""):
         DECIDED.append("%s%s in %s is set more than once; Wazuh 5.0.0 accepts it once, so Wazuh 5.0.0 keeps its own value. Set your value "
                        "again on Wazuh 5.0.0 after the migration if you need it" % (where, name, src))
     elif "has no such section" in ((q or {}).get("allowed") or "") and name.rsplit("/", 1)[-1] == "agent-upgrade":
@@ -181,7 +190,14 @@ def question(name, row):
     if row.get("rule") in OMIT_ONLY:
         ans = {"omit": ans["omit"]}
         q["allowed"] = "omit only: reconcile the 4.x file by hand if the option must stay"
-    import re
+    if row.get("rule") == "agent.syntax":
+        m = re.search(r"at line (\d+)", row.get("action") or "")
+        q["line"] = m.group(1) if m else ""
+        q["asks"] = ("This group's agent.conf is not well-formed XML%s (4.x keeps such a file, but nothing can read or clean it), so it "
+                     "cannot be carried. Answer \"omit\": the group is created and its agents assigned, without this file; Wazuh 5.0.0 "
+                     "keeps its default agent.conf for the group." % ((" (line %s)" % q["line"]) if q["line"] else ""))
+        q["allowed"] = "omit only: the file is not well-formed XML"
+        ans = {"omit": "carry the group and its agents without this agent.conf"}
     m = re.search(r"range (-?[0-9]+)\.\.(-?[0-9]+)", row.get("action") or "")   # the converter's text names the Wazuh 5.0.0 range of the renamed key
     if m:
         q["allowed"] = "an integer from %s to %s (the Wazuh 5.0.0 build's range table)" % m.groups()
@@ -200,7 +216,7 @@ def removed_section(i, row):
     if row.get("rule") == "xml.duplicate":
         opt = re.sub(r"\[[0-9]+\]", "", row.get("option") or "")
         return "%s:%s" % (row.get("source") or i.split(":", 1)[0], opt) if opt else None
-    if row.get("rule") != "xml.remove-section":
+    if row.get("rule") not in ("xml.remove-section",) + LISTENER:
         return None
     parts = (row.get("option") or "").split("/")
     if len(parts) < 4:
@@ -221,6 +237,22 @@ def section_question(name, key, row, n):
                      "on Wazuh 5.0.0 after the migration. One answer covers every copy." % (src, opt, n))
         q["allowed"] = "omit only: Wazuh 5.0.0 accepts the option once"
         q["answers"] = {"omit": "do not carry the option; the Wazuh 5.0.0 file keeps its own value"}
+        return q
+    if (row or {}).get("rule") in LISTENER:
+        m = re.search(r"port (\S+), protocol (\S+?)\)", (row or {}).get("action") or "")
+        pp = "port %s/%s" % m.groups() if m else "its port"
+        if row["rule"] == "remote.syslog":
+            q["what_left"] = "the syslog listener of the 4.x %s (a <remote> receiving syslog on %s)" % (src, pp)
+            q["todo"] = ("Wazuh 5.0.0 has no syslog listener. To keep receiving those logs, send them to a syslog server (rsyslog, for "
+                         "example) that writes them to a file, and read that file with a Wazuh agent")
+        else:
+            q["what_left"] = "the second agent listener of the 4.x %s (a second secure <remote>, on %s)" % (src, pp)
+            q["todo"] = ("Wazuh 5.0.0 has one agent listener, carried from your first <remote>. Agents that connect on %s must use "
+                         "that listener's port" % pp)
+        q["asks"] = "%s cannot be carried: %s. Answer \"omit\" to go on without it. One answer covers the whole block." % (
+            q["what_left"][:1].upper() + q["what_left"][1:], q["todo"])
+        q["allowed"] = "omit only: Wazuh 5.0.0 cannot carry this listener"
+        q["answers"] = {"omit": "do not carry this listener"}
         return q
     sec = re.sub(r"\[[0-9]+\]$", "", q["option"].rsplit("/", 1)[-1])
     q["asks"] = ("Wazuh 5.0.0 has no %s section: the 4.x %s sets it (%d option(s) that differ from the 4.x defaults), and it cannot be "
@@ -392,9 +424,16 @@ def two_pass(args_wo_out, d, name, work, label, group=None):
         if not bad:
             break
         for i in bad:
+            if i not in ans:
+                continue
             why = "the converter refused this answer: %s" % msg.replace("Conversion refused: ", "")
-            REFUSED.append(refuse(d, name, i, why, group) + ": " + why)
-            del ans[i]
+            # an answer that came from the entry covering several ids (a removed section, a duplicate, a listener) is that
+            # entry's: it is the one reopened, never a new entry per id that the covering answer would close again unseen
+            cover = None if answered(s.get(i)) else next((k for k, e in s.items() if isinstance(e, dict) and answered(e)
+                                                          and i in (e.get("covers") or [])), None)
+            REFUSED.append(refuse(d, name, cover or i, why, group) + ": " + why)
+            for j in (s[cover]["covers"] if cover else [i]):
+                ans.pop(j, None)
         shutil.rmtree(out, ignore_errors=True)
         rc, txt, out = _converter_with(args_wo_out, ans, work, label)
     if rc not in (0, 2):
@@ -405,6 +444,13 @@ def two_pass(args_wo_out, d, name, work, label, group=None):
     if len(DECIDED) > before:                # answered by the tool: convert again with those answers in
         shutil.rmtree(out, ignore_errors=True)
         return two_pass(args_wo_out, d, name, work, label, group)
+    if rc == 2 and not opened:
+        # the converter did not finish, yet no question is open: never "0 question(s) open" over files that were not
+        # written, and never "run the same command again" when a rerun ends the same way
+        left = [i for i in required if not answered(s.get(i)) and not group_answer(s, i)] or required
+        raise SystemExit("the settings of %s could not be converted: %d setting(s) stay unresolved although each has an answer "
+                         "(%s). Running the same command again ends the same way." % (
+                             label, len(required), ", ".join(left[:3]) + (" ..." if len(left) > 3 else "")))
     return rc, out, opened
 
 
@@ -465,7 +511,7 @@ def cmd_plan(a):
     explain(d, a.v4, a.stock)
     write_decisions(a.decisions, d)
     print_refused(a.decisions)
-    for line in DECIDED:
+    for line in dict.fromkeys(DECIDED):      # one line per decision, even when two passes took it
         print("decided by the tool: %s." % line)
     if total:
         print("DECISIONS NEEDED: %d question(s) of the settings stage are open in %s (each "
@@ -627,7 +673,7 @@ def cmd_convert(a):
     if not open_:
         raise_disconnection_time(out)
         keep_5x_enrollment(out, a.base)
-    for line in DECIDED:
+    for line in dict.fromkeys(DECIDED):      # one line per decision, even when two passes took it
         print("decided by the tool: %s." % line)
     if open_:
         print("DECISIONS NEEDED: %d settings question(s) open in %s; not staging" % (len(open_), shown(a.decisions)))

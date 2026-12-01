@@ -28,6 +28,11 @@ def group(body):
     return ('<agent_config>' + body + '</agent_config>').encode()
 
 
+def open_rows(report):
+    """The ids still open, the outputs a run without the installed 5.0 file always asks for ($required) aside."""
+    return [r['id'] for r in report.rows if not r['resolved'] and '/$required/' not in r['id']]
+
+
 def row_at(report, suffix):
     return next(r for r in report.rows if r['option'].endswith(suffix))
 
@@ -87,10 +92,50 @@ class ManagerTests(unittest.TestCase):
                 self.assertEqual(r.rows[0]['rule'], 'xml.syntax')
                 self.assertNotIn('DTD-SENSITIVE-VALUE', r.files()['report.md'].decode())
 
-    def test_duplicate_section_refused(self):
+    def test_a_second_secure_remote_is_one_omit_and_the_first_is_carried(self):
+        # 5.0 has one agent listener: the first secure <remote> is converted as usual, the second is rows whose only
+        # answer, omit, closes them (before, no answer closed a repeated section)
         e, r = self.convert('<remote><port>1514</port></remote><remote><port>1515</port></remote>')
-        self.assertIsNone(e)
-        self.assertEqual(sum(x['rule'] == 'xml.duplicate' for x in r.rows), 2)
+        self.assertEqual(e.findtext('remote/legacy/port'), '1514')
+        rows = [x for x in r.rows if x['rule'] == 'remote.second-listener']
+        self.assertEqual([x['option'] for x in rows], ['/ossec_config[1]/remote[2]/port[1]'])
+        self.assertIn('port 1515, protocol tcp', rows[0]['action'])
+        r2 = Report({rows[0]['id']: {'action': 'omit', 'reason': 'r'}})
+        manager.convert_xml(wrap('<remote><port>1514</port></remote><remote><port>1515</port></remote>'), r2)
+        self.assertEqual(open_rows(r2), [])
+        r3 = Report({rows[0]['id']: {'action': 'keep', 'reason': 'r'}})
+        with self.assertRaises(InputError):
+            manager.convert_xml(wrap('<remote><port>1514</port></remote><remote><port>1515</port></remote>'), r3)
+
+    def test_a_syslog_remote_beside_the_secure_one_closes_with_omit(self):
+        body = ('<remote><connection>secure</connection><port>1514</port><protocol>tcp</protocol><queue_size>262144</queue_size></remote>'
+                '<remote><connection>syslog</connection><port>514</port><protocol>udp</protocol><allowed-ips>198.51.100.25/24</allowed-ips></remote>')
+        e, r = self.convert(body)
+        self.assertEqual((e.findtext('remote/legacy/port'), e.findtext('remote/legacy/queue_size')), ('1514', '262144'))
+        rows = [x for x in r.rows if x['rule'] == 'remote.syslog']
+        self.assertEqual(len(rows), 4)
+        self.assertIn('no syslog listener', rows[0]['action'])
+        self.assertIn('port 514, protocol udp', rows[0]['action'])
+        # the secure listener's options are not questions any more (before: every child of both copies was a duplicate)
+        self.assertEqual(open_rows(r), [x['id'] for x in rows])
+        r2 = Report({x['id']: {'action': 'omit', 'reason': 'r'} for x in rows})
+        out = manager.convert_xml(wrap(body), r2)
+        self.assertIsNotNone(out)
+        self.assertEqual(open_rows(r2), [])
+        r2.payload()                                                    # no "Unused decision ids"
+
+    def test_an_option_in_two_global_blocks_is_one_duplicate_that_omit_closes(self):
+        body = ('<global><agents_disconnection_time>10m</agents_disconnection_time><logall>no</logall></global>'
+                '<global><agents_disconnection_time>20m</agents_disconnection_time></global>')
+        e, r = self.convert(body)
+        dup = [x for x in r.rows if x['rule'] == 'xml.duplicate']
+        self.assertEqual([x['option'] for x in dup], ['/ossec_config[1]/global[1]/agents_disconnection_time[1]',
+                                                       '/ossec_config[1]/global[2]/agents_disconnection_time[1]'])
+        r2 = Report({x['id']: {'action': 'omit', 'reason': 'r'} for x in dup})
+        out = ET.fromstring(manager.convert_xml(wrap(body), r2))
+        self.assertEqual(open_rows(r2), [])
+        r2.payload()
+        self.assertIsNone(out.find('global/agents_disconnection_time'))     # the 5.0 file keeps its own value
 
     def test_duplicate_child_held(self):
         e, r = self.convert('<remote><port>1514</port><port>1515</port></remote>')
@@ -662,9 +707,13 @@ class FinalConstraintTests(unittest.TestCase):
         with self.assertRaises(InputError):
             manager.convert_xml(data, r)
 
-    def test_duplicate_globals_cannot_emit_duplicate_document(self):
+    def test_repeated_globals_are_read_as_one_section(self):
+        # as 4.x reads them: one <global> in the output, each option of either block converted as usual
         r = Report()
-        self.assertIsNone(manager.convert_xml(wrap('<global><agents_disconnection_time>1m</agents_disconnection_time></global><global><future>x</future></global>'), r))
+        out = ET.fromstring(manager.convert_xml(wrap('<global><agents_disconnection_time>1m</agents_disconnection_time></global><global><future>x</future></global>'), r))
+        self.assertEqual(len(out.findall('global')), 1)
+        self.assertEqual(out.findtext('global/agents_disconnection_time'), '1m')
+        self.assertEqual(row_at(r, 'future[1]')['classification'], UNKNOWN)
 
     def test_new_master_frequency_zero_stays_disabled(self):
         data = b'{"intervals":{"master":{"metrics_frequency":0}}}'

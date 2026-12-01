@@ -66,6 +66,7 @@ case "$url" in
   *"_cat/indices/wazuh-alerts-4.x-*,wazuh-archives-4.x-*"*) echo 1048576;;
   *"_cat/indices/wazuh-archives-4.x-*"*) python3 -I -c 'import json,sys; w=json.load(open(sys.argv[1])); [print(i) for i in sorted(w["v4"]["indices"]) if i.startswith("wazuh-archives-")]' "$WM_WORLD";;
   *security/user/authenticate*) echo eyFAKETOKEN;;
+  *"_cat/indices/*wazuh-"*"expand_wildcards=all"*) python3 -I -c 'import json,sys; w=json.load(open(sys.argv[1])); k="alerts" if "wazuh-alerts-" in sys.argv[2] else "archives"; print(json.dumps([x for x in w["v4"].get("other_indices", []) if k in x["index"]]))' "$WM_WORLD" "$url";;
   *) echo '{}';;
 esac
 exit 0
@@ -134,6 +135,9 @@ for n, docs in sorted(idx.items()):
                          "files": [{"file": f, "docs": len(rows), "bytes": len(raw), "sha256": hashlib.sha256(raw).hexdigest()}]}
     json.dump({"settings": {"index": {}}, "mappings": {}}, open(os.path.join(out, "indices", n + ".json"), "w"))
     sys.stderr.write("00:00:00 dump: wrote %s docs=%d bytes=%d\n" % (f, len(docs), len(raw)))
+# the closed indices the real dump.py opened for the copy or could not open, as the world says
+man["closed"] = {"reopened": [n for n in w["v4"].get("reopened", []) if any(fnmatch.fnmatchcase(n, p) for p in pats)],
+                 "left": [e for e in w["v4"].get("closed_left", []) if any(fnmatch.fnmatchcase(e["index"], p) for p in pats)]}
 json.dump(man, open(os.path.join(out, "manifest.json"), "w"), indent=1)
 print("dump finished: %d indices" % len(idx))
 ''',
@@ -728,7 +732,11 @@ class Lab:
         h = os.path.join(r, "var", "wazuh-manager")
         write(os.path.join(h, "api", "configuration", "api.yaml"), open(os.path.join(base, "api.yaml")).read())
         os.makedirs(os.path.join(h, "api", "configuration", "security"), exist_ok=True)
-        sqlite3.connect(os.path.join(h, "api", "configuration", "security", "rbac.db")).close()
+        # as Wazuh 5.0.0 installs it: its default users (IDs under 100)
+        c = sqlite3.connect(os.path.join(h, "api", "configuration", "security", "rbac.db"))
+        c.executescript("CREATE TABLE users(id INTEGER PRIMARY KEY, username TEXT, password TEXT);"
+                        "INSERT INTO users VALUES (1, 'wazuh', 'x'), (2, 'wazuh-internal-client', 'y');")
+        c.commit(); c.close()
         os.makedirs(os.path.join(h, "logs"), exist_ok=True)
         open(os.path.join(h, "logs", "wazuh-manager.log"), "w").close()
         for name, body in V5BIN.items():

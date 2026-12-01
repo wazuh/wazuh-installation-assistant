@@ -20,6 +20,7 @@ final delta after the write stop works.
   dump.py --url https://127.0.0.1:9200 --user admin --password-env IDX_PASS --cafile root-ca.pem --out /srv/bundle
 """
 import argparse
+import atexit
 import base64
 import datetime
 import fcntl
@@ -355,6 +356,7 @@ def main():
     ap.add_argument("--page", type=int, default=2000, help="documents per search page")
     ap.add_argument("--level", type=int, default=6, help="gzip level 1-9")
     ap.add_argument("--method", choices=["scroll", "pit"], default="scroll")
+    ap.add_argument("--leave-closed", action="store_true", help="do not open closed indices for the copy (they are listed, not copied)")
     ap.add_argument("--full", action="store_true", help="ignore a previous completed run and export everything again into a new run")
     a = ap.parse_args()
 
@@ -379,12 +381,43 @@ def main():
     log("source: %s %s (cluster %s)" % (info["version"].get("distribution", "?"), info["version"]["number"], info["cluster_name"]))
 
     pats = a.indices + (",wazuh-archives-4.x-*" if a.include_archives else "")
-    _, cat = c.request("GET", "/_cat/indices/%s?format=json&h=index,pri,docs.count,store.size&bytes=b&expand_wildcards=open" % q(pats))
-    names = sorted(x["index"] for x in cat if not x["index"].startswith("."))
+    # closed indices too: a closed 4.x index (closed to save memory, by hand or by a job) is opened for the copy and closed
+    # again; one that cannot be opened is listed in the manifest ("closed"), never left out without a word
+    _, cat = c.request("GET", "/_cat/indices/%s?format=json&h=index,status,pri,docs.count,store.size&bytes=b&expand_wildcards=all" % q(pats))
+    cat = [x for x in cat if not x["index"].startswith(".")]
+    closed = sorted(x["index"] for x in cat if x.get("status") == "close")
+    reopened, left = [], []
+    for n in closed:
+        if a.leave_closed:
+            left.append({"index": n, "why": "closed; not opened for the copy (--leave-closed)"})
+            continue
+        s, o = c.request("POST", "/%s/_open?wait_for_active_shards=1" % q(n), ok=(200, 400, 403, 404, 408, 409, 500), retries=2)
+        if s == 200:
+            reopened.append(n)
+        else:
+            left.append({"index": n, "why": "closed, and it could not be opened for the copy (HTTP %s)" % s})
+            log("NOT COPIED %s: it is closed and could not be opened for the copy (HTTP %s)" % (n, s))
+
+    def close_again():
+        for n in reopened:
+            try:
+                s, _ = c.request("POST", "/%s/_close" % q(n), ok=(200, 400, 404, 500), retries=2)
+            except Exception as e:            # noqa: BLE001 -- said, and the next one is still closed
+                s = str(e)
+            log("%s: closed again%s" % (n, "" if s == 200 else " FAILED (%s): close it by hand: POST /%s/_close" % (s, n)))
+    if reopened:
+        atexit.register(close_again)
+        log("%d closed index(es) opened for the copy, closed again at the end: %s" % (len(reopened), ", ".join(reopened)))
+    names = sorted(x["index"] for x in cat if x.get("status") != "close" or x["index"] in reopened)
     if a.since or a.until:
         names = [n for n in names if (date_of(n) or "") >= (a.since or "") and (date_of(n) or "9999") <= (a.until or "9999")]
     log("%d indices selected" % len(names))
     if not names:
+        if left:
+            mpath0 = os.path.join(out, "manifest.json")
+            m0 = json.load(open(mpath0)) if os.path.exists(mpath0) else {"format": FORMAT, "indices": {}, "runs": []}
+            m0["closed"] = {"reopened": [], "left": left}
+            write_json(mpath0, m0)
         sys.exit("no index matches")
 
     mpath = os.path.join(out, "manifest.json")
@@ -481,6 +514,7 @@ def main():
     _, tpl = c.request("GET", "/_template/wazuh?filter_path=*.index_patterns,*.order,*.settings,*.mappings,*.aliases", ok=(200, 404))
     write_json(os.path.join(out, "templates.json"), tpl)
     manifest.setdefault("bundle_id", hashlib.sha1((info["cluster_uuid"] + repr(plan["started"])).encode()).hexdigest()[:16])
+    manifest["closed"] = {"reopened": reopened, "left": left}
     manifest.update({"format": FORMAT, "source": {"version": info["version"]["number"], "distribution": info["version"].get("distribution"),
                                                   "cluster_name": info["cluster_name"], "cluster_uuid": info["cluster_uuid"]},
                      "updated": time.time(), "last_run": run})

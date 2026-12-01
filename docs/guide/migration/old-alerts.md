@@ -4,6 +4,11 @@ The import loads your Wazuh 4.x alerts (and archives, when Wazuh 4.x had them) i
 Wazuh 5.0.0 dashboard: the import's report says where to look. The archives get the index pattern
 `wazuh-legacy-4x-archives-*`, to read them in Discover.
 
+Every alert index of the file is loaded, whatever its name: a daily index into its month, a monthly one
+(`wazuh-alerts-4.x-2026.10`, from a Filebeat rotation by month) into that month, and one whose name has no date into
+the month of its newest alert. The screen, the report and the count check give the same number. An index the import
+still cannot place is named, with its count and why, and never counted as loaded.
+
 ## How long they are kept
 
 The import keeps the old alerts as long as Wazuh 4.x kept them, counted from the newest day of each month. Its last

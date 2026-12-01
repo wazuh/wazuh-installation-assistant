@@ -6,6 +6,7 @@ import gzip
 import helpers
 import io
 import json
+import contextlib
 import os
 import pty
 import shutil
@@ -18,6 +19,76 @@ import unittest.mock
 
 from cases import (_ScreensLab, _Lab, answer_all, CONSOLE, DEFAULT, LAB_REPORT, MH, MH_2, newer_4x, NF_8 as NF, quiet, quiet_2,
     rmig_server, SHORT, SRC, SYNC_LINE)
+
+
+class EveryRulesetFolderIsCarried(_Lab):
+    """QA: rules and decoders in extra folders the 4.x <ruleset> declares (<rule_dir>etc/rules-extra</rule_dir>,
+    <decoder_dir>etc/decoders-extra</decoder_dir>) were not exported and never named: the export copied etc/rules,
+    etc/decoders and etc/lists only. Every folder, list and include the 4.x <ruleset> declares under /var/ossec/etc is
+    carried at the same place (where the ruleset tool reads it), and what cannot be carried is in the To do list."""
+
+    def test_the_extra_folders_are_in_the_file_and_the_rest_is_said(self):
+        o = os.path.join(self.lab.v4root, "var", "ossec")
+        conf = os.path.join(o, "etc", "ossec.conf")
+        text = open(conf).read()
+        extra = ("    <decoder_dir>etc/decoders-extra</decoder_dir>\n    <rule_dir>etc/rules-extra</rule_dir>\n"
+                 "    <rule_include>etc/one-rule/r.xml</rule_include>\n    <list>etc/lists-extra/bad-hosts</list>\n"
+                 "    <rule_dir>/opt/rules-elsewhere</rule_dir>\n    <decoder_dir>etc/decoders-gone</decoder_dir>\n")
+        with open(conf, "w") as f:
+            f.write(text.replace("    <!-- User-defined ruleset -->\n", "    <!-- User-defined ruleset -->\n" + extra, 1))
+        files = {"etc/decoders-extra/d.xml": "<decoder name=\"x\"><prematch>x</prematch></decoder>\n",
+                 "etc/rules-extra/r1.xml": "<group name=\"x,\"><rule id=\"100601\" level=\"5\"><decoded_as>x</decoded_as><description>x</description></rule></group>\n",
+                 "etc/rules-extra/r2.xml": "<group name=\"x,\"><rule id=\"100602\" level=\"5\"><if_sid>100601</if_sid><description>y</description></rule></group>\n",
+                 "etc/one-rule/r.xml": "<group name=\"z,\"></group>\n", "etc/lists-extra/bad-hosts": "a:b\n",
+                 "etc/lists-extra/bad-hosts.cdb": "cdb\n"}
+        for rel, body in files.items():
+            os.makedirs(os.path.dirname(os.path.join(o, rel)), exist_ok=True)
+            with open(os.path.join(o, rel), "w") as f:
+                f.write(body)
+        f, out = self.export("--only", "ruleset")
+        self.assertIn("PART Your rules: done (", out)
+        into = os.path.join(self.lab.tmp, "open")
+        EF = helpers.load(os.path.join(SRC, "export_file.py"), "b20_ef", extra_path=SRC)
+        with contextlib.redirect_stdout(io.StringIO()):
+            EF.open_file(f, into, None, self.pf)
+        for rel in files:
+            self.assertTrue(os.path.isfile(os.path.join(into, "ruleset-src", rel)), rel)
+        sums = open(os.path.join(into, "ruleset-src", "custom-content.sha256")).read()
+        self.assertIn("etc/rules-extra/r1.xml", sums)
+        for line in ("The rule_dir /opt/rules-elsewhere in the 4.x <ruleset> is outside /var/ossec/etc, so it was not copied",
+                     "The decoder_dir etc/decoders-gone in the 4.x <ruleset> does not exist on Wazuh 4.x"):
+            self.assertIn(line, out)
+        self.assertIn("To do:", out)
+
+
+class RulesKeptOffByTheToolAreNotAsYouChose(unittest.TestCase):
+    """E31-ansible: ruleset-report.md said "not switched on, as you chose" when nobody was asked (the default run takes
+    the tool's recommended answer); report.md said "as the tool recommends". Both say who decided now."""
+
+    def report(self, decided_by):
+        t = tempfile.mkdtemp(prefix="b20-rules-")
+        self.addCleanup(shutil.rmtree, t, True)
+        with open(os.path.join(t, "report.md"), "w") as f:
+            f.write("## Review before activate\n\n| Kind | Rules |\n| --- | --- |\n| migrate | 5 |\n")
+        dec = os.path.join(t, "decisions.json")
+        e = {"id": "activate", "action": "test"}
+        if decided_by:
+            e["decided_by"] = decided_by
+        with open(dec, "w") as f:
+            json.dump({"ruleset-activate": [e]}, f)
+        mh = helpers.load(os.path.join(SRC, "mig_helper.py"), "b20_mh_rules", extra_path=SRC)
+        with contextlib.redirect_stdout(io.StringIO()):
+            p = mh.person_report(t, dec, "off")
+        return open(p).read()
+
+    def test_the_tools_answer_is_said_as_the_tools(self):
+        r = self.report("tool-recommended")
+        self.assertIn("not switched on, as the tool recommends", r)
+        self.assertNotIn("as you chose", r)
+
+    def test_a_persons_answer_stays_as_they_chose(self):
+        """guard"""
+        self.assertIn("not switched on, as you chose", self.report(None))
 
 
 class StockListNotCounted(_Lab):

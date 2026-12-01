@@ -29,3 +29,10 @@ The import adds the alerts written in between and any new agent, and duplicates 
   there is no manager restart for them.
 - When a part does need a restart (new agents, changed users), its line on the screen says so. Connected agents
   reconnect within seconds.
+
+**Server API users made on Wazuh 5.0.0.** The users part puts the Wazuh 4.x Server API users, roles and policies in
+place of the ones Wazuh 5.0.0 has. A user, role, policy or security rule you made on Wazuh 5.0.0 between two imports
+(or that an import of another Wazuh 4.x brought) is not kept. So make them after the last import, or import the last
+file without users (`--only` without `users`). Each import keeps the Wazuh 5.0.0 database it replaces,
+`/var/wazuh-manager/api/configuration/security/rbac.db.before-import-<time>` (root only), and names on the screen and in
+"To do later" what it held that the file does not, so nothing goes without a word.

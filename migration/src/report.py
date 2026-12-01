@@ -467,6 +467,41 @@ def redo_line(names):
         ", ".join([first] + names[1:-1]), names[-1])
 
 
+def listeners_left(d):
+    """A 4.x <remote> Wazuh 5.0.0 cannot carry (a syslog listener, a second agent listener): one line each, what was left
+    out and what to do (settings_stage.py section_question words it)."""
+    out = []
+    secs = [d.get("settings")] + [(nd or {}).get("settings") for _, nd in sorted((d.get("nodes") or {}).items()) if isinstance(nd, dict)]
+    for sec in secs:
+        for _, e in sorted((sec or {}).items()):
+            q = e.get("question") if isinstance(e, dict) else None
+            if not isinstance(q, dict) or q.get("rule") not in ("remote.syslog", "remote.second-listener") or e.get("action") != "omit":
+                continue
+            w = q.get("what_left") or "a listener of the 4.x ossec.conf"
+            t = "%s was not migrated. %s." % (w[:1].upper() + w[1:], (q.get("todo") or "").rstrip("."))
+            if t not in out:
+                out.append(t)
+    return out
+
+
+def group_files_left(d, home=""):
+    """A group whose 4.x agent.conf is not well-formed XML: carried without it (settings_stage.py, rule agent.syntax). One
+    line per group: which group, what it means for its agents, and what to fix."""
+    out, seen = [], set()
+    for phase in ("groups-pre-upgrade", "groups-post-upgrade"):
+        for g, ent in sorted((d.get(phase) or {}).items()):
+            for _, e in sorted((ent or {}).items() if isinstance(ent, dict) else []):
+                q = e.get("question") if isinstance(e, dict) else None
+                if g in seen or not isinstance(q, dict) or q.get("rule") != "agent.syntax" or e.get("action") != "omit":
+                    continue
+                seen.add(g)
+                copy = os.path.join(home, "groups4", g, "agent.conf") if home else ""
+                out.append("The agent group %s was carried without its agent.conf, which is not well-formed XML%s: its agents get the "
+                           "Wazuh 5.0.0 default group settings. Correct the file%s and set it on the group in Wazuh 5.0.0 if you need what "
+                           "it set." % (g, (" (line %s)" % q["line"]) if q.get("line") else "", (" (a copy: %s)" % copy) if copy else ""))
+    return out
+
+
 def rules_left(d):
     """The custom rules the import left out (they build on a 4.x stock rule or decoder Wazuh 5.0.0 does not have)."""
     rs = d.get("ruleset") if isinstance(d.get("ruleset"), dict) else {}
@@ -578,7 +613,7 @@ def windows_line(facts, now, up):
     return []
 
 
-TODO_GROUPS = ("agents.notloaded", "settings", "ruleset", "alerts.retention", "archives.retention", "dashboards.left", "users.left",
+TODO_GROUPS = ("agents.notloaded", "users", "settings", "ruleset", "alerts.retention", "archives.retention", "dashboards.left", "users.left",
                "alerts.left", "archives.left", "settings.agent000", "agents")
 
 
@@ -617,6 +652,30 @@ def enrollment_todo(bundle, home=""):
             "manager's address your agents use> --max-uses 1"]
 
 
+def users_todo(home):
+    """The users import replaced Server API users, roles or policies made on Wazuh 5.0.0 (migrate.sh rbac_replaced): which,
+    where the copy is, and how to get them back."""
+    r = jload(os.path.join(home, "users-replaced.json")) if home else None
+    if not isinstance(r, dict) or not r.get("replaced"):
+        return []
+    what = "; ".join("%s %s" % (w, ", ".join(v)) for w, v in r["replaced"].items())
+    return ["The users import replaced the Server API users, roles and policies Wazuh 5.0.0 had, and these are not in the file: %s. "
+            "Create them again on Wazuh 5.0.0 (Server management > Security), or read them from the copy kept before the import, "
+            "%s (a SQLite database, root only)." % (what, r.get("copy", "rbac.db.before-import-*"))]
+
+
+def password_todo(home):
+    """The 4.x enrollment password was shorter than the 16 bytes Wazuh 5.0.0 accepts, so the agents were loaded without it
+    (migrate.sh pw_short): what that means for an agent that still enrolls."""
+    k = jload(os.path.join(home, "enrollment-short.json")) if home else None
+    if not isinstance(k, dict):
+        return []
+    return ["Your Wazuh 4.x enrollment password was not carried: it is %s characters, and Wazuh 5.0.0 needs at least 16, so Wazuh "
+            "5.0.0 kept its own, in /etc/wazuh-manager/authd.pass. Your agents already registered are not affected. An agent that "
+            "still enrolls needs that password, or a one-time token: sudo /var/wazuh-manager/bin/wazuh-manager-authd "
+            "--create-enrollment-token --address <the manager's address your agents use> --max-uses 1" % k.get("bytes", "fewer than 16")]
+
+
 def cmd_import_end(summary_path, *kept):
     home, state, bundle = env("IMPORT_HOME"), env("STATE"), env("BUNDLE_DIR")
     cmd = env("WM_SELF_CMD", "./wazuh-migrate.sh")
@@ -649,6 +708,7 @@ def cmd_import_end(summary_path, *kept):
         if redo:
             todo.append(redo_line(redo))
         todo += left
+        todo += listeners_left(dec)
         todo += enrollment_todo(bundle, home)
         groups["settings"], todo = todo, []
         # B11 (E23-cluster-deb D5): "New events are not archived" asks nothing of the person: the report's "What was
@@ -688,6 +748,10 @@ def cmd_import_end(summary_path, *kept):
     if "agents" in loaded and not os.path.exists(os.path.join(bundle, "identity-noagents", "MANIFEST")):
         groups["agents"] = agents_todo(cmd, cluster, env("NODES_FILE"), ip, state, os.path.join(home, "preflight", "fleet-facts.json"),
                                        env("WM_HOST_ADDRS").split())
+    if "agents" in loaded:
+        groups["agents"] = (groups.get("agents") or []) + password_todo(home) + group_files_left(dec, home)
+    if "users" in loaded:
+        groups["users"] = users_todo(home)
     todo = todo_union(home, groups, sel)
     # the report: one file, the import's section (and the agent upgrade's, when one ran)
     when = time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime())
@@ -933,6 +997,8 @@ def cmd_export_end(summary_path, out_file, size, stopped):
         s = n.get("summary") or ""
         if n and not n.get("carried") and not s.startswith("not asked for") and "no archive indices" not in s:
             todo.append("%s were not copied: %s." % (NAMES[p], re.sub(r"^the ", "the ", s).rstrip(".")))
+    # what a part could not take although it was carried (a closed index, an index outside the names the tool carries)
+    todo += [l.strip() for l in read(os.path.join(env("STATE"), "export-todo.txt")).splitlines() if l.strip() and l.strip() not in todo]
     src = fmt.get("source") or {}
     r = ["# Wazuh 4.x export: report", "",
          "Wazuh %s on %s, exported %s. The file: %s (%s). The whole output of this run: %s" % (

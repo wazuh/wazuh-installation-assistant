@@ -59,6 +59,25 @@ decided for you, where to look in the dashboard, the copies kept to go back, and
 machine. It links the settings and ruleset reports. See
 [Troubleshooting and exit codes](troubleshooting.md#the-screen-the-reports-and-the-logs).
 
+## What the import cannot carry
+
+These never stop the import. Each one is one line on the screen and one in "To do later":
+
+- **An enrollment password shorter than 16 characters.** Wazuh 4.x accepts it, Wazuh 5.0.0 does not. Your agents are
+  registered with their IDs and keys and do not need it. Wazuh 5.0.0 keeps its own password,
+  `/etc/wazuh-manager/authd.pass`: an agent that still enrolls needs it, or a one-time token (the line gives the
+  command).
+- **A group whose `agent.conf` is not well-formed XML** (edited by hand; Wazuh 4.x keeps such a file). The group is
+  created and its agents are in it, without that file: they get the Wazuh 5.0.0 default group settings. The line names
+  the group and where a copy of the file is, to correct it and set it on the group in Wazuh 5.0.0.
+- **A second `<remote>` in `ossec.conf`.** The agents' listener is carried from the first secure `<remote>`. Wazuh 5.0.0
+  has no syslog listener, so a `<remote>` that receives syslog (from firewalls and network devices) is left out. To
+  keep receiving those logs, send them to a syslog server (rsyslog, for example) that writes them to a file, and read
+  that file with a Wazuh agent. A second agent listener is left out too: Wazuh 5.0.0 has one. A setting written in
+  two `<ossec_config>` blocks is one setting, as Wazuh 4.x reads it.
+- **Server API users, roles and policies made on Wazuh 5.0.0** before a later import: see
+  [Export again](export-again.md).
+
 ## The agents come in last
 
 **The agents come in last.** A Wazuh 5.0.0 manager restart drops what it received in its last seconds, and Wazuh 5.0.0

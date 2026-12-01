@@ -60,6 +60,23 @@ The screen ends with:
 - the next step,
 - the report file, `/root/wazuh-migrate/export-<time>/report.md`. It says what was carried and what was not.
 
+When something cannot be copied, a "To do" list after the next step says what and how to carry it:
+
+- A **closed** alert or archive index (closed to save memory) is opened for the copy and closed again, in one line. One
+  that cannot be opened is listed, with the command to open it, then export again.
+- An alert or archive index whose name is outside `wazuh-alerts-4.x-*` and `wazuh-archives-4.x-*` (another prefix, a
+  copy restored from a snapshot) is listed with its size: the tool carries those names only.
+- Your rules, decoders and lists are carried from every folder and file the Wazuh 4.x `<ruleset>` names under
+  `/var/ossec/etc` (`<rule_dir>`, `<decoder_dir>`, `<list>`, `<rule_include>`, `<decoder_include>`), not only from
+  `etc/rules`, `etc/decoders` and `etc/lists`. One outside `/var/ossec/etc`, or one that does not exist, is listed.
+
+Two things are said while Wazuh 4.x is still there, in one line each and in the report:
+
+- An enrollment password (`/var/ossec/etc/authd.pass`) shorter than 16 characters: Wazuh 5.0.0 needs 16, so the import
+  keeps the Wazuh 5.0.0 password (see [Import](import.md#what-the-import-cannot-carry)). To carry yours, make it longer on
+  Wazuh 4.x and on the agents that enroll with it, then export again.
+- A group whose `agent.conf` is not well-formed XML: the import carries the group and its agents without that file.
+
 ## Start Wazuh 4.x again, if you need it
 
 If you install Wazuh 5.0.0 on new machines and need Wazuh 4.x running meanwhile, start it again with the command the

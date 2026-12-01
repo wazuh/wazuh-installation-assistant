@@ -13,7 +13,7 @@ import xml.etree.ElementTree as ET
 from urllib.parse import urlsplit
 
 from migration_common import (CARRY, CHANGE, DROP, NONE, DECIDE, UNKNOWN, GUIDE, InputError,
-                              Report, load_decisions, options, parse_xml, write_run, xml_bytes)
+                              Node, Report, load_decisions, options, parse_xml, write_run, xml_bytes)
 import c4_ext
 
 # run context. base = installed 5.0 files (c4_ext.Base), stock = stock 4.x files (c4_ext.Stock),
@@ -261,6 +261,72 @@ def c4_rule(path, value):
     return None
 
 
+def remote_connection(n):
+    """The kind of a 4.x <remote>: its <connection> (secure when absent, the 4.x default)."""
+    c = next((x for x in n.children if x.tag == 'connection'), None)
+    return ((c.text if c is not None else '') or 'secure').strip()
+
+
+def listener_left(report, source, n, first):
+    """Rows for a <remote> 5.0 cannot carry: a listener that is not the agents' secure one (syslog), or a second secure
+    listener. Omit is the only answer, and it closes them; the port and protocol are said, not secret."""
+    def child(tag):
+        return next((x.text for x in n.children if x.tag == tag and x.text), '')
+    conn = remote_connection(n)
+    if conn != 'secure':
+        port, proto = child('port') or '514', child('protocol') or 'udp'
+        rule = 'remote.syslog'
+        action = ('5.0 has no %s listener: this <remote> (connection %s, port %s, protocol %s) cannot be carried. Omit acknowledges '
+                  'it; to keep receiving those logs, have a syslog server write them to a file that a Wazuh agent reads.'
+                  % (conn, conn, port, proto))
+    else:
+        port, proto = child('port') or '1514', child('protocol') or 'tcp'
+        rule = 'remote.second-listener'
+        action = ('5.0 has one agent listener, carried from the first secure <remote> (%s); this second one (port %s, protocol %s) '
+                  'cannot be carried. Omit acknowledges it; agents that use this port must use the first one\'s port.'
+                  % (first.path.rsplit('/', 1)[-1] if first is not None else 'none', port, proto))
+    for path, value, _ in options(n):
+        row = report.add(source, path, DECIDE, section('remote-section'), action, value, rule)
+        choice = report.decide(row, value)
+        if choice and choice[0] != 'omit':
+            raise InputError('This <remote> cannot be carried to 5.0; only omit is accepted.')
+
+
+def repeated_sections(nodes, report, source):
+    """The top-level sections to convert, with each repeated one handled (see convert_xml): the <remote> listeners 5.0
+    cannot carry become rows of their own, the other repeated admitted sections one section with every copy's children
+    (their own paths kept, so each option keeps its id)."""
+    remotes = [n for n in nodes if n.tag == 'remote']
+    secure = [n for n in remotes if remote_connection(n) == 'secure']
+    first = secure[0] if secure else None
+    for n in remotes:
+        if n is not first:
+            listener_left(report, source, n, first)
+    nodes = [n for n in nodes if n.tag != 'remote' or n is first]
+    counts = collections.Counter(n.tag for n in nodes if n.tag in ACCEPTED)
+    merged, out = {}, []
+    for n in nodes:
+        if counts[n.tag] < 2:
+            out.append(n)
+            continue
+        v = merged.get(n.tag)
+        if v is None:
+            v = merged[n.tag] = Node(n.tag, n.attrs, n.start, n.line)
+            v.path, v.end, v.self_closing = n.path, n.end, False
+            v.children, v.parts = list(n.children), list(n.parts)
+            out.append(v)
+            continue
+        v.children += n.children
+        v.parts += n.parts
+        for key, value in n.attrs.items():
+            if key in v.attrs:
+                row = report.add(source, n.path + '/@' + key, UNKNOWN, section('strict-xml'), 'Attribute is not specified; omitted pending review.', value, 'xml.attribute')
+                report.decide(row, value)
+            else:
+                v.attrs[key] = value
+    return out
+
+
 def convert_xml(data, report, source='ossec.conf'):
     if isinstance(data, str):
         data = data.encode('utf-8')
@@ -278,12 +344,12 @@ def convert_xml(data, report, source='ossec.conf'):
                'Rename root to wazuh_config; combine sibling 4.x roots into one, preserving section order.', rule='xml.root', option=False)
     nodes = [c for root in roots for c in root.children]
     CTX['standalone'] = any(c.tag == 'disabled' and c.text == 'yes' for n in nodes if n.tag == 'cluster' for c in n.children)
-    counts = collections.Counter(n.tag for n in nodes if n.tag in ACCEPTED)
-    # Repeated globals that contain only removed options can be omitted safely.
-    global_kept = [n for n in nodes if n.tag == 'global' and any(c.tag not in GLOBAL_REMOVED | {'white_list'} for c in n.children)]
-    duplicates = {k for k, v in counts.items() if v > 1 and k != 'global'}
-    if len(global_kept) > 1:
-        duplicates.add('global')
+    # A section 4.x reads more than once (a second <ossec_config> block, a second <remote> for syslog) is never a
+    # question that no answer can close. A <remote> that is not the agents' secure listener (syslog), and any secure
+    # <remote> after the first, are rows of their own whose only answer is omit (5.0 has one agent listener and no
+    # syslog listener); the other repeated sections are read as one section, as 4.x reads them, so an option set in
+    # one copy is converted as usual and an option set in several copies is one duplicate whose answer, omit, applies.
+    nodes = repeated_sections(nodes, report, source)
     out = ET.Element('wazuh_config')
     for root in roots:
         for key, value in root.attrs.items():
@@ -320,10 +386,6 @@ def convert_xml(data, report, source='ossec.conf'):
                     if choice and choice[0] != 'omit':
                         raise InputError('A section outside the nine admitted manager sections cannot be kept; omit it or normalize a working copy.')
             continue
-        if top in duplicates:
-            report.subtree(source, n, DECIDE, section('strict-xml'), 'Duplicate section; reconcile a working copy before rerunning. No section occurrence was selected.', 'xml.duplicate')
-            continue
-
         def visit(node, tags, parent_force=False):
             attrs = {}
             for key, value in node.attrs.items():
@@ -334,10 +396,10 @@ def convert_xml(data, report, source='ossec.conf'):
             if node.children:
                 e = ET.Element(node.tag, attrs)
                 seen = collections.Counter(c.tag for c in node.children)
-                repeatable = (tags == ['indexer', 'hosts'] or tags == ['indexer', 'ssl', 'certificate_authorities'] or tags == ['cluster', 'nodes']
-                              or (tags == ['global'] and set(c.tag for c in node.children) == {'white_list'}))
+                repeatable = (tags == ['indexer', 'hosts'] or tags == ['indexer', 'ssl', 'certificate_authorities'] or tags == ['cluster', 'nodes'])
                 for child in node.children:
-                    dup = seen[child.tag] > 1 and not repeatable
+                    # white_list is a list in 4.x: each entry is its own option, however many there are
+                    dup = seen[child.tag] > 1 and not repeatable and not (tags == ['global'] and child.tag == 'white_list')
                     v = visit(child, tags + [child.tag], parent_force or dup)
                     if v is not None:
                         e.append(v)
@@ -392,9 +454,6 @@ def convert_xml(data, report, source='ossec.conf'):
                 if len(legacy):
                     e.insert(0, legacy)
             out.append(e)
-    # Never emit an invalid duplicate document; normalize on a copy first.
-    if duplicates:
-        return None
     if CTX['base'] is not None:
         return c4_finish(out, report, source, nodes)
     for top, child, validator in [('cluster', 'key', lambda x: bool(re.fullmatch('[A-Za-z0-9]{32}', x))),

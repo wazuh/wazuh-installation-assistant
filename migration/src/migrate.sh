@@ -786,6 +786,8 @@ ex_check() { # what the export needs; refuses in one plain line
        else echo all-in-one > "$STATE/deployment"; fi;;
   esac
   python3 -I -c 'import sys; sys.exit(sys.version_info < (3, 8))' || refuse "python3 3.8 or later is needed"
+  # a FIPS host refuses some hashes: tried before Wazuh 4.x is stopped, never found after it
+  python3 "$HELPER" hash-check > "$LOGS/hash-check.txt" 2>&1 || refuse "$(sed -n 's/^REFUSED: //p' "$LOGS/hash-check.txt" | head -n1)"
   python3 "$HERE/export_file.py" selftest --work "$WORK_DIR" > "$LOGS/gpg-selftest.txt" 2>&1 || refuse "$(grep -h 'REFUSED' "$LOGS/gpg-selftest.txt" | sed 's/^REFUSED: //' | head -n1 || echo "gpg does not work on this machine")"
 }
 ex_out_check() { # the export file: never where the 4.x removal deletes or a reboot empties, never over another file
@@ -905,11 +907,31 @@ ex_agents() {
     find "$snap/etc/shared/$g" -maxdepth 1 -type f ! -name merged.mg -exec cp -p {} "$BUNDLE_DIR/groups4/$g/" \; ; done
   # the md5 of each group's merged.mg: what a 4.x agent of the group holds and compares at each connection; the import
   # checks Wazuh 5.0.0 reports the same before any agent comes in (another sum makes the agent reload and drop what it kept)
-  python3 -I -c 'import hashlib, json, os, sys
+  python3 "$HELPER" merged-sums "$snap/etc/shared" > "$BUNDLE_DIR/groups4-merged.json" 2> "$LOGS/merged-sums.log" \
+    || { rm -f "$BUNDLE_DIR/groups4-merged.json"; echo "WARN the group files' checksums could not be read: the import does not compare them ($(tail -n1 "$LOGS/merged-sums.log"))"; }
+  # an enrollment password Wazuh 5.0.0 refuses (under 16 bytes): said now, while Wazuh 4.x is still here
+  if [ -s "$snap/etc/authd.pass" ]; then local pn; pn=$(pw_bytes "$snap/etc/authd.pass")
+    if [ "$pn" -lt 16 ]; then
+      echo "WARN your enrollment password (/var/ossec/etc/authd.pass) is $pn characters; Wazuh 5.0.0 needs at least 16, so the import keeps the Wazuh 5.0.0 password and agents that still enroll need that one. To carry yours, lengthen it on Wazuh 4.x (and on the agents that enroll with it), then export again"
+      echo "screen: Your enrollment password is $pn characters; Wazuh 5.0.0 needs at least 16, so the import keeps the Wazuh 5.0.0 one (your agents are registered with their keys and do not need it)."; fi; fi
+  # a group file 4.x keeps although it is not well-formed (edited by hand): said now; the import carries the group without it
+  python3 -I - "$BUNDLE_DIR/groups4" <<'PY' || true
+import os, sys
+from xml.parsers import expat
 d = sys.argv[1]
-print(json.dumps({g: hashlib.md5(open(os.path.join(d, g, "merged.mg"), "rb").read()).hexdigest()
-                  for g in sorted(os.listdir(d)) if os.path.isfile(os.path.join(d, g, "merged.mg"))}, indent=1, sort_keys=True))' \
-    "$snap/etc/shared" > "$BUNDLE_DIR/groups4-merged.json" 2>/dev/null || rm -f "$BUNDLE_DIR/groups4-merged.json"
+for g in sorted(os.listdir(d)):
+    f = os.path.join(d, g, "agent.conf")
+    if not os.path.isfile(f):
+        continue
+    p = expat.ParserCreate()
+    try:
+        p.Parse(b"<r>" + open(f, "rb").read() + b"</r>", True)
+    except expat.ExpatError as e:
+        w = ("group %s: its agent.conf is not well-formed XML (line %d): the import carries the group and its agents without it. "
+             "To carry it, correct /var/ossec/etc/shared/%s/agent.conf and export again" % (g, e.lineno, g))
+        print("WARN " + w)
+        print("screen: " + w[:1].upper() + w[1:] + ".")
+PY
   rm -rf "$snap"
   # the old alerts' group stamp needs each agent's id, name and groups
   [ ! -s "$BUNDLE_DIR/identity/manifest.json" ] || python3 -I - "$BUNDLE_DIR/identity/manifest.json" "$BUNDLE_DIR/history-registry.json" <<'PY'
@@ -998,7 +1020,52 @@ ex_ruleset() { # what the ruleset tool reads at import: your own rules, decoders
   local d="$BUNDLE_DIR/ruleset-src" n
   rm -rf "$d"; mkdir -p "$d/etc"
   cp -a $V4/etc/rules $V4/etc/decoders $V4/etc/lists "$d/etc/"; cp -f $V4/etc/ossec.conf "$d/etc/"; cp -a $V4/ruleset "$d/ruleset"
-  ( cd "$d" && find etc/rules etc/decoders etc/lists -type f -print0 | sort -z | xargs -0 -r sha256sum ) > "$d/custom-content.sha256"
+  # every other folder or file the 4.x <ruleset> declares (rule_dir, decoder_dir, list, rule_include, decoder_include),
+  # at the same place under etc/, where the ruleset tool reads it; what cannot be carried is said, never skipped
+  local extra; extra=$(python3 -I - "$V4" "$d" "$STATE/export-todo.txt" <<'PY'
+import os, re, shutil, sys
+v4, d, todo_p = sys.argv[1:4]
+text = open(os.path.join(v4, "etc", "ossec.conf"), errors="replace").read()
+text = re.sub(r"<!--.*?-->", "", text, flags=re.S)
+seen, carried, todo = [], [], []
+for blk in re.findall(r"<ruleset>(.*?)</ruleset>", text, re.S):
+    for tag, val in re.findall(r"<(rule_dir|decoder_dir|list|rule_include|decoder_include)(?:\s[^>]*)?>\s*([^<]*?)\s*</\1>", blk):
+        p = val.strip()
+        if not p or (tag, p) in seen:
+            continue
+        seen.append((tag, p))
+        rel = os.path.relpath(p, v4) if os.path.isabs(p) else os.path.normpath(p)
+        if rel.startswith("..") or not (rel.startswith("etc/") or rel.startswith("ruleset/")):
+            todo.append("The %s %s in the 4.x <ruleset> is outside /var/ossec/etc, so it was not copied: copy its rules, decoders "
+                        "or lists into /var/ossec/etc/rules, etc/decoders or etc/lists on Wazuh 4.x, then export again." % (tag, p))
+            continue
+        if rel.startswith("ruleset/") or rel.split("/")[:2] in (["etc", "rules"], ["etc", "decoders"], ["etc", "lists"]):
+            continue          # copied whole already
+        src = os.path.join(v4, rel)
+        srcs = [src] + ([src + ".cdb"] if tag == "list" and os.path.isfile(src + ".cdb") else [])
+        if not os.path.exists(src):
+            todo.append("The %s %s in the 4.x <ruleset> does not exist on Wazuh 4.x, so nothing was copied from it (Wazuh 4.x "
+                        "loads nothing from it either)." % (tag, p))
+            continue
+        for s in srcs:
+            dst = os.path.join(d, os.path.relpath(s, v4))
+            os.makedirs(os.path.dirname(dst), exist_ok=True)
+            if os.path.isdir(s):
+                shutil.copytree(s, dst, symlinks=False, dirs_exist_ok=True)
+            else:
+                shutil.copy2(s, dst)
+        carried.append(rel)
+with open(todo_p, "a") as f:
+    for line in todo:
+        print("not copied: " + line)
+        f.write(line + "\n")
+print("EXTRA " + " ".join(carried))
+PY
+) || extra=""
+  printf '%s\n' "$extra" | grep -v '^EXTRA ' || true
+  extra=$(sed -n 's/^EXTRA //p' <<<"$extra")
+  [ -z "$extra" ] || echo "carried from the 4.x <ruleset> too: ${extra// /, }"
+  ( cd "$d" && find etc/rules etc/decoders etc/lists $extra -type f -print0 | sort -z | xargs -0 -r sha256sum ) > "$d/custom-content.sha256"
   # the lists the 4.x package itself ships (and their compiled .cdb) are copied for the ruleset tool but not counted as
   # yours (E14: a stock list was counted among "your own rules")
   n=$(grep -v -E '  etc/lists/(audit-keys|security-eventchannel|amazon/aws-(eventnames|sources)|malicious-ioc/(malicious-ip|malicious-domains|malware-hashes))(\.cdb)?$' "$d/custom-content.sha256" | grep -c . || true)
@@ -1036,12 +1103,66 @@ cut_words() { # cut_words "<time> <after> <indices cut>" <what>: the part's word
   { [ "${c:-0}" -gt 0 ] || [ "${a:-0}" -gt 0 ]; } 2>/dev/null && [ "$t" != - ] || return 0
   printf '; %s written after %s%s are not in the file' "$2" "$(sed 's/T/ /; s/:[0-9][0-9]Z$/ UTC/' <<<"$t")" "$([ "${a:-0}" -gt 0 ] && echo " (about $a)")"; }
 docs_of() { python3 -I -c 'import json,sys; m=json.load(open(sys.argv[1])); print("%d %d" % (sum(e["docs_expected"] for e in m["indices"].values()), len(m["indices"])))' "$1/manifest.json" 2>/dev/null || echo "0 0"; }
+ex_todo() { # ex_todo "<line>": one line of the export's To do list (report.md and the screen's end), each once
+  grep -qxF -- "$1" "$STATE/export-todo.txt" 2>/dev/null || printf '%s\n' "$1" >> "$STATE/export-todo.txt"; }
+ex_left_indices() { # ex_left_indices <dump dir> <alert|archive>: the indices of that kind the copy did not take, never silent:
+  # closed ones it could not open (dump.py lists them), and ones whose name is outside wazuh-<kind>s-4.x-* (another
+  # prefix, a restored copy) that the dashboard's wazuh-<kind>s-* pattern still shows; prints "; not copied: ..." words
+  local cat; cat=$(idx4 GET "/_cat/indices/*wazuh-$2s-*?format=json&h=index,status,docs.count,store.size&bytes=b&expand_wildcards=all" 2>/dev/null) || cat="[]"
+  LEFT_CAT="$cat" python3 -I - "$1/manifest.json" "$2" "$STATE/export-todo.txt" <<'PY'
+import json, os, sys
+man_p, kind, todo_p = sys.argv[1:4]
+try:
+    man = json.load(open(man_p))
+except (OSError, ValueError):
+    man = {}
+try:
+    cat = json.loads(os.environ.get("LEFT_CAT") or "[]")
+    cat = cat if isinstance(cat, list) else []
+except ValueError:
+    cat = []
+closed = man.get("closed") or {}
+pre = "wazuh-%ss-4.x-" % kind
+info = {x.get("index"): x for x in cat if isinstance(x, dict)}
+def size(n):
+    x = info.get(n) or {}
+    d, b = x.get("docs.count"), x.get("store.size")
+    parts = []
+    if d not in (None, "", "null"):
+        parts.append("%s %s(s)" % (d, kind))
+    if b not in (None, "", "null"):
+        parts.append("%.1f MB" % (int(b) / 1048576.0))
+    return " (%s)" % ", ".join(parts) if parts else " (closed: its size shows once it is open)"
+left, todo = [], []
+for e in closed.get("left") or []:
+    n = e.get("index")
+    left.append(n)
+    todo.append("The closed %s index %s was not copied: %s. To carry it, open it on the Wazuh 4.x indexer (POST /%s/_open), "
+                "then export again." % (kind, n, e.get("why", "closed"), n))
+for n in sorted(info):
+    if n.startswith(pre) or n.startswith("."):
+        continue
+    left.append(n)
+    todo.append("The %s index %s%s was not copied: the tool carries the indices named %s* only. To carry its %ss, copy them "
+                "on Wazuh 4.x into an index named %sYYYY.MM.DD (the _reindex API), then export again." % (kind, n, size(n), pre, kind, pre))
+for n in closed.get("reopened") or []:
+    print("screen: The closed %s index %s was opened for the copy, then closed again." % (kind, n))
+with open(todo_p, "a") as f:
+    for line in todo:
+        print("not copied: " + line)    # the To do list (report.md, the screen's end) says it
+        f.write(line + "\n")
+if left:
+    print("LEFT ; not copied: %s (see To do)" % ", ".join(left))
+PY
+}
 ex_alerts() {
   python3 "$HELPER" retention-4x "$BUNDLE_DIR/retention-4x.json" alerts
   dump_indices 'wazuh-alerts-4.x-*' "$BUNDLE_DIR/history"
-  local n cut; cut=$(settle "$BUNDLE_DIR/history") || return 1
+  local n cut lw; cut=$(settle "$BUNDLE_DIR/history") || return 1
   read -r n i < <(docs_of "$BUNDLE_DIR/history")
-  part_note alerts 1 "$n alert(s) in $i daily index(es), with their retention$(cut_words "$cut" alerts)"
+  ex_left_indices "$BUNDLE_DIR/history" alert > "$STATE/left-alert.txt" || true; grep -v '^LEFT ' "$STATE/left-alert.txt" || true
+  lw=$(sed -n 's/^LEFT //p' "$STATE/left-alert.txt")
+  part_note alerts 1 "$n alert(s) in $i daily index(es), with their retention$(cut_words "$cut" alerts)$lw"
 }
 ex_archives() { # the 4.x archive indices, when they exist
   local n
@@ -1057,9 +1178,11 @@ ex_archives() { # the 4.x archive indices, when they exist
   mkdir -p "$BUNDLE_DIR/archives"
   python3 "$HELPER" retention-4x "$BUNDLE_DIR/archives/retention-4x.json" archives
   dump_indices 'wazuh-archives-4.x-*' "$BUNDLE_DIR/archives"
-  local d i cut; cut=$(settle "$BUNDLE_DIR/archives") || return 1
+  local d i cut lw; cut=$(settle "$BUNDLE_DIR/archives") || return 1
   read -r d i < <(docs_of "$BUNDLE_DIR/archives")
-  part_note archives 1 "$d archived event(s) in $i daily index(es), with their retention$(cut_words "$cut" "archived events")"
+  ex_left_indices "$BUNDLE_DIR/archives" archive > "$STATE/left-archive.txt" || true; grep -v '^LEFT ' "$STATE/left-archive.txt" || true
+  lw=$(sed -n 's/^LEFT //p' "$STATE/left-archive.txt")
+  part_note archives 1 "$d archived event(s) in $i daily index(es), with their retention$(cut_words "$cut" "archived events")$lw"
 }
 ex_format() { # FORMAT.json: the format, the 4.x version, what each part carried
   python3 -I - "$BUNDLE_DIR/FORMAT.json" "$PARTNOTES" "$(cat "$STATE/source.version")" "$(host_short)" "$(tool_fingerprint)" "$EXPORT_ID" "$PARTS_SEL" "${NODES_FILE:-}" <<'PY'
@@ -1289,6 +1412,7 @@ im_check() {
        else echo all-in-one > "$IMPORT_HOME/deployment"; fi;;
   esac
   [ -s $V5ETC/export/credentials.env ] || refuse "the Wazuh 5.0.0 passwords are not where the Wazuh 5.0.0 install puts them ($V5ETC/export/credentials.env): is the installation complete?"
+  python3 "$HELPER" hash-check > "$LOGS/hash-check.txt" 2>&1 || refuse "$(sed -n 's/^REFUSED: //p' "$LOGS/hash-check.txt" | head -n1)"
 }
 im_open() { # decrypt and check the file into the import folder
   local rc=0 a=(--file "$IN_FILE" --into "$BUNDLE_DIR" --only "$PARTS_SEL")
@@ -1337,7 +1461,19 @@ loaded() { imported put "$1" "$(part_digest "$1")" "$2"; part_note "$1" 1 "$2"; 
 
 # --- agents
 idw() { [ "$IDENTITY_LIMIT_MODE" = raise ] && echo 4 || echo 1; }
-pwflag() { [ -s "$BUNDLE_DIR/identity/authd.pass" ] && echo --with-password || true; }
+pw_bytes() { python3 -I -c 'import sys; print(len(open(sys.argv[1], "rb").readline().rstrip(b"\r\n")))' "$1" 2>/dev/null || echo 0; }   # as the identity stage counts it
+pwflag() { # the 4.x enrollment password goes with the agents only when Wazuh 5.0.0 accepts it (16 bytes or more): a shorter one
+  # blocked every agent before; the agents of the file are registered with their keys and never need it
+  [ -s "$BUNDLE_DIR/identity/authd.pass" ] && [ "$(pw_bytes "$BUNDLE_DIR/identity/authd.pass")" -ge 16 ] && echo --with-password || true; }
+pw_short() { # with agents: a 4.x enrollment password Wazuh 5.0.0 refuses is left out, said on screen, in the report and To do
+  # (read from the import's own state, so a rerun after a stop still says it)
+  local f="$BUNDLE_DIR/identity/authd.pass" n k="$IMPORT_HOME/enrollment-short.json"
+  [ -s "$f" ] || { rm -f "$k"; return 0; }
+  n=$(pw_bytes "$f")
+  if [ "$n" -ge 16 ]; then rm -f "$k"; return 0; fi
+  printf '{"bytes": %d}\n' "$n" > "$k"
+  echo "decided by the tool: the 4.x enrollment password is $n characters, shorter than the 16 Wazuh 5.0.0 accepts: it is not carried, the Wazuh 5.0.0 one stays (your agents are registered with their keys and do not need it)"
+  echo "screen: Your Wazuh 4.x enrollment password is $n characters, shorter than the 16 Wazuh 5.0.0 needs: Wazuh 5.0.0 keeps its own. Your agents do not need it (see To do later)."; }
 g4flags() { # the 4.x group folders, written byte for byte, and their merged sums (said once, not waited for)
   [ ! -d "$BUNDLE_DIR/groups4" ] || printf -- '--groups4 %s ' "$BUNDLE_DIR/groups4"
   [ ! -s "$BUNDLE_DIR/groups4-merged.json" ] || printf -- '--merged4 %s' "$BUNDLE_DIR/groups4-merged.json"; }
@@ -1362,6 +1498,7 @@ im_agents() {
   # the identity stage (paged, paced, repaired until equal). --keep-others: agents already on Wazuh 5.0.0 that this file does not
   # carry (enrolled on Wazuh 5.0.0 since an earlier import, or removed on 4.x since) are left as they are and named
   expected_conf    # E17: the group files the pre-upgrade pass cleaned are what Wazuh 5.0.0 must hold (the stage also keeps them by content)
+  pw_short
   $py "$(stagep identity_stage.py)" run "$BUNDLE_DIR/identity" --state "$IMPORT_HOME/identity-stage" --limit-mode "$IDENTITY_LIMIT_MODE" \
       --workers "$(idw)" $(pwflag) $(g4flags) --keep-others "${EXP[@]}" > "$LOGS/identity-stage-run.log" 2>&1 || { tail -n 30 "$LOGS/identity-stage-run.log"; other_name_words "$LOGS/identity-stage-run.log"; return 1; }
   { grep -E 'GATE|REFUSE|cut import|already on|left as they are|preflight:|shared files:|enrolled again:|enrollment password:' "$LOGS/identity-stage-run.log" || true; } | cut -c1-400 | tail -n 16
@@ -1421,6 +1558,37 @@ for (t,) in c.execute("SELECT name FROM sqlite_master WHERE type='table' AND nam
     for row in sorted(repr(r) for r in c.execute('SELECT %s FROM "%s"' % (",".join('"%s"' % x for x in cols) or "1", t))):
         h.update(row.encode())
 print(h.hexdigest())
+PY
+}
+rbac_replaced() { # rbac_replaced <the Wazuh 5.0.0 database, as kept> <the file's> <the kept copy's path as said>: the users,
+  # roles, policies and security rules made on Wazuh 5.0.0 (ID 100 and up; lower IDs are its defaults, rebuilt) that the
+  # file does not hold; written to import/users-replaced.json for the report and said in plain words
+  python3 -I - "$1" "$2" "$3" "$IMPORT_HOME/users-replaced.json" <<'PY'
+import json, sqlite3, sys, time
+cur_p, file_p, shown, out_p = sys.argv[1:5]
+def names(p, table, col):
+    try:
+        c = sqlite3.connect("file:%s?mode=ro" % p, uri=True)
+        try:
+            return {str(n): int(i) for i, n in c.execute('SELECT id, "%s" FROM "%s"' % (col, table))}
+        finally:
+            c.close()
+    except (sqlite3.Error, ValueError, TypeError):
+        return {}
+gone = {}
+for table, col, word in (("users", "username", "users"), ("roles", "name", "roles"), ("policies", "name", "policies"), ("rules", "name", "security rules")):
+    have, want = names(cur_p, table, col), names(file_p, table, col)
+    left = sorted(n for n, i in have.items() if i >= 100 and n not in want)
+    if left:
+        gone[word] = left
+json.dump({"at": time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime()), "copy": shown, "replaced": gone}, open(out_p, "w"), indent=1)
+if gone:
+    what = "; ".join("%s %s" % (w, ", ".join(v[:8]) + (" and %d more" % (len(v) - 8) if len(v) > 8 else "")) for w, v in gone.items())
+    print("replaced on Wazuh 5.0.0, not in this file: %s; the copy before this import: %s" % (what, shown))
+    print("screen: Server API: Wazuh 5.0.0 had users, roles or policies this file does not hold, now replaced (%s). A copy of them is "
+          "kept: %s (see To do later)." % (what, shown))
+else:   # nothing of Wazuh 5.0.0's own replaced: the copy is in the run's last lines and report.md ("Kept to go back")
+    print("Server API: the users, roles and policies Wazuh 5.0.0 had are kept in %s before this import replaced them" % shown)
 PY
 }
 im_groups_noagents() { # groups of a source with no agent, through the API (the identity tool refuses such a source)
@@ -1547,6 +1715,12 @@ im_users_api() { # the Server API users, roles and policies: the 4.x security da
     echo "the Server API users, roles and policies are those an earlier import installed: not installed again (no restart)"
     : > "$STATE/users-api.same"; same_note; return 0; fi
   [ -e "$db.pre-migration" ] || cp -p "$db" "$db.pre-migration" 2>/dev/null || true
+  # every import keeps the database it replaces (a later import, or one of another 4.x, would else delete what was made on
+  # Wazuh 5.0.0 since without a trace), and names what it holds that the file does not: said on screen, in the report
+  # and the To do list
+  local bk; bk="$db.before-import-$(date -u +%Y%m%d-%H%M%S)"
+  if [ -s "$db" ]; then cp -p "$db" "$bk" && chmod 600 "$bk" || { echo "the Wazuh 5.0.0 Server API database could not be copied to $bk: nothing was replaced"; return 1; }
+    rbac_replaced "$bk" "$BUNDLE_DIR/api-users/rbac.db" "${bk#$R}"; fi
   install -m 640 "$BUNDLE_DIR/api-users/rbac.db" "$db"; chown wazuh-manager:wazuh-manager "$db" 2>/dev/null || true
   python3 -I -c 'import sqlite3,sys; c=sqlite3.connect(sys.argv[1]); c.execute("PRAGMA user_version = 0"); c.commit()' "$db"
   echo "the 4.x Server API users, roles and policies are in place (Wazuh 5.0.0 rebuilds its own defaults beside them)"
@@ -1639,10 +1813,19 @@ PY
   fi; }
 settings_plan() { # settings_plan <base-dir> <work-dir> [<4.x settings folder>]: every question of the converter (and of
   # the group pass) into the decisions file
-  local g=() v4=${3:-$BUNDLE_DIR/v4/config}; [ ! -d "$BUNDLE_DIR/groups4" ] || g=(--groups "$BUNDLE_DIR/groups4")
-  python3 "$HERE/settings_stage.py" plan --v4 "$v4" --stock "$v4/stock" --base "$1" \
-    --decisions "$MIGRATION_DECISIONS" --work "$2" "${g[@]}"
+  local g=() v4=${3:-$BUNDLE_DIR/v4/config} o rc=0; [ ! -d "$BUNDLE_DIR/groups4" ] || g=(--groups "$BUNDLE_DIR/groups4")
+  o=$(python3 "$HERE/settings_stage.py" plan --v4 "$v4" --stock "$v4/stock" --base "$1" \
+    --decisions "$MIGRATION_DECISIONS" --work "$2" "${g[@]}" 2>&1) || rc=$?
+  printf '%s\n' "$o"
+  [ "$rc" = 0 ] || [ "$rc" = 3 ] || settings_dead_end "$o"
+  return "$rc"
 }
+settings_dead_end() { # settings_dead_end <the settings stage's output>: a conversion a rerun cannot finish says so and what
+  # helps (never "run the same command again"): the other parts can be loaded without the settings
+  local l rest; l=$(grep -o 'the settings of .* could not be converted.*' <<<"$1" | head -n1) || l=""
+  [ -n "$l" ] || return 0
+  rest=$(sed 's/\bsettings\b//; s/  */ /g; s/^ //; s/ $//; s/ /,/g' <<<"$PARTS_SEL")
+  stop_words "${l^}" "The settings stay as Wazuh 5.0.0 installed them.${rest:+ To load the other parts meanwhile: sudo $ME import ${IN_FILE:-FILE} --only $rest}"; }
 pl_settings() { # asked against the installed Wazuh 5.0.0 files: the questions come before anything is loaded
   if [ -s "$IMPORT_HOME/settings.digest" ] && [ "$(cat "$IMPORT_HOME/settings.digest")" = "$(part_digest settings)" ]; then
     echo "settings unchanged since an earlier import: nothing to plan"; return 0; fi
@@ -1698,12 +1881,16 @@ CLASS = {"carried_as_is": "carried as it was", "carried_with_change": "carried, 
          "dropped_with_replacement": "not carried: Wazuh 5.0.0 does this another way",
          "kept_wazuh_rule": "kept the Wazuh 5.0.0 rule: an agent needs a password or a token to enroll",
          "raised_to_default": "set to the Wazuh 5.0.0 default: the Wazuh 4.x value is too short for Wazuh 5.0.0 agents, which keep alive about once a minute, and would show them disconnected"}
+LISTENER = {"remote.syslog": "the syslog listener", "remote.second-listener": "the second agent listener"}
 def where(i):
     f, _, path = i.partition(":")
     if path in ("/$root", "$root", "/$syntax"):
         return "%s (the whole file)" % f
     parts = [re.sub(r"\[\d+\]$", "", x) for x in path.strip("/").split("/") if x]
     parts = [x for x in parts if x not in ("ossec_config", "line")]
+    lis = LISTENER.get(((decision_of(i).get("question") or {}).get("rule")) or "")
+    if lis and parts:        # a <remote> Wazuh 5.0.0 cannot carry: its own row, apart from the listener that was carried
+        parts[0] = "%s (%s)" % (parts[0], lis)
     return "%s: %s" % (f, " > ".join(parts)) if parts else f
 REPL = (("notifications plugin", "the dashboard's notifications"), ("mail-forwarding-reporting", "mail forwarding and reporting"),
         ("5.0.0 Active Response", "5.0.0 active response"), ("agent's ossec.conf", "the agents' own configuration"),
@@ -1718,6 +1905,10 @@ def todo(a, c, i=""):
     return h, w
 def _todo(a, c, i):
     d = re.search(r"Decision applied: (\w+)", a)
+    q = decision_of(i).get("question") or {}
+    if d and q.get("rule") in LISTENER and q.get("todo"):
+        first, _, rest = q["todo"].partition(". ")
+        return "not carried: " + first, (rest[:1].lower() + rest[1:]) if rest else "nothing"
     if d and decision_of(i).get("decided_by") == "tool":
         # E18-aio-same A3: "left out, as you chose" for a question the person was never asked (one possible answer)
         return "not carried: Wazuh 5.0.0 has no such setting", "if you used it, set it up again on Wazuh 5.0.0"
@@ -1850,8 +2041,9 @@ im_settings() { # convert against the installed base, validate, save the install
   local S="$BUNDLE_DIR/settings" c="$BUNDLE_DIR/settings/candidate"
   collect_base
   local v4; v4=$(v4src "$(m5_name)")
-  python3 "$HERE/settings_stage.py" convert --v4 "$v4" --stock "$v4/stock" --base "$S/base-installed" \
-    --decisions "$MIGRATION_DECISIONS" --out "$c" || return 1
+  local o; o=$(python3 "$HERE/settings_stage.py" convert --v4 "$v4" --stock "$v4/stock" --base "$S/base-installed" \
+    --decisions "$MIGRATION_DECISIONS" --out "$c" 2>&1) || { printf '%s\n' "$o"; settings_dead_end "$o"; return 1; }
+  printf '%s\n' "$o"
   enrollment_kept "$c" "$(m5_name)"
   python3 "$HERE/settings_stage.py" apply --candidate "$c" --saved "$S/saved" --targets "$(cat "$S/targets.json")" \
     --validate-cmd "$V5/bin/wazuh-manager-conf -f $c/wazuh-manager.conf validate" --check-cmd "$V5/bin/wazuh-manager-control check" || return 1
@@ -2114,11 +2306,16 @@ im_alerts_load() { idx_ready idx5 || return 1
   echo "retention: $(retention_of "$BUNDLE_DIR/retention-4x.json" "$HISTORY_RETENTION" | paste -sd ':' | sed 's/:/: /')"
   local rc=0; hload apply --procs "$HISTORY_PROCS" 2>&1 | tee "$STATE/alerts.apply.out" || rc=${PIPESTATUS[0]}
   grep -h '^NOT LOADED (retention' "$STATE/alerts.apply.out" | tail -n1 > "$STATE/alerts.expired" || true
+  grep -h '^NOT LOADED [^(]' "$STATE/alerts.apply.out" | sort -u > "$STATE/alerts.skipped" || true
   grep -h '^OLDEST ' "$STATE/alerts.apply.out" | tail -n1 > "$STATE/alerts.oldest" || true
   grep -h '^FOREIGN ' "$STATE/alerts.apply.out" | sort -u > "$STATE/alerts.foreign" || true
   grep -h -E '^(LATER|UNCHECKED) ' "$STATE/alerts.apply.out" | sort -u > "$STATE/alerts.later" || true
   history_retention > "$STATE/alerts.retention"
   [ "$rc" != 0 ] || [ -z "$HISTORY_RETENTION" ] || echo "$HISTORY_RETENTION" > "$IMPORT_HOME/alerts-retention"
+  local hs; hs=$(sed -n 's/^STOP: //p' "$STATE/alerts.apply.out" | tail -n1)
+  if [ "$rc" != 0 ] && [ -n "$hs" ]; then   # an indexer of another build: said in plain words, with what helps
+    local rest; rest=$(sed 's/\balerts\b//; s/  */ /g; s/^ //; s/ $//; s/ /,/g' <<<"$PARTS_SEL")
+    stop_words "${hs^}" "Install the Wazuh 5.0.0 indexer of the release this tool migrates to, or get the tool made for this indexer, then run the same command again.${rest:+ To load the other parts meanwhile: sudo $ME import ${IN_FILE:-FILE} --only $rest}"; fi
   return "$rc"; }
 foreign_words() { # foreign_words <file with "FOREIGN <index> <policy>" lines>: E17, an index under someone else's retention rule
   local n; n=$(grep -c '^FOREIGN ' "$1" 2>/dev/null) || n=0; [ "$n" -gt 0 ] || return 0
@@ -2156,6 +2353,12 @@ im_alerts_on() { # only after the proof, and only after the roles that would los
     local k m; k=$(sed -E 's/^NOT LOADED \(retention [^)]*\): ([0-9]+) alert.*/\1/' <<<"$e"); m=$(sed -E 's/^.* alert\(s\) of (.*), older than the retention$/\1/' <<<"$e")
     n=$(( n - k ))
     x="; not loaded: $k alert(s) of $m, older than the retention 4.x had: to load them, run the same command again with --alerts-retention and a longer time, for example --alerts-retention 400d"; fi
+  # an alert index of the file the loader could not place (said by it, with its count and why): never counted as loaded
+  if [ -s "$STATE/alerts.skipped" ]; then local sk sn
+    sk=$(sed -E 's/^NOT LOADED ([^:]*): ([0-9]+) alert.*/\2/' "$STATE/alerts.skipped" | awk '{s+=$1} END{print s+0}')
+    sn=$(sed -E 's/^NOT LOADED ([^:]*): ([0-9]+) alert\(s\): (.*)$/\1 (\2, \3)/' "$STATE/alerts.skipped" | paste -sd ';' | sed 's/;/; /g')
+    n=$(( n - ${sk:-0} ))
+    x="$x; also not loaded: $sn"; fi
   local kept="as on Wazuh 4.x"
   case "$(retention_of "$BUNDLE_DIR/retention-4x.json" "$HISTORY_RETENTION" | tail -n1)" in
     # B11 (E23-cluster-deb D9): "each month, (Wazuh 4.x deleted none" read as a typo
@@ -2257,6 +2460,8 @@ local_agent_back() { # this machine's own agent, enrolled again with a one-time 
   if ( umask 077; $V5/bin/wazuh-manager-authd --create-enrollment-token --address 127.0.0.1 --embed-ca --max-uses 1 > "$R/var/ossec/etc/enrollment_token" ) 2>> "$RUNLOG" \
      && systemctl start wazuh-agent; then
     rm -f "$LOCAL_AGENT"; echo "this machine's own Wazuh agent ($name, ID $id before) is enrolled again: it takes the next free ID"
+    # said on the short screen too: a rerun after a stop says it here, not only the run that removed it
+    echo "screen: This machine's own Wazuh agent ($name, ID $id before) is enrolled again with a new ID: the agent named $name with the next free ID is this machine's own, not one of yours."
   else
     echo "WARNING: this machine's own Wazuh agent ($name) is not enrolled again: run sudo /var/wazuh-manager/bin/wazuh-manager-authd --create-enrollment-token --address 127.0.0.1 --embed-ca --max-uses 1 > /var/ossec/etc/enrollment_token, then sudo systemctl start wazuh-agent"
     echo "screen: This machine's own Wazuh agent ($name) is not enrolled again: run sudo /var/wazuh-manager/bin/wazuh-manager-authd --create-enrollment-token --address 127.0.0.1 --embed-ca --max-uses 1 > /var/ossec/etc/enrollment_token, then sudo systemctl start wazuh-agent"
@@ -2557,7 +2762,7 @@ PY
     grep -v '^Not migrated' "$STATE/finish-notes.all" > "$STATE/finish-notes.txt" || true; fi
   # E14-new M: the copies the import kept of files it replaced on Wazuh 5.0.0, named (root only), never left unsaid
   local kept=() k
-  for k in $V5ETC/authd.pass.pre-migration* $V5/api/configuration/security/rbac.db.pre-migration; do [ ! -e "$k" ] || { chmod 600 "$k" 2>/dev/null || true; kept+=("${k#$R}"); }; done
+  for k in $V5ETC/authd.pass.pre-migration* $V5/api/configuration/security/rbac.db.pre-migration $V5/api/configuration/security/rbac.db.before-import-*; do [ ! -e "$k" ] || { chmod 600 "$k" 2>/dev/null || true; kept+=("${k#$R}"); }; done
   WM_TOOL_FP="$(tool_fingerprint)" WM_SELF_CMD="$ME" WM_HOST_IP="$(host_ip)" python3 "$HERE/report.py" import-end "$STATE/summary.txt" "${kept[@]}" > "$STATE/todo.txt" 2>> "$RUNLOG" || true
   # the decrypted copy of the file goes before the last lines (its lines belong to the long output)
   cp -f "$BUNDLE_DIR/FORMAT.json" "$STATE/format.json" 2>/dev/null || true   # what the file holds (no secret), for the lines below

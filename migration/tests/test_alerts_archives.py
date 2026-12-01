@@ -21,9 +21,9 @@ import unittest
 import unittest.mock
 
 from cases import (_C as _CL, _Kept, _Lab, _LoaderBundle, _Retention, AM, CORPUS, DATES, DAY, EVIDENCE, FakeIndexer,
-    FakeISM_2 as FakeISM, FULL, H, H_8, history_bundle, HISTORY_LOAD, HL, HL_2, HL_3, HL_4, HL_6, LM, LOAD_UNCHANGED,
-    LU_2 as LU, MemIndexer, NEEDS_STOCK, nested_idx, NestedDocs, PY39, quiet, quiet_2, restarting_indexer, SAMPLE,
-    Served, SHIPPED, SRC, STOCK_2 as STOCK, STOP_SCRIPT, write)
+    FakeISM_2 as FakeISM, FakeOpenSearch, FULL, H, H_8, history_bundle, HISTORY_LOAD, HL, HL_2, HL_3, HL_4, HL_6, LM,
+    LOAD_UNCHANGED, LU_2 as LU, MemIndexer, NEEDS_STOCK, nested_idx, NestedDocs, PY39, quiet, quiet_2,
+    restarting_indexer, SAMPLE, Served, SHIPPED, SRC, STOCK_2 as STOCK, STOP_SCRIPT, write)
 
 
 class LiveIndexAndCounts(_Lab):
@@ -61,6 +61,131 @@ class LiveIndexAndCounts(_Lab):
         with contextlib.redirect_stdout(io.StringIO()):
             H.bundle_settle(b)                                      # a second settle (the import's) changes nothing
         self.assertEqual(json.load(open(os.path.join(b, "manifest.json")))["indices"]["i"], e)
+
+
+FIPS_SITE = r"""
+# What Python does on a host in FIPS mode (OpenSSL's FIPS provider): blake2b with a digest size and md5 for security use
+# are refused; md5 marked usedforsecurity=False, sha1 and sha256 work (seen on Amazon Linux 2023 with
+# OPENSSL_FORCE_FIPS_MODE=1, the 4.14 OVA's system)
+import hashlib
+_md5, _new, _b2 = hashlib.md5, hashlib.new, hashlib.blake2b
+def md5(*a, usedforsecurity=True, **k):
+    if usedforsecurity:
+        raise ValueError("[digital envelope routines] unsupported")
+    return _md5(*a, usedforsecurity=False, **k)
+def blake2b(*a, **k):
+    if "digest_size" in k:
+        raise TypeError("'digest_size' is an invalid keyword argument for openssl_blake2b()")
+    return _b2(*a, **k)
+def new(name, *a, usedforsecurity=True, **k):
+    if name.lower() == "md5" and usedforsecurity:
+        raise ValueError("[digital envelope routines] unsupported")
+    return _new(name, *a, **k)
+hashlib.md5, hashlib.blake2b, hashlib.new = md5, blake2b, new
+"""
+
+
+def fips_python(test):
+    """A folder whose sitecustomize.py makes every Python started with it on PYTHONPATH behave as on a FIPS host."""
+    d = tempfile.mkdtemp(prefix="fips-")
+    test.addCleanup(shutil.rmtree, d, True)
+    with open(os.path.join(d, "sitecustomize.py"), "w") as f:
+        f.write(FIPS_SITE)
+    return d
+
+
+class FipsHostsUseOnlyHashesFipsAllows(unittest.TestCase):
+    """QA (4.14.11 OVA, FIPS on): the alerts export failed after Wazuh 4.x was stopped, on blake2b(digest_size=12) in the
+    settle; the group checksums used md5 for security use and were dropped without a word. Every hash is FIPS-safe now,
+    and the export and the import try them before anything is stopped or changed."""
+
+    def run_py(self, code, *args):
+        env = dict(os.environ, PYTHONPATH=fips_python(self), PYTHONDONTWRITEBYTECODE="1")
+        return subprocess.run(["python3", "-c", code] + list(args), env=env, capture_output=True, text=True, cwd=SRC)
+
+    def bundle(self):
+        b = tempfile.mkdtemp(prefix="fips-bundle-")
+        self.addCleanup(shutil.rmtree, b, True)
+        os.makedirs(os.path.join(b, "data", "i"))
+        with gzip.open(os.path.join(b, "data", "i", "r001-0.ndjson.gz"), "wb") as g:
+            for d in ("a", "b", "a"):
+                g.write(json.dumps({"_id": d}).encode() + b"\n{}\n")
+        json.dump({"indices": {"i": {"docs_expected": 2, "files": [{"file": "data/i/r001-0.ndjson.gz"}]}}}, open(os.path.join(b, "manifest.json"), "w"))
+        return b
+
+    def test_the_emulation_refuses_what_a_fips_host_refuses(self):
+        """guard: the stand-in behaves as the OVA did"""
+        p = self.run_py("import hashlib; hashlib.blake2b(b'x', digest_size=12)")
+        self.assertIn("'digest_size' is an invalid keyword argument for openssl_blake2b()", p.stderr)
+        p = self.run_py("import hashlib; hashlib.md5(b'x')")
+        self.assertIn("unsupported", p.stderr)
+
+    def test_the_settle_counts_the_documents_on_a_fips_host(self):
+        b = self.bundle()
+        p = subprocess.run(["python3", os.path.join(SRC, "mig_helper.py"), "bundle-settle", b], capture_output=True, text=True,
+                           env=dict(os.environ, PYTHONPATH=fips_python(self), PYTHONDONTWRITEBYTECODE="1"))
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertIn("settled i: 2 document(s) in the file", p.stdout)
+
+    def test_the_group_checksums_are_read_on_a_fips_host(self):
+        d = tempfile.mkdtemp(prefix="fips-shared-")
+        self.addCleanup(shutil.rmtree, d, True)
+        os.makedirs(os.path.join(d, "web"))
+        open(os.path.join(d, "web", "merged.mg"), "wb").write(b"#web\n")
+        p = subprocess.run(["python3", os.path.join(SRC, "mig_helper.py"), "merged-sums", d], capture_output=True, text=True,
+                           env=dict(os.environ, PYTHONPATH=fips_python(self), PYTHONDONTWRITEBYTECODE="1"))
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertEqual(json.loads(p.stdout), {"web": hashlib_md5(b"#web\n")})
+
+    def test_the_hash_check_passes_on_a_fips_host_and_names_a_hash_that_fails(self):
+        env = dict(os.environ, PYTHONPATH=fips_python(self), PYTHONDONTWRITEBYTECODE="1")
+        p = subprocess.run(["python3", os.path.join(SRC, "mig_helper.py"), "hash-check"], capture_output=True, text=True, env=env)
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        with open(os.path.join(env["PYTHONPATH"], "sitecustomize.py"), "a") as f:
+            f.write("def md5(*a, **k):\n    raise ValueError('[digital envelope routines] unsupported')\nhashlib.md5 = md5\n")
+        p = subprocess.run(["python3", os.path.join(SRC, "mig_helper.py"), "hash-check"], capture_output=True, text=True, env=env)
+        self.assertEqual(p.returncode, 1)
+        self.assertIn("REFUSED: this machine's Python cannot compute the md5 (group file checksums) hash the tool needs", p.stdout)
+
+    def test_no_hash_a_fips_host_refuses_is_left_in_the_tool(self):
+        bad = []
+        for root, _, files in os.walk(SRC):
+            if "/tests" in root or "__pycache__" in root:
+                continue
+            for f in files:
+                if not f.endswith((".py", ".sh")):
+                    continue
+                text = open(os.path.join(root, f), errors="replace").read()
+                for m in re.finditer(r"hashlib\.(blake2[bs]|md5|new)\(([^)]*)\)", text):
+                    if m.group(1) in ("md5", "new") and "usedforsecurity=False" in m.group(2):
+                        continue
+                    if "except TypeError:" in text[max(0, m.start() - 200):m.start()]:
+                        continue          # the fallback of a Python without the keyword, which has no FIPS restriction
+                    bad.append("%s: %s" % (os.path.relpath(os.path.join(root, f), SRC), m.group(0)))
+        self.assertEqual(bad, [])
+
+    def test_the_export_and_the_import_check_the_hashes_before_anything_changes(self):
+        text = open(os.path.join(SRC, "migrate.sh")).read()
+        ex = text[text.index("ex_check() {"):text.index("\nex_out_check() {")]
+        im = text[text.index("im_check() {"):text.index("\nim_open() {")]
+        self.assertIn('"$HELPER" hash-check', ex)
+        self.assertIn('"$HELPER" hash-check', im)
+
+
+def hashlib_md5(b):
+    import hashlib
+    return hashlib.md5(b).hexdigest()
+
+
+class AFipsHostExportsAndImportsItsAlerts(_Lab):
+    """The whole run on a host that behaves as a FIPS host: the alerts are exported and loaded."""
+
+    def test_export_and_import_with_alerts(self):
+        d = fips_python(self)
+        f, out = self.export(PYTHONPATH=d)
+        self.assertIn("Old alerts: 5 alert(s) in 2 daily index(es)", out)
+        rc, out = self.import_(f, PYTHONPATH=d)
+        self.assertEqual(sum(len(t["docs"]) for t in self.v5()["history"].values()), 5)
 
 
 class RetentionSaidWithARealOption(_Lab):
@@ -163,6 +288,203 @@ class HistoryLoadAdd(unittest.TestCase):
         rc, out = self.run_hl("apply", b1, os.path.join(self.t, "s1"))
         self.assertEqual(rc, 2)
         self.assertIn("exists and was not created from this bundle", out)
+
+
+class EveryAlertIndexOfTheFileIsLoaded(unittest.TestCase):
+    """QA: an alert index whose name has no day (wazuh-alerts-4.x-2026.10, a Filebeat rotation by month) was exported,
+    left out at import without a word, and still counted as loaded on the screen and in the report, while the proof
+    passed. Every alert index of the file is loaded now: a monthly one into its month, one without a date in its name
+    into the month of its newest alert; the proof expects them; anything still left out is said with its count."""
+    HL = HISTORY_LOAD
+    setUp, run_hl, total = HistoryLoadAdd.setUp, HistoryLoadAdd.run_hl, HistoryLoadAdd.total
+
+    def bundle(self, docs):
+        b = history_bundle(os.path.join(self.t, "b"), docs, "bundle-1")
+        return b
+
+    def test_a_monthly_index_is_loaded_and_proven(self):
+        b = self.bundle({"wazuh-alerts-4.x-2026.11.02": ["b1", "b2"], "wazuh-alerts-4.x-2026.10": ["m1", "m2", "m3"]})
+        rc, out = self.run_hl("apply", b, os.path.join(self.t, "s"))
+        self.assertEqual(rc, 0, out)
+        self.assertNotIn("NOT LOADED", out)
+        self.assertEqual(self.total(), 5)
+        self.assertEqual(sorted(self.mem.idx[self.HL.MAIN_PREFIX + "2026.10"]["docs"]),
+                         ["wazuh-alerts-4.x-2026.10:m%d" % i for i in (1, 2, 3)])
+        rc, out = self.run_hl("prove", b, os.path.join(self.t, "s"))
+        self.assertEqual(rc, 0, out)
+        self.assertIn("documents: 5 = expected 5 (bundle 5)", out)
+
+    def test_an_index_without_a_date_goes_to_the_month_of_its_newest_alert(self):
+        # history_bundle's alerts carry "timestamp": "2026-11-02..."; a rollover name has no date at all
+        b = self.bundle({"wazuh-alerts-4.x-2026.10.01": ["a1"], "wazuh-alerts-4.x-000001": ["r1", "r2"], "wazuh-alerts-4.x-2026.43": ["w1"]})
+        bd = self.HL.Bundle(b)
+        self.assertEqual((bd.month_of("wazuh-alerts-4.x-000001"), bd.month_of("wazuh-alerts-4.x-2026.43")), ("2026.11", "2026.11"))
+        self.assertEqual((bd.skipped, bd.total()), ([], 4))
+        rc, out = self.run_hl("apply", b, os.path.join(self.t, "s"))
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(self.total(), 4)
+        self.assertEqual(self.run_hl("prove", b, os.path.join(self.t, "s"))[0], 0)
+
+    def test_an_index_that_cannot_be_placed_is_said_with_its_count_never_counted(self):
+        b = self.bundle({"wazuh-alerts-4.x-2026.10.01": ["a1"], "wazuh-alerts-4.x-old": ["x1", "x2"]})
+        f = os.path.join(b, "data", "wazuh-alerts-4.x-old", "r001-0.ndjson.gz")
+        with gzip.open(f, "wb") as g:            # alerts with no time at all
+            for i in ("x1", "x2"):
+                g.write(json.dumps({"_id": i}).encode() + b"\n" + json.dumps({"rule": {"id": "1"}}).encode() + b"\n")
+        m = json.load(open(os.path.join(b, "manifest.json")))
+        raw = open(f, "rb").read()
+        m["indices"]["wazuh-alerts-4.x-old"]["files"][0].update(bytes=len(raw), sha256=__import__("hashlib").sha256(raw).hexdigest())
+        json.dump(m, open(os.path.join(b, "manifest.json"), "w"))
+        rc, out = self.run_hl("apply", b, os.path.join(self.t, "s"))
+        self.assertEqual(rc, 0, out)
+        self.assertIn("NOT LOADED wazuh-alerts-4.x-old: 2 alert(s): its name has no date and no alert in it has a readable @timestamp", out)
+        rc, out = self.run_hl("prove", b, os.path.join(self.t, "s"))
+        self.assertIn("documents: 1 = expected 1 (bundle 1)", out)
+
+    def test_the_screen_count_leaves_out_what_was_not_loaded(self):
+        text = open(os.path.join(SRC, "migrate.sh")).read()
+        on = text[text.index("im_alerts_on() {"):text.index("\nim_archives() {")]
+        self.assertIn('"$STATE/alerts.skipped"', on)
+        self.assertIn("also not loaded:", on)
+
+
+class ClosedIndices(FakeOpenSearch):
+    """A 4.x indexer with closed indices: _cat lists them with status close; a closed index answers nothing until _open
+    (refused for the names in no_open); _close closes it again."""
+
+    def __init__(self, indices, closed, no_open=()):
+        super().__init__(indices)
+        self.closed, self.no_open, self.calls = set(closed), set(no_open), []
+
+    def route(self, method, parts, raw):
+        if parts and parts[0] == "_cat":
+            return 200, [{"index": n, "status": "close" if n in self.closed else "open", "pri": "1",
+                          "docs.count": None if n in self.closed else str(len(self.idx[n]["docs"])), "store.size": "1"}
+                         for n in self.match(parts[2])]
+        if len(parts) > 1 and parts[1] in ("_open", "_close"):
+            self.calls.append((parts[1], parts[0]))
+            if parts[1] == "_open":
+                if parts[0] in self.no_open:
+                    return 500, {"error": "too many shards"}
+                self.closed.discard(parts[0])
+            else:
+                self.closed.add(parts[0])
+            return 200, {"acknowledged": True}
+        if parts and parts[0] in self.closed and len(parts) > 1:
+            return 400, {"error": {"type": "index_closed_exception"}}
+        if parts and parts[0] == "_stats" or (len(parts) > 1 and parts[1] == "_stats"):
+            r = super().route(method, parts, raw)
+            r[1]["indices"] = {k: v for k, v in r[1]["indices"].items() if k not in self.closed}
+            return r
+        return super().route(method, parts, raw)
+
+
+class ClosedAlertIndicesAreCopiedOrSaid(unittest.TestCase):
+    """QA: a closed alert index (closed to save memory, a common 4.x practice) was left out of the export, named nowhere:
+    the dump listed open indices only. It is opened for the copy and closed again; one that cannot be opened is listed,
+    and the export's To do says how to carry it."""
+
+    def dump(self, fake, tree=SRC):
+        t = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, t, True)
+        s = Served(fake)
+        self.addCleanup(s.close)
+        out = os.path.join(t, "b")
+        r = subprocess.run([sys.executable, os.path.join(tree, "dump.py"), "--url", s.url, "--user", "admin", "--password-env", "P",
+                            "--out", out, "--workers", "1"], env=dict(os.environ, P="pw", PYTHONDONTWRITEBYTECODE="1"),
+                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=120)
+        return r.returncode, r.stdout.decode(), json.load(open(os.path.join(out, "manifest.json")))
+
+    def test_a_closed_index_is_copied_and_closed_again(self):
+        fake = ClosedIndices({"wazuh-alerts-4.x-2026.10.10": (None, 3), "wazuh-alerts-4.x-2026.10.11": (None, 2)},
+                             closed=["wazuh-alerts-4.x-2026.10.11"])
+        rc, out, m = self.dump(fake)
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(m["indices"]["wazuh-alerts-4.x-2026.10.11"]["docs_expected"], 2)
+        self.assertEqual(m["closed"], {"reopened": ["wazuh-alerts-4.x-2026.10.11"], "left": []})
+        self.assertEqual(fake.calls, [("_open", "wazuh-alerts-4.x-2026.10.11"), ("_close", "wazuh-alerts-4.x-2026.10.11")])
+        self.assertIn("wazuh-alerts-4.x-2026.10.11: closed again", out)
+
+    def test_one_that_cannot_be_opened_is_listed(self):
+        fake = ClosedIndices({"wazuh-alerts-4.x-2026.10.10": (None, 3), "wazuh-alerts-4.x-2026.10.11": (None, 2)},
+                             closed=["wazuh-alerts-4.x-2026.10.11"], no_open=["wazuh-alerts-4.x-2026.10.11"])
+        rc, out, m = self.dump(fake)
+        self.assertEqual(rc, 0, out)
+        self.assertNotIn("wazuh-alerts-4.x-2026.10.11", m["indices"])
+        self.assertEqual(m["closed"]["left"], [{"index": "wazuh-alerts-4.x-2026.10.11",
+                                                "why": "closed, and it could not be opened for the copy (HTTP 500)"}])
+        self.assertIn("NOT COPIED wazuh-alerts-4.x-2026.10.11: it is closed and could not be opened", out)
+
+
+class LeftOutIndicesInTheExportsToDo(_Lab):
+    """The export end to end: a closed index opened and closed again is said; one that could not be opened, and an alert
+    index outside wazuh-alerts-4.x-* (a restored copy), are in the To do list and in report.md, with what to do."""
+
+    def test_the_screen_and_the_report_say_them(self):
+        def world(w):
+            w["v4"]["reopened"] = ["wazuh-alerts-4.x-2026.10.01"]
+            w["v4"]["closed_left"] = [{"index": "wazuh-alerts-4.x-2026.09.30", "why": "closed, and it could not be opened for the copy (HTTP 500)"}]
+            w["v4"]["other_indices"] = [{"index": "wazuh-alerts-restored-2026.08.01", "status": "open", "docs.count": "7", "store.size": "2097152"}]
+        self.lab.set_world(world)
+        f, out = self.export()
+        self.assertIn("The closed alert index wazuh-alerts-4.x-2026.10.01 was opened for the copy, then closed again.", out)
+        closed = ("The closed alert index wazuh-alerts-4.x-2026.09.30 was not copied: closed, and it could not be opened for the copy "
+                  "(HTTP 500). To carry it, open it on the Wazuh 4.x indexer (POST /wazuh-alerts-4.x-2026.09.30/_open), then export again.")
+        other = ("The alert index wazuh-alerts-restored-2026.08.01 (7 alert(s), 2.0 MB) was not copied: the tool carries the indices "
+                 "named wazuh-alerts-4.x-* only.")
+        for line in (closed, other):
+            self.assertIn(line, out)
+        rep = [p for p in glob_reports(self.lab)]
+        self.assertTrue(rep)
+        text = open(rep[-1]).read()
+        for line in (closed, other):
+            self.assertIn(line, text)
+        self.assertIn("not copied: wazuh-alerts-4.x-2026.09.30, wazuh-alerts-restored-2026.08.01 (see To do)", text)
+
+
+def glob_reports(lab):
+    import glob
+    return sorted(glob.glob(os.path.join(lab.home(lab.v4root), "export-*", "report.md")))
+
+
+class AnIndexerOfAnotherBuild(unittest.TestCase):
+    """E31-ansible: a Wazuh 5.0.0 indexer of another build (rc2) maps `message` as keyword where the tool was checked with
+    match_only_text; the whole old-alerts load stopped on "ERROR: installed findings types differ from the tested map:
+    ['message']". A field of the same kind (text or keyword) still takes every value: the alerts are loaded with the
+    indexer's own type and the difference is said. Another kind (a date stored as text) or a missing field stops, in plain
+    words, before anything is loaded."""
+    HL = HISTORY_LOAD
+
+    def build(self, change):
+        t = tempfile.mkdtemp(prefix="b20-types-")
+        self.addCleanup(shutil.rmtree, t, True)
+        b = self.HL.Bundle(history_bundle(os.path.join(t, "b"), {"wazuh-alerts-4.x-2026.10.01": ["a1"]}, "bundle-1"))
+        types = {k: {"type": v["type"]} for k, v in self.HL.LoaderMapper().spec["target_schema"].items()}
+        change(types)
+        buf = io.StringIO()
+        with mock.patch.object(self.HL, "wcs_types", lambda api: (types, {})), contextlib.redirect_stdout(buf):
+            body = self.HL.build_template(None, b, 1, True)[0]
+        return body, buf.getvalue()
+
+    def test_a_text_field_stored_as_keyword_loads_and_is_said(self):
+        self.assertIn("message", self.HL.LoaderMapper().spec["target_schema"])
+        body, out = self.build(lambda ty: ty.__setitem__("message", {"type": "keyword"}))
+        leaf = body["template"]["mappings"]["properties"]["message"]
+        self.assertEqual(leaf, {"type": "keyword", "ignore_above": 8191})
+        self.assertIn("note: the Wazuh 5.0.0 indexer stores message as keyword", out)
+
+    def test_another_kind_stops_in_plain_words(self):
+        with self.assertRaises(SystemExit) as e:
+            self.build(lambda ty: ty.__setitem__("@timestamp", {"type": "keyword"}))
+        self.assertIn("STOP: the Wazuh 5.0.0 indexer is a different build from the one this tool was checked with: it stores "
+                      "@timestamp as keyword, not date", str(e.exception))
+        self.assertNotIn("tested map", str(e.exception))
+
+    def test_the_import_says_what_helps(self):
+        text = open(os.path.join(SRC, "migrate.sh")).read()
+        body = text[text.index("im_alerts_load() {"):text.index("\nforeign_words() {")]
+        self.assertIn("sed -n 's/^STOP: //p'", body)
+        self.assertIn("To load the other parts meanwhile", body)
 
 
 class ArchivesLoad(unittest.TestCase):
