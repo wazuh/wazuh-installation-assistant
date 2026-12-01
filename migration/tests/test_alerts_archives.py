@@ -442,6 +442,30 @@ class LeftOutIndicesInTheExportsToDo(_Lab):
         self.assertIn("not copied: wazuh-alerts-4.x-2026.09.30, wazuh-alerts-restored-2026.08.01 (see To do)", text)
 
 
+class TheExportReportCountsEachKindOfIndexAndSaysTheReopenedOne(_Lab):
+    """QA (E32): the export's report.md said "554044 alert(s) in 149 daily index(es)" with a monthly index among them, and
+    the closed index opened for the copy and closed again was said on the screen and in the log, not in report.md."""
+
+    def test_the_monthly_index_and_the_reopened_index_are_in_report_md(self):
+        def world(w):
+            w["v4"]["indices"]["wazuh-alerts-4.x-2026.09"] = ["m1", "m2"]
+            w["v4"]["reopened"] = ["wazuh-alerts-4.x-2026.10.01"]
+        self.lab.set_world(world)
+        f, out = self.export()
+        text = open(glob_reports(self.lab)[-1]).read()
+        line = [l for l in text.splitlines() if l.startswith("- Old alerts: ")]
+        self.assertEqual(line, ["- Old alerts: 7 alert(s) in 3 index(es) (2 daily, 1 monthly), with their retention; the closed index "
+                                "wazuh-alerts-4.x-2026.10.01 was opened for the copy, then closed again"], text)
+        self.assertNotIn("daily index(es)", line[0])
+
+    def test_all_daily_indices_are_still_said_as_daily(self):
+        """guard"""
+        f, out = self.export()
+        text = open(glob_reports(self.lab)[-1]).read()
+        self.assertIn("- Old alerts: 5 alert(s) in 2 daily index(es), with their retention", text)
+        self.assertNotIn("opened for the copy", text)
+
+
 def glob_reports(lab):
     import glob
     return sorted(glob.glob(os.path.join(lab.home(lab.v4root), "export-*", "report.md")))
@@ -472,6 +496,21 @@ class AnIndexerOfAnotherBuild(unittest.TestCase):
         leaf = body["template"]["mappings"]["properties"]["message"]
         self.assertEqual(leaf, {"type": "keyword", "ignore_above": 8191})
         self.assertIn("note: the Wazuh 5.0.0 indexer stores message as keyword", out)
+
+    def test_a_lower_limit_of_the_indexer_is_raised_for_the_old_alerts(self):
+        """E32-ansible: the rc2 indexer maps message as keyword with its own ignore_above 4096; the tool kept it, so a log
+        line over 4096 characters stayed in the alert but was not searchable by message. The tool's own legacy indices
+        now take 8191 (the longest that is never refused), said in one note."""
+        body, out = self.build(lambda ty: ty.__setitem__("message", {"type": "keyword", "ignore_above": 4096}))
+        self.assertEqual(body["template"]["mappings"]["properties"]["message"], {"type": "keyword", "ignore_above": 8191})
+        self.assertIn("note: message keeps values up to 8191 characters searchable in the old alerts (the Wazuh 5.0.0 indexer's "
+                      "own limit, 4096, would leave longer log lines in the alert but not searchable)", out)
+
+    def test_a_higher_limit_of_the_indexer_is_kept(self):
+        """guard: the indexer's own choice when it is already 8191 or more"""
+        body, out = self.build(lambda ty: ty.__setitem__("message", {"type": "keyword", "ignore_above": 8191}))
+        self.assertEqual(body["template"]["mappings"]["properties"]["message"], {"type": "keyword", "ignore_above": 8191})
+        self.assertNotIn("keeps values up to", out)
 
     def test_another_kind_stops_in_plain_words(self):
         with self.assertRaises(SystemExit) as e:

@@ -886,6 +886,15 @@ ex_stop4() { # B10 (J-B, user test of 2026-11-30): the 4.x manager and Filebeat 
   fi
   : > "$STATE/stopped4"; date -u +%Y-%m-%dT%H:%M:%SZ > "$WAZUH_MIGRATE_HOME/export-stopped-4x"
   echo "Wazuh 4.x stays stopped: $(stop_cmd4) starts it again"; }
+identity_words() { # identity_words <identity tool log>: the identity tool's lines that this tool's import makes untrue, in
+  # the words of what it does: the identity tool says its import refuses an enrollment password under 16 bytes and that
+  # a group agent.conf that is not well-formed XML is carried as is; this tool's import keeps the Wazuh 5.0.0 password and
+  # carries the group without that file (the WARN lines after it say what to do). The identity tool is not changed.
+  sed -i -E \
+    -e "s#^WARNING: the 4\.x enrollment password is shorter than 16 bytes.*#note: the 4.x enrollment password is shorter than 16 bytes, which Wazuh 5.0.0 does not accept: the import keeps the Wazuh 5.0.0 password and registers the agents with their keys (the WARN line below says what to do)#" \
+    -e "s#^([[:space:]]*- group '[^']+': agent\.conf is not well-formed XML); it is carried as is, and the 5\.0 manager will refuse it at import\.\$#\1: the import carries the group and its agents without it (the WARN line below says what to fix).#" \
+    "$1"
+}
 ex_agents() {
   local snap="$WORK_DIR/identity-source" n
   identity_live_copy "$snap"
@@ -900,6 +909,7 @@ ex_agents() {
     $(py4) "$IDENTITY_TOOL" export "$BUNDLE_DIR/identity" --source-dir "$snap" --with-password > "$LOGS/identity-export.log" 2>&1 \
       || { tail -n 30 "$LOGS/identity-export.log"; rm -rf "$snap"; return 1; }
     sed -i "s#$snap#$V4#g" "$LOGS/identity-export.log"   # the review names the 4.x paths, not the private copy's
+    identity_words "$LOGS/identity-export.log"
     { grep -v '^$' "$LOGS/identity-export.log" || true; } | head -n 14
   fi
   rm -rf "$BUNDLE_DIR/groups4"; mkdir -p "$BUNDLE_DIR/groups4"
@@ -1102,7 +1112,22 @@ cut_words() { # cut_words "<time> <after> <indices cut>" <what>: the part's word
   local t a c; read -r t a c <<<"$1"
   { [ "${c:-0}" -gt 0 ] || [ "${a:-0}" -gt 0 ]; } 2>/dev/null && [ "$t" != - ] || return 0
   printf '; %s written after %s%s are not in the file' "$2" "$(sed 's/T/ /; s/:[0-9][0-9]Z$/ UTC/' <<<"$t")" "$([ "${a:-0}" -gt 0 ] && echo " (about $a)")"; }
-docs_of() { python3 -I -c 'import json,sys; m=json.load(open(sys.argv[1])); print("%d %d" % (sum(e["docs_expected"] for e in m["indices"].values()), len(m["indices"])))' "$1/manifest.json" 2>/dev/null || echo "0 0"; }
+docs_of() { # docs_of <dump dir>: "<documents> <the indices in words>": "2 daily index(es)", or "149 index(es) (148 daily, 1
+  # monthly)" when not every index is daily (a monthly index, or one with no date in its name, is not a daily one)
+  python3 -I - "$1/manifest.json" <<'PY' 2>/dev/null || echo "0 0 index(es)"
+import json, re, sys
+m = json.load(open(sys.argv[1]))
+names = list(m["indices"])
+kinds = {"daily": 0, "monthly": 0, "with no date in the name": 0}
+for n in names:
+    kinds["daily" if re.search(r"-\d{4}\.\d{2}\.\d{2}$", n) else "monthly" if re.search(r"-\d{4}\.\d{2}$", n) else "with no date in the name"] += 1
+docs = sum(e["docs_expected"] for e in m["indices"].values())
+if kinds["daily"] == len(names):
+    print("%d %d daily index(es)" % (docs, len(names)))
+else:
+    print("%d %d index(es) (%s)" % (docs, len(names), ", ".join("%d %s" % (v, k) for k, v in kinds.items() if v)))
+PY
+}
 ex_todo() { # ex_todo "<line>": one line of the export's To do list (report.md and the screen's end), each once
   grep -qxF -- "$1" "$STATE/export-todo.txt" 2>/dev/null || printf '%s\n' "$1" >> "$STATE/export-todo.txt"; }
 ex_left_indices() { # ex_left_indices <dump dir> <alert|archive>: the indices of that kind the copy did not take, never silent:
@@ -1145,24 +1170,31 @@ for n in sorted(info):
     left.append(n)
     todo.append("The %s index %s%s was not copied: the tool carries the indices named %s* only. To carry its %ss, copy them "
                 "on Wazuh 4.x into an index named %sYYYY.MM.DD (the _reindex API), then export again." % (kind, n, size(n), pre, kind, pre))
-for n in closed.get("reopened") or []:
+reopened = list(closed.get("reopened") or [])
+for n in reopened:
     print("screen: The closed %s index %s was opened for the copy, then closed again." % (kind, n))
 with open(todo_p, "a") as f:
     for line in todo:
         print("not copied: " + line)    # the To do list (report.md, the screen's end) says it
         f.write(line + "\n")
+words = ""
+if reopened:     # the report says it too, beside the count it belongs to
+    words += "; the closed index%s %s %s opened for the copy, then closed again" % (
+        "" if len(reopened) == 1 else "es", ", ".join(reopened), "was" if len(reopened) == 1 else "were")
 if left:
-    print("LEFT ; not copied: %s (see To do)" % ", ".join(left))
+    words += "; not copied: %s (see To do)" % ", ".join(left)
+if words:
+    print("LEFT " + words)
 PY
 }
 ex_alerts() {
   python3 "$HELPER" retention-4x "$BUNDLE_DIR/retention-4x.json" alerts
   dump_indices 'wazuh-alerts-4.x-*' "$BUNDLE_DIR/history"
   local n cut lw; cut=$(settle "$BUNDLE_DIR/history") || return 1
-  read -r n i < <(docs_of "$BUNDLE_DIR/history")
+  read -r n i < <(docs_of "$BUNDLE_DIR/history")      # i: "149 index(es) (148 daily, 1 monthly)"
   ex_left_indices "$BUNDLE_DIR/history" alert > "$STATE/left-alert.txt" || true; grep -v '^LEFT ' "$STATE/left-alert.txt" || true
   lw=$(sed -n 's/^LEFT //p' "$STATE/left-alert.txt")
-  part_note alerts 1 "$n alert(s) in $i daily index(es), with their retention$(cut_words "$cut" alerts)$lw"
+  part_note alerts 1 "$n alert(s) in $i, with their retention$(cut_words "$cut" alerts)$lw"
 }
 ex_archives() { # the 4.x archive indices, when they exist
   local n
@@ -1182,7 +1214,7 @@ ex_archives() { # the 4.x archive indices, when they exist
   read -r d i < <(docs_of "$BUNDLE_DIR/archives")
   ex_left_indices "$BUNDLE_DIR/archives" archive > "$STATE/left-archive.txt" || true; grep -v '^LEFT ' "$STATE/left-archive.txt" || true
   lw=$(sed -n 's/^LEFT //p' "$STATE/left-archive.txt")
-  part_note archives 1 "$d archived event(s) in $i daily index(es), with their retention$(cut_words "$cut" "archived events")$lw"
+  part_note archives 1 "$d archived event(s) in $i, with their retention$(cut_words "$cut" "archived events")$lw"
 }
 ex_format() { # FORMAT.json: the format, the 4.x version, what each part carried
   python3 -I - "$BUNDLE_DIR/FORMAT.json" "$PARTNOTES" "$(cat "$STATE/source.version")" "$(host_short)" "$(tool_fingerprint)" "$EXPORT_ID" "$PARTS_SEL" "${NODES_FILE:-}" <<'PY'
@@ -1706,6 +1738,10 @@ im_passwords() { # the two service users of Wazuh 5.0.0 back on the passwords th
   done
   return 1
 }
+root_copy() { # root_copy <file> <copy>: a copy only root reads, owner root:root and mode 600 (a copy that kept the owner
+  # wazuh-manager was readable by that user too), its times kept
+  ( umask 077; cp --preserve=timestamps "$1" "$2" ) && chmod 600 "$2" && { chown root:root "$2" 2>/dev/null || true; }
+}
 im_users_api() { # the Server API users, roles and policies: the 4.x security database, with the Wazuh 5.0.0 defaults rebuilt
   unchanged users && return 0
   local db=$V5/api/configuration/security/rbac.db dg
@@ -1714,12 +1750,12 @@ im_users_api() { # the Server API users, roles and policies: the 4.x security da
   if [ -n "$dg" ] && [ -s "$IMPORT_HOME/users-api.digest" ] && [ "$(cat "$IMPORT_HOME/users-api.digest")" = "$dg" ] && [ -e "$db.pre-migration" ]; then
     echo "the Server API users, roles and policies are those an earlier import installed: not installed again (no restart)"
     : > "$STATE/users-api.same"; same_note; return 0; fi
-  [ -e "$db.pre-migration" ] || cp -p "$db" "$db.pre-migration" 2>/dev/null || true
+  [ -e "$db.pre-migration" ] || root_copy "$db" "$db.pre-migration" 2>/dev/null || true
   # every import keeps the database it replaces (a later import, or one of another 4.x, would else delete what was made on
   # Wazuh 5.0.0 since without a trace), and names what it holds that the file does not: said on screen, in the report
   # and the To do list
   local bk; bk="$db.before-import-$(date -u +%Y%m%d-%H%M%S)"
-  if [ -s "$db" ]; then cp -p "$db" "$bk" && chmod 600 "$bk" || { echo "the Wazuh 5.0.0 Server API database could not be copied to $bk: nothing was replaced"; return 1; }
+  if [ -s "$db" ]; then root_copy "$db" "$bk" || { echo "the Wazuh 5.0.0 Server API database could not be copied to $bk: nothing was replaced"; return 1; }
     rbac_replaced "$bk" "$BUNDLE_DIR/api-users/rbac.db" "${bk#$R}"; fi
   install -m 640 "$BUNDLE_DIR/api-users/rbac.db" "$db"; chown wazuh-manager:wazuh-manager "$db" 2>/dev/null || true
   python3 -I -c 'import sqlite3,sys; c=sqlite3.connect(sys.argv[1]); c.execute("PRAGMA user_version = 0"); c.commit()' "$db"
@@ -1895,10 +1931,14 @@ def where(i):
 REPL = (("notifications plugin", "the dashboard's notifications"), ("mail-forwarding-reporting", "mail forwarding and reporting"),
         ("5.0.0 Active Response", "5.0.0 active response"), ("agent's ossec.conf", "the agents' own configuration"),
         ("engine content management", "the rules part of this import"))
+LAST = re.compile(r"Set in more than one <([\w-]+)> section: this is the last value")
 def todo(a, c, i=""):
     """(what happened, what to do) in plain words, never contradicting each other; the converter's own notes stay in the
     run's files"""
     h, w = _todo(a, c, i)
+    last = LAST.search(a)
+    if last and h.startswith(("carried", "set to the")):
+        h += " (the value of the last <%s> section, the one Wazuh 4.x used)" % last.group(1)
     if w.startswith("nothing: "):          # E18-aio-same A3: "has no such setting" beside "Wazuh 5.0.0 always does this"
         why = w[len("nothing: "):]
         return ("not needed: " if "always does this" in why else "not carried: ") + why, "nothing"
@@ -1909,6 +1949,9 @@ def _todo(a, c, i):
     if d and q.get("rule") in LISTENER and q.get("todo"):
         first, _, rest = q["todo"].partition(". ")
         return "not carried: " + first, (rest[:1].lower() + rest[1:]) if rest else "nothing"
+    if d and decision_of(i).get("decided_by") == "tool" and q.get("rule") == "xml.duplicate":
+        return ("not carried: set more than once in one section, which Wazuh 5.0.0 does not accept, so Wazuh 5.0.0 keeps its own value",
+                "if you need your value, set it again on Wazuh 5.0.0")
     if d and decision_of(i).get("decided_by") == "tool":
         # E18-aio-same A3: "left out, as you chose" for a question the person was never asked (one possible answer)
         return "not carried: Wazuh 5.0.0 has no such setting", "if you used it, set it up again on Wazuh 5.0.0"
@@ -1942,11 +1985,14 @@ def _todo(a, c, i):
     if re.search(r"\balways\b|is now the default", a):
         return happened, "nothing: Wazuh 5.0.0 always does this"
     return happened, "nothing, unless you relied on it"
+def earlier_copy(l):
+    """A value a later section of the same name sets again: Wazuh 4.x used the later one, whose row says it."""
+    return bool(re.match(r"^\| .*? \| dropped_without_replacement \| .*? \| Set again in a later <[\w-]+> section", l))
 out, stock = [], 0
 rows, seen = [], {}
 for l in t.splitlines():
     m = re.match(r"^\| (.*?) \| ([a-z_]+) \| (.*?) \| (.*) \|$", l)
-    if m and (m.group(2) in CLASS or "_" in m.group(2)) and not re.match(r"^\| .*? \| dropped_without_replacement \| .*? \| Stock 4\.x default", l):
+    if m and (m.group(2) in CLASS or "_" in m.group(2)) and not re.match(r"^\| .*? \| dropped_without_replacement \| .*? \| Stock 4\.x default", l) and not earlier_copy(l):
         rows.append(where(m.group(1)))
 # E17-aio-same S7: a setting both in internal_options.conf and in the person's local_internal_options.conf is said once,
 # as the person's (two contradicting lines before); the internal "$topology" and, on an all-in-one, the switched-off
@@ -1964,7 +2010,7 @@ def skip_row(w):
 CHOICE = {}
 for l in t.splitlines():
     m = re.match(r"^\| (.*?) \| ([a-z_]+) \| (.*?) \| (.*) \|$", l)
-    if not m or not (m.group(2) in CLASS or "_" in m.group(2)) or re.match(r"^\| .*? \| dropped_without_replacement \| .*? \| Stock 4\.x default", l):
+    if not m or not (m.group(2) in CLASS or "_" in m.group(2)) or re.match(r"^\| .*? \| dropped_without_replacement \| .*? \| Stock 4\.x default", l) or earlier_copy(l):
         continue
     w0, ht = where(m.group(1)), todo(m.group(4), m.group(2), m.group(1))
     if w0 not in CHOICE or (CHOICE[w0][1] == "nothing" and ht[1] != "nothing"):
@@ -1974,6 +2020,8 @@ for l in t.splitlines():
     if l.startswith("| Option id | Classification"):
         out += ["| 4.x setting | What happened | What to do |"]
         continue
+    if earlier_copy(l):
+        continue        # said on the row of the value carried
     if re.match(r"^\| .*? \| dropped_without_replacement \| .*? \| Stock 4\.x default", l):
         stock += 1      # a 4.x default Wazuh 5.0.0 does not use: counted once below, not listed one by one
         continue
@@ -2762,7 +2810,7 @@ PY
     grep -v '^Not migrated' "$STATE/finish-notes.all" > "$STATE/finish-notes.txt" || true; fi
   # E14-new M: the copies the import kept of files it replaced on Wazuh 5.0.0, named (root only), never left unsaid
   local kept=() k
-  for k in $V5ETC/authd.pass.pre-migration* $V5/api/configuration/security/rbac.db.pre-migration $V5/api/configuration/security/rbac.db.before-import-*; do [ ! -e "$k" ] || { chmod 600 "$k" 2>/dev/null || true; kept+=("${k#$R}"); }; done
+  for k in $V5ETC/authd.pass.pre-migration* $V5/api/configuration/security/rbac.db.pre-migration $V5/api/configuration/security/rbac.db.before-import-*; do [ ! -e "$k" ] || { chmod 600 "$k" 2>/dev/null || true; chown root:root "$k" 2>/dev/null || true; kept+=("${k#$R}"); }; done
   WM_TOOL_FP="$(tool_fingerprint)" WM_SELF_CMD="$ME" WM_HOST_IP="$(host_ip)" python3 "$HERE/report.py" import-end "$STATE/summary.txt" "${kept[@]}" > "$STATE/todo.txt" 2>> "$RUNLOG" || true
   # the decrypted copy of the file goes before the last lines (its lines belong to the long output)
   cp -f "$BUNDLE_DIR/FORMAT.json" "$STATE/format.json" 2>/dev/null || true   # what the file holds (no secret), for the lines below
@@ -3203,8 +3251,14 @@ child_failed() { # a step failed: which one, its log, its last lines; the same c
   what=$(python3 "$HERE/next_flow.py" last-failure "$RESULTS" 2>/dev/null || true)
   local plain=""
   if [ -n "$what" ]; then desc="${what%%$'\t'*}"; slog="${what#*$'\t'}"; plain="${slog%.log}.plain"
-    say "Stopped: something went wrong in \"$(sed -E 's/; it stopped at: .*$//; s/ \(step [^,)]*, exit ([0-9]+)\)$//' <<<"$desc")\". Its log: $slog"
-    if [ -s "$plain" ]; then sed -n 's/^SAY\t/   /p' "$plain" | say_lines   # E15: plain words; the detail stays in the log
+    if [ -s "$plain" ] && grep -q '^SAY' "$plain"; then   # E15: plain words, first; the step's name and detail stay in the log
+      local first; first=$(sed -n 's/^SAY\t//p' "$plain" | head -n1)
+      [[ "$first" =~ ^(Wazuh|[A-Z][A-Z0-9]) ]] || first="${first,}"
+      say "Stopped: $first"
+      sed -n 's/^SAY\t/   /p' "$plain" | tail -n +2 | say_lines
+      say "   Its log: $slog"
+    else say "Stopped: something went wrong in \"$(sed -E 's/; it stopped at: .*$//; s/ \(step [^,)]*, exit ([0-9]+)\)$//' <<<"$desc")\". Its log: $slog"; fi
+    if [ -s "$plain" ] && grep -q '^SAY' "$plain"; then :
     elif [ -f "$slog" ]; then say "   Its last lines:"   # E15-cluster: no program source or traceback on screen (the log has them)
       { grep -v -E 'STEP STOPPED: |stopped at: |^Traceback |^  File "|^    ' "$slog" || true; } | { grep -v '^\s*$' || true; } | tail -n 8 \
         | sed -E 's/[:[:space:]]*(HTTP [0-9]{3}[[:space:]]*)?[{[][[:space:]]*["{[].*$/ (the details are in the log)/; s/^/   | /' | say_lines; fi

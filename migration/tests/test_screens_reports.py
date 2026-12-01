@@ -1188,6 +1188,44 @@ class OnlyARestartAfterTheAgentsIsSaid(_ScreensLab):
         self.assertIn("the manager restarted once to take them", out)
 
 
+class AStopLeadsWithItsPlainWords(_ScreensLab):
+    """E32-ansible: the stop for an indexer of another build began "Stopped: something went wrong in "alerts: load"" (a
+    step's name, not words for a person) before the plain lines. A stop that has plain words now leads with them; the
+    log is named after them; what helps comes last."""
+
+    def stopped(self, out):
+        lines = screen_lines(out)
+        i = next(k for k, l in enumerate(lines) if l.startswith("Stopped"))
+        return lines[i:]
+
+    def test_the_indexer_of_another_build(self):
+        f, _ = self.export()
+        rc, out = self.lab.import_(f, "--passphrase-file", self.pf, FAKE_HISTORY_FAIL="stop", **SHORT)
+        self.assertEqual(rc, 4, out)
+        lines = self.stopped(out)
+        self.assertEqual(lines[0], "Stopped: the Wazuh 5.0.0 indexer is a different build from the one this tool was checked with: it "
+                                   "stores @timestamp as keyword, not date_nanos, so the old alerts cannot be loaded as they should. "
+                                   "Nothing of the old alerts was loaded.")
+        self.assertRegex(lines[1], r"^   Its log: \S+alerts\.load\.log$")
+        self.assertNotIn("something went wrong", out)
+        self.assertIn("   Install the Wazuh 5.0.0 indexer of the release this tool migrates to", "\n".join(lines))
+
+    def test_words_that_begin_with_wazuh_keep_their_capital(self):
+        f, _ = self.export()
+        rc, out = self.lab.import_(f, "--passphrase-file", self.pf, FAKE_IDENTITY_RENAMED="002", **SHORT)
+        self.assertEqual(rc, 4, out)
+        lines = self.stopped(out)
+        self.assertTrue(lines[0].startswith("Stopped: Wazuh 5.0.0 already has an agent with ID 002 under another name"), lines)
+        self.assertNotIn("something went wrong", out)
+
+    def test_a_stop_without_plain_words_still_names_its_step(self):
+        """guard"""
+        f, _ = self.export()
+        rc, out = self.lab.import_(f, "--passphrase-file", self.pf, FAKE_HISTORY_FAIL="1", **SHORT)
+        self.assertNotEqual(rc, 0)
+        self.assertIn('Stopped: something went wrong in "alerts: load"', out)
+
+
 class AnAgentIdUnderAnotherNameIsSaidPlainly(_ScreensLab):
     """The agents step stopped on "1 agent id(s) on the target carry another name (first ['002'])" and told the person
     to run the same command again, which stops at the same place. The screen says what happened in plain words and
@@ -1526,7 +1564,8 @@ class TheGuideSaysWhatTheToolNowCarriesOrNames(unittest.TestCase):
         w = guide("import")
         for text in ("## What the import cannot carry", "An enrollment password shorter than 16 characters.",
                      "A group whose `agent.conf` is not well-formed XML", "Wazuh 5.0.0 has no syslog listener",
-                     "A setting written in two `<ossec_config>` blocks is one setting"):
+                     "A setting written twice inside one section",
+                     "A setting written in two `<ossec_config>` blocks is carried as Wazuh 4.x uses it"):
             self.assertIn(text, w)
 
     def test_export_again_warns_about_users_made_on_wazuh_5(self):

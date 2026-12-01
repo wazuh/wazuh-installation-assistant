@@ -169,6 +169,9 @@ if cmd == "apply" and os.environ.get("FAKE_HISTORY_SLEEP"):      # E16: a long l
 if cmd == "apply" and os.environ.get("FAKE_HISTORY_FAIL") == "json":     # E17 C1: an answer of the indexer in the line
     print('ERROR attaching the retention policy to wazuh-legacy-4x-alerts-2026.08: {"updated_indices": 0, "failures": true, '
           '"failed_indices": [{"index_name": "wazuh-legacy-4x-alerts-2026.08", "reason": "This index already has a policy"}]}'); sys.exit(1)
+if cmd == "apply" and os.environ.get("FAKE_HISTORY_FAIL") == "stop":     # an indexer of another build, as history_load.py says it
+    print("STOP: the Wazuh 5.0.0 indexer is a different build from the one this tool was checked with: it stores @timestamp as "
+          "keyword, not date_nanos, so the old alerts cannot be loaded as they should. Nothing of the old alerts was loaded."); sys.exit(1)
 if cmd == "apply" and os.environ.get("FAKE_HISTORY_FAIL"):
     print("ERROR bulk: HTTP 503 (a test's failure)"); sys.exit(1)
 if cmd == "apply":

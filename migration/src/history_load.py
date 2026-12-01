@@ -362,6 +362,11 @@ KINDS = ({"text", "match_only_text", "keyword", "wildcard", "constant_keyword"},
          {"long", "integer", "short", "byte", "double", "float", "half_float", "scaled_float", "unsigned_long"})
 
 
+# the longest keyword value an index takes and keeps searchable: a term is at most 32766 bytes, and 8191 characters are at
+# most 32764 bytes in UTF-8, so a longer value is kept in the alert but not indexed, never refused
+KEYWORD_MAX = 8191
+
+
 def type_kind(t):
     """The kind of an indexer field type: text-like and number types are each one kind; any other type its own."""
     return next((i for i, k in enumerate(KINDS) if t in k), t)
@@ -403,8 +408,13 @@ def build_template(api, b, priority, agent_ids, registry=None):
         leaf = dict(types[w])
         if leaf.get("type") in LENIENT:
             leaf["ignore_malformed"] = True
-        if w in drift and leaf.get("type") == "keyword" and "ignore_above" not in leaf:
-            leaf["ignore_above"] = 8191    # a long value of a text field kept in the alert, not refused (keyword's term limit)
+        if w in drift and leaf.get("type") == "keyword" and int(leaf.get("ignore_above") or 0) < KEYWORD_MAX:
+            # a long value of a text field kept in the alert and searchable, not refused: these legacy indices are the
+            # tool's own, so a lower limit of the indexer's template (the rc2 build: 4096) is raised for them
+            if leaf.get("ignore_above"):
+                out("note: %s keeps values up to %d characters searchable in the old alerts (the Wazuh 5.0.0 indexer's own "
+                    "limit, %s, would leave longer log lines in the alert but not searchable)" % (w, KEYWORD_MAX, leaf["ignore_above"]))
+            leaf["ignore_above"] = KEYWORD_MAX
         put_path(props, w, leaf)
     old, extra, df4 = {}, {}, []
     conflicts = []

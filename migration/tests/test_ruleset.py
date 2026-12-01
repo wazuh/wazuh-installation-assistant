@@ -506,6 +506,35 @@ class TheRulesetReportNamesTheRules(unittest.TestCase):
         self.assertIn("| Your answers | 1 | Your answers in the terminal decide these: rule 100300. |", t)   # the plain words
 
 
+class TheToDoNamesTheRulesToSetUpByHand(_ScreensLab):
+    """QA (E32): "To do later" said "2 of your rules cannot be written as Wazuh 5.0.0 rules" without saying which; only
+    the ruleset report named them (100203, 100603). The To do line names them now."""
+
+    def test_the_import_names_the_rule_on_screen_and_in_the_report(self):
+        f, _ = self.export()
+        rc, out = self.lab.import_(f, "--passphrase-file", self.pf, FAKE_RMIG_RECIPE="1", NX_PROMPT="", NX_QUIET="1")
+        self.assertEqual(rc, 0, out)
+        line = ("1 of your rules cannot be written as Wazuh 5.0.0 rules (rule 100203): set it up by hand with the written "
+                "steps in %s." % self.home5("reports", "recipes"))
+        self.assertIn(line, out)
+        self.assertIn(line, open(self.home5("report.md")).read())
+
+    def test_two_rules_are_named_and_none_named_says_nothing_more(self):
+        R = helpers.load(os.path.join(SRC, "report.py"), "b21_report_recipes", extra_path=SRC)
+        self.assertEqual(R.named_items(["rule 100203", "rule 100603"]), " (rules 100203, 100603)")
+        self.assertEqual(R.named_items(["rule 100203"]), " (rule 100203)")
+        self.assertEqual(R.named_items(["decoder acme", "rule 1"]), " (decoder acme, rule 1)")
+        self.assertEqual(R.named_items(None), "")
+        MH_ = helpers.load(os.path.join(SRC, "mig_helper.py"), "b21_mh_recipes", extra_path=SRC)
+        w = tempfile.mkdtemp(prefix="b21-recipes-")
+        self.addCleanup(shutil.rmtree, w, True)
+        with open(os.path.join(w, "report.json"), "w") as h:
+            json.dump({"items": [{"kind": "rule", "ref": "rule:100203", "state": "RECIPE"},
+                                 {"kind": "rule", "ref": "rule:100603", "state": "RECIPE"},
+                                 {"kind": "rule", "ref": "rule:100601", "state": "MIGRATE"}]}, h)
+        self.assertEqual(MH_.review_summary(w)["recipe_items"], ["rule 100203", "rule 100603"])
+
+
 class OneRecipesFolder(_Lab):
     """The review question named work/ruleset-build/out/recipes, the report
     work/ruleset-migration/out/recipes."""

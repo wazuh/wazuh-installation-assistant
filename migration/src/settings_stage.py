@@ -163,7 +163,7 @@ def tool_decides(e, key, q, group=None):
     elif (q or {}).get("rule") in LISTENER:
         DECIDED.append("%s%s: it is left out. %s" % (where, q.get("what_left") or "a <remote> listener in %s" % src, q.get("todo") or ""))
     elif (q or {}).get("rule") == "xml.duplicate" or "accepts the option once" in ((q or {}).get("allowed") or ""):
-        DECIDED.append("%s%s in %s is set more than once; Wazuh 5.0.0 accepts it once, so Wazuh 5.0.0 keeps its own value. Set your value "
+        DECIDED.append("%s%s in %s is set more than once in one section; Wazuh 5.0.0 accepts it once, so Wazuh 5.0.0 keeps its own value. Set your value "
                        "again on Wazuh 5.0.0 after the migration if you need it" % (where, name, src))
     elif "has no such section" in ((q or {}).get("allowed") or "") and name.rsplit("/", 1)[-1] == "agent-upgrade":
         DECIDED.append("%sagent-upgrade in %s: Wazuh 5.0.0 has no such section; its repository and on/off setting are carried to "
@@ -591,7 +591,8 @@ def raise_disconnection_time(out):
     open(conf, "w").write(text[:m.start()] + m.group(1) + DISCONNECTION_DEFAULT + m.group(3) + text[m.end():])
     if os.path.exists(md):
         t = open(md).read()
-        t = re.sub(r"(?m)^(\| [^|]*/global(?:\[\d+\])?/agents_disconnection_time(?:\[\d+\])? \| )[a-z_]+( \| [^|]* \| )[^\n]*\|$",
+        # only the row of the value carried (a value an earlier <ossec_config> block set is a row of its own)
+        t = re.sub(r"(?m)^(\| [^|]*/global(?:\[\d+\])?/agents_disconnection_time(?:\[\d+\])? \| )carried_[a-z_]+( \| [^|]* \| )[^\n]*\|$",
                    lambda r: r.group(1) + "raised_to_default" + r.group(2) + "Raised from %s to %s, the Wazuh 5.0.0 default. |" % (m.group(2), DISCONNECTION_DEFAULT), t)
         open(md, "w").write(t)
     DECIDED.append("agents_disconnection_time %s is set to %s, the Wazuh 5.0.0 default: Wazuh 5.0.0 agents keep alive about once "

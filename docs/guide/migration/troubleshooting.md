@@ -128,7 +128,8 @@ Nothing unencrypted that holds a secret stays on disk after an export or an impo
 - **"the Wazuh 5.0.0 indexer is a different build from the one this tool was checked with"**: the old alerts stop
   before anything of them is loaded, because that indexer lacks a field the old alerts need or stores it as another kind
   (a date as text). The other parts are not affected: the line gives the command that loads them meanwhile. A field
-  stored as another type of the same kind (text or keyword) does not stop the load: it is one note in the log.
+  stored as another type of the same kind (text or keyword) does not stop the load: it is one note in the log. A log
+  line stored as keyword stays searchable up to 8191 characters; a longer one is kept in the alert but not searchable.
 - **The export refuses the version**: the tool exports Wazuh 4.14.x only, any release. Upgrade Wazuh 4.13 or older to
   Wazuh 4.14.x first. On a machine that already runs Wazuh 5.0.0 or later, there is nothing to export: run the export
   on your Wazuh 4.14.x.

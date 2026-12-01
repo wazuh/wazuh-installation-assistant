@@ -73,10 +73,15 @@ These never stop the import. Each one is one line on the screen and one in "To d
 - **A second `<remote>` in `ossec.conf`.** The agents' listener is carried from the first secure `<remote>`. Wazuh 5.0.0
   has no syslog listener, so a `<remote>` that receives syslog (from firewalls and network devices) is left out. To
   keep receiving those logs, send them to a syslog server (rsyslog, for example) that writes them to a file, and read
-  that file with a Wazuh agent. A second agent listener is left out too: Wazuh 5.0.0 has one. A setting written in
-  two `<ossec_config>` blocks is one setting, as Wazuh 4.x reads it.
+  that file with a Wazuh agent. A second agent listener is left out too: Wazuh 5.0.0 has one.
+- **A setting written twice inside one section** of `ossec.conf` (Wazuh 5.0.0 does not accept that). Wazuh 5.0.0 keeps
+  its own value; the line names the setting, to set it again in Wazuh 5.0.0.
 - **Server API users, roles and policies made on Wazuh 5.0.0** before a later import: see
   [Export again](export-again.md).
+
+A setting written in two `<ossec_config>` blocks is carried as Wazuh 4.x uses it: the value of the last block, under the
+usual Wazuh 5.0.0 rules (an `agents_disconnection_time` under 3 minutes is set to 15m, for example). The settings
+report says so on that setting's row.
 
 ## The agents come in last
 

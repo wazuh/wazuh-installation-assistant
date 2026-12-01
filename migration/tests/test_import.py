@@ -105,6 +105,32 @@ class KeptCopiesNamed(_Lab):
         self.assertEqual(os.stat(os.path.join(self.lab.v5root, "var/wazuh-manager/api/configuration/security/rbac.db.pre-migration")).st_mode & 0o777, 0o600)
 
 
+class TheKeptCopiesAreRootsOnly(_Lab):
+    """QA (E32): the screen, the report and the guide call the kept rbac.db copies "root only", but the copy kept the owner
+    wazuh-manager (cp -p), so that user could read it too. Every kept copy is now root:root, mode 600."""
+
+    def test_every_kept_copy_is_given_to_root(self):
+        write_2(os.path.join(self.lab.bin, "chown"), '#!/usr/bin/env bash\necho "chown $*" >> "$WM_ROOT/fake/calls.log"\n', 0o755)
+        f, _ = self.export()
+        rc, out = self.import_(f)
+        self.assertIn("Kept to go back, root only:", out)
+        calls = open(os.path.join(self.lab.v5root, "fake", "calls.log")).read().splitlines()
+        sec = os.path.join(self.lab.v5root, "var/wazuh-manager/api/configuration/security")
+        bk = [l for l in calls if l.startswith("chown root:root %s/rbac.db.before-import-" % sec)]
+        self.assertTrue(bk, [l for l in calls if l.startswith("chown")])
+        self.assertIn("chown root:root %s/rbac.db.pre-migration" % sec, calls)
+        for p in [os.path.join(sec, "rbac.db.pre-migration")] + [l.split(" ", 2)[2] for l in bk]:
+            self.assertEqual(os.stat(p).st_mode & 0o777, 0o600, p)
+
+    def test_the_copy_does_not_keep_the_owner_of_the_database(self):
+        """the copy is made by root without -p: owned by whoever runs the import (root), never the database's owner"""
+        sh = open(os.path.join(SRC, "migrate.sh")).read()
+        fn = sh[sh.index("im_users_api() {"):]
+        fn = fn[:fn.index("\n}\n")]
+        self.assertNotRegex(fn, r"cp -p [^\n]*rbac|cp -p \"\$db\"")
+        self.assertIn('root_copy "$db" "$bk"', fn)
+
+
 class OneBrokenGroupFileEndToEnd(_Lab_2):
     """QA (one group with a malformed agent.conf blocked every agent): the export says it, the import registers every
     agent and carries the group without that file, and the To do list names the group."""
@@ -129,6 +155,51 @@ class OneBrokenGroupFileEndToEnd(_Lab_2):
         report = open(os.path.join(self.lab.home(self.lab.v5root), "import", "report.md")).read()
         self.assertIn("The agent group bad-xml was carried without its agent.conf, which is not well-formed XML (line 4)", report)
         self.assertIn("The agent group bad-xml was carried without its agent.conf", out)
+
+
+class TheExportLogNeverContradictsWhatTheImportDoes(_Lab_2):
+    """QA (E32): the export log still carried the identity tool's own words, "'import' will refuse it ... export again"
+    for a short enrollment password and "it is carried as is, and the 5.0 manager will refuse it at import" for a group
+    agent.conf that is not well-formed, while the import keeps the Wazuh 5.0.0 password and carries the group without that
+    file. The lines now say what the import does (the identity tool itself is not changed)."""
+
+    def test_the_short_password_and_the_broken_group_file_are_said_as_the_import_does(self):
+        import sqlite3
+        o = os.path.join(self.lab.v4root, "var", "ossec")
+        write(os.path.join(o, "etc", "authd.pass"), "Wazuh12345\n")
+        write(os.path.join(o, "etc", "shared", "bad-xml", "agent.conf"),
+              "<agent_config>\n  <localfile>\n    <location>/var/log/broken.log\n  </localfile>\n</agent_config>\n")
+        c = sqlite3.connect(os.path.join(o, "queue", "db", "global.db"))
+        c.execute("INSERT INTO `group` VALUES (9, 'bad-xml')")
+        c.execute("INSERT INTO belongs VALUES (2, 9, 1)")
+        c.commit()
+        c.close()
+        f, out = self.export()
+        home = self.lab.home(self.lab.v4root)
+        logs = [os.path.join(r, n) for r, _, ns in os.walk(home) for n in ns if n.endswith(".log")]
+        idlog = [p for p in logs if os.path.basename(p) == "identity-export.log"]
+        self.assertEqual(len(idlog), 1, logs)
+        for text in [out] + [open(p, errors="replace").read() for p in logs]:
+            self.assertNotIn("'import' will refuse it", text)
+            self.assertNotIn("will refuse it at import", text)
+        said = open(idlog[0]).read()
+        self.assertIn("note: the 4.x enrollment password is shorter than 16 bytes, which Wazuh 5.0.0 does not accept: the import "
+                      "keeps the Wazuh 5.0.0 password and registers the agents with their keys", said)
+        self.assertIn("- group 'bad-xml': agent.conf is not well-formed XML: the import carries the group and its agents without it", said)
+        self.assertIn("note: the 4.x enrollment password is shorter than 16 bytes", out)
+
+    def test_other_lines_of_the_identity_tool_are_left_as_they_are(self):
+        """guard: only those two lines are rewritten"""
+        sh = open(os.path.join(SRC, "migrate.sh")).read()
+        fn = sh[sh.index("identity_words() {"):sh.index("\nex_agents() {")]
+        t = tempfile.mkdtemp(prefix="b21-idwords-")
+        self.addCleanup(shutil.rmtree, t, True)
+        log = os.path.join(t, "identity-export.log")
+        keep = ("  agents   4\n  - group 'acme-web': <client_buffer> is ignored by 5.0 agents.\n"
+                "WARNING: something else the identity tool says.\n")
+        write(log, keep)
+        subprocess.run(["bash", "-c", fn + "\nidentity_words \"$1\"", "x", log], check=True)
+        self.assertEqual(open(log).read(), keep)
 
 
 class AShortEnrollmentPasswordNeverBlocksTheAgents(_Lab_2):

@@ -20,7 +20,7 @@ import unittest.mock
 from cases import (_ScreensLab, _C as _CL, _Lab, _Tmp, ask_module, REDO_LINE, BASE, cluster_v4, DAY_WAIT, DEFAULT, DUP,
     FX, H_2 as H, H_11, H_12, INDEX5, installed_cluster_base, INTERNAL, Lines, NF_5 as NF, NF_6, NODE_NAME,
     quiet_2 as quiet, screen_lines, SHORT, SRC, SS_2 as SS, SS_4, SS_5, SS_6, SS_7, SSHD_RULES, STOCK, SYSLOG, Tmp,
-    TOPOLOGY)
+    TOPOLOGY, DOCS)
 
 
 class StockReferenceByVersion(_Lab):
@@ -719,7 +719,8 @@ class ARepeatedSectionIsNeverAQuestionNoAnswerCloses(unittest.TestCase):
         self.assertEqual((e["action"], e["decided_by"], len(e["covers"])), ("omit", "tool", 4))
         self.assertIn("decided by the tool: the syslog listener of the 4.x ossec.conf (a <remote> receiving syslog on port 514/udp): "
                       "it is left out. Wazuh 5.0.0 has no syslog listener.", out)
-        self.assertIn("decided by the tool: global/agents_disconnection_time in ossec.conf is set more than once", out)
+        # an option in two <global> sections is carried as 4.x reads it (the last value): no decision about it
+        self.assertNotIn("agents_disconnection_time", out)
         self.answer_day_wait()
         rc, out = self.plan()
         self.assertEqual(rc, 0, out)
@@ -777,6 +778,117 @@ class ARepeatedSectionIsNeverAQuestionNoAnswerCloses(unittest.TestCase):
                                  "migrated. Wazuh 5.0.0 has no syslog listener. To keep receiving those logs, send them to a syslog "
                                  "server (rsyslog, for example) that writes them to a file, and read that file with a Wazuh agent."])
         self.assertEqual(rep.settings_left(d, []), [])       # said once, not again as "the remote settings"
+
+
+SECOND_BLOCK = "<ossec_config>\n  <global>\n    <agents_disconnection_time>%s</agents_disconnection_time>\n  </global>\n</ossec_config>\n"
+
+
+def report_applied(t, report_md, decisions):
+    """migrate.sh's report_applied alone, on a converter report.md: the settings report a person reads."""
+    text = open(os.path.join(SRC, "migrate.sh")).read()
+    fn = text[text.index("report_applied() {"):text.index("\nim_settings() {")]
+    out = os.path.join(t, "copy.md")
+    dec = os.path.join(t, "decisions-applied.json")
+    with open(dec, "w") as f:
+        json.dump(decisions, f)
+    p = subprocess.run(["bash", "-c", fn + "\nreport_applied \"$1\" \"$2\"", "x", report_md, out], stdout=subprocess.PIPE,
+                       stderr=subprocess.STDOUT, env=dict(os.environ, BUNDLE_DIR=t, MIGRATION_DECISIONS=dec))
+    if not os.path.exists(out):
+        raise AssertionError(p.stdout.decode())
+    with open(out) as f:
+        return f.read()
+
+
+class ASettingInTwoBlocksIsCarriedAsWazuh4xUsesIt(unittest.TestCase):
+    """QA (E32): agents_disconnection_time 15m in the first <ossec_config> block and 20m in a second one; Wazuh 4.x used
+    20m. The import decided "omit" ("set more than once"), Wazuh 5.0.0 ran with its own 15m, nothing was in the To do list,
+    and the settings report said "Wazuh 5.0.0 has no such setting". Now the last value is carried, under the usual Wazuh
+    5.0.0 rules, and every word about it is true."""
+
+    def setUp(self):
+        self.t = tempfile.mkdtemp(prefix="b21-twoblocks-")
+        self.addCleanup(shutil.rmtree, self.t, True)
+        self.v4 = os.path.join(self.t, "v4")
+        shutil.copytree(os.path.join(FX, "e1x-aio"), self.v4)
+        os.unlink(os.path.join(self.v4, "decisions.json"))
+        self.dec = os.path.join(self.t, "decisions.json")
+        SS_6.REFUSED[:] = []
+        SS_6.DECIDED[:] = []
+
+    def second_block(self, value):
+        with open(os.path.join(self.v4, "ossec.conf"), "a") as f:
+            f.write(SECOND_BLOCK % value)
+
+    def convert(self):
+        rc, out = quiet(SS_6.main, ["plan", "--v4", self.v4, "--stock", STOCK, "--base", BASE, "--decisions", self.dec,
+                                    "--work", os.path.join(self.t, "work")])
+        self.assertEqual(rc, 3, out)
+        d = json.load(open(self.dec))
+        self.assertEqual([k for k, e in d["settings"].items() if e.get("action") is None], [DAY_WAIT], out)
+        d["settings"][DAY_WAIT].update(action="replace", value=10, reason="r")
+        json.dump(d, open(self.dec, "w"))
+        cand = os.path.join(self.t, "cand")
+        rc, out2 = quiet(SS_6.main, ["convert", "--v4", self.v4, "--stock", STOCK, "--base", BASE, "--decisions", self.dec, "--out", cand])
+        self.assertEqual(rc, 0, out2)
+        return cand, out + out2
+
+    def test_the_last_value_is_carried_and_nothing_is_decided_about_it(self):
+        self.second_block("25m")
+        cand, out = self.convert()
+        conf = open(os.path.join(cand, "wazuh-manager.conf")).read()
+        self.assertEqual(re.findall(r"<agents_disconnection_time>([^<]*)<", conf), ["25m"])
+        self.assertNotIn("set more than once", out)
+        rows = [l for l in open(os.path.join(cand, "report.md")).read().splitlines() if "agents_disconnection_time" in l]
+        self.assertEqual(len(rows), 2, rows)
+        self.assertIn("| dropped_without_replacement |", rows[0])
+        self.assertIn("Set again in a later <global> section", rows[0])
+        self.assertIn("| carried_as_is |", rows[1])
+        self.assertIn("this is the last value, the one Wazuh 4.x uses", rows[1])
+
+    def test_a_last_value_under_the_5x_minimum_is_raised_as_any_other(self):
+        self.second_block("20s")
+        cand, out = self.convert()
+        conf = open(os.path.join(cand, "wazuh-manager.conf")).read()
+        self.assertEqual(re.findall(r"<agents_disconnection_time>([^<]*)<", conf), ["15m"])
+        self.assertIn("agents_disconnection_time 20s raised to 15m", out)
+        rows = [l for l in open(os.path.join(cand, "report.md")).read().splitlines() if "agents_disconnection_time" in l]
+        self.assertEqual([("raised_to_default" in r, "Set again in a later" in r) for r in rows], [(False, True), (True, False)], rows)
+
+    def test_the_settings_report_says_the_last_value_and_never_no_such_setting(self):
+        self.second_block("25m")
+        cand, _ = self.convert()
+        text = report_applied(self.t, os.path.join(cand, "report.md"), json.load(open(self.dec)))
+        rows = [l for l in text.splitlines() if "agents_disconnection_time" in l]
+        self.assertEqual(rows, ["| ossec.conf: global > agents_disconnection_time | carried as it was (the value of the last "
+                                "<global> section, the one Wazuh 4.x used) | nothing |"])
+        self.assertNotIn("has no such setting", "\n".join(rows))
+
+    def test_a_duplicate_inside_one_section_is_said_truly_and_in_the_to_do(self):
+        """Set twice inside one section, it is still not carried: the row says why and the To do list names it."""
+        ids = ["ossec.conf:/ossec_config[1]/remote[1]/queue_size[%d]" % n for n in (1, 2)]
+        md = os.path.join(self.t, "report.md")
+        with open(md, "w") as f:
+            f.write("# Migration report\n\nStatus: candidate.\n\nAll input values are masked.\n\n"
+                    "| Option id | Classification | Guide section | Action left to user |\n|---|---|---|---|\n"
+                    + "".join("| %s | needs_decision | g | Duplicate child; reconcile a working copy before rerunning. Decision applied: "
+                              "omit; verify in the 5.0 lab. |\n" % i for i in ids))
+        d = {"settings": {"ossec.conf:/ossec_config/remote/queue_size": {
+            "action": "omit", "reason": "the only possible answer", "decided_by": "tool", "covers": ids,
+            "question": {"option": "/ossec_config/remote/queue_size", "file": "ossec.conf", "rule": "xml.duplicate"}}}}
+        text = report_applied(self.t, md, d)
+        rows = [l for l in text.splitlines() if "queue_size" in l]
+        self.assertEqual(len(rows), 1, rows)
+        self.assertNotIn("has no such setting", rows[0])
+        self.assertIn("set more than once in one section, which Wazuh 5.0.0 does not accept, so Wazuh 5.0.0 keeps its own value", rows[0])
+        rep = helpers.load(os.path.join(SRC, "report.py"), "b21_report_dup", extra_path=SRC)
+        self.assertEqual(rep.settings_left(d, []), [
+            "The setting remote/queue_size is set more than once in one section of ossec.conf, which Wazuh 5.0.0 does not "
+            "accept: it was not migrated, and Wazuh 5.0.0 uses its own value. Set it again in Wazuh 5.0.0 if you need it."])
+
+    def test_the_guide_says_the_last_value_is_carried(self):
+        page = open(os.path.join(DOCS, "guide", "migration", "import.md")).read()
+        self.assertNotIn("is one setting, as Wazuh 4.x reads it", page)
+        self.assertIn("A setting written in two `<ossec_config>` blocks is carried as Wazuh 4.x uses it: the value of the last block", page)
 
 
 BAD_XML = "<agent_config>\n  <localfile>\n    <location>/var/log/broken.log\n  </localfile>\n</agent_config>\n"
@@ -882,7 +994,7 @@ class TheConvertersOwnTests(unittest.TestCase):
                            env=dict(os.environ, PYTHONDONTWRITEBYTECODE="1"), stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         out = p.stdout.decode()
         self.assertEqual(p.returncode, 0, out[-2000:])
-        self.assertIn("Ran 232 tests", out)
+        self.assertIn("Ran 235 tests", out)
 
 
 class PlanAndDecisions(_Tmp):

@@ -378,6 +378,12 @@ def settings_left(d, names=None):
                 key = leaf
                 t = "The %s section of %s was not migrated: Wazuh 5.0.0 has none. Set it up again in Wazuh 5.0.0 if you need it." % (
                     leaf, where or os.path.basename(q.get("file") or "ossec.conf"))
+            elif q.get("rule") == "xml.duplicate":
+                # one section sets it several times, which Wazuh 5.0.0 does not accept: the person's value is not there
+                key = name
+                t = ("The setting %s is set more than once in one section of %s, which Wazuh 5.0.0 does not accept: it was not "
+                     "migrated, and Wazuh 5.0.0 uses its own value. Set it again in Wazuh 5.0.0 if you need it." % (
+                         name, where or os.path.basename(q.get("file") or "ossec.conf")))
             elif names is not None:
                 # B11 (E23-cluster-deb D4: "The setting remote/queue_size was not migrated", a path and no action): Wazuh
                 # Wazuh 5.0.0 uses its own value, nothing to do; the settings report says it
@@ -465,6 +471,17 @@ def redo_line(names):
             first, "was" if one else "were", "it" if one else "them", "it" if one else "them")
     return "%s and %s were not migrated: set them up again in Wazuh 5.0.0 if you need them." % (
         ", ".join([first] + names[1:-1]), names[-1])
+
+
+def named_items(items):
+    """" (rules 100203, 100603)" for the ruleset tool's named items ("rule 100203"), "" when it named none."""
+    items = [str(x) for x in items or [] if x]
+    if not items:
+        return ""
+    if all(x.startswith("rule ") for x in items):
+        ids = [x[5:] for x in items]
+        return " (rule%s %s)" % ("" if len(ids) == 1 else "s", ", ".join(ids))
+    return " (%s)" % ", ".join(items)
 
 
 def listeners_left(d):
@@ -718,8 +735,9 @@ def cmd_import_end(summary_path, *kept):
         hints = dec.get("ruleset-hints") if isinstance(dec.get("ruleset-hints"), dict) else {}
         rv = hints.get("review") if isinstance(hints.get("review"), dict) else {}
         if rv.get("recipe"):
-            todo.append("%s of your rules cannot be written as Wazuh 5.0.0 rules: set %s up by hand with the written steps in %s." % (
-                rv["recipe"], "it" if str(rv["recipe"]) == "1" else "them", os.path.join(home, "reports", "recipes")))
+            todo.append("%s of your rules cannot be written as Wazuh 5.0.0 rules%s: set %s up by hand with the written steps in %s." % (
+                rv["recipe"], named_items(rv.get("recipe_items")), "it" if str(rv["recipe"]) == "1" else "them",
+                os.path.join(home, "reports", "recipes")))
         n, _ = note_of("ruleset")
         if n and "not active" in (n.get("summary") or ""):
             todo.append("Your rules are loaded but not switched on: some did not give the same alerts as on Wazuh 4.x. Read %s, "

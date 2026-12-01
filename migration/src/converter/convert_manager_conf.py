@@ -292,10 +292,17 @@ def listener_left(report, source, n, first):
             raise InputError('This <remote> cannot be carried to 5.0; only omit is accepted.')
 
 
+# A list option: each entry is its own option, however many blocks set it (4.x adds them up)
+LIST_OPTIONS = {('global', 'white_list')}
+SUPERSEDED_NOTE = 'Set in more than one <%s> section: this is the last value, the one Wazuh 4.x uses.'
+
+
 def repeated_sections(nodes, report, source):
     """The top-level sections to convert, with each repeated one handled (see convert_xml): the <remote> listeners 5.0
     cannot carry become rows of their own, the other repeated admitted sections one section with every copy's children
-    (their own paths kept, so each option keeps its id)."""
+    (their own paths kept, so each option keeps its id). A plain option (no children of its own, not a list) set again
+    in a later copy (in the same <ossec_config> block or a later one) is read as 4.x reads it, the last value wins: the earlier copies are a row each (nothing to do), and
+    the later value is converted under the usual 5.0 rules, its row saying where it came from."""
     remotes = [n for n in nodes if n.tag == 'remote']
     secure = [n for n in remotes if remote_connection(n) == 'secure']
     first = secure[0] if secure else None
@@ -316,6 +323,17 @@ def repeated_sections(nodes, report, source):
             v.children, v.parts = list(n.children), list(n.parts)
             out.append(v)
             continue
+        later = {c.tag for c in n.children if not c.children and (n.tag, c.tag) not in LIST_OPTIONS}
+        removed = [c for c in v.children if c.tag in later and not c.children]
+        for c in removed:
+            v.children.remove(c)
+            report.add(source, c.path, NONE, section('strict-xml'),
+                       'Set again in a later <%s> section: Wazuh 4.x uses the later value.' % n.tag,
+                       c.text, 'xml.superseded')
+        once = collections.Counter(c.tag for c in n.children)
+        for c in n.children:
+            if c.tag in later and once[c.tag] == 1 and any(x.tag == c.tag for x in removed):
+                c.superseded = n.tag
         v.children += n.children
         v.parts += n.parts
         for key, value in n.attrs.items():
@@ -430,6 +448,8 @@ def convert_xml(data, report, source='ossec.conf'):
                 if why:
                     cls, action, rule = DECIDE, action + ' The 5.0 schema refuses this value (%s): replace or omit.' % why, 'schema.refused'
             row = report.add(source, node.path, cls, guide, action, node.text, rule, output=cls in (CARRY, CHANGE))
+            if getattr(node, 'superseded', False):
+                row['action'] += ' ' + SUPERSEDED_NOTE % node.superseded
             if cls in (DECIDE, UNKNOWN):
                 decision = report.decide(row, value, validator)
                 if rule == 'xml.duplicate' and decision and decision[0] != 'omit':

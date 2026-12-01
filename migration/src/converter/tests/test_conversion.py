@@ -124,18 +124,59 @@ class ManagerTests(unittest.TestCase):
         self.assertEqual(open_rows(r2), [])
         r2.payload()                                                    # no "Unused decision ids"
 
-    def test_an_option_in_two_global_blocks_is_one_duplicate_that_omit_closes(self):
+    def test_an_option_in_two_global_blocks_carries_the_last_value_as_4x_reads_it(self):
+        """4.x reads each block in turn, so the last value is the one it uses (20m here; 5.0 kept its own 15m before)."""
         body = ('<global><agents_disconnection_time>10m</agents_disconnection_time><logall>no</logall></global>'
                 '<global><agents_disconnection_time>20m</agents_disconnection_time></global>')
         e, r = self.convert(body)
+        self.assertEqual(e.findtext('global/agents_disconnection_time'), '20m')
+        self.assertEqual(open_rows(r), [])
+        self.assertFalse(any(x['rule'] == 'xml.duplicate' for x in r.rows))
+        first = row_at(r, 'global[1]/agents_disconnection_time[1]')
+        self.assertEqual((first['classification'], first['rule'], first['resolved']), (NONE, 'xml.superseded', True))
+        self.assertIn('Set again in a later <global> section', first['action'])
+        last = row_at(r, 'global[2]/agents_disconnection_time[1]')
+        self.assertEqual(last['classification'], CARRY)
+        self.assertIn('Set in more than one <global> section: this is the last value, the one Wazuh 4.x uses.', last['action'])
+
+    def test_two_ossec_config_blocks_and_three_copies_carry_the_last(self):
+        data = (wrap('<global><agents_disconnection_time>10m</agents_disconnection_time></global>')
+                + wrap('<global><agents_disconnection_time>15m</agents_disconnection_time></global>')
+                + wrap('<global><agents_disconnection_time>20m</agents_disconnection_time></global>'))
+        r = Report()
+        e = ET.fromstring(manager.convert_xml(data, r))
+        self.assertEqual(e.findtext('global/agents_disconnection_time'), '20m')
+        self.assertEqual([x['option'] for x in r.rows if x['rule'] == 'xml.superseded'],
+                         ['/ossec_config[1]/global[1]/agents_disconnection_time[1]', '/ossec_config[2]/global[1]/agents_disconnection_time[1]'])
+        self.assertEqual(open_rows(r), [])
+        r.payload()
+
+    def test_the_last_value_still_meets_the_5x_rules(self):
+        """The value carried is checked as any other: an invalid duration in the last block is a question."""
+        e, r = self.convert('<global><agents_disconnection_time>10m</agents_disconnection_time></global>'
+                            '<global><agents_disconnection_time>soon</agents_disconnection_time></global>')
+        self.assertEqual(open_rows(r), ['ossec.conf:/ossec_config[1]/global[2]/agents_disconnection_time[1]'])
+        self.assertIsNone(e.find('global/agents_disconnection_time'))
+
+    def test_a_list_option_adds_up_and_a_duplicate_inside_one_section_is_still_one(self):
+        """white_list entries add up across blocks; an option set twice inside the last section stays a duplicate (omit
+        closes it), with no note that a value was carried."""
+        e, r = self.convert('<global><white_list>10.0.0.1</white_list><agents_disconnection_time>10m</agents_disconnection_time></global>'
+                            '<global><white_list>10.0.0.2</white_list><agents_disconnection_time>20m</agents_disconnection_time>'
+                            '<agents_disconnection_time>30m</agents_disconnection_time></global>')
+        self.assertEqual(sum(x['rule'] == 'global.whitelist' for x in r.rows), 2)
         dup = [x for x in r.rows if x['rule'] == 'xml.duplicate']
-        self.assertEqual([x['option'] for x in dup], ['/ossec_config[1]/global[1]/agents_disconnection_time[1]',
-                                                       '/ossec_config[1]/global[2]/agents_disconnection_time[1]'])
+        self.assertEqual([x['option'] for x in dup], ['/ossec_config[1]/global[2]/agents_disconnection_time[1]',
+                                                       '/ossec_config[1]/global[2]/agents_disconnection_time[2]'])
+        self.assertFalse(any('this is the last value' in x['action'] for x in r.rows))
         r2 = Report({x['id']: {'action': 'omit', 'reason': 'r'} for x in dup})
-        out = ET.fromstring(manager.convert_xml(wrap(body), r2))
+        out = ET.fromstring(manager.convert_xml(wrap(
+            '<global><white_list>10.0.0.1</white_list><agents_disconnection_time>10m</agents_disconnection_time></global>'
+            '<global><white_list>10.0.0.2</white_list><agents_disconnection_time>20m</agents_disconnection_time>'
+            '<agents_disconnection_time>30m</agents_disconnection_time></global>'), r2))
         self.assertEqual(open_rows(r2), [])
         r2.payload()
-        self.assertIsNone(out.find('global/agents_disconnection_time'))     # the 5.0 file keeps its own value
+        self.assertIsNone(out.find('global/agents_disconnection_time'))
 
     def test_duplicate_child_held(self):
         e, r = self.convert('<remote><port>1514</port><port>1515</port></remote>')

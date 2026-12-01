@@ -1012,6 +1012,7 @@ def review_summary(rwork):
         pass
     out["report"] = person_report(rwork)      # E17 C8: the question points to the plain one
     out["covered_rules"] = dict(sorted(ruleset_kinds(rwork)["covered"].items()))
+    out["recipe_items"] = _named_items(rwork, "RECIPE")      # "rule 100203": the To do list names them
     out["not_applicable_items"] = not_applicable_items(rwork)
     if out.get("not_applicable"):
         out["not_applicable"] = max(0, out["not_applicable"] - len(not_applicable_items(rwork, stock_too=True)))
