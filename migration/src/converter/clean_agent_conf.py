@@ -27,6 +27,9 @@ REGISTRY_ATTRS = ('arch tags recursion_level report_changes restrict_key restric
                   'check_sha1sum check_sha256sum check_size check_owner check_group check_perm check_mtime check_type '
                   'diff_size_limit').split()
 KNOWN_LEAVES |= {('syscheck', 'windows_registry'), ('syscheck', 'registry_ignore'), ('syscheck', 'registry_ignore_value')}
+# A FIM ignore entry (plain, or type="sregex"), which the Wazuh 5.0.0 agent reads as 4.x did (syscheck-config.c, the
+# ignore element): carried. As an unknown option the default run took "leave it out" and dropped the group's ignore list.
+KNOWN_LEAVES |= {('syscheck', 'ignore')}
 KNOWN_ATTRS |= {('windows_registry', x) for x in REGISTRY_ATTRS} | \
     {(t, x) for t in ('registry_ignore', 'registry_ignore_value') for x in ('arch', 'type')}
 

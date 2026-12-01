@@ -482,6 +482,19 @@ class AgentTests(unittest.TestCase):
         agent.clean(data, r)
         self.assertEqual([x.rsplit('/', 1)[-1] for x in open_rows(r)], ['@future'])
 
+    def test_a_fim_ignore_entry_is_carried(self):
+        """QA's group: <ignore type="sregex"> is carried byte for byte, never a question whose default leaves it out; the
+        <directories> attributes stay the keep-only rows the tool answers itself."""
+        data = group('<syscheck><frequency>3600</frequency>'
+                     '<directories check_all="yes" report_changes="yes">/etc/pci</directories>'
+                     '<directories check_all="yes" whodata="yes" recursion_level="3" tags="pci-cde">/opt/cardholder</directories>'
+                     '<ignore type="sregex">.log$|.swp$</ignore><ignore>/etc/mtab</ignore></syscheck>')
+        r = Report()
+        self.assertEqual(agent.clean(data, r), data)
+        self.assertEqual(sorted(x.rsplit('/', 1)[-1] for x in open_rows(r)),
+                         ['@recursion_level', '@report_changes', '@tags', '@type', '@whodata'])
+        r.files()
+
     def test_scope_of_removed_names(self):
         data = group('<syscheck><scan_on_start>yes</scan_on_start><future><scan_on_start>keep</scan_on_start></future></syscheck><localfile><scan_on_start>keep</scan_on_start></localfile>')
         out = agent.clean(data, Report())

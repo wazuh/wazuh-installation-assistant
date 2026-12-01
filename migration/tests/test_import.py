@@ -157,6 +157,38 @@ class OneBrokenGroupFileEndToEnd(_Lab_2):
         self.assertIn("The agent group bad-xml was carried without its agent.conf", out)
 
 
+class CommonFimAttributesInAGroupEndToEnd(_Lab_2):
+    """QA: the default import (no flags) of a 4.x with QA's two groups (report_changes; whodata, recursion_level, tags and
+    <ignore type="sregex">) looped on the tool's refused answer 30 times and loaded nothing (exit 3). It finishes in one
+    run, nothing refused, and the plan carries each group file as it was, the FIM ignore entry included."""
+
+    def test_the_default_import_finishes_and_carries_the_groups(self):
+        import sqlite3
+        from test_settings import QA_FIM_GROUPS
+        o = os.path.join(self.lab.v4root, "var", "ossec")
+        c = sqlite3.connect(os.path.join(o, "queue", "db", "global.db"))
+        for k, (g, body) in enumerate(sorted(QA_FIM_GROUPS.items()), 21):
+            write(os.path.join(o, "etc", "shared", g, "agent.conf"), body)
+            c.execute("INSERT INTO `group` VALUES (?, ?)", (k, g))
+            c.execute("INSERT INTO belongs VALUES (2, ?, ?)", (k, k - 20))
+        c.commit()
+        c.close()
+        f, _ = self.export()
+        rc, out = self.lab.import_(f, "--passphrase-file", self.pf, **DEFAULT)
+        self.assertEqual(rc, 0, out)
+        self.assertNotIn("REFUSED", out)
+        self.assertNotIn("came back", out)
+        self.assertIn("fim-attrs", self.v5()["groups"])
+        d = json.load(open(os.path.join(self.lab.home(self.lab.v5root), "import", "decisions.json")))
+        post = d["groups-post-upgrade"]
+        for g in sorted(QA_FIM_GROUPS):
+            self.assertTrue(post.get(g), g)
+            for k, e in post[g].items():
+                self.assertEqual((e["action"], e["decided_by"]), ("keep", "tool"), (g, k))
+                self.assertNotIn("refused", e)
+        self.assertNotIn("agent.conf:/agent_config[1]/syscheck[1]/ignore[1]", post["fim-attrs"])
+
+
 class TheExportLogNeverContradictsWhatTheImportDoes(_Lab_2):
     """QA (E32): the export log still carried the identity tool's own words, "'import' will refuse it ... export again"
     for a short enrollment password and "it is carried as is, and the 5.0 manager will refuse it at import" for a group
@@ -821,6 +853,13 @@ class TheImportPassesTheRecord(_Lab):
             self.assertEqual(a[a.index("--retention-record") + 1], os.path.join(home, name))
 
 
+try:
+    import yaml as _yaml  # bundled with the Wazuh 5.0.0 manager's Python, which runs the identity stage
+except ImportError:
+    _yaml = None
+
+
+@unittest.skipIf(_yaml is None, "PyYAML is not installed: the identity stage uses the one bundled with the Wazuh 5.0.0 manager")
 class IdentityStagePowerCut(unittest.TestCase):
     ORIGINAL = b"host: 0.0.0.0\nport: 55000\nhttps:\n  enabled: yes\n"
 

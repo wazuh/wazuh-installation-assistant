@@ -995,7 +995,7 @@ class TheConvertersOwnTests(unittest.TestCase):
                            env=dict(os.environ, PYTHONDONTWRITEBYTECODE="1"), stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         out = p.stdout.decode()
         self.assertEqual(p.returncode, 0, out[-2000:])
-        self.assertIn("Ran 237 tests", out)
+        self.assertIn("Ran 238 tests", out)
 
 
 class PlanAndDecisions(_Tmp):
@@ -1344,6 +1344,65 @@ class RegistryMonitoringNeverLoopsTheQuestions(unittest.TestCase):
             self.assertEqual(r, 0)
         self.assertEqual(rc, 0, out)
         self.assertLessEqual(n, 1)
+
+
+QA_FIM_GROUPS = {
+    "pci_scope": '<agent_config>\n  <syscheck>\n    <directories check_all="yes" report_changes="yes">/etc/pci</directories>\n'
+                 '  </syscheck>\n</agent_config>\n',
+    "fim-attrs": '<agent_config>\n  <syscheck>\n    <frequency>3600</frequency>\n'
+                 '    <directories check_all="yes" report_changes="yes">/etc/pci</directories>\n'
+                 '    <directories check_all="yes" whodata="yes" recursion_level="3" tags="pci-cde">/opt/cardholder</directories>\n'
+                 '    <ignore type="sregex">.log$|.swp$</ignore>\n  </syscheck>\n</agent_config>\n',
+}
+
+
+class CommonFimAttributesNeverLoopAndAreCarried(unittest.TestCase):
+    """QA: a group agent.conf with report_changes, whodata, recursion_level or tags in <directories>, or <ignore
+    type="sregex">, looped on the tool's own refused "omit" 30 times (exit 3). The attributes are kept by the tool in one
+    pass, and the FIM ignore entry is carried (the default run used to leave it out): the group file is the 4.x one."""
+
+    def setUp(self):
+        self.t = tempfile.mkdtemp(prefix="b23-fim-")
+        self.addCleanup(shutil.rmtree, self.t, True)
+        self.groups = os.path.join(self.t, "groups4")
+        for g, body in QA_FIM_GROUPS.items():
+            os.makedirs(os.path.join(self.groups, g))
+            with open(os.path.join(self.groups, g, "agent.conf"), "w") as f:
+                f.write(body)
+        self.dec = os.path.join(self.t, "decisions.json")
+        self.shared = os.path.join(self.t, "shared")
+        os.makedirs(self.shared)
+        SS_6.REFUSED[:] = []
+        SS_6.DECIDED[:] = []
+
+    def groups_pass(self):
+        return quiet(SS_6.main, ["groups", "--phase", "post-upgrade", "--groups", self.groups, "--decisions", self.dec,
+                                 "--work", os.path.join(self.t, "gw"), "--shared", self.shared, "--dry-run"])
+
+    def test_the_groups_are_carried_as_they_were_in_one_pass(self):
+        ask = ask_module()
+        for n in range(3):
+            rc, out = self.groups_pass()
+            self.assertNotIn("REFUSED", out)
+            if rc == 0:
+                break
+            ask.run("import --upgrade-agents", [self.dec], out=io.StringIO(), auto=True, can_ask=False)
+        self.assertEqual((rc, n), (0, 0), out)
+        for g, body in QA_FIM_GROUPS.items():
+            self.assertEqual(open(glob_one(os.path.join(self.t, "gw", "post-upgrade-%s-*" % g, "agent.conf"))).read(), body)
+        d = json.load(open(self.dec))["groups-post-upgrade"]
+        self.assertEqual({(k.rsplit("/", 1)[-1], e["action"], e["decided_by"]) for k, e in d["fim-attrs"].items()},
+                         {(a, "keep", "tool") for a in ("@report_changes", "@whodata", "@recursion_level", "@tags", "@type")})
+
+    def test_no_answer_the_tool_takes_is_one_the_cleaner_refuses(self):
+        """every answer the tool writes for these groups is one the cleaner takes: nothing refused or reopened, and no
+        question is left whose default leaves an option out"""
+        rc, out = self.groups_pass()
+        self.assertEqual(rc, 0, out)
+        for ents in json.load(open(self.dec))["groups-post-upgrade"].values():
+            for e in ents.values():
+                self.assertEqual(list(e["question"]["answers"]), ["keep"])
+                self.assertNotIn("refused", e)
 
 
 def glob_one(pattern):
