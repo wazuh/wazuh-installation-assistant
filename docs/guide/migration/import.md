@@ -30,7 +30,10 @@ sudo ./wazuh-migrate.sh import wazuh-export-<machine>-<time>.tar.gz.gpg --only a
 3. It loads each part, one line each.
 4. It ends with one "To do later" list: what it could not migrate, and what to do, one plain line each.
 
-The "To do later" list keeps to what needs you. The settings to set up again take one line. A setting that Wazuh 5.0.0
+The "To do later" list keeps to what needs you. After a migration to new machines it also says that Wazuh 4.x stays on
+the old ones as the export left it (manager and Filebeat stopped and disabled, the data in place) until you remove it.
+When your agents reach the manager by a name the Wazuh 5.0.0 certificate does not carry, it says so before their
+upgrade. The settings to set up again take one line. A setting that Wazuh 5.0.0
 sets by itself, or new events no longer archived, asks nothing of you and is in the report only.
 
 ## What you see
@@ -72,12 +75,22 @@ These never stop the import. Each one is one line on the screen and one in "To d
   the group and where a copy of the file is, to correct it and set it on the group in Wazuh 5.0.0.
 - **A second `<remote>` in `ossec.conf`.** The agents' listener is carried from the first secure `<remote>`. Wazuh 5.0.0
   has no syslog listener, so a `<remote>` that receives syslog (from firewalls and network devices) is left out. To
-  keep receiving those logs, send them to a syslog server (rsyslog, for example) that writes them to a file, and read
-  that file with a Wazuh agent. A second agent listener is left out too: Wazuh 5.0.0 has one.
+  keep receiving those logs, send them to a syslog server (rsyslog, for example) that writes them to a file, read
+  that file with a Wazuh agent, and point the devices that sent syslog to Wazuh 4.x at that server. A second agent listener is left out too: Wazuh 5.0.0 has one.
 - **A setting written twice inside one section** of `ossec.conf` (Wazuh 5.0.0 does not accept that). Wazuh 5.0.0 keeps
   its own value; the line names the setting, to set it again in Wazuh 5.0.0.
 - **Server API users, roles and policies made on Wazuh 5.0.0** before a later import: see
   [Export again](export-again.md).
+- **Dashboards the Wazuh 5.0.0 dashboard does not take.** The dashboards come before the old alerts, so that a stop in
+  the old alerts never loses them; they never hold back the old alerts or the archives either. The line says why, and
+  `--only dashboards` loads them later. An index pattern your dashboards read and the file does not hold (the 4.x
+  dashboard's own `wazuh-alerts-*`, for example) is made for them, reading your old alerts. A dashboard,
+  visualization or saved search that reads other data the migration does not carry (monitoring or statistics, for
+  example) is left out; the log names each one.
+
+Indexer roles keep what they gave on Wazuh 4.x. A role that read the archives (`wazuh-archives-*`) reads the old
+archives on Wazuh 5.0.0 (`wazuh-legacy-4x-archives-*`) with the same document-level and field-level rules: the
+archives keep their Wazuh 4.x fields.
 
 A setting written in two `<ossec_config>` blocks is carried as Wazuh 4.x uses it: the value of the last block, under the
 usual Wazuh 5.0.0 rules (an `agents_disconnection_time` under 3 minutes is set to 15m, for example). The settings

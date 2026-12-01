@@ -776,7 +776,8 @@ class ARepeatedSectionIsNeverAQuestionNoAnswerCloses(unittest.TestCase):
         lines = rep.listeners_left(d)
         self.assertEqual(lines, ["The syslog listener of the 4.x ossec.conf (a <remote> receiving syslog on port 514/udp) was not "
                                  "migrated. Wazuh 5.0.0 has no syslog listener. To keep receiving those logs, send them to a syslog "
-                                 "server (rsyslog, for example) that writes them to a file, and read that file with a Wazuh agent."])
+                                 "server (rsyslog, for example) that writes them to a file, and read that file with a Wazuh agent; point the devices that "
+                                 "sent syslog to Wazuh 4.x (port 514/udp) at that syslog server."])
         self.assertEqual(rep.settings_left(d, []), [])       # said once, not again as "the remote settings"
 
 
@@ -994,7 +995,7 @@ class TheConvertersOwnTests(unittest.TestCase):
                            env=dict(os.environ, PYTHONDONTWRITEBYTECODE="1"), stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         out = p.stdout.decode()
         self.assertEqual(p.returncode, 0, out[-2000:])
-        self.assertIn("Ran 235 tests", out)
+        self.assertIn("Ran 237 tests", out)
 
 
 class PlanAndDecisions(_Tmp):
@@ -1251,3 +1252,102 @@ class EnrollmentKeepsTheWazuh500Rule(_Lab):
         self.assertEqual(value, "yes")
         self.assertNotIn("kept the Wazuh 5.0.0 rule", "\n".join(rows))
         self.assertNotIn("let new agents enroll without a password", report)
+
+
+REGISTRY_CONF = ('<agent_config os="Windows">\n  <syscheck>\n'
+                 '    <windows_registry arch="both" tags="mig">HKEY_LOCAL_MACHINE\\Software\\MigTest</windows_registry>\n'
+                 '    <registry_ignore arch="64bit">HKEY_LOCAL_MACHINE\\Security\\Policy\\Secrets</registry_ignore>\n'
+                 '    <registry_ignore type="sregex">\\Enum$</registry_ignore>\n'
+                 '    <frequency>3600</frequency>\n  </syscheck>\n</agent_config>\n')
+
+
+class RegistryMonitoringNeverLoopsTheQuestions(unittest.TestCase):
+    """Experience Quality: a group agent.conf with <windows_registry arch="both"> asked two questions after the agent
+    upgrade; the recommended answer for the attribute (leave it out) was refused by the cleaner, the question came back
+    with the same recommended answer, 30 times, and --upgrade-agents stopped (exit 3). Wazuh 5.0.0 agents read
+    windows_registry with arch, and registry_ignore with arch and type: carried, nothing asked. An attribute the tool does
+    not know can only be kept, so that is its one answer, taken by the tool; and an answer the cleaner refused is never
+    recommended again."""
+
+    def setUp(self):
+        self.t = tempfile.mkdtemp(prefix="b22-registry-")
+        self.addCleanup(shutil.rmtree, self.t, True)
+        self.groups = os.path.join(self.t, "groups4")
+        os.makedirs(os.path.join(self.groups, "windows"))
+        self.conf = os.path.join(self.groups, "windows", "agent.conf")
+        with open(self.conf, "w") as f:
+            f.write(REGISTRY_CONF)
+        self.dec = os.path.join(self.t, "decisions.json")
+        self.shared = os.path.join(self.t, "shared")
+        os.makedirs(self.shared)
+        SS_6.REFUSED[:] = []
+        SS_6.DECIDED[:] = []
+
+    def groups_pass(self):
+        return quiet(SS_6.main, ["groups", "--phase", "post-upgrade", "--groups", self.groups, "--decisions", self.dec,
+                                 "--work", os.path.join(self.t, "gw"), "--shared", self.shared, "--dry-run"])
+
+    def test_registry_monitoring_is_carried_without_a_question(self):
+        rc, out = self.groups_pass()
+        self.assertEqual(rc, 0, out)
+        self.assertNotIn("DECISIONS NEEDED", out)
+        res = json.loads(out.strip().splitlines()[-1])
+        self.assertEqual(res["applied"][0]["actions"], [["upload", "agent.conf"]])
+        cleaned = open(glob_one(os.path.join(self.t, "gw", "post-upgrade-windows-*", "agent.conf"))).read()
+        self.assertIn('<windows_registry arch="both" tags="mig">HKEY_LOCAL_MACHINE\\Software\\MigTest</windows_registry>', cleaned)
+        self.assertIn('<registry_ignore arch="64bit">', cleaned)
+        self.assertIn('<registry_ignore type="sregex">', cleaned)
+
+    def test_an_attribute_the_tool_does_not_know_is_kept_by_the_tool_in_one_pass(self):
+        with open(self.conf, "w") as f:
+            f.write(REGISTRY_CONF.replace('arch="both" tags="mig"', 'arch="both" future_attr="x"'))
+        rc, out = self.groups_pass()
+        self.assertEqual(rc, 0, out)
+        d = json.load(open(self.dec))
+        e = d["groups-post-upgrade"]["windows"]["agent.conf:/agent_config[1]/syscheck[1]/windows_registry[1]/@future_attr"]
+        self.assertEqual((e["action"], e["decided_by"]), ("keep", "tool"))
+        self.assertEqual(list(e["question"]["answers"]), ["keep"])
+        self.assertIn("decided by the tool: group windows, syscheck/windows_registry/@future_attr in agent.conf: an attribute the "
+                      "tool does not know for Wazuh 5.0.0 agents; it is kept as it is", out)
+        self.assertNotIn("REFUSED", out)
+
+    def test_a_group_question_never_offers_a_value_the_cleaner_refuses(self):
+        q = SS_6.question("groups-post-upgrade", {"option": "/agent_config[1]/future[1]", "source": "agent.conf",
+                                                  "rule": "agent.unknown", "action": "Unspecified option"})
+        self.assertEqual(sorted(q["answers"]), ["keep", "omit"])
+
+    def test_a_refused_answer_is_never_recommended_again(self):
+        ask = ask_module()
+        e = {"action": None, "question": {"option": "/agent_config[1]/syscheck[1]/x[1]/@a", "file": "agent.conf",
+                                          "answers": {"keep": "k", "omit": "o"}, "asks": "?"},
+             "refused": {"answer": {"action": "omit"}, "why": "the converter refused this answer"}}
+        q = ask.settings_q(e, "agent.conf:/agent_config[1]/syscheck[1]/x[1]/@a", "windows", "")
+        labels = [c["label"] for c in q.choices]
+        self.assertFalse(any(l.startswith("leave it out") for l in labels), labels)
+        self.assertIsNone(ask.decidable(q))        # asked at the terminal (or left open without one), never looped
+        e["refused"] = None
+        q = ask.settings_q(e, "agent.conf:/agent_config[1]/syscheck[1]/x[1]/@a", "windows", "")
+        self.assertTrue(ask.decidable(q)["label"].startswith("leave it out"))     # guard: the usual default otherwise
+
+    def test_the_rounds_end_with_the_tools_answers(self):
+        """The whole loop as --upgrade-agents runs it: the group pass, then the tool's recommended answers, then the pass
+        again: done in at most two rounds, never the 30 of the report."""
+        with open(self.conf, "w") as f:
+            f.write(REGISTRY_CONF.replace("<frequency>", "<future_option>1</future_option>\n    <frequency>"))
+        ask = ask_module()
+        for n in range(3):
+            rc, out = self.groups_pass()
+            if rc == 0:
+                break
+            self.assertEqual(rc, 3, out)
+            r = ask.run("import --upgrade-agents", [self.dec], out=io.StringIO(), auto=True, can_ask=False)
+            self.assertEqual(r, 0)
+        self.assertEqual(rc, 0, out)
+        self.assertLessEqual(n, 1)
+
+
+def glob_one(pattern):
+    import glob
+    found = sorted(glob.glob(pattern))
+    assert len(found) == 1, (pattern, found)
+    return found[0]

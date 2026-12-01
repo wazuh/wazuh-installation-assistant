@@ -543,7 +543,73 @@ def same_address(ids, facts, here):
         (facts.get(i) or {}).get("dialed") and all(str(d).lower() in here for d in facts[i]["dialed"]) for i in ids)
 
 
-def agents_todo(cmd, cluster, nodes_file, ip, state, facts_path, here=()):
+def cert_names(path):
+    """The names and addresses the Wazuh 5.0.0 agent listener's certificate carries (its subjectAltName), or None when it
+    cannot be read here."""
+    import subprocess
+    try:
+        p = subprocess.run(["openssl", "x509", "-in", path, "-noout", "-ext", "subjectAltName"], stdout=subprocess.PIPE,
+                           stderr=subprocess.DEVNULL, timeout=20)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if p.returncode != 0:
+        return None
+    return [m.strip() for m in re.findall(r"(?:DNS|IP Address):([^,\s]+)", p.stdout.decode(errors="replace"))]
+
+
+def is_address(x):
+    import ipaddress
+    try:
+        ipaddress.ip_address(str(x).strip("[]"))
+        return True
+    except ValueError:
+        return False
+
+
+def names_todo(names, cert, ip):
+    """A name the agents dial must be in the Wazuh 5.0.0 certificate for their upgrade (the installer checks it): one
+    line when the certificate does not carry it (or cannot be read, then said as a condition)."""
+    sans = cert_names(cert) if cert else None
+    low = {x.lower() for x in sans or []}
+    miss = [n for n in names if not is_address(n) and n.lower() not in low
+            and not any(s.startswith("*.") and "." in n and n.lower().split(".", 1)[1] == s[2:] for s in low)]
+    if not miss:
+        return []
+    how = ("which the Wazuh 5.0.0 certificate does not carry" if sans is not None else
+           "which must be in the Wazuh 5.0.0 certificate (sudo openssl x509 -in /etc/wazuh-manager/certs/remoted.pem -noout "
+           "-ext subjectAltName shows what it carries)")
+    return ["Your agents reach the manager by the name%s %s, %s: their upgrade to Wazuh 5.0.0 needs it there (migration guide, "
+            "\"The address your agents dial is not in the certificate\"), or change their manager address to %s before you "
+            "upgrade them." % ("s" if len(miss) > 1 else "", ", ".join(miss), how, ip or "this machine's address")]
+
+
+def old_machines_todo(fmt, here):
+    """A migration to new machines leaves Wazuh 4.x where it was, as the export left it (manager and Filebeat stopped and
+    disabled; the indexer, the dashboard and the data in place): one line saying so and what to do with it. Nothing when
+    this machine is the 4.x one (its name or address is one of this machine's)."""
+    src = (fmt or {}).get("source") or {}
+    here = {str(h).lower() for h in here if h}
+    here |= {h.split(".", 1)[0] for h in here if not is_address(h)}
+    nodes = [n for n in src.get("nodes") or [] if isinstance(n, dict)]
+    if nodes:
+        names = [str(n.get("name") or n.get("address")) for n in nodes]
+        seen = {str(x).lower() for n in nodes for x in (n.get("name"), n.get("address")) if x}
+        seen |= {x.split(".", 1)[0] for x in seen if not is_address(x)}
+    else:
+        names = [str(src.get("host") or "")] if src.get("host") else []
+        seen = {names[0].lower(), names[0].lower().split(".", 1)[0]} if names else set()
+    if not names or not here or seen & here:
+        return []
+    many = len(names) > 1
+    who = (", ".join(names[:-1]) + " and " + names[-1]) if many else names[0]
+    return ["Wazuh 4.x on %s (the machine%s the file was exported from) stays as the export left it: the manager%s and Filebeat "
+            "stopped and disabled, the indexer, the dashboard and the data still there. Once Wazuh 5.0.0 works as you want, "
+            "remove Wazuh 4.x from %s, or retire %s; until then %s your way back." % (
+                who, "s" if many else "", "s" if many else "", "them" if many else "it", "them" if many else "the machine",
+                "they are" if many else "it is")]
+
+
+def agents_todo(cmd, cluster, nodes_file, ip, state, facts_path, here=(), cert=None):
     now = jload(os.path.join(state, "agents.now"))
     facts = (jload(facts_path, {}) or {}).get("agents", {})
     on4x = [i for i in (now or {}).get("never", []) if (facts.get(i) or {}).get("status") == "active"]
@@ -594,6 +660,9 @@ def agents_todo(cmd, cluster, nodes_file, ip, state, facts_path, here=()):
     w = windows_line(facts, now, up)
     if w:      # the plain upgrade line gives way to it (the same command)
         out = [l for l in out if not l.startswith("Upgrade your agents to Wazuh 5.0.0: ")]
+    if not cluster:      # a cluster's agent upgrade says it per node (the certificate of the node each agent reaches)
+        on4 = [i for i in set(pending) | set(now.get("on4") or []) | set(now.get("back") or [])]
+        out += names_todo(sorted({str(d) for i in on4 for d in (facts.get(i) or {}).get("dialed") or []} - set(here)), cert, ip)
     return out + w
 
 
@@ -631,7 +700,7 @@ def windows_line(facts, now, up):
 
 
 TODO_GROUPS = ("agents.notloaded", "users", "settings", "ruleset", "alerts.retention", "archives.retention", "dashboards.left", "users.left",
-               "alerts.left", "archives.left", "settings.agent000", "agents")
+               "alerts.left", "archives.left", "settings.agent000", "agents", "oldhosts")
 
 
 def todo_union(home, groups, sel):
@@ -640,7 +709,7 @@ def todo_union(home, groups, sel):
     p = os.path.join(home, "todo-open.json")
     saved = jload(p, {}) or {}
     for g in TODO_GROUPS:
-        if g.split(".")[0] in sel or g == "agents.notloaded":
+        if g.split(".")[0] in sel or g in ("agents.notloaded", "oldhosts"):
             saved[g] = groups.get(g, [])
         elif g not in saved and groups.get(g):
             # a part an earlier run loaded and then stopped before its report (a later step failed): its lines are this
@@ -765,11 +834,12 @@ def cmd_import_end(summary_path, *kept):
                 "Wazuh 5.0.0 does not watch its own machine as 4.x did (agent 000). To keep watching it, install a Wazuh agent on it.")
     if "agents" in loaded and not os.path.exists(os.path.join(bundle, "identity-noagents", "MANIFEST")):
         groups["agents"] = agents_todo(cmd, cluster, env("NODES_FILE"), ip, state, os.path.join(home, "preflight", "fleet-facts.json"),
-                                       env("WM_HOST_ADDRS").split())
+                                       env("WM_HOST_ADDRS").split(), env("WM_REMOTED_PEM"))
     if "agents" in loaded:
         groups["agents"] = (groups.get("agents") or []) + password_todo(home) + group_files_left(dec, home)
     if "users" in loaded:
         groups["users"] = users_todo(home)
+    groups["oldhosts"] = old_machines_todo(fmt, env("WM_HOST_ADDRS").split())
     todo = todo_union(home, groups, sel)
     # the report: one file, the import's section (and the agent upgrade's, when one ran)
     when = time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime())

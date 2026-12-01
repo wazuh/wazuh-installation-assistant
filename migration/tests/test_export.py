@@ -751,7 +751,7 @@ class BundleSecretsSweep(unittest.TestCase):
         shutil.rmtree(os.path.join(self.b, "v4", "etc"))
         self.tgz(os.path.join(self.b, "v4", "rollback", "var-ossec.tar.gz"),
                  {"var/ossec/etc/client.keys": ("002 ag2 any %s\n" % self.KEY).encode(),
-                  "var/ossec/etc/ossec.conf": b"<ossec_config><cluster><key>2123456789abcdef0123456789abcdef</key></cluster></ossec_config>",
+                  "var/ossec/etc/ossec.conf": b"<ossec_config><cluster><key>1123456789abcdef0123456789abcdef</key></cluster></ossec_config>",
                   "var/ossec/etc/authd.pass": b"enrollment-password-28-bytes\n"})
         vals = BS_4.carried_values(self.b)
         self.assertEqual(sorted(vals), ["4.x cluster key", "enrollment password", "key of agent 002"])

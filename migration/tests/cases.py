@@ -1040,7 +1040,7 @@ BS = helpers.load(os.path.join(SRC, "bundle_secrets.py"), "bundle_secrets_1")
 KEY = "0123456789abcdef0123456789abcdef01234567"
 
 
-CLUSTER_KEY = "2123456789abcdef0123456789abcdef"
+CLUSTER_KEY = "1123456789abcdef0123456789abcdef"
 
 
 class _Node(unittest.TestCase):

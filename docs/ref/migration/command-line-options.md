@@ -6,7 +6,7 @@ The migration tool is one file, `wazuh-migrate.sh`. Run it as root. The guide is
 ```
 wazuh-migrate.sh export [--only PARTS] [-o FILE] [--passphrase-file FILE] [OPTIONS]
 wazuh-migrate.sh import FILE [--only PARTS] [--passphrase-file FILE] [--alerts-retention TIME] [--archives-retention TIME] [OPTIONS]
-wazuh-migrate.sh import --upgrade-agents [--packages LOCATION] [--agents-moved ID,ID] [OPTIONS]
+wazuh-migrate.sh import --upgrade-agents [--packages LOCATION] [--agents-moved ID,ID] [--node-address NODE=ADDR] [OPTIONS]
 wazuh-migrate.sh --version | --self-test | --help
 ```
 
@@ -27,9 +27,10 @@ wazuh-migrate.sh --version | --self-test | --help
 | `--passphrase-file FILE` | export, import | Read the passphrase from the first line of FILE, for unattended runs. The file must belong to root and must not be readable by anyone else (`chmod 600`); any other file is refused. |
 | `--alerts-retention TIME` | import | How long the old alerts are kept, counted from the newest day of each month, for example `400d` or `12h`. Default: what you set on an earlier import, else what Wazuh 4.x had (365 days when Wazuh 4.x deleted none). It applies to every old month already loaded too. A longer time on a later run loads the months an earlier run left out as too old. See [Old alerts and archives](../../guide/migration/old-alerts.md). |
 | `--archives-retention TIME` | import | The same, for the old archives. |
-| `--upgrade-agents` | import | Upgrade the agents instead of importing a file. Exit code 1 when no agent was upgraded, or one failed. |
+| `--upgrade-agents` | import | Upgrade the agents instead of importing a file. Exit code 1 when no agent was upgraded, or one failed; 4 when some agents stay on Wazuh 4.x. |
 | `--packages LOCATION` | import | Where the Wazuh 5.0.0 agent upgrade packages are, for a Wazuh 5.0.0 that is not a published release: a URL, or the `artifact_urls.yaml` it was installed with. An `artifact_urls.yaml` in the current folder or in `/root` is found by itself. Kept for later runs. See [Agent upgrade packages](../../guide/migration/upgrade-agents.md#agent-upgrade-packages). |
-| `--agents-moved ID,ID` | import `--upgrade-agents` | The agents whose manager address you changed from a name to an address in the Wazuh 5.0.0 certificate. Only these agents, of those that used a name, are asked. See [Agents that reach the manager by a name](../../guide/migration/upgrade-agents.md#agents-that-reach-the-manager-by-a-name). |
+| `--agents-moved ID,ID` | import `--upgrade-agents` | The agents whose manager address you changed to an address in the Wazuh 5.0.0 certificate: from a name, or from an IP address the certificate does not carry. Only the agents you name are asked. See [Agents that reach the manager by a name](../../guide/migration/upgrade-agents.md#agents-that-reach-the-manager-by-a-name) and [The address your agents dial is not in the certificate](../../guide/migration/upgrade-agents.md#the-address-your-agents-dial-is-not-in-the-certificate). |
+| `--node-address NODE=ADDR` | import `--upgrade-agents` | On a cluster: ADDR, a name or address the Wazuh 5.0.0 master cannot resolve, reaches only the Wazuh 5.0.0 manager node NODE (a name per node, or a NAT address). An agent that dials it is checked against that node's certificate only. Give it once per node, for example `--node-address worker-1=wazuh-worker.example.com`. The agent upgrade says when it needs it. |
 | `--ask` | export, import | Ask every question at the terminal, one at a time, with the recommended answer on Enter. By default the tool takes that answer by itself and asks only what it cannot guess. |
 | `--no-prompt` | export, import | Ask no question at the terminal: open questions go into the decisions file and the run stops with exit code 3. Run the same command again after answering. |
 | `--decisions FILE` | export, import | The decisions file (JSON) that holds the answers. Default: `/root/wazuh-migrate/import/decisions.json` for the import, `/root/wazuh-migrate/export-decisions.json` for the export. |
@@ -61,7 +62,7 @@ You do not need any of these for a normal run. Each is given before the command,
 | 1 | Any other failure: a step failed before anything was loaded, or the export failed. The screen and the log say why. `import --upgrade-agents` also exits 1 when no agent was upgraded, or one failed. |
 | 2 | Refused, nothing was changed. |
 | 3 | A question is open. Answer it, then run the same command again. |
-| 4 | The import stopped part-way. The parts it names are loaded; the same command goes on from the part that failed. |
+| 4 | The import stopped part-way. The parts it names are loaded; the same command goes on from the part that failed. `import --upgrade-agents` exits 4 when it upgraded some agents and others stay on Wazuh 4.x: the "To do later" list says why for each, and the same command upgrades them once that is done. |
 | 130 | Stopped with Ctrl-C. The same command goes on. |
 
 See [Troubleshooting and exit codes](../../guide/migration/troubleshooting.md#exit-codes).

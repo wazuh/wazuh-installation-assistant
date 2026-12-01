@@ -9,6 +9,15 @@ Every alert index of the file is loaded, whatever its name: a daily index into i
 the month of its newest alert. The screen, the report and the count check give the same number. An index the import
 still cannot place is named, with its count and why, and never counted as loaded.
 
+## Top-N tables can list other rows
+
+The old alerts on Wazuh 5.0.0 are the same as on Wazuh 4.x: the same count for every day, agent, rule and value. But
+a "top 10" table (a terms aggregation, such as "attackers by source IP") can show other rows after the migration, and
+other counts from its third or fourth row on. Such a table is an estimate on both versions: each index gives its own
+top list and the dashboard adds them up. Wazuh 4.x kept the alerts in one index a day, and Wazuh 5.0.0 keeps the old
+alerts in one index a month, so the estimates differ. An exact count of one value (a filter on it, for example
+`legacy.alert.data.srcip: 203.0.113.7`) gives the same number on both. Nothing was lost.
+
 ## How long they are kept
 
 The import keeps the old alerts as long as Wazuh 4.x kept them, counted from the newest day of each month. Its last

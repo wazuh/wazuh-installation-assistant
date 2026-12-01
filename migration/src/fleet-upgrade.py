@@ -692,8 +692,12 @@ CERT_WORDS = ("it reaches the manager at %s, which the Wazuh 5.0.0 certificate d
               "then run again; if you changed its manager address to one the certificate carries, run again with --agents-moved %s")
 
 
+STEP_WORDS = ("agent is below 4.14: it needs a 4.14 package first, and the manager takes every agent package from your package "
+              "location (%s), which has no 4.14 package for %s/%s: upgrade it to 4.14 by hand first "
+              "(migration guide, \"Upgrade an agent by hand\"), or add the 4.14 packages to that location, then run again")
 UNRESOLVED_WORDS = ("it uses the name %s, which this Wazuh 5.0.0 master cannot resolve, so the tool cannot tell which manager it "
-                    "reaches: make the Wazuh 5.0.0 master resolve %s (DNS, or its hosts file) to the node the agent uses, then run again")
+                    "reaches: make the Wazuh 5.0.0 master resolve %s (DNS, or its hosts file) to the node the agent uses, then run again "
+                    "(or say which node it reaches: run again with --node-address NODE=the name, NODE being that Wazuh 5.0.0 node's name)")
 
 
 def parse_node_addresses(items):
@@ -774,6 +778,8 @@ def preflight(api, a, facts_4x):
                                 if n.get("task_manager", {}).get("agent_upgrade", {}).get("wpk_repository")), None) \
         or f"packages.wazuh.com/{vtuple(target)[0]}.x/wpk/"
     repo4 = a.step_wpk_repo or "packages.wazuh.com/4.x/wpk/"
+    # your own package location (--packages: a development build, a mirror): the manager is set to it
+    own_location = not a.step_wpk_repo and not re.sub(r"^https?://", "", repo5.strip()).lower().startswith("packages.wazuh.com/")
 
     (agents, still_pending, waited), plan = fleet_settled(api, a), {}
     dialed_all = {}
@@ -819,7 +825,16 @@ def preflight(api, a, facts_4x):
                 log(f"  {aid}: no {target} agent package for {platform}/{arch} ({detail})")
             elif has is None:
                 e["warn"].append(f"could not confirm the {target} package from here ({detail})")
-            if v < MIN_DIRECT and not e["skip"]:
+            if v < MIN_DIRECT and not e["skip"] and own_location:
+                # the manager takes every package from its own location: a request with no repository goes there (the
+                # 4.14 package of the 4.x repository was never found: "1823: The version of the WPK does not exist"),
+                # and one that names another repository is refused (1829). So the 4.14 step comes from there too
+                step = a.step_version or latest_listed(repo5, platform, arch, fam, "v4.14.")
+                if not step:
+                    e["skip"] = STEP_WORDS % (repo5, platform, arch)
+                else:
+                    e["steps"].append({"version": step, "repo": repo5})
+            elif v < MIN_DIRECT and not e["skip"]:
                 step = a.step_version or latest_listed(repo4, platform, arch, fam, "v4.14.")
                 if not step:
                     e["skip"] = f"agent is below v4.14.0 and no 4.14.x package was found for {platform}/{arch} in {repo4}"

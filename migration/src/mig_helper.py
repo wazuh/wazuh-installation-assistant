@@ -286,9 +286,31 @@ def build_manifest():
 HISTORY_PATTERN = "wazuh-findings-v5*-legacy-4x"
 
 
+# the 4.x archives are loaded unchanged (4.x field names, time field "timestamp") into monthly indices of their own
+ARCHIVES_PATTERN = "wazuh-legacy-4x-archives-*"
+
+
+def pattern_kind(text):
+    """"alerts", "archives" or None: which migrated 4.x data an index pattern reads, from its title (or its id, for one
+    the file lacks: the 4.x dashboard's own pattern has the id wazuh-alerts-*)."""
+    t = str(text or "")
+    if t == HISTORY_PATTERN or re.match(r"wazuh-alerts", t):
+        return "alerts"
+    if t == ARCHIVES_PATTERN or re.match(r"wazuh-archives", t):
+        return "archives"
+    return None
+
+
 def import_saved_objects(ndjson):
-    """A 4.x dashboard is built on 4.x field names. It is imported as a view of the migrated history: the 4.x index
-    pattern points at the history indices and every field is read under legacy.alert.* (the preserved alert)."""
+    """A 4.x dashboard is built on 4.x field names. It is imported as a view of the migrated history: the 4.x alerts
+    pattern points at the history indices and every field is read under legacy.alert.* (the preserved alert); a 4.x
+    archives pattern points at the archives, which keep the 4.x fields. An index pattern an object reads and the file
+    lacks (the stock wazuh-alerts-* of the 4.x dashboard, for example) is made with the title the old alerts use, or the
+    object is pointed at the one Wazuh 5.0.0 has with that title: on a first import nothing has made it yet, since the
+    old alerts load after the dashboards. An object that reads a pattern of other data the file lacks is left out and
+    named (with the objects that show it), never a failure for the others. Exit 1 only when the dashboard refuses the
+    import, or gives no field for the old alerts: one line "problem: ..." says why, and the caller goes on with the
+    alerts and archives."""
     pw = idx_password5()
     dash = os.environ.get("MIG_DASH5_URL", "https://127.0.0.1:443")
     # refuse before writing when the title would resolve to nothing (history not switched on yet, or no history)
@@ -298,7 +320,8 @@ def import_saved_objects(ndjson):
         print(f"import-saved-objects: the old alerts are not on yet (no alias matches {HISTORY_PATTERN}, HTTP {code}): the "
               "dashboards are imported and show them once they are loaded")
     out = []
-    stock = {o["id"] for o in (saved_objects(os.environ.get("MIG_DASH5_URL", "https://127.0.0.1:443"), "admin", pw) or []) if isinstance(o, dict)}
+    have5 = [o for o in (saved_objects(os.environ.get("MIG_DASH5_URL", "https://127.0.0.1:443"), "admin", pw) or []) if isinstance(o, dict)]
+    stock = {o["id"] for o in have5}
     # Rule 20: the tool records, per object it writes, each attribute it changed with the
     # value before and the value written; a rollback resets only those, and only where nobody changed them since. It never
     # overwrites an object that exists on 5.0 (the import runs without overwrite), so no admin edit is replaced wholesale.
@@ -323,43 +346,104 @@ def import_saved_objects(ndjson):
             q["query"] = fix_query(q["query"])
         return json.dumps(d)
     n = {"index-pattern": 0, "rewritten": 0, "skipped_stock": 0}
+    objs = []
     for line in open(ndjson):
-        if not line.strip():
-            continue
-        o = json.loads(line)
-        if "exportedCount" in o:
-            continue
+        if line.strip():
+            o = json.loads(line)
+            if "exportedCount" not in o:
+                objs.append(o)
+    # which data each index pattern reads: the file's patterns by title, Wazuh 5.0.0's by title, a missing one by its id
+    kinds = {o.get("id"): pattern_kind((o.get("attributes") or {}).get("title")) for o in objs if o.get("type") == "index-pattern"}
+    kinds_5 = {o["id"]: pattern_kind(o.get("title")) for o in have5 if o.get("type") == "index-pattern"}
+    titled_5 = {o.get("title"): o["id"] for o in have5 if o.get("type") == "index-pattern"}
+    in_file = {(o.get("type"), o.get("id")) for o in objs}
+    made, remap, left = {}, {}, {}
+    for o in objs:
+        for r in o.get("references") or []:
+            rid = r.get("id")
+            if r.get("type") != "index-pattern" or ("index-pattern", rid) in in_file or rid in stock or rid in made or rid in remap:
+                continue
+            k = pattern_kind(rid)
+            title = {"alerts": HISTORY_PATTERN, "archives": ARCHIVES_PATTERN}.get(k)
+            if title and title in titled_5:
+                remap[rid] = titled_5[title]
+                print(f"import-saved-objects: index pattern {rid}: not in the file; the objects that read it use the Wazuh 5.0.0 "
+                      f"pattern {titled_5[title]} ('{title}')")
+            elif title:
+                made[rid] = {"type": "index-pattern", "id": rid, "references": [],
+                             "attributes": {"title": title, "timeFieldName": "@timestamp" if k == "alerts" else "timestamp"}}
+                kinds[rid] = k
+                print(f"import-saved-objects: index pattern {rid}: not in the file, made -> '{title}', time field "
+                      f"{made[rid]['attributes']['timeFieldName']}")
+    # objects that read a pattern nobody has (other data), and the objects that show them: left out, each named once
+    gone = True
+    while gone:
+        gone = False
+        for o in objs:
+            key = (o.get("type"), o.get("id"))
+            if key in left or o.get("id") in stock:
+                continue
+            for r in o.get("references") or []:
+                rid, rt = r.get("id"), r.get("type")
+                if rt == "index-pattern" and ("index-pattern", rid) not in in_file and rid not in stock and rid not in made \
+                        and rid not in remap:
+                    left[key] = "it reads the index pattern %s, which neither the file nor Wazuh 5.0.0 has" % rid
+                elif (rt, rid) in left:
+                    left[key] = "it shows %s %s, left out" % (rt, rid)
+                elif rt == "index-pattern" and ("index-pattern", rid) in in_file and kinds.get(rid) is None and rid not in stock:
+                    left[key] = "it reads the index pattern %s, of data the migration does not carry" % rid
+                if key in left:
+                    gone = True
+                    title = (o.get("attributes") or {}).get("title")
+                    print(f"import-saved-objects: {key[0]} {key[1]}{' (%s)' % title if title else ''} left out: {left[key]}")
+                    break
+    for o, new in [(m, True) for m in made.values()] + [(o, False) for o in objs]:
         at = o.get("attributes", {})
-        before = json.loads(json.dumps(at))
+        before = {} if new else json.loads(json.dumps(at))     # a pattern the tool made: every attribute is its own
         key = "%s/%s" % (o.get("type"), o.get("id"))
         if o.get("id") in stock:     # exists on 5.0: stock, an earlier run's (in the ledger) or someone else's; never overwritten
             n["skipped_stock"] += 1
             print(f"import-saved-objects: {key} exists on 5.0 ({'written by an earlier run' if key in ledger else 'not the tool’s'}): not overwritten")
             continue
+        if (o.get("type"), o.get("id")) in left:
+            n.setdefault("left_out", 0)
+            n["left_out"] += 1
+            continue
+        for r in o.get("references") or []:
+            if r.get("type") == "index-pattern" and r.get("id") in remap:
+                r["id"] = remap[r["id"]]
         if o.get("type") == "index-pattern":
             title = at.get("title", "")
-            if re.match(r"wazuh-alerts", title):
+            k = kinds.get(o.get("id"))
+            if new:
+                n["index-pattern"] += 1
+            elif k == "alerts":
                 at["title"] = HISTORY_PATTERN
                 at["timeFieldName"] = "@timestamp"
                 at.pop("fields", None)
                 n["index-pattern"] += 1
                 print(f"import-saved-objects: index pattern {o['id']}: title '{title}' -> '{HISTORY_PATTERN}', time field @timestamp")
+            elif k == "archives":
+                at["title"] = ARCHIVES_PATTERN
+                at["timeFieldName"] = "timestamp"
+                at.pop("fields", None)
+                n["index-pattern"] += 1
+                print(f"import-saved-objects: index pattern {o['id']}: title '{title}' -> '{ARCHIVES_PATTERN}', time field timestamp")
             else:
                 n["skipped_stock"] += 1
                 continue    # monitoring, statistics, states: nothing of them is migrated
         elif o.get("type") in ("visualization", "search", "dashboard"):
-            if o["id"] in stock:
-                n["skipped_stock"] += 1
-                continue
-            if "visState" in at:
-                at["visState"] = re.sub(r'("field"\s*:\s*")([^"]+)(")', lambda m: m.group(1) + pre(m.group(2)) + m.group(3), at["visState"])
-            ksm = at.get("kibanaSavedObjectMeta", {})
-            if "searchSourceJSON" in ksm:
-                ksm["searchSourceJSON"] = fix_search_source(ksm["searchSourceJSON"])
-            if o["type"] == "search" and "columns" in at:
-                at["columns"] = [pre(c) if c != "_source" else c for c in at["columns"]]
-            if o["type"] == "search" and at.get("sort"):  # the sort field too (4.x `timestamp`)
-                at["sort"] = [[pre(x[0])] + list(x[1:]) if isinstance(x, list) and x else x for x in at["sort"]]
+            reads = {kinds.get(r.get("id"), kinds_5.get(r.get("id"))) for r in o.get("references") or [] if r.get("type") == "index-pattern"}
+            if reads != {"archives"}:      # the archives keep the 4.x fields: an object on them alone is not rewritten
+                if "visState" in at:
+                    at["visState"] = re.sub(r'("field"\s*:\s*")([^"]+)(")', lambda m: m.group(1) + pre(m.group(2)) + m.group(3), at["visState"])
+                ksm = at.get("kibanaSavedObjectMeta", {})
+                if "searchSourceJSON" in ksm:
+                    ksm["searchSourceJSON"] = fix_search_source(ksm["searchSourceJSON"])
+                if o["type"] == "search" and "columns" in at:
+                    at["columns"] = [pre(c) if c != "_source" else c for c in at["columns"]]
+                if o["type"] == "search" and at.get("sort"):  # the sort field too (4.x `timestamp`)
+                    at["sort"] = [[pre(x[0])] + list(x[1:]) if isinstance(x, list) and x else x for x in at["sort"]]
             n["rewritten"] += 1
         changed = {}
         for k in TOOL_ATTRS.get(o.get("type"), ()):
@@ -368,6 +452,9 @@ def import_saved_objects(ndjson):
                 changed[k] = {"before": None if b_ is _ABSENT else b_, "before_absent": b_ is _ABSENT, "written": w_}
         ledger[key] = {"type": o.get("type"), "id": o.get("id"), "created": True, "attributes": changed}
         out.append(json.dumps(o))
+    if not out:
+        print(f"import-saved-objects: {json.dumps(n)}; nothing to import")
+        return 0
     payload = ("\n".join(out) + "\n").encode()
     boundary = "----mige1" + sha(payload)[:16]
     body = (f"--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"v4.ndjson\"\r\n"
@@ -379,8 +466,13 @@ def import_saved_objects(ndjson):
     try:
         d = json.loads(raw)
     except ValueError:
-        return 1
-    if not (code == 200 and d.get("success")):
+        d = None
+    if not (code == 200 and isinstance(d, dict) and d.get("success")):
+        errs = (d or {}).get("errors") or [] if isinstance(d, dict) else []
+        what = ", ".join("%s %s: %s" % (e.get("type"), e.get("id"), (e.get("error") or {}).get("type", "refused"))
+                         for e in errs[:5] if isinstance(e, dict))
+        print("import-saved-objects: problem: the Wazuh 5.0.0 dashboard refused %s%s" % (
+            "%d object(s) (%s)" % (len(errs), what) if errs else "them (HTTP %s)" % code, "" if len(errs) <= 5 else ", ..."))
         return 1
     if not history_on:
         return 0
@@ -393,7 +485,10 @@ def import_saved_objects(ndjson):
     except ValueError:
         nf = 0
     print(f"import-saved-objects: field list of {HISTORY_PATTERN}: HTTP {fcode}, {nf} field(s)")
-    return 0 if fcode == 200 and nf else 1
+    if fcode == 200 and nf:
+        return 0
+    print(f"import-saved-objects: problem: the Wazuh 5.0.0 dashboard took them, but gives no field for {HISTORY_PATTERN} (HTTP {fcode})")
+    return 1
 
 
 def stock_examples(etc, stock_dir, apply="1"):
@@ -791,9 +886,11 @@ def review_customer(text, rwork, recipes=None):
     decisions file. The same block, with each such instruction said the way this tool takes it."""
     shown = os.environ.get("DECISIONS_SHOWN") or "the decisions file"
     subs = (
+        (r"^## Review before activate \(mandatory\)", lambda m: "## Review before activate"),
         (r"The review is mandatory: `activate` stops \(`RM-P-REVIEW-PENDING`\) until decisions\.json has `\"review\": \"accepted\"`( \(accepted\))?",
-         lambda m: "The review is mandatory: the migrated rules are not activated until \"review\" is \"accepted\" in %s, section \"ruleset\"%s"
-         % (shown, " (accepted)" if m.group(1) else "")),
+         lambda m: "The migrated rules are activated only once this review is accepted (\"review\": \"accepted\" in %s, section "
+         "\"ruleset\")%s: the default run accepts it, as the tool recommends; a run with --ask asks you first"
+         % (shown, ", and it is" if m.group(1) else "")),
         (r"compare each pair in decisions\.json \(`covered`\), and set `action` to `migrate`",
          lambda m: "compare each pair in %s (section \"ruleset\", part \"covered\"), and set \"action\" to \"migrate\"" % shown),
         (r"Apply, verify, then activate\.", lambda m: "The tool loads them, checks them against your 4.x alerts and activates them."),
@@ -804,7 +901,7 @@ def review_customer(text, rwork, recipes=None):
         (r"`([^`]*)`", lambda m: m.group(1)),
     )
     for rx, f in subs:
-        text = re.sub(rx, f, text)
+        text = re.sub(rx, f, text, flags=re.M)
     return text
 
 
@@ -917,8 +1014,8 @@ def person_report(rwork, flow=None, activation=None):
         counts["not_applicable"] = max(0, counts["not_applicable"] - len(not_applicable_items(rwork, stock_too=True)))
     lines = ["# Your rules on Wazuh 5.0.0", "",
              "What the import does with your own rules, decoders and lists. Wazuh 5.0.0 already detects most attacks on the "
-             "usual sources with its own rules: the import migrates only those of yours it does not cover, after you accept "
-             "this review.", ""]
+             "usual sources with its own rules: the import migrates only those of yours it does not cover. It loads them once "
+             "this review is accepted: the default run accepts it, as the tool recommends; a run with --ask asks you first.", ""]
     flow = flow or os.environ.get("MIGRATION_DECISIONS") or ""
     rows = []
     for k, name, what in PLAIN_ROWS:
@@ -976,6 +1073,17 @@ def publish_recipes(rwork, reports):
     return dst
 
 
+def full_report_words(text):
+    """The ruleset tool's own report as the import keeps it (reports/ruleset-report-full.md): its review is called
+    "mandatory" and said to stop `activate` until decisions.json accepts it, while the import's default run accepts it
+    as the tool recommends (and --ask asks). Only those words change."""
+    text = text.replace("## Review before activate (mandatory)", "## Review before activate")
+    return re.sub(r"The review is mandatory: `activate` stops \(`RM-P-REVIEW-PENDING`\) until decisions\.json has "
+                  r"`\"review\": \"accepted\"`( \(accepted\))?\.?",
+                  lambda m: "The migrated rules are activated only once this review is accepted%s: the import's default run "
+                  "accepts it, as the tool recommends; a run with --ask asks you first." % (", and it is" if m.group(1) else ""), text)
+
+
 def publish_person_report(rwork, reports, flow=None):
     """E18-cluster-rpm R4: the plain report as reports/ruleset-report.md (the ruleset tool's own beside it as
     ruleset-report-full.md, and named so in it), as migrate.sh ruleset_reports keeps them; its path, or None."""
@@ -985,7 +1093,10 @@ def publish_person_report(rwork, reports, flow=None):
         return None
     try:
         os.makedirs(reports, exist_ok=True)
-        shutil.copyfile(full, os.path.join(reports, "ruleset-report-full.md"))
+        with open(full, errors="replace") as h:
+            ftext = h.read()
+        with open(os.path.join(reports, "ruleset-report-full.md"), "w") as h:
+            h.write(full_report_words(ftext))
         text = open(src, errors="replace").read().replace(full, os.path.join(reports, "ruleset-report-full.md"))
         pub = publish_recipes(rwork, reports)
         if pub:

@@ -20,6 +20,15 @@ KNOWN_LEAVES = {
 }
 KNOWN_ATTRS = {('agent_config', 'os'), ('agent_config', 'name'), ('agent_config', 'profile'),
                ('directories', 'check_all'), ('directories', 'realtime'), ('label', 'key'), ('wodle', 'name')}
+# Windows registry monitoring as the Wazuh 5.0.0 agent reads it (syscheck-config.c, read_reg and the registry_ignore
+# entries): windows_registry with these attributes, registry_ignore and registry_ignore_value with arch and type. Carried
+# byte for byte, never asked: asking about them looped, since an attribute can only be kept (see the attribute rows).
+REGISTRY_ATTRS = ('arch tags recursion_level report_changes restrict_key restrict_value check_all check_sum check_md5sum '
+                  'check_sha1sum check_sha256sum check_size check_owner check_group check_perm check_mtime check_type '
+                  'diff_size_limit').split()
+KNOWN_LEAVES |= {('syscheck', 'windows_registry'), ('syscheck', 'registry_ignore'), ('syscheck', 'registry_ignore_value')}
+KNOWN_ATTRS |= {('windows_registry', x) for x in REGISTRY_ATTRS} | \
+    {(t, x) for t in ('registry_ignore', 'registry_ignore_value') for x in ('arch', 'type')}
 
 
 # two passes. `pre-upgrade` runs while any agent of the group is 4.x (phase 6): it removes only what makes a

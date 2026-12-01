@@ -1587,3 +1587,153 @@ class ThePurgeWaitReadsOnlyTheFilesThatExist(unittest.TestCase):
 
     def test_files_without_the_option_wait_the_default(self):
         self.assertIn(self.wait(local="# nothing\n", installed="remoted.debug=0\n"), (124, 125))
+
+
+class DashboardsNeverHoldBackTheAlerts(unittest.TestCase):
+    """Experience Quality: saved objects built on the stock 4.x pattern id wazuh-alerts-*, which the file did not hold,
+    failed to load (missing references) and the failed step stopped the import before the alerts and archives; on a first
+    import no pattern with the old alerts' title exists yet. A pattern an object needs and the file lacks is made with
+    the title the tool's old alerts use (or the object is pointed at the one Wazuh 5.0.0 has), an archives pattern reads
+    the archives, an object that needs any other missing pattern is left out and named, and nothing here stops the run."""
+    VIS = {"type": "visualization", "id": "v-ip", "attributes": {"title": "Mig: attackers by source IP", "visState": json.dumps(
+        {"aggs": [{"params": {"field": "data.srcip"}}]}), "kibanaSavedObjectMeta": {"searchSourceJSON": json.dumps(
+            {"query": {"query": "rule.level >= 10", "language": "kuery"}})}},
+           "references": [{"name": "kibanaSavedObjectMeta.searchSourceJSON.index", "type": "index-pattern", "id": "wazuh-alerts-*"}]}
+
+    def _run(self, objs, have=(), aliases=None, import_ok=True):
+        sent = {}
+
+        def fake_idx(method, path, pw, body=None, **k):
+            return (200, aliases or []) if path.startswith("/_cat/aliases") else (404, {})
+
+        def fake_http(method, url, **k):
+            if "_import" in url:
+                sent["payload"] = k.get("body", b"")
+                if not import_ok:
+                    return 200, json.dumps({"success": False, "successCount": 0, "errors": [
+                        {"id": "v-ip", "type": "visualization", "error": {"type": "missing_references"}}]}).encode()
+                return 200, json.dumps({"success": True}).encode()
+            if "_fields_for_wildcard" in url:
+                return 200, json.dumps({"fields": [{"name": "x"}]}).encode()
+            return 404, b"{}"
+        d = tempfile.mkdtemp(prefix="b22-dash-")
+        self.addCleanup(shutil.rmtree, d, True)
+        nd = os.path.join(d, "saved-objects.ndjson")
+        with open(nd, "w") as f:
+            f.write("".join(json.dumps(o) + "\n" for o in objs) + json.dumps({"exportedCount": len(objs)}) + "\n")
+        with mock.patch.object(H_13, "idx", fake_idx), mock.patch.object(H_13, "http", fake_http), \
+                mock.patch.object(H_13, "idx_password5", lambda: "x"), mock.patch.object(H_13, "saved_objects", lambda *a: list(have)):
+            r, out = quiet(H_13.import_saved_objects, nd)
+        sent["objects"] = [json.loads(l) for l in sent.get("payload", b"").decode(errors="replace").splitlines()
+                           if l.startswith("{") and '"type"' in l]
+        return r, out, sent
+
+    def by_id(self, sent):
+        return {(o["type"], o["id"]): o for o in sent["objects"]}
+
+    def test_a_pattern_the_file_lacks_is_made_with_the_old_alerts_title(self):
+        r, out, sent = self._run([self.VIS])
+        self.assertEqual(r, 0, out)
+        objs = self.by_id(sent)
+        p = objs[("index-pattern", "wazuh-alerts-*")]
+        self.assertEqual((p["attributes"]["title"], p["attributes"]["timeFieldName"]), ("wazuh-findings-v5*-legacy-4x", "@timestamp"))
+        self.assertIn("legacy.alert.data.srcip", objs[("visualization", "v-ip")]["attributes"]["visState"])
+        # the alerts part reads this line and does not make a second pattern with the same title
+        self.assertRegex(out, r"index pattern wazuh-alerts-\*: not in the file.*-> 'wazuh-findings-v5\*-legacy-4x'")
+
+    def test_a_pattern_wazuh_500_has_with_that_title_is_used(self):
+        have = [{"type": "index-pattern", "id": "wazuh-legacy-4x-alerts", "title": "wazuh-findings-v5*-legacy-4x"}]
+        r, out, sent = self._run([self.VIS], have=have)
+        self.assertEqual(r, 0, out)
+        objs = self.by_id(sent)
+        self.assertNotIn(("index-pattern", "wazuh-alerts-*"), objs)
+        self.assertEqual(objs[("visualization", "v-ip")]["references"][0]["id"], "wazuh-legacy-4x-alerts")
+
+    def test_the_archives_pattern_reads_the_archives_with_their_own_fields(self):
+        arch = {"type": "index-pattern", "id": "arch-1", "attributes": {"title": "wazuh-archives-*", "timeFieldName": "timestamp"}}
+        vis = json.loads(json.dumps(self.VIS))
+        vis.update(id="v-arch")
+        vis["references"][0]["id"] = "arch-1"
+        r, out, sent = self._run([arch, vis])
+        self.assertEqual(r, 0, out)
+        objs = self.by_id(sent)
+        self.assertEqual((objs[("index-pattern", "arch-1")]["attributes"]["title"],
+                          objs[("index-pattern", "arch-1")]["attributes"]["timeFieldName"]), ("wazuh-legacy-4x-archives-*", "timestamp"))
+        self.assertIn('"field": "data.srcip"', objs[("visualization", "v-arch")]["attributes"]["visState"])   # 4.x fields kept
+        self.assertNotIn("legacy.alert", json.dumps(objs[("visualization", "v-arch")]))
+
+    def test_an_object_on_a_pattern_of_other_data_is_left_out_and_named(self):
+        vis = json.loads(json.dumps(self.VIS))
+        vis["references"][0]["id"] = "wazuh-monitoring-*"
+        dash = {"type": "dashboard", "id": "d-1", "attributes": {"title": "Mon"},
+                "references": [{"name": "panel_0", "type": "visualization", "id": "v-ip"}]}
+        r, out, sent = self._run([vis, dash, dict(json.loads(json.dumps(self.VIS)), id="v-ok")])
+        self.assertEqual(r, 0, out)
+        self.assertEqual(sorted(k[1] for k in self.by_id(sent)), ["v-ok", "wazuh-alerts-*"])
+        self.assertIn("visualization v-ip (Mig: attackers by source IP) left out: it reads the index pattern wazuh-monitoring-*, "
+                      "which neither the file nor Wazuh 5.0.0 has", out)
+        self.assertIn("dashboard d-1 (Mon) left out: it shows visualization v-ip, left out", out)
+
+    def test_a_refused_import_says_why_in_one_line(self):
+        r, out, sent = self._run([self.VIS], import_ok=False)
+        self.assertEqual(r, 1)
+        self.assertIn("import-saved-objects: problem: the Wazuh 5.0.0 dashboard refused 1 object(s) (visualization v-ip: "
+                      "missing_references)", out)
+
+
+class TheDashboardsStepNeverStopsTheImport(_Lab):
+    """The same finding, end to end: the dashboards come before the old alerts (a failed alerts part must not lose them),
+    so a dashboards part that is not loaded is said, with what to do, and the alerts and archives are loaded all the same;
+    the next run loads the dashboards."""
+
+    def test_alerts_and_archives_load_when_the_dashboards_do_not(self):
+        f, _ = self.export()
+        rc, out = self.import_(f, ok=False, FAKE_DASH_FAIL="1")
+        self.assertEqual(rc, 0, out)
+        self.assertTrue(self.v5()["alias"])                       # the old alerts are on
+        self.assertNotIn("d-1", self.v5().get("saved_objects") or [])
+        self.assertIn("Dashboards were not loaded: The Wazuh 5.0.0 dashboard refused 1 object(s) (visualization v-1: missing_references); your old alerts and archives are loaded all the same", out)
+        self.assertIn("run the same import again with --only dashboards", out)
+        rc, out = self.import_(f)
+        self.assertEqual(sorted(x for x in self.v5()["saved_objects"] if not x.startswith("wazuh")), ["d-1", "v-1"])
+
+
+class RestrictedRolesKeepTheArchives(unittest.TestCase):
+    """Experience Quality: a role with document-level security on wazuh-archives-* was carried as it was, while the
+    archives load into wazuh-legacy-4x-archives-*: the user got 403 on archives they read on 4.x. The archives keep the
+    4.x fields, so the role's own rules apply to them unchanged: a permission with them is added for the legacy archives,
+    and no "archives are not migrated" problem is said any more."""
+
+    def setUp(self):
+        self.IS = helpers.load(os.path.join(SRC, "indexer_stage.py"), "b22_indexer_stage", extra_path=SRC)
+
+    def role(self, patterns, **extra):
+        p = {"index_patterns": patterns, "allowed_actions": ["read"]}
+        p.update(extra)
+        return {"cluster_permissions": [], "index_permissions": [p]}
+
+    def legacy_archives(self, new):
+        return [p for p in new["index_permissions"] if "wazuh-legacy-4x-archives-*" in p["index_patterns"]]
+
+    def test_an_archives_permission_with_document_level_security_reaches_the_legacy_archives(self):
+        dls = '{"bool":{"must":{"match":{"agent.name":"web-01"}}}}'
+        new, changes, problems = self.IS.translate_role("soc_read", self.role(["wazuh-archives-*"], dls=dls, fls=["~data.secret"]),
+                                                       {}, {}, False)
+        got = self.legacy_archives(new)
+        self.assertEqual(len(got), 1, new)
+        self.assertEqual((got[0]["dls"], got[0]["fls"], got[0]["allowed_actions"]), (dls, ["~data.secret"], ["read"]))
+        self.assertFalse(any("archives" in p for p in problems), problems)
+        self.assertTrue(any("wazuh-legacy-4x-archives-*" in c for c in changes), changes)
+
+    def test_alerts_and_archives_in_one_permission_each_get_their_own_rules(self):
+        dls = '{"bool":{"must":{"match":{"agent.name":"web-01"}}}}'
+        new, _, problems = self.IS.translate_role("soc_read", self.role(["wazuh-alerts-*", "wazuh-archives-*"], dls=dls),
+                                                 {"agent.name": "wazuh.agent.name"}, {}, False)
+        got = self.legacy_archives(new)
+        self.assertEqual([g["dls"] for g in got], [dls])                     # the archives: the 4.x filter as it was
+        self.assertTrue(any("legacy.alert.agent.name" in (p.get("dls") or "") for p in new["index_permissions"]), new)
+
+    def test_a_role_without_the_archives_gets_nothing_more(self):
+        """guard"""
+        new, _, _ = self.IS.translate_role("r", self.role(["wazuh-alerts-*"]), {}, {}, False)
+        self.assertEqual(self.legacy_archives(new), [])

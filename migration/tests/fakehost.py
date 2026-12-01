@@ -340,6 +340,8 @@ st_p = arg("--state")
 st = json.load(open(st_p)) if os.path.exists(st_p) else {"agents": {}}
 if cmd == "preflight":
     print("preflight: %d agent(s), %d connected" % (len(reg), sum(1 for a in w["v5"].get("connected", []))))
+    if "--node-address" in sys.argv:     # what the tool passed on (wazuh-migrate.sh --node-address)
+        print("node addresses: %s" % " ".join(sys.argv[i + 1] for i, x in enumerate(sys.argv) if x == "--node-address"))
     # E19-cluster-rpm R1: as the real one, the plan names the agents Wazuh 5.0.0 already lists on 5.x (read before any request)
     print("  skipped: none; already on target: %s" % (", ".join(i for i in sorted(reg) if reg[i][2] == "5.0.0") or "none"))
 elif cmd == "run":
@@ -406,6 +408,9 @@ if cmd == "export-saved-objects":
     open(rest[0], "w").write("".join(json.dumps(o) + "\n" for o in objs) + json.dumps({"exportedCount": len(objs)}) + "\n")
     print("export-saved-objects: %d object(s)" % len(objs))
 elif cmd == "import-saved-objects":
+    if os.environ.get("FAKE_DASH_FAIL"):     # the Wazuh 5.0.0 dashboard refuses them (the real helper's last line)
+        print("import-saved-objects: problem: the Wazuh 5.0.0 dashboard refused 1 object(s) (visualization v-1: missing_references)")
+        sys.exit(1)
     if not w["v5"].get("alias"):   # as the real helper since E14: imported; they read the old alerts once those are on
         print("import-saved-objects: the old alerts are not on yet (no alias matches wazuh-findings-v5*legacy-4x, HTTP 200): the dashboards are imported and show them once they are loaded")
     have = w["v5"].setdefault("saved_objects", [])

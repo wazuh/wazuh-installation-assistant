@@ -685,3 +685,38 @@ class RulesLeftOffKeepTheirRulesetTool(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TheReviewIsNotCalledMandatory(unittest.TestCase):
+    """Experience Quality: the ruleset report called the review "mandatory" (the ruleset tool's words, "`activate`
+    stops until decisions.json has ...") while the import's default run accepts it without asking, as the tool
+    recommends. The plain report, the review shown and the full report kept beside them now say how it is accepted."""
+    FULL = ("# Ruleset migration report\n\n## Review before activate (mandatory)\n\nMost detection is in stock. The review is "
+            "mandatory: `activate` stops (`RM-P-REVIEW-PENDING`) until decisions.json has `\"review\": \"accepted\"`.\n\n"
+            "| Custom rules | Count | Recommendation |\n|---|---:|---|\n| Migrate | 2 | Apply, verify, then activate. |\n\n## Summary\n")
+
+    def setUp(self):
+        self.mh = helpers.load(os.path.join(SRC, "mig_helper.py"), "b22_mig_helper_review", extra_path=SRC)
+        self.d = tempfile.mkdtemp(prefix="b22-review-")
+        self.addCleanup(shutil.rmtree, self.d, True)
+        open(os.path.join(self.d, "report.md"), "w").write(self.FULL)
+        json.dump({"items": []}, open(os.path.join(self.d, "report.json"), "w"))
+
+    def test_the_reports_say_how_the_review_is_accepted(self):
+        reports = os.path.join(self.d, "reports")
+        with mock.patch.object(self.mh, "ruleset_kinds", lambda w: {"covered": {}}):
+            out = self.mh.publish_person_report(self.d, reports)
+        plain = open(out).read()
+        self.assertIn("It loads them once this review is accepted: the default run accepts it, as the tool recommends; a run "
+                      "with --ask asks you first.", plain)
+        self.assertNotIn("after you accept", plain)
+        full = open(os.path.join(reports, "ruleset-report-full.md")).read()
+        self.assertNotIn("mandatory", full)
+        self.assertIn("The migrated rules are activated only once this review is accepted: the import's default run accepts it",
+                      full)
+        self.assertIn("| Migrate | 2 | Apply, verify, then activate. |", full)       # the rest as the ruleset tool wrote it
+
+    def test_the_review_shown_says_it_too(self):
+        text = self.mh.review_customer(self.FULL.split("## Summary")[0], self.d)
+        self.assertNotIn("mandatory", text)
+        self.assertIn("the default run accepts it, as the tool recommends; a run with --ask asks you first", text)

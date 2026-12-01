@@ -31,6 +31,18 @@ built /path/to/wazuh-migrate.sh: tool fingerprint b8c216b32bfbba37, payload sha2
 The build needs bash, Python 3, coreutils, git and curl, and network access to GitHub. The identity tool is
 downloaded read-only from `raw.githubusercontent.com` and checked against its pinned sha256.
 
+### On macOS
+
+The build uses GNU tar (`--sort`, `--owner`, `--mtime`) and GNU coreutils (`sha256sum`, `readlink -f`), which macOS
+does not have. Install them, for example with Homebrew (`brew install gnu-tar coreutils`), and put their GNU names
+first on `PATH` for the build:
+
+```bash
+PATH="$(brew --prefix gnu-tar)/libexec/gnubin:$(brew --prefix coreutils)/libexec/gnubin:$PATH" bash builder.sh -m
+```
+
+The ruleset tool comes from a private repository: the build needs read access to it, as below, on any system.
+
 ### Where the ruleset tool comes from
 
 The build always embeds the ruleset tool. It fails, and writes no file, when it cannot get it, or when the copy it got

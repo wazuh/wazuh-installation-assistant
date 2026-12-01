@@ -18,7 +18,11 @@ For a Wazuh 5.0.0 that is not a published release, say where its agent upgrade p
 sudo ./wazuh-migrate.sh import --upgrade-agents --packages https://ADDRESS/wpk/
 ```
 
-Agents that connect to Wazuh 5.0.0 from a new IP address need nothing more: the tool sees that they are connected.
+Agents that connect to Wazuh 5.0.0 need nothing more when the address they use is in the Wazuh 5.0.0 certificate. An
+agent whose manager address you changed by hand (from a name, or from an IP address the certificate does not carry) is
+upgraded only when you name it with `--agents-moved` (see
+[Agents that reach the manager by a name](#agents-that-reach-the-manager-by-a-name) and
+[The address your agents dial is not in the certificate](#the-address-your-agents-dial-is-not-in-the-certificate)).
 
 On a cluster, run it on the Wazuh 5.0.0 master. It upgrades the agents of every manager.
 
@@ -31,6 +35,8 @@ On a cluster, run it on the Wazuh 5.0.0 master. It upgrades the agents of every 
 - It ends with how many agents were upgraded.
 - When none was upgraded, or one failed, it says so and exits with code 1. An agent that failed keeps working as a
   Wazuh 4.x agent.
+- When it upgraded some agents and others stay on Wazuh 4.x (not connected, or waiting for something you do), it exits
+  with code 4, so that a script can tell it from a full upgrade. The "To do later" list says what each one needs.
 - Run it again later for the agents that were not connected.
 
 ### The wait
@@ -122,6 +128,17 @@ The way that works on an installed Wazuh 5.0.0:
 The other ways: put the name in the certificate when you install Wazuh 5.0.0 (`-as|--agent-san`), or add it later (see
 [The address your agents dial is not in the certificate](#the-address-your-agents-dial-is-not-in-the-certificate)).
 
+On a cluster, the name must also lead the tool to the node the agent reaches. Most often the tool knows it from the
+import (the Wazuh 5.0.0 node that took the agent's Wazuh 4.x manager). When it does not, and the Wazuh 5.0.0 master
+cannot resolve the name, the agent's line says so: make the master resolve the name (DNS, or its hosts file), or say
+which node it reaches with `--node-address NODE=NAME`, once per node, for example:
+
+```
+sudo ./wazuh-migrate.sh import --upgrade-agents --node-address worker-1=wazuh-worker.example.com
+```
+
+NODE is the Wazuh 5.0.0 node's name, as the cluster lists it.
+
 The tool never asks such an agent on a guess. Wazuh 5.0.0 cannot see which address a Wazuh 4.x agent uses now, and an
 agent asked while it still uses the name fails about 15 minutes later (a Windows agent installs Wazuh 5.0.0 and then
 cannot connect). So `--upgrade-agents` says, per agent, when it still uses a name the certificate does not carry. Its
@@ -151,9 +168,11 @@ list, for example:
 002 (acme-win-01): it reaches the manager at 203.0.113.40, which the Wazuh 5.0.0 certificate does not carry, so its upgrade would fail (a Windows agent would upgrade and then not connect): add 203.0.113.40 to the certificate (migration guide, "The address your agents dial is not in the certificate"), then run again; if you changed its manager address to one the certificate carries, run: sudo ./wazuh-migrate.sh import --upgrade-agents --agents-moved 002
 ```
 
-Either change the agent's manager address to one the certificate carries and name it with `--agents-moved`, or add
-the address to the certificate. To add it, on the Wazuh 5.0.0 manager (on a cluster, on each manager node the agents
-reach):
+Either change the agent's manager address to one the certificate carries and name it with `--agents-moved` (an agent
+whose IP address you changed needs it too: the tool cannot see the change), or add the address to the certificate.
+To add it, on the Wazuh 5.0.0 manager (on a cluster, on each manager node the agents reach). Steps 1 and 2 change
+nothing: do them first, and go on only when step 2 says the manager can issue the new certificate. Without that key,
+the manager cannot issue it and does not start again.
 
 1. See the names and addresses the certificate carries now:
 
@@ -161,13 +180,52 @@ reach):
    sudo openssl x509 -in /etc/wazuh-manager/certs/remoted.pem -noout -ext subjectAltName
    ```
 
-2. Stop the manager:
+2. Check that the manager has the key of the CA that signed its certificates. It issues the new certificate with it:
+
+   ```
+   sudo ls -l /etc/wazuh-manager/ca/
+   ```
+
+   When `root-ca.key` is there (a manager that made its own certificates at installation), go on with step 3.
+
+   When it is not (most often a Wazuh 5.0.0 installed with the installation assistant, which keeps the CA in its
+   installation files, `wazuh-install-files.tar`), place that CA there first. Use the `root-ca.pem` and `root-ca.key`
+   of the Wazuh 5.0.0 installation files, never the Wazuh 4.x ones (`tar -tf wazuh-install-files.tar` lists the
+   files; the commands below use the usual names). Check that it is the CA of this manager's certificates: the two
+   lines must be the same.
+
+   ```
+   sudo tar -xf wazuh-install-files.tar -C /root wazuh-install-files/root-ca.pem wazuh-install-files/root-ca.key
+   sudo openssl x509 -in /root/wazuh-install-files/root-ca.pem -noout -fingerprint -sha256
+   sudo openssl x509 -in /etc/wazuh-manager/certs/root-ca.pem -noout -fingerprint -sha256
+   ```
+
+   If they differ, stop here: this CA did not sign the manager's certificates, and the manager would not start with a
+   certificate it issues. Delete `/root/wazuh-install-files` and change the agents' manager address instead. If they
+   are the same:
+
+   ```
+   sudo install -d -m 0700 -o root -g root /etc/wazuh-manager/ca
+   sudo install -m 0644 -o root -g root /root/wazuh-install-files/root-ca.pem /etc/wazuh-manager/ca/root-ca.pem
+   sudo install -m 0400 -o root -g root /root/wazuh-install-files/root-ca.key /etc/wazuh-manager/ca/root-ca.key
+   sudo rm -rf /root/wazuh-install-files
+   ```
+
+   Remove the key again at step 7: whoever holds it can make certificates your agents trust.
+
+3. Keep a copy of the certificates, to go back if anything goes wrong:
+
+   ```
+   sudo cp -a /etc/wazuh-manager/certs /root/wazuh-manager-certs.before-san
+   ```
+
+4. Stop the manager:
 
    ```
    sudo systemctl stop wazuh-manager
    ```
 
-3. In `/etc/wazuh-manager/local.env` (owner root, mode `600`; create it with
+5. In `/etc/wazuh-manager/local.env` (owner root, mode `600`; create it with
    `sudo install -m 600 -o root -g root /dev/null /etc/wazuh-manager/local.env` if it is not there), set
    `WAZUH_MANAGER_REMOTED_CERT_SANS` to every entry the first step showed (without `localhost`, `127.0.0.1` and
    `::1`, which are always added), plus the address your agents dial. One line, entries separated by commas, for
@@ -181,7 +239,7 @@ reach):
    already there, add the new entry at its end. The list replaces the names the manager finds by itself, so leave
    none of them out.
 
-4. Remove the agent listener's certificate, have the manager issue a new one from the same CA, and publish its CA
+6. Remove the agent listener's certificate, have the manager issue a new one from the same CA, and publish its CA
    bundle again (on a cluster, the last command on the master only):
 
    ```
@@ -190,12 +248,31 @@ reach):
    sudo /var/wazuh-manager/bin/wazuh-manager-certs stamp
    ```
 
-5. Start the manager, and run the agent upgrade again:
+   Check that the new certificate is there and carries the address before you start the manager:
+
+   ```
+   sudo openssl x509 -in /etc/wazuh-manager/certs/remoted.pem -noout -ext subjectAltName
+   ```
+
+   If the file is not there, put the copy of step 3 back
+   (`sudo cp -a /root/wazuh-manager-certs.before-san/. /etc/wazuh-manager/certs/`), remove the line of step 5, and
+   start the manager: it is as before.
+
+7. If you placed the CA key at step 2, remove it now:
+
+   ```
+   sudo rm -f /etc/wazuh-manager/ca/root-ca.key
+   ```
+
+8. Start the manager, and run the agent upgrade again:
 
    ```
    sudo systemctl start wazuh-manager
    sudo ./wazuh-migrate.sh import --upgrade-agents
    ```
+
+Once the manager works, delete the copy of step 3 (`sudo rm -rf /root/wazuh-manager-certs.before-san`): it holds
+private keys.
 
 The agents trust the new certificate at once: it comes from the same CA. A Windows agent that already upgraded and
 could not connect connects again by itself.

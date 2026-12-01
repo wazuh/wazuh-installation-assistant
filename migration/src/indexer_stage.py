@@ -47,9 +47,11 @@ LEGACY_TAG = "v4-legacy"
 FINDINGS = "wazuh-findings-v5*"                     # what the 5.0 modules read; holds the history through two aliases
 SAMPLE_4X_ALERT = "wazuh-alerts-4.x-2026.01.01"
 SAMPLE_5X_NAMES = ["wazuh-findings-v5-system-activity", "wazuh-findings-v5-legacy-4x", "wazuh-legacy-4x-alerts-2026.01"]
+SAMPLE_4X_ARCHIVE = "wazuh-archives-4.x-2026.01.01"
+# the import loads the 4.x archives unchanged (4.x field names) into these monthly indices
+LEGACY_ARCHIVES = "wazuh-legacy-4x-archives-*"
 GONE_4X_FAMILIES = {"wazuh-monitoring-*": "5.0 has no monitoring indices (agent status is in the API and wazuh-states-*)",
                     "wazuh-statistics-*": "5.0 has no statistics indices (wazuh-metrics-* instead)",
-                    "wazuh-archives-*": "4.x archives are not migrated; 5.0 raw events are wazuh-events-raw-v5*",
                     "wazuh-states-vulnerabilities-*": "rebuilt by 5.0 agents; the 5.0 index is wazuh-states-vulnerabilities*"}
 # opensearch.yml keys the 4.x installer writes for the deployment itself; the 5.0 installer writes its own.
 INSTALLER_KEYS = ["network.host", "node.name", "cluster.name", "cluster.initial_master_nodes", "cluster.initial_cluster_manager_nodes",
@@ -418,6 +420,14 @@ def translate_role(name, role, filt, hide, grant_states):
             for fam, why in GONE_4X_FAMILIES.items():
                 if fnmatch.fnmatch(fam.rstrip("*") + "x", p) and not fnmatch.fnmatch(SAMPLE_4X_ALERT, p):
                     problems.append(f"pattern {p}: {why}")
+        if matches_any(pats, [SAMPLE_4X_ARCHIVE]):
+            # the archives: loaded unchanged into LEGACY_ARCHIVES, so the role's own rules (document- and field-level
+            # security, masking) apply to them as they are. A permission of their own, whatever this one becomes for the
+            # alerts: a user who read the archives on 4.x reads them on 5.0 (a 403 before)
+            arch = {k: v for k, v in ip.items() if k != "index_patterns"}
+            arch["index_patterns"] = [LEGACY_ARCHIVES]
+            perms.append(arch)
+            changes.append(f"index patterns {pats}: the archives are read in {LEGACY_ARCHIVES}, with the same rules (they keep the 4.x fields)")
         if not (alerts or five):
             perms.append(ip)
             continue

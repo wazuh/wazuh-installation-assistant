@@ -1590,3 +1590,110 @@ class TheGuideSaysWhatTheToolNowCarriesOrNames(unittest.TestCase):
 def open_guide_raw(page):
     import cases
     return open(os.path.join(cases.DOCS, "guide", "migration", page + ".md")).read()
+
+
+class TheLeftoversAreInTheToDo(unittest.TestCase):
+    """Experience Quality found three things a user still has to do that the "To do later" list did not say: the old
+    Wazuh 4.x machines of a migration to new hosts stay stopped and disabled with their data; a name the agents dial must
+    be in the Wazuh 5.0.0 certificate for their upgrade; and the devices that sent syslog to Wazuh 4.x send it nowhere."""
+
+    def setUp(self):
+        self.d = tempfile.mkdtemp(prefix="b22-left-")
+        self.addCleanup(shutil.rmtree, self.d, True)
+
+    def test_new_hosts_name_the_old_machines_and_what_is_left_on_them(self):
+        fmt = {"source": {"host": "wazuh-aio-414", "deployment": "all-in-one"}}
+        self.assertEqual(REPORT.old_machines_todo(fmt, ["192.0.2.51", "wazuh-aio-50", "wazuh-aio-50.example"]), [
+            "Wazuh 4.x on wazuh-aio-414 (the machine the file was exported from) stays as the export left it: the manager and "
+            "Filebeat stopped and disabled, the indexer, the dashboard and the data still there. Once Wazuh 5.0.0 works as you "
+            "want, remove Wazuh 4.x from it, or retire the machine; until then it is your way back."])
+        cl = {"source": {"host": "m4", "deployment": "cluster", "nodes": [
+            {"name": "m4", "role": "master", "address": "192.0.2.10"}, {"name": "w4", "role": "worker", "address": "192.0.2.11"},
+            {"name": "i4", "role": "indexer", "address": "192.0.2.12"}]}}
+        self.assertTrue(REPORT.old_machines_todo(cl, ["192.0.2.60", "m5"])[0].startswith(
+            "Wazuh 4.x on m4, w4 and i4 (the machines the file was exported from) stays as the export left it"))
+
+    def test_the_same_machine_has_no_such_line(self):
+        """guard"""
+        fmt = {"source": {"host": "wazuh-aio", "deployment": "all-in-one"}}
+        self.assertEqual(REPORT.old_machines_todo(fmt, ["192.0.2.51", "wazuh-aio"]), [])
+        cl = {"source": {"host": "m4", "deployment": "cluster", "nodes": [{"name": "m4", "role": "master", "address": "192.0.2.10"}]}}
+        self.assertEqual(REPORT.old_machines_todo(cl, ["192.0.2.10", "m5"]), [])
+
+    def agents(self, dialed):
+        facts = os.path.join(self.d, "facts.json")
+        json.dump({"agents": {"001": {"status": "active", "dialed": dialed}}}, open(facts, "w"))
+        st = os.path.join(self.d, "state")
+        os.makedirs(st, exist_ok=True)
+        json.dump({"on5": [], "on4": [], "disconnected": ["001"], "never": [], "off5": [], "back": []},
+                  open(os.path.join(st, "agents.now"), "w"))
+        return st, facts
+
+    def test_a_name_the_agents_dial_must_be_in_the_certificate(self):
+        st, facts = self.agents(["manager.example.com"])
+        with mock.patch.object(REPORT, "cert_names", lambda p: ["wazuh-aio-50", "192.0.2.51"]):
+            out = REPORT.agents_todo("./wazuh-migrate.sh", False, "", "192.0.2.51", st, facts, ["192.0.2.51"], cert="remoted.pem")
+        self.assertIn("Your agents reach the manager by the name manager.example.com, which the Wazuh 5.0.0 certificate does not "
+                      "carry: their upgrade to Wazuh 5.0.0 needs it there (migration guide, \"The address your agents dial is not in "
+                      "the certificate\"), or change their manager address to 192.0.2.51 before you upgrade them.", out)
+
+    def test_no_line_when_the_certificate_carries_the_name_or_they_dial_an_address(self):
+        """guard"""
+        st, facts = self.agents(["manager.example.com"])
+        with mock.patch.object(REPORT, "cert_names", lambda p: ["manager.example.com"]):
+            out = REPORT.agents_todo("./wazuh-migrate.sh", False, "", "192.0.2.51", st, facts, ["192.0.2.51"], cert="remoted.pem")
+        self.assertFalse(any("certificate" in l for l in out), out)
+        st, facts = self.agents(["203.0.113.40"])
+        with mock.patch.object(REPORT, "cert_names", lambda p: []):
+            out = REPORT.agents_todo("./wazuh-migrate.sh", False, "", "192.0.2.51", st, facts, ["192.0.2.51"], cert="remoted.pem")
+        self.assertFalse(any("by the name" in l for l in out), out)
+
+    def test_the_syslog_line_says_to_point_the_devices(self):
+        ss = helpers.load(os.path.join(SRC, "settings_stage.py"), "b22_ss_syslog", extra_path=SRC)
+        row = {"rule": "remote.syslog", "source": "ossec.conf", "option": "/ossec_config[1]/remote[2]/connection[1]",
+               "action": "A syslog listener (port 514, protocol udp) cannot be carried."}
+        q = ss.section_question("settings", "ossec.conf:/ossec_config[1]/remote[2]", row, 4)
+        d = {"settings": {"ossec.conf:/ossec_config[1]/remote[2]": {"action": "omit", "question": q}}}
+        self.assertIn("point the devices that sent syslog to Wazuh 4.x (port 514/udp) at that syslog server",
+                      REPORT.listeners_left(d)[0])
+
+
+class TheGuideCoversTheExperienceFindings(unittest.TestCase):
+    """Experience Quality's guide gaps: the certificate steps took an installation-assistant cluster's master down (no CA
+    key on the manager); --agents-moved was said only for names; the by-hand page missed the 4.14 minimum and the
+    conffile prompt; top-N tables differ after the migration; the build on macOS."""
+
+    def page(self, *p):
+        from cases import DOCS as d
+        return " ".join(open(os.path.join(d, *p)).read().split())
+
+    def test_the_certificate_steps_check_the_ca_key_before_anything_is_deleted(self):
+        t = self.page("guide", "migration", "upgrade-agents.md")
+        sec = t[t.index("## The address your agents dial is not in the certificate"):t.index("## Agent upgrade packages")]
+        check, backup, delete = sec.index("ls -l /etc/wazuh-manager/ca/"), sec.index("cp -a /etc/wazuh-manager/certs"), \
+            sec.index("rm -f /etc/wazuh-manager/certs/remoted.pem")
+        self.assertLess(check, delete)
+        self.assertLess(backup, delete)
+        self.assertIn("wazuh-install-files.tar", sec)
+        self.assertIn("-fingerprint -sha256", sec)                            # the right CA, or stop before any change
+        self.assertIn("sudo rm -f /etc/wazuh-manager/ca/root-ca.key", sec)      # removed afterwards
+        self.assertLess(sec.index("sudo rm -f /etc/wazuh-manager/ca/root-ca.key"), sec.index("sudo systemctl start wazuh-manager"))
+
+    def test_agents_moved_is_also_for_a_changed_ip_address(self):
+        t = self.page("guide", "migration", "upgrade-agents.md")
+        self.assertIn("An agent whose manager address you changed by hand (from a name, or from an IP address the certificate "
+                      "does not carry) is upgraded only when you name it with `--agents-moved`", t)
+        self.assertIn("from a name, or from an IP address the certificate does not carry",
+                      self.page("ref", "migration", "command-line-options.md"))
+
+    def test_the_by_hand_page_says_the_414_minimum_and_how_to_get_there(self):
+        t = self.page("guide", "migration", "upgrade-agents-by-hand.md")
+        self.assertIn("The Wazuh 5.0.0 agent package installs only over a Wazuh 4.14.x agent", t)
+        self.assertIn("DEBIAN_FRONTEND=noninteractive apt-get install -y -o Dpkg::Options::=--force-confold", t)
+        self.assertLess(t.index("must run 4.14"), t.index("## 1. Get the Wazuh 5.0.0 agent package"))
+
+    def test_top_n_tables_and_the_macos_build_are_said(self):
+        self.assertIn("a \"top 10\" table (a terms aggregation", self.page("guide", "migration", "old-alerts.md"))
+        b = self.page("dev", "migration", "build.md")
+        self.assertIn("### On macOS", b)
+        self.assertIn("brew install gnu-tar coreutils", b)

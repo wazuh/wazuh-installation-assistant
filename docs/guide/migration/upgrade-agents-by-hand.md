@@ -1,10 +1,28 @@
 # Upgrade an agent by hand
 
 You can upgrade an agent yourself, without the migration tool. This worked in a lab for a Linux agent (Red Hat 9,
-`.rpm` package) and for a Windows agent (Windows Server 2022), in about two minutes each.
+`.rpm` package), for a Windows agent (Windows Server 2022), in about two minutes each, and for Ubuntu agents (`.deb`
+package) from 4.12 and 4.14.
 
 Do the steps in this order. The program of step 5 comes with the Wazuh 5.0.0 package, so a Wazuh 4.x agent does not have
 it yet. Run the commands as root on Linux, and in PowerShell as Administrator on Windows.
+
+## Before you start: the agent must run 4.14
+
+The Wazuh 5.0.0 agent package installs only over a Wazuh 4.14.x agent: the `.deb` package refuses a 4.12 agent, for
+example. The agent list of the Wazuh dashboard shows each agent's version.
+
+An agent older than 4.14 goes to 4.14 first, with the 4.14 agent package from packages.wazuh.com (the Wazuh 4.x agent
+installation guide gives its address). On a `.deb` system, install it without questions, so that the agent keeps its
+`ossec.conf` and its key:
+
+```
+DEBIAN_FRONTEND=noninteractive apt-get install -y -o Dpkg::Options::=--force-confold ./wazuh-agent_4.14.X-1_amd64.deb
+```
+
+Use the file name of your package. Without these two settings, `apt-get` stops at a question about `ossec.conf`, and
+without a terminal the agent can be left with no key. With them, the step took about a minute in a lab (Ubuntu, from
+4.12). Then go on with step 1.
 
 ## 1. Get the Wazuh 5.0.0 agent package
 
@@ -140,4 +158,4 @@ A later `--upgrade-agents` shows the agent as "already on Wazuh 5.0.0 and connec
 asks it again.
 
 Not tried yet: macOS (its Wazuh 5.0.0 installer stops when the CA is missing, so these steps do not apply as they are),
-`.deb` packages, and the `WAZUH_ENROLLMENT_TOKEN` setting the package mentions while it installs.
+and the `WAZUH_ENROLLMENT_TOKEN` setting the package mentions while it installs.

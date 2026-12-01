@@ -21,7 +21,7 @@
 #        manager uses them), and no manager restarts after them; the agent package location (--packages, or an
 #        artifact_urls.yaml found here or in /root) is set before them too. Each Wazuh 4.x agent still reloads its
 #        settings once when it first connects, and can lose the events it kept while 4.x was stopped.
-#   sudo ./migrate.sh import --upgrade-agents [--packages LOCATION]
+#   sudo ./migrate.sh import --upgrade-agents [--packages LOCATION] [--agents-moved ID,ID] [--node-address NODE=ADDR]
 #        A separate run, once your agents reconnected to Wazuh 5.0.0: upgrades them in waves (the agents of every
 #        manager) and reports each one. 4.x agents keep working against Wazuh 5.0.0 meanwhile. --packages: where the
 #        Wazuh 5.0.0 agent upgrade packages are, for a Wazuh 5.0.0 that is not a published release (a URL, or the
@@ -31,8 +31,12 @@
 #        need no option. An agent that reaches the manager by a name: change the agent's manager address to this
 #        manager's IP address (migration guide, "Agents that reach the manager by a name"), then run again with
 #        --agents-moved ID,ID (the agents you changed; Wazuh 5.0.0 cannot see which address an agent uses, so no other
-#        agent on a name is asked), or upgrade it by hand later (migration guide, "Upgrade an agent by hand"). Exit code
-#        1 when no agent was upgraded or one failed.
+#        agent on a name is asked), or upgrade it by hand later (migration guide, "Upgrade an agent by hand"). The same
+#        option names an agent whose IP address you changed to one the Wazuh 5.0.0 certificate carries.
+#        --node-address NODE=ADDR (repeat it): ADDR, a name or address this master cannot resolve, reaches only the Wazuh
+#        5.0.0 manager node NODE (a name per node, a NAT address): an agent that dials it is checked against that node's
+#        certificate only. Exit code 1 when no agent was upgraded or one failed, 4 when some agents stay on Wazuh 4.x
+#        (the "To do later" list says why for each).
 #
 #   Import options: --alerts-retention TIME, --archives-retention TIME (how long the old alerts or archives are kept,
 #            from the newest day of each month: 400d, 12h; default: what you set on an earlier import, else what Wazuh
@@ -46,8 +50,9 @@
 #            exit 3; run the same command again after answering), --decisions FILE (that file; default
 #            /root/wazuh-migrate/import/decisions.json), --version, --help
 #   Exit codes: 0 done, 2 refused (nothing was changed), 3 a question is open, 4 the import stopped part-way (the parts
-#               it names are loaded; the same command goes on from the part that failed), 130 stopped with Ctrl-C (the
-#               same command goes on), 1 any other failure (the log says why)
+#               it names are loaded; the same command goes on from the part that failed), or --upgrade-agents left some
+#               agents on Wazuh 4.x, 130 stopped with Ctrl-C (the same command goes on), 1 any other failure (the log says
+#               why)
 #
 set -Eeuo pipefail
 export PYTHONDONTWRITEBYTECODE=1   # E14: no Python cache file is written anywhere, 4.x's own Python under /var/ossec included
@@ -83,7 +88,7 @@ WPK_REPO="${WPK_REPO-}"
 FEED_WAIT_MAX="${FEED_WAIT_MAX:-0}"              # seconds to wait for the vulnerability feed after the upgrade (0: report only)
 PACKAGES_GIVEN="${PACKAGES_GIVEN:-0}"
 FORCE_BUILDS="${FORCE_BUILDS:-0}"                # 1: go on with an identity tool that is not the pinned file
-FLEET_ARGS="${FLEET_ARGS:-}"; AGENTS_MOVED="${AGENTS_MOVED:-}"; AGENTS_MOVED_BARE="${AGENTS_MOVED_BARE:-}"
+FLEET_ARGS="${FLEET_ARGS:-}"; AGENTS_MOVED="${AGENTS_MOVED:-}"; AGENTS_MOVED_BARE="${AGENTS_MOVED_BARE:-}"; NODE_ADDRESSES="${NODE_ADDRESSES:-}"
 WORK_DIR="${WORK_DIR:-$WAZUH_MIGRATE_HOME/work}"
 # A cluster: the dashboard's address when the tool cannot find it (https://ADDRESS[:PORT]); the SSH client
 DASHBOARD4_URL="${DASHBOARD4_URL:-}"
@@ -128,6 +133,11 @@ case "$CMD" in
       # E17-cluster-rpm P1: the agents the person moved, by ID (what a 4.x agent dials cannot be read on Wazuh 5.0.0)
       --agents-moved) if [[ "${2:-}" =~ ^[0-9]+(,[0-9]+)*$ ]]; then AGENTS_MOVED="${AGENTS_MOVED:+$AGENTS_MOVED,}$2"; shift; else AGENTS_MOVED_BARE=1; fi;;
       --agents-moved=*) AGENTS_MOVED="${AGENTS_MOVED:+$AGENTS_MOVED,}${1#*=}";;
+      # an address that reaches only one Wazuh 5.0.0 manager node, which this master cannot resolve (fleet-upgrade.py)
+      --node-address) [[ "${2:-}" =~ ^[^=[:space:]]+=[^=[:space:]]+$ ]] || { echo "--node-address needs NODE=ADDR, for example --node-address worker-1=wazuh-worker.example.com (see $ME --help)" >&2; exit 2; }
+        NODE_ADDRESSES="${NODE_ADDRESSES:+$NODE_ADDRESSES }$2"; shift;;
+      --node-address=*) [[ "${1#*=}" =~ ^[^=[:space:]]+=[^=[:space:]]+$ ]] || { echo "--node-address needs NODE=ADDR (see $ME --help)" >&2; exit 2; }
+        NODE_ADDRESSES="${NODE_ADDRESSES:+$NODE_ADDRESSES }${1#*=}";;
       --packages) WPK_REPO="${2:-}"; PACKAGES_GIVEN=1; shift;; --packages=*) WPK_REPO="${1#*=}"; PACKAGES_GIVEN=1;;
       --alerts-retention) HISTORY_RETENTION="${2:-}"; shift;; --alerts-retention=*) HISTORY_RETENTION="${1#*=}";;
       --archives-retention) ARCHIVES_RETENTION="${2:-}"; shift;; --archives-retention=*) ARCHIVES_RETENTION="${1#*=}";;
@@ -153,7 +163,7 @@ if [ -z "$NX_PROMPT" ]; then NX_PROMPT=auto; fi
 if [ -z "$NX_QUIET" ]; then if [ -t 1 ]; then NX_QUIET=1; else NX_QUIET=0; fi; fi
 export WAZUH_MIGRATE_HOME WM_ROOT V4_INSTALL_FILES_TAR IDENTITY_TOOL RMIG_DIR RMIG_FINDINGS RMIG_ENGINE_LIMITS RMIG_DECISIONS \
        RMIG_ENGINE_HELPERS RMIG_SAMPLES HISTORY_RETENTION ARCHIVES_RETENTION ACCEPT_ROLE_LOSS IDENTITY_LIMIT_MODE HISTORY_PROCS \
-       WPK_REPO FEED_WAIT_MAX FORCE_BUILDS FLEET_ARGS AGENTS_MOVED AGENTS_MOVED_BARE WORK_DIR MIGRATION_DECISIONS ONLY OUT_FILE IN_FILE PASSFILE UPGRADE NX_PROMPT NX_QUIET \
+       WPK_REPO FEED_WAIT_MAX FORCE_BUILDS FLEET_ARGS AGENTS_MOVED AGENTS_MOVED_BARE NODE_ADDRESSES WORK_DIR MIGRATION_DECISIONS ONLY OUT_FILE IN_FILE PASSFILE UPGRADE NX_PROMPT NX_QUIET \
        DASHBOARD4_URL DASHBOARD5_URL MIG_SSH IDXETC PACKAGES_GIVEN
 
 # ------------------------------------------------------------------------------------------------ the steps
@@ -2449,14 +2459,25 @@ im_dashboards() {
   if [ "$CLUSTER" = 1 ] && [ -z "${MIG_DASH5_URL:-}" ]; then
     echo "the Wazuh 5.0.0 dashboard's address is not known: none answered (DASHBOARD5_URL, the 4.x dashboard's address, this host)"
     part_note dashboards 0 "the Wazuh 5.0.0 dashboard's address is not known: run the same import again with --only dashboards and give its address when asked (or DASHBOARD5_URL=https://ADDRESS)"; return 0; fi
+  # never a stop: the dashboards come before the old alerts (a failed alerts part must not lose them), so a dashboards
+  # part that the Wazuh 5.0.0 dashboard does not take is said, with what to do, and the alerts and archives are loaded
+  # all the same; the next run of this file tries the dashboards again (nothing is recorded as loaded)
   code=$(MIG_IDX5_PASSWORD="$( [ "$CLUSTER" = 1 ] && idx5pw || true)" python3 "$HELPER" import-saved-objects "$BUNDLE_DIR/dashboard/saved-objects.ndjson" 2>&1) || {
-    echo "$code"; return 1; }
+    echo "$code"
+    local why; why=$(sed -n 's/^import-saved-objects: problem: //p' <<<"$code" | tail -n1)
+    echo "WARN  Dashboards not loaded: ${why:-the Wazuh 5.0.0 dashboard did not take them}. The old alerts and archives are loaded all the same."
+    part_note dashboards 0 "${why:-the Wazuh 5.0.0 dashboard did not take them}; your old alerts and archives are loaded all the same: run the same import again with --only dashboards"
+    return 0; }
   echo "$code"
   # E16-cluster-deb: the 4.x alerts pattern this part loaded under the title the alerts part names (not said missing later)
   ! grep -q -e "-> 'wazuh-findings-v5\*-legacy-4x'\|index-pattern/.* exists on 5.0 (written by an earlier run)" <<<"$code" || : > "$IMPORT_HOME/alerts-pattern-by-dashboards"
   # E14 gap 4: loaded whether or not the old alerts are in (yet): they read them once they are
   local how="reading your old alerts"; grep -q 'old alerts are not on yet' <<<"$code" && how="they show your old alerts once those are loaded (import the alerts part)"
-  loaded dashboards "$(python3 -I -c 'import json,sys; print(sum(1 for l in open(sys.argv[1]) if l.strip() and json.loads(l).get("type") in ("dashboard","visualization","search")))' "$BUNDLE_DIR/dashboard/saved-objects.ndjson") dashboard(s), visualization(s) and saved search(es); $how"
+  # objects that read data the migration does not carry are left out by the helper, each named in the log
+  local nl n; nl=$(grep -c '^import-saved-objects: \(dashboard\|visualization\|search\) .* left out: ' <<<"$code" || true)
+  n=$(python3 -I -c 'import json,sys; print(sum(1 for l in open(sys.argv[1]) if l.strip() and json.loads(l).get("type") in ("dashboard","visualization","search")))' "$BUNDLE_DIR/dashboard/saved-objects.ndjson")
+  if [ "${nl:-0}" = 0 ]; then nl=""; else n=$((n - nl)); nl="; $nl more left out: they read data the migration does not carry (the log names them)"; fi
+  loaded dashboards "$n dashboard(s), visualization(s) and saved search(es); $how$nl"
 }
 # This machine's own Wazuh agent. A Wazuh 5.0.0 image (AMI, OVA) enrolls an agent on its own manager at first boot, as
 # ID 001: an ID the 4.x agents need. Removed through the API, it enrolls again within seconds and takes the next ID, so
@@ -2811,7 +2832,7 @@ PY
   # E14-new M: the copies the import kept of files it replaced on Wazuh 5.0.0, named (root only), never left unsaid
   local kept=() k
   for k in $V5ETC/authd.pass.pre-migration* $V5/api/configuration/security/rbac.db.pre-migration $V5/api/configuration/security/rbac.db.before-import-*; do [ ! -e "$k" ] || { chmod 600 "$k" 2>/dev/null || true; chown root:root "$k" 2>/dev/null || true; kept+=("${k#$R}"); }; done
-  WM_TOOL_FP="$(tool_fingerprint)" WM_SELF_CMD="$ME" WM_HOST_IP="$(host_ip)" python3 "$HERE/report.py" import-end "$STATE/summary.txt" "${kept[@]}" > "$STATE/todo.txt" 2>> "$RUNLOG" || true
+  WM_TOOL_FP="$(tool_fingerprint)" WM_SELF_CMD="$ME" WM_HOST_IP="$(host_ip)" WM_REMOTED_PEM="$V5ETC/certs/remoted.pem" python3 "$HERE/report.py" import-end "$STATE/summary.txt" "${kept[@]}" > "$STATE/todo.txt" 2>> "$RUNLOG" || true
   # the decrypted copy of the file goes before the last lines (its lines belong to the long output)
   cp -f "$BUNDLE_DIR/FORMAT.json" "$STATE/format.json" 2>/dev/null || true   # what the file holds (no secret), for the lines below
   local secret=0; swept || secret=1
@@ -2886,6 +2907,7 @@ fu() { # fleet-upgrade.py with the connection filled in
   local a=(--api https://localhost:55000 --ca $V5ETC/certs/root-ca.pem --fleet-facts "$IMPORT_HOME/preflight/fleet-facts.json" --state "$IMPORT_HOME/fleet/upgrade-state.json"
            --indexer https://$(idxhost):9200 --indexer-ca "${IDX5_CA:-$IDXETC/certs/root-ca.pem}" --manager-log $V5/logs/wazuh-manager.log --tasks-db $V5/queue/tasks/tasks.db)
   [ -z "$WPK_REPO" ] || a+=(--wpk-repo "$WPK_REPO")
+  local na; for na in $NODE_ADDRESSES; do a+=(--node-address "$na"); done
   WAZUH_API_PASSWORD="$(api5pw)" WAZUH_INDEXER_PASSWORD="$(idx5pw)" python3 "$(stagep fleet-upgrade.py)" "$@" "${a[@]}"
 }
 wpk_set() { # wpk_set <repo> <up check>: this manager's <task-manager><wpk_repository>, restarted when it changed
@@ -3088,7 +3110,7 @@ cmd_upgrade_agents() {
   ag_packages
   # E15-cluster-deb: Ctrl-C during the upgrade ended with no line: what state the agents are in, and what to run next
   # E17-cluster-rpm P4: an agent already asked may still install Wazuh 5.0.0 (the Windows one did, then refused the manager): said
-  trap 'trap - INT; say "Stopped (Ctrl-C). Agents already upgraded stay on Wazuh 5.0.0; agents not asked yet keep working as Wazuh 4.x agents; an agent already asked may still upgrade in the next minutes. To go on: sudo $ME import --upgrade-agents$([ -z "$AGENTS_MOVED" ] || echo " --agents-moved $AGENTS_MOVED")"; exit 130' INT
+  trap 'trap - INT; say "Stopped (Ctrl-C). Agents already upgraded stay on Wazuh 5.0.0; agents not asked yet keep working as Wazuh 4.x agents; an agent already asked may still upgrade in the next minutes. To go on: sudo $ME import --upgrade-agents$([ -z "$AGENTS_MOVED" ] || echo " --agents-moved $AGENTS_MOVED")$(for na in $NODE_ADDRESSES; do printf " --node-address %s" "$na"; done)"; exit 130' INT
   run_rounds __upgrade
   # E14-new I: a Wazuh 5.0.0 that is no published release has its agent packages elsewhere: asked once (in plain words), then
   # the upgrade runs again with the answer
@@ -3134,6 +3156,9 @@ cmd_upgrade_agents() {
     say "Agent upgrade finished: the ${tot} agent(s) were already on Wazuh 5.0.0, so this run had nothing to upgrade."
     upgrade_end; exit 0; fi
   say "Agent upgrade finished: ${up} of ${tot} agent(s)${ew}."
+  # a partial upgrade is not a success: some agents stay on Wazuh 4.x (the "To do later" list says why, for each), so a
+  # script can tell it from a full one (exit 4, as an import that stopped part-way: the same command goes on later)
+  if [ "${up:-0}" -lt "${tot:-0}" ]; then upgrade_end; exit 4; fi
   upgrade_end; exit 0
 }
 upgrade_end() { # B10 (J-C): the agents left on Wazuh 4.x and what to do, the by-hand line, the report

@@ -359,7 +359,7 @@ class ClusterImport(_C):
         open(self.lab.ssh_log, "w").close()
         self.lab.set_world(lambda w: w["v5"].__setitem__("connected", ["001", "002"]))
         rc, out = self.lab.run(self.lab.v5root, "import", "--upgrade-agents")
-        self.assertEqual(rc, 0, out)
+        self.assertEqual(rc, 4, out)     # some agents stay on Wazuh 4.x: a partial upgrade exits 4
         self.assertIn("001 (web-01): upgraded", out)
         self.assertIn("003 (never-01): not connected, still on 4.x", out)
         # the indexer's credentials, and the worker reached (and its package repository when one is given)
@@ -528,7 +528,9 @@ class ClusterExportAndImportInATerminal(_C):
         # which 5.x manager took which 4.x manager's place (the fake 4.x API gives no agent's node)
         self.assertRegex(im, r"To do later:\n(  \d\. .*\n)*  \d\. Point your agents to the Wazuh 5\.0\.0 manager that took the place of the "
                              r"Wazuh 4\.x manager each one used \(master-4's agents to master-5 198\.51\.100\.10; worker-4's agents to "
-                             r"worker-5 198\.51\.100\.11\), then run: sudo \S+ import --upgrade-agents\nDetails: ")
+                             r"worker-5 198\.51\.100\.11\), then run: sudo \S+ import --upgrade-agents\n"
+                             r"  \d\. Wazuh 4\.x on master-4, worker-4, .* \(the machines the file was exported from\) stays as the "
+                             r"export left it: .*\nDetails: ")     # a migration to new machines: the 4.x ones are said last
         self.assertRegex(ex, r"To start it again meanwhile, on each Wazuh 4\.x manager \(master-4 \(this machine, [0-9.]+\), worker-4 "
                              r"\([0-9.]+\)\): sudo systemctl enable --now wazuh-manager filebeat")
         d = os.environ.get("MIG_TEST_TRANSCRIPT_DIR")
@@ -624,7 +626,7 @@ class EveryManagerGetsThePackageRepository(_C):
         self.import_ok(f)
         self.lab.set_world(lambda w: w["v5"].__setitem__("connected", ["001", "002"]))
         rc, out = self.lab.run(self.lab.v5root, "import", "--upgrade-agents", "--packages", "https://packages.example/wpk/")
-        self.assertEqual(rc, 0, out)
+        self.assertEqual(rc, 4, out)     # some agents stay on Wazuh 4.x: a partial upgrade exits 4
         w5 = self.lab.roots[("5", "worker-5")]
         for root in (self.lab.v5root, w5):
             conf = open(os.path.join(root, "etc", "wazuh-manager", "wazuh-manager.conf")).read()

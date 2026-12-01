@@ -160,6 +160,9 @@ def tool_decides(e, key, q, group=None):
         DECIDED.append("%sagent.conf is not well-formed XML%s: the group is carried and its agents assigned, without that file "
                        "(Wazuh 5.0.0 keeps its default agent.conf for the group). Correct the file and set it on the group in Wazuh 5.0.0 "
                        "if you need what it set" % (where, (" (line %s)" % q["line"]) if q.get("line") else ""))
+    elif (q or {}).get("rule") == "agent.attribute":
+        DECIDED.append("%s%s in %s: an attribute the tool does not know for Wazuh 5.0.0 agents; it is kept as it is (the tool "
+                       "cannot leave out an attribute alone). Check it on your Wazuh 5.0.0 agents" % (where, re.sub(r"^agent_config/", "", name), src))
     elif (q or {}).get("rule") in LISTENER:
         DECIDED.append("%s%s: it is left out. %s" % (where, q.get("what_left") or "a <remote> listener in %s" % src, q.get("todo") or ""))
     elif (q or {}).get("rule") == "xml.duplicate" or "accepts the option once" in ((q or {}).get("allowed") or ""):
@@ -187,9 +190,19 @@ def question(name, row):
     q = {"option": row.get("option"), "file": row.get("source"), "asks": row.get("action"),
          "classification": row.get("classification"), "guide": row.get("guide"), "rule": row.get("rule")}
     ans = dict(ANSWERS["groups" if name.startswith("groups") else "settings"])
+    if name.startswith("groups"):
+        ans.pop("replace", None)            # the group cleaner keeps or leaves out an option; it never rewrites a value
     if row.get("rule") in OMIT_ONLY:
         ans = {"omit": ans["omit"]}
         q["allowed"] = "omit only: reconcile the 4.x file by hand if the option must stay"
+    if row.get("rule") == "agent.attribute":
+        # the cleaner can only keep an attribute (leaving it out alone would rewrite the element): keep is the one answer,
+        # taken by the tool. Recommending "leave it out" here was refused by the cleaner and asked again, round after round
+        q["asks"] = ("An attribute of this group setting that the tool does not know for Wazuh 5.0.0 agents. It can only be kept "
+                     "as it is; to drop it, leave out the setting itself, or change the group's agent.conf on Wazuh 5.0.0 after "
+                     "the migration.")
+        q["allowed"] = "keep only: the cleaner keeps an attribute as it is"
+        ans = {"keep": "keep the attribute as it is"}
     if row.get("rule") == "agent.syntax":
         m = re.search(r"at line (\d+)", row.get("action") or "")
         q["line"] = m.group(1) if m else ""
@@ -244,7 +257,8 @@ def section_question(name, key, row, n):
         if row["rule"] == "remote.syslog":
             q["what_left"] = "the syslog listener of the 4.x %s (a <remote> receiving syslog on %s)" % (src, pp)
             q["todo"] = ("Wazuh 5.0.0 has no syslog listener. To keep receiving those logs, send them to a syslog server (rsyslog, for "
-                         "example) that writes them to a file, and read that file with a Wazuh agent")
+                         "example) that writes them to a file, and read that file with a Wazuh agent; point the devices that sent "
+                         "syslog to Wazuh 4.x (%s) at that syslog server" % pp)
         else:
             q["what_left"] = "the second agent listener of the 4.x %s (a second secure <remote>, on %s)" % (src, pp)
             q["todo"] = ("Wazuh 5.0.0 has one agent listener, carried from your first <remote>. Agents that connect on %s must use "
@@ -866,6 +880,8 @@ def cmd_groups(a):
         plan.append((g, out))
     write_decisions(a.decisions, d)
     print_refused(a.decisions)
+    for line in dict.fromkeys(DECIDED):      # what the tool answered itself, as plan and convert say it
+        print("decided by the tool: %s." % line)
     for g, old in left:
         print("group %s: kept as the pre-upgrade pass left it: agents below 5.0: %s (run finish again after their upgrade)" % (g, old))
     if open_all:

@@ -165,6 +165,11 @@ def unit_of(name, what):
 def settings_q(e, ident, group, where):
     q = e.get("question") if isinstance(e.get("question"), dict) else {}
     ans = q.get("answers") or {"keep": 1, "replace": 1, "omit": 1}
+    # an answer the converter refused for this entry is not offered again (a value to replace is checked each time): taken
+    # again as the recommended one, the same question came back round after round
+    refused = ((e.get("refused") or {}).get("answer") or {}).get("action") if isinstance(e.get("refused"), dict) else None
+    if refused in ("keep", "omit") and refused in ans and len(ans) > 1:
+        ans = {k: v for k, v in ans.items() if k != refused}
     name = plain_option(q, ident)
     src = q.get("path_4x") or q.get("file") or (ident.split(":", 1)[0] if ":" in ident else "")
     unit = unit_of(name, q.get("what"))
@@ -203,6 +208,8 @@ def settings_q(e, ident, group, where):
     if "keep" in ans and "would stop" not in (q.get("asks") or ""):
         choices.append(choice("keep the 4.x value", put("keep")))
     title = "an agent group setting Wazuh 5.0.0 cannot use as it is" if group else "a manager setting Wazuh 5.0.0 cannot use as it is"
+    if refused in ("keep", "omit") and list(ans) == [refused]:
+        default = None          # its one answer was refused: the person decides (never taken by the tool again)
     q_ = Q(title, facts, choices, default, where)
     q_.entry, q_.name = e, name
     return q_

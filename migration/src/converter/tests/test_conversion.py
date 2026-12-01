@@ -463,6 +463,25 @@ class AgentTests(unittest.TestCase):
         for data in (b'<ossec_config/>', b'<agent_config><x>a&b</x></agent_config>', b''):
             self.assertIsNone(agent.clean(data, Report()))
 
+    def test_windows_registry_monitoring_is_carried_as_the_5_0_agent_reads_it(self):
+        """windows_registry with arch, tags and the other attributes Wazuh 5.0.0 agents read, and registry_ignore and
+        registry_ignore_value with arch and type: carried byte for byte, nothing asked."""
+        data = group('<syscheck><windows_registry arch="both" tags="t" recursion_level="3" report_changes="yes" check_all="no" '
+                     'restrict_key="^Run" restrict_value="x" diff_size_limit="1MB">HKEY_LOCAL_MACHINE\\Software\\MigTest</windows_registry>'
+                     '<registry_ignore arch="64bit">HKEY_LOCAL_MACHINE\\Security</registry_ignore>'
+                     '<registry_ignore_value type="sregex">\\Enum$</registry_ignore_value></syscheck>')
+        r = Report()
+        self.assertEqual(agent.clean(data, r), data)
+        self.assertEqual(open_rows(r), [])
+        r.files()
+
+    def test_an_unknown_registry_attribute_is_still_asked(self):
+        """guard: only the attributes Wazuh 5.0.0 reads are carried without a question"""
+        data = group('<syscheck><windows_registry future="1">HKEY_LOCAL_MACHINE\\Software</windows_registry></syscheck>')
+        r = Report()
+        agent.clean(data, r)
+        self.assertEqual([x.rsplit('/', 1)[-1] for x in open_rows(r)], ['@future'])
+
     def test_scope_of_removed_names(self):
         data = group('<syscheck><scan_on_start>yes</scan_on_start><future><scan_on_start>keep</scan_on_start></future></syscheck><localfile><scan_on_start>keep</scan_on_start></localfile>')
         out = agent.clean(data, Report())
