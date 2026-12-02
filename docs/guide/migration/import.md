@@ -73,6 +73,9 @@ These never stop the import. Each one is one line on the screen and one in "To d
 - **A group whose `agent.conf` is not well-formed XML** (edited by hand; Wazuh 4.x keeps such a file). The group is
   created and its agents are in it, without that file: they get the Wazuh 5.0.0 default group settings. The line names
   the group and where a copy of the file is, to correct it and set it on the group in Wazuh 5.0.0.
+- **A group setting the tool does not know for Wazuh 5.0.0 agents.** The settings they read are carried as they are,
+  file integrity monitoring (`<syscheck>`) included; one the tool does not know is left out of the group's
+  `agent.conf` (run with `--ask` to keep it). The line names the group and the setting.
 - **A second `<remote>` in `ossec.conf`.** The agents' listener is carried from the first secure `<remote>`. Wazuh 5.0.0
   has no syslog listener, so a `<remote>` that receives syslog (from firewalls and network devices) is left out. To
   keep receiving those logs, send them to a syslog server (rsyslog, for example) that writes them to a file, read

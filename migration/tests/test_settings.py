@@ -4,6 +4,7 @@ from unittest import mock
 import contextlib
 import fakehost
 import filecmp
+import glob
 import hashlib
 import helpers
 import io
@@ -20,7 +21,7 @@ import unittest.mock
 from cases import (_ScreensLab, _C as _CL, _Lab, _Tmp, ask_module, REDO_LINE, BASE, cluster_v4, DAY_WAIT, DEFAULT, DUP,
     FX, H_2 as H, H_11, H_12, INDEX5, installed_cluster_base, INTERNAL, Lines, NF_5 as NF, NF_6, NODE_NAME,
     quiet_2 as quiet, screen_lines, SHORT, SRC, SS_2 as SS, SS_4, SS_5, SS_6, SS_7, SSHD_RULES, STOCK, SYSLOG, Tmp,
-    TOPOLOGY, DOCS)
+    TOPOLOGY, DOCS, guide)
 
 
 class StockReferenceByVersion(_Lab):
@@ -995,7 +996,7 @@ class TheConvertersOwnTests(unittest.TestCase):
                            env=dict(os.environ, PYTHONDONTWRITEBYTECODE="1"), stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         out = p.stdout.decode()
         self.assertEqual(p.returncode, 0, out[-2000:])
-        self.assertIn("Ran 238 tests", out)
+        self.assertIn("Ran 240 tests", out)
 
 
 class PlanAndDecisions(_Tmp):
@@ -1390,19 +1391,119 @@ class CommonFimAttributesNeverLoopAndAreCarried(unittest.TestCase):
         self.assertEqual((rc, n), (0, 0), out)
         for g, body in QA_FIM_GROUPS.items():
             self.assertEqual(open(glob_one(os.path.join(self.t, "gw", "post-upgrade-%s-*" % g, "agent.conf"))).read(), body)
-        d = json.load(open(self.dec))["groups-post-upgrade"]
-        self.assertEqual({(k.rsplit("/", 1)[-1], e["action"], e["decided_by"]) for k, e in d["fim-attrs"].items()},
-                         {(a, "keep", "tool") for a in ("@report_changes", "@whodata", "@recursion_level", "@tags", "@type")})
+        # B24: the attributes are ones the Wazuh 5.0.0 agent reads: carried, no entry and no "does not know" line
+        d = json.load(open(self.dec)).get("groups-post-upgrade") or {} if os.path.exists(self.dec) else {}
+        self.assertEqual(d.get("fim-attrs") or {}, {})
+        self.assertNotIn("does not know", out)
 
     def test_no_answer_the_tool_takes_is_one_the_cleaner_refuses(self):
         """every answer the tool writes for these groups is one the cleaner takes: nothing refused or reopened, and no
         question is left whose default leaves an option out"""
         rc, out = self.groups_pass()
         self.assertEqual(rc, 0, out)
-        for ents in json.load(open(self.dec))["groups-post-upgrade"].values():
+        for ents in ((json.load(open(self.dec)).get("groups-post-upgrade") or {}) if os.path.exists(self.dec) else {}).values():
             for e in ents.values():
                 self.assertEqual(list(e["question"]["answers"]), ["keep"])
                 self.assertNotIn("refused", e)
+
+
+# B24: a group agent.conf with every syscheck option and attribute the Wazuh 5.0.0 agent reads (wazuh/wazuh 5.0.0,
+# src/config/src/syscheck-config.c), Linux and Windows, and one with an option it does not read
+FIM_GROUPS = {
+    "fim-linux": '<agent_config os="Linux">\n  <syscheck>\n    <disabled>no</disabled>\n    <frequency>43200</frequency>\n'
+                 '    <scan_time>10pm</scan_time>\n    <scan_day>saturday</scan_day>\n'
+                 '    <file_limit>\n      <enabled>yes</enabled>\n      <entries>100000</entries>\n    </file_limit>\n'
+                 '    <directories check_all="yes" check_sum="yes" check_sha1sum="yes" check_md5sum="yes" check_sha256sum="yes" '
+                 'check_size="yes" check_owner="yes" check_group="yes" check_perm="yes" check_mtime="yes" check_inode="yes" '
+                 'check_device="yes" check_attrs="no" follow_symbolic_link="yes" realtime="yes" report_changes="yes" '
+                 'restrict=".conf$" recursion_level="5" tags="pci" diff_size_limit="10MB">/etc</directories>\n'
+                 '    <directories whodata="yes">/opt/cardholder</directories>\n'
+                 '    <ignore>/etc/mtab</ignore>\n    <ignore type="sregex">.log$|.swp$</ignore>\n'
+                 '    <nodiff>/etc/ssl/private.key</nodiff>\n    <nodiff type="sregex">.key$</nodiff>\n'
+                 '    <skip_nfs>yes</skip_nfs>\n    <skip_dev>yes</skip_dev>\n    <skip_sys>yes</skip_sys>\n    <skip_proc>yes</skip_proc>\n'
+                 '    <process_priority>10</process_priority>\n    <max_eps>50</max_eps>\n'
+                 '    <max_files_per_second>100</max_files_per_second>\n    <notify_first_scan>no</notify_first_scan>\n'
+                 '    <restart_audit>no</restart_audit>\n'
+                 '    <whodata>\n      <restart_audit>yes</restart_audit>\n      <audit_key>k1,k2</audit_key>\n'
+                 '      <startup_healthcheck>yes</startup_healthcheck>\n      <provider>audit</provider>\n'
+                 '      <queue_size>16384</queue_size>\n    </whodata>\n'
+                 '    <synchronization>\n      <enabled>yes</enabled>\n      <interval>5m</interval>\n'
+                 '      <integrity_interval>1h</integrity_interval>\n    </synchronization>\n'
+                 '    <diff>\n      <disk_quota>\n        <enabled>yes</enabled>\n        <limit>1GB</limit>\n      </disk_quota>\n'
+                 '      <file_size>\n        <enabled>yes</enabled>\n        <limit>50MB</limit>\n      </file_size>\n'
+                 '      <nodiff>/etc/shadow</nodiff>\n      <nodiff type="sregex">.pem$</nodiff>\n    </diff>\n'
+                 '  </syscheck>\n</agent_config>\n',
+    "fim-windows": '<agent_config os="Windows">\n  <syscheck>\n    <windows_audit_interval>300</windows_audit_interval>\n'
+                   '    <registry_limit>\n      <enabled>yes</enabled>\n      <entries>50000</entries>\n    </registry_limit>\n'
+                   '    <diff>\n      <registry_nodiff arch="both">HKEY_LOCAL_MACHINE\\SOFTWARE\\MigTest\\Secret</registry_nodiff>\n'
+                   '      <registry_nodiff type="sregex">secret$</registry_nodiff>\n    </diff>\n  </syscheck>\n</agent_config>\n',
+}
+FIM_UNREAD = ("fim-unread", '<agent_config>\n  <syscheck>\n    <frequency>3600</frequency>\n'
+                            '    <future_fim_option>yes</future_fim_option>\n  </syscheck>\n</agent_config>\n')
+FIM_UNREAD_TODO = ("Agent group fim-unread: syscheck/future_fim_option was left out of its agent.conf for Wazuh 5.0.0 agents. "
+                   "Check it, and set it on the group in Wazuh 5.0.0 if your agents need it.")
+
+
+class EveryFimOptionTheAgentReadsIsCarried(unittest.TestCase):
+    """B24: in a group agent.conf, the syscheck options the Wazuh 5.0.0 agent reads but the tool did not know (nodiff,
+    skip_nfs, scan_time, file_limit, diff, synchronization, whodata, restart_audit...) were questions whose default left
+    them out, and the attributes it reads printed "does not know ... Check it". Every one is carried as it is, in one pass,
+    nothing asked or said; an option it does not read is still left out, and the To do later names it."""
+
+    def setUp(self):
+        self.t = tempfile.mkdtemp(prefix="b24-fim-")
+        self.addCleanup(shutil.rmtree, self.t, True)
+        self.dec = os.path.join(self.t, "decisions.json")
+        self.shared = os.path.join(self.t, "shared")
+        os.makedirs(self.shared)
+        SS_6.REFUSED[:] = []
+        SS_6.DECIDED[:] = []
+
+    def groups(self, items):
+        d = os.path.join(self.t, "groups4")
+        for g, body in items:
+            os.makedirs(os.path.join(d, g))
+            with open(os.path.join(d, g, "agent.conf"), "w") as f:
+                f.write(body)
+        return d
+
+    def groups_pass(self, groups, phase):
+        SS_6.DECIDED[:] = []
+        return quiet(SS_6.main, ["groups", "--phase", phase, "--groups", groups, "--decisions", self.dec,
+                                 "--work", os.path.join(self.t, "gw-" + phase), "--shared", self.shared, "--dry-run"])
+
+    def test_the_groups_are_carried_as_they_were_in_one_pass(self):
+        groups = self.groups(FIM_GROUPS.items())
+        for phase in ("pre-upgrade", "post-upgrade"):
+            rc, out = self.groups_pass(groups, phase)
+            self.assertEqual(rc, 0, out)
+            self.assertNotIn("does not know", out)
+            self.assertNotIn("decided by the tool", out)
+            for g, body in FIM_GROUPS.items():
+                self.assertEqual(open(glob_one(os.path.join(self.t, "gw-" + phase, "%s-%s-*" % (phase, g), "agent.conf"))).read(), body)
+        d = json.load(open(self.dec)) if os.path.exists(self.dec) else {}
+        for sec in ("groups-pre-upgrade", "groups-post-upgrade"):
+            self.assertEqual({g: e for g, e in (d.get(sec) or {}).items() if e}, {}, sec)
+
+    def test_an_option_the_agent_does_not_read_is_left_out_and_named_in_the_to_do(self):
+        groups = self.groups([FIM_UNREAD])
+        rc, out = self.groups_pass(groups, "post-upgrade")
+        self.assertEqual(rc, 3, out)
+        ask_module().run("import --upgrade-agents", [self.dec], out=io.StringIO(), auto=True, can_ask=False)
+        d = json.load(open(self.dec))
+        (k, e), = d["groups-post-upgrade"]["fim-unread"].items()
+        self.assertEqual((k.rsplit("/", 1)[-1], e["action"], e["decided_by"]), ("future_fim_option[1]", "omit", "tool-recommended"))
+        rc, out = self.groups_pass(groups, "post-upgrade")
+        self.assertEqual(rc, 0, out)
+        got = open(sorted(glob.glob(os.path.join(self.t, "gw-post-upgrade", "post-upgrade-fim-unread-*", "agent.conf")),
+                          key=os.path.getmtime)[-1]).read()
+        self.assertNotIn("future_fim_option", got)
+        self.assertIn("<frequency>3600</frequency>", got)
+        rep = helpers.load(os.path.join(SRC, "report.py"), "b24_report_groups", extra_path=SRC)
+        self.assertIn(FIM_UNREAD_TODO, rep.settings_left(d, []))
+        self.assertIn(FIM_UNREAD_TODO, rep.settings_left(d))
+        self.assertIn("A group setting the tool does not know for Wazuh 5.0.0 agents.** The settings they read are carried as "
+                      "they are, file integrity monitoring (`<syscheck>`) included", guide("import"))
 
 
 def glob_one(pattern):

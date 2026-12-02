@@ -409,6 +409,36 @@ class ClusterJSONTests(unittest.TestCase):
             self.assertEqual(r.rows[0]['rule'], 'cluster-json.syntax')
 
 
+# a group agent.conf with every syscheck option and attribute the Wazuh 5.0.0 agent reads (Linux and Windows)
+FIM_LINUX = (b'<agent_config os="Linux">\n  <syscheck>\n    <disabled>no</disabled>\n    <frequency>43200</frequency>\n'
+             b'    <scan_time>10pm</scan_time>\n    <scan_day>saturday</scan_day>\n'
+             b'    <file_limit>\n      <enabled>yes</enabled>\n      <entries>100000</entries>\n    </file_limit>\n'
+             b'    <directories check_all="yes" check_sum="yes" check_sha1sum="yes" check_md5sum="yes" check_sha256sum="yes" '
+             b'check_size="yes" check_owner="yes" check_group="yes" check_perm="yes" check_mtime="yes" check_inode="yes" '
+             b'check_device="yes" check_attrs="no" follow_symbolic_link="yes" realtime="yes" report_changes="yes" '
+             b'restrict=".conf$" recursion_level="5" tags="pci" diff_size_limit="10MB">/etc</directories>\n'
+             b'    <directories whodata="yes">/opt/cardholder</directories>\n'
+             b'    <ignore>/etc/mtab</ignore>\n    <ignore type="sregex">.log$|.swp$</ignore>\n'
+             b'    <nodiff>/etc/ssl/private.key</nodiff>\n    <nodiff type="sregex">.key$</nodiff>\n'
+             b'    <skip_nfs>yes</skip_nfs>\n    <skip_dev>yes</skip_dev>\n    <skip_sys>yes</skip_sys>\n    <skip_proc>yes</skip_proc>\n'
+             b'    <process_priority>10</process_priority>\n    <max_eps>50</max_eps>\n'
+             b'    <max_files_per_second>100</max_files_per_second>\n    <notify_first_scan>no</notify_first_scan>\n'
+             b'    <restart_audit>no</restart_audit>\n'
+             b'    <whodata>\n      <restart_audit>yes</restart_audit>\n      <audit_key>k1,k2</audit_key>\n'
+             b'      <startup_healthcheck>yes</startup_healthcheck>\n      <provider>audit</provider>\n'
+             b'      <queue_size>16384</queue_size>\n    </whodata>\n'
+             b'    <synchronization>\n      <enabled>yes</enabled>\n      <interval>5m</interval>\n'
+             b'      <integrity_interval>1h</integrity_interval>\n    </synchronization>\n'
+             b'    <diff>\n      <disk_quota>\n        <enabled>yes</enabled>\n        <limit>1GB</limit>\n      </disk_quota>\n'
+             b'      <file_size>\n        <enabled>yes</enabled>\n        <limit>50MB</limit>\n      </file_size>\n'
+             b'      <nodiff>/etc/shadow</nodiff>\n      <nodiff type="sregex">.pem$</nodiff>\n    </diff>\n'
+             b'  </syscheck>\n</agent_config>\n')
+FIM_WINDOWS = (b'<agent_config os="Windows">\n  <syscheck>\n    <windows_audit_interval>300</windows_audit_interval>\n'
+               b'    <registry_limit>\n      <enabled>yes</enabled>\n      <entries>50000</entries>\n    </registry_limit>\n'
+               b'    <diff>\n      <registry_nodiff arch="both">HKEY_LOCAL_MACHINE\\SOFTWARE\\MigTest\\Secret</registry_nodiff>\n'
+               b'      <registry_nodiff type="sregex">secret$</registry_nodiff>\n    </diff>\n  </syscheck>\n</agent_config>\n')
+
+
 class AgentTests(unittest.TestCase):
     def test_other_bytes_exact_with_bom_crlf_comments_and_unicode(self):
         data = '\ufeff<!-- café -->\r\n<agent_config os="Linux">\r\n <labels><label key="site">x</label></labels>\r\n <localfile><location>café.log</location><log_format>syslog</log_format></localfile>\r\n</agent_config>\r\n'.encode()
@@ -438,11 +468,14 @@ class AgentTests(unittest.TestCase):
         self.assertNotIn(b'hidden', r.files()['report.json'])
         self.assertNotIn(b'secret', r.files()['report.json'])
 
-    def test_client_and_restart_audit_flagged_without_rewriting(self):
+    def test_client_flagged_and_restart_audit_carried_without_rewriting(self):
+        """client content is still a question; <restart_audit>, which the Wazuh 5.0.0 agent still applies (the whodata one
+        first), is carried as it is (its question defaulted to leaving it out)"""
         data = group('<client><server><address>host</address></server><notify_time>10</notify_time></client><syscheck><restart_audit>yes</restart_audit></syscheck>')
         r = Report()
         self.assertEqual(agent.clean(data, r), data)
-        self.assertTrue(all(x['classification'] == DECIDE for x in r.rows))
+        self.assertTrue(all(x['classification'] == DECIDE for x in r.rows if '/client' in x['option']))
+        self.assertEqual([x['classification'] for x in r.rows if x['option'].endswith('/restart_audit[1]')], [CARRY])
 
     def test_agent_decision_omit_or_keep(self):
         data = group('<future>x</future>')
@@ -491,9 +524,37 @@ class AgentTests(unittest.TestCase):
                      '<ignore type="sregex">.log$|.swp$</ignore><ignore>/etc/mtab</ignore></syscheck>')
         r = Report()
         self.assertEqual(agent.clean(data, r), data)
-        self.assertEqual(sorted(x.rsplit('/', 1)[-1] for x in open_rows(r)),
-                         ['@recursion_level', '@report_changes', '@tags', '@type', '@whodata'])
+        self.assertEqual(open_rows(r), [])        # B24: the attributes are ones the Wazuh 5.0.0 agent reads: carried
         r.files()
+
+    def test_every_fim_option_the_5_0_agent_reads_is_carried(self):
+        """every syscheck option and attribute the Wazuh 5.0.0 agent reads (syscheck-config.c: Read_Syscheck, read_attr,
+        parse_synchronization, parse_diff) is carried byte for byte in both passes, nothing asked, no unknown row"""
+        for body in FIM_LINUX, FIM_WINDOWS:
+            for phase in ('pre-upgrade', 'post-upgrade'):
+                agent.PHASE['value'] = phase
+                try:
+                    r = Report()
+                    self.assertEqual(agent.clean(body, r), body, phase)
+                    self.assertEqual(open_rows(r), [], phase)
+                    self.assertEqual([x['option'] for x in r.rows if x['classification'] != CARRY], [], phase)
+                    r.files()
+                finally:
+                    agent.PHASE['value'] = 'post-upgrade'
+
+    def test_a_fim_option_the_5_0_agent_does_not_read_is_still_asked(self):
+        """guard: a syscheck option the Wazuh 5.0.0 agent does not read (it refuses the whole syscheck block for one) is
+        still a question whose answer can leave it out; an attribute is known only where syscheck reads it"""
+        data = group('<syscheck><future_fim>1</future_fim><directories future="1">/etc</directories></syscheck>'
+                     '<rootcheck><ignore type="sregex">x</ignore></rootcheck>')
+        r = Report()
+        agent.clean(data, r)
+        self.assertEqual(sorted(x.split('/', 2)[-1] for x in open_rows(r)),
+                         ['rootcheck[1]/ignore[1]', 'rootcheck[1]/ignore[1]/@type', 'syscheck[1]/directories[1]/@future',
+                          'syscheck[1]/future_fim[1]'])
+        ident = [x for x in open_rows(r) if x.endswith('future_fim[1]')][0]
+        r = Report({ident: {'action': 'omit', 'reason': 'not read by Wazuh 5.0.0 agents'}})
+        self.assertNotIn(b'future_fim', agent.clean(data, r))
 
     def test_scope_of_removed_names(self):
         data = group('<syscheck><scan_on_start>yes</scan_on_start><future><scan_on_start>keep</scan_on_start></future></syscheck><localfile><scan_on_start>keep</scan_on_start></localfile>')

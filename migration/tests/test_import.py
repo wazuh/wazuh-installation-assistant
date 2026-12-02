@@ -180,13 +180,45 @@ class CommonFimAttributesInAGroupEndToEnd(_Lab_2):
         self.assertNotIn("came back", out)
         self.assertIn("fim-attrs", self.v5()["groups"])
         d = json.load(open(os.path.join(self.lab.home(self.lab.v5root), "import", "decisions.json")))
-        post = d["groups-post-upgrade"]
-        for g in sorted(QA_FIM_GROUPS):
-            self.assertTrue(post.get(g), g)
-            for k, e in post[g].items():
-                self.assertEqual((e["action"], e["decided_by"]), ("keep", "tool"), (g, k))
-                self.assertNotIn("refused", e)
-        self.assertNotIn("agent.conf:/agent_config[1]/syscheck[1]/ignore[1]", post["fim-attrs"])
+        post = d.get("groups-post-upgrade") or {}
+        for g in sorted(QA_FIM_GROUPS):          # B24: the attributes are ones the Wazuh 5.0.0 agent reads: no entry at all
+            self.assertEqual(post.get(g) or {}, {}, g)
+        self.assertNotIn("does not know", out)
+
+
+class EveryFimOptionInAGroupEndToEnd(_Lab_2):
+    """B24: the default import of a 4.x whose groups set every syscheck option and attribute the Wazuh 5.0.0 agent reads,
+    and one option it does not read: no question about the first, no "does not know" line; the other is left out by the
+    tool and the To do later (report and screen) names it with its group."""
+
+    def test_the_default_import_carries_them_and_names_the_one_left_out(self):
+        import sqlite3
+        from test_settings import FIM_GROUPS, FIM_UNREAD, FIM_UNREAD_TODO
+        o = os.path.join(self.lab.v4root, "var", "ossec")
+        c = sqlite3.connect(os.path.join(o, "queue", "db", "global.db"))
+        for k, (g, body) in enumerate(sorted(FIM_GROUPS.items()) + [FIM_UNREAD], 21):
+            write(os.path.join(o, "etc", "shared", g, "agent.conf"), body)
+            c.execute("INSERT INTO `group` VALUES (?, ?)", (k, g))
+            c.execute("INSERT INTO belongs VALUES (2, ?, ?)", (k, k - 20))
+        c.commit()
+        c.close()
+        f, _ = self.export()
+        rc, out = self.lab.import_(f, "--passphrase-file", self.pf, **DEFAULT)
+        self.assertEqual(rc, 0, out)
+        self.assertNotIn("REFUSED", out)
+        self.assertNotIn("does not know", out)
+        d = json.load(open(os.path.join(self.lab.home(self.lab.v5root), "import", "decisions.json")))
+        for sec in ("groups-pre-upgrade", "groups-post-upgrade"):
+            for g in FIM_GROUPS:
+                self.assertEqual((d.get(sec) or {}).get(g) or {}, {}, (sec, g))
+        (k, e), = d["groups-post-upgrade"]["fim-unread"].items()
+        self.assertEqual((k.rsplit("/", 1)[-1], e["action"], e["decided_by"]), ("future_fim_option[1]", "omit", "tool-recommended"))
+        report = open(os.path.join(self.lab.home(self.lab.v5root), "import", "report.md")).read()
+        todo = report.split("## To do later", 1)[1].split("\n## ", 1)[0]
+        self.assertIn(FIM_UNREAD_TODO, todo)
+        self.assertIn(FIM_UNREAD_TODO, out)
+        for g in FIM_GROUPS:
+            self.assertNotIn("Agent group %s:" % g, report)
 
 
 class TheExportLogNeverContradictsWhatTheImportDoes(_Lab_2):

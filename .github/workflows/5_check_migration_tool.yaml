@@ -4,7 +4,9 @@ name: (5.x) PR Check - Migration Tool
 # The migration tool's unit tests (migration/tests, standard library unittest) on pull requests that change it. When the
 # repository secret GH_CLONE_TOKEN is available (not on pull requests from forks), the ruleset migration tool
 # (wazuh/intelligence-data, tools/ruleset-migration) is checked out too: the ruleset cases then run, and the one-file
-# build (builder.sh -m) is made and checked. Without it those cases are skipped and say so.
+# build (builder.sh -m) is made and checked. Without it those cases are skipped and say so. The identity tool
+# (wazuh/wazuh tools/migration/wazuh-migrate-identity.py, public) is downloaded at the commit migration/src/manifest/
+# builds.json pins and checked against the sha256 it pins, so the cases that need it run.
 
 on:
   pull_request:
@@ -59,6 +61,19 @@ jobs:
         uses: actions/setup-python@v6
         with:
           python-version: '3.12'
+
+      # The identity tool at the commit the build manifest pins (no token: wazuh/wazuh is public), checked against the
+      # pinned sha256; a different file stops the check.
+      - name: Get the identity tool (wazuh/wazuh tools/migration/wazuh-migrate-identity.py, pinned)
+        shell: bash
+        run: |
+          set -euo pipefail
+          read -r repo path commit sum < <(python -c 'import json; t = json.load(open("migration/src/manifest/builds.json"))["identity_tool"]; print(t["repository"], t["path"], t["commit"], t["sha256"])')
+          dest="${{ github.workspace }}/identity-tool/$(basename "$path")"
+          mkdir -p "$(dirname "$dest")"
+          curl -fsSL --retry 3 -o "$dest" "https://raw.githubusercontent.com/$repo/$commit/$path"
+          echo "$sum  $dest" | sha256sum -c -
+          echo "MIG_TEST_IDENTITY_TOOL=$dest" >> "$GITHUB_ENV"
 
       # The identity stage runs on the Wazuh 5.0.0 manager with the manager's own Python, which bundles PyYAML;
       # the tests that cover it need the same module here.

@@ -188,28 +188,28 @@ the manager cannot issue it and does not start again.
 
    When `root-ca.key` is there (a manager that made its own certificates at installation), go on with step 3.
 
-   When it is not (most often a Wazuh 5.0.0 installed with the installation assistant, which keeps the CA in its
-   installation files, `wazuh-install-files.tar`), place that CA there first. Use the `root-ca.pem` and `root-ca.key`
-   of the Wazuh 5.0.0 installation files, never the Wazuh 4.x ones (`tar -tf wazuh-install-files.tar` lists the
-   files; the commands below use the usual names). Check that it is the CA of this manager's certificates: the two
-   lines must be the same.
+   When it is not (most often a Wazuh 5.0.0 installed with the installation assistant), place the CA there first.
+   The installation assistant keeps it out of `wazuh-install-files.tar`: `root-ca.pem` and `root-ca.key` are in the
+   folder `wazuh-ca` next to `wazuh-install.sh` on the machine where you made the certificates (`-g`), usually
+   `/root/wazuh-ca`, or in the folder you set in `WAZUH_CA_DIR`. Use the Wazuh 5.0.0 CA, never the Wazuh 4.x one. On a
+   cluster, copy both files from that machine to `/root/wazuh-ca` of each manager node you run these steps on. Check
+   that it is the CA of this manager's certificates: the two lines must be the same.
 
    ```
-   sudo tar -xf wazuh-install-files.tar -C /root wazuh-install-files/root-ca.pem wazuh-install-files/root-ca.key
-   sudo openssl x509 -in /root/wazuh-install-files/root-ca.pem -noout -fingerprint -sha256
+   sudo openssl x509 -in /root/wazuh-ca/root-ca.pem -noout -fingerprint -sha256
    sudo openssl x509 -in /etc/wazuh-manager/certs/root-ca.pem -noout -fingerprint -sha256
    ```
 
    If they differ, stop here: this CA did not sign the manager's certificates, and the manager would not start with a
-   certificate it issues. Delete `/root/wazuh-install-files` and change the agents' manager address instead. If they
-   are the same:
+   certificate it issues. Change the agents' manager address instead. If they are the same:
 
    ```
    sudo install -d -m 0700 -o root -g root /etc/wazuh-manager/ca
-   sudo install -m 0644 -o root -g root /root/wazuh-install-files/root-ca.pem /etc/wazuh-manager/ca/root-ca.pem
-   sudo install -m 0400 -o root -g root /root/wazuh-install-files/root-ca.key /etc/wazuh-manager/ca/root-ca.key
-   sudo rm -rf /root/wazuh-install-files
+   sudo install -m 0644 -o root -g root /root/wazuh-ca/root-ca.pem /etc/wazuh-manager/ca/root-ca.pem
+   sudo install -m 0400 -o root -g root /root/wazuh-ca/root-ca.key /etc/wazuh-manager/ca/root-ca.key
    ```
+
+   On a node other than the one where you made the certificates, delete the copied `/root/wazuh-ca` afterwards.
 
    Remove the key again at step 7: whoever holds it can make certificates your agents trust.
 

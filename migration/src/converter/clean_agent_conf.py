@@ -32,6 +32,26 @@ KNOWN_LEAVES |= {('syscheck', 'windows_registry'), ('syscheck', 'registry_ignore
 KNOWN_LEAVES |= {('syscheck', 'ignore')}
 KNOWN_ATTRS |= {('windows_registry', x) for x in REGISTRY_ATTRS} | \
     {(t, x) for t in ('registry_ignore', 'registry_ignore_value') for x in ('arch', 'type')}
+# Every other syscheck option and attribute the Wazuh 5.0.0 agent reads (syscheck-config.c: Read_Syscheck, read_attr,
+# parse_synchronization, parse_diff): carried byte for byte, never asked. As unknown options the default run took "leave
+# it out" and the group lost its FIM settings (an option the agent does not read still makes it refuse the syscheck block,
+# so leaving out an unknown one stays right).
+KNOWN_LEAVES |= {('syscheck', x) for x in (
+    'scan_time scan_day disabled skip_nfs skip_dev skip_sys skip_proc nodiff windows_audit_interval process_priority '
+    'max_eps max_files_per_second notify_first_scan restart_audit').split()}
+KNOWN_LEAVES |= {('syscheck', 'file_limit', x) for x in ('enabled', 'entries')} | \
+    {('syscheck', 'registry_limit', x) for x in ('enabled', 'entries')} | \
+    {('syscheck', 'whodata', x) for x in ('audit_key', 'startup_healthcheck', 'restart_audit', 'provider', 'queue_size')} | \
+    {('syscheck', 'synchronization', x) for x in ('enabled', 'interval', 'integrity_interval')} | \
+    {('syscheck', 'diff', x) for x in ('nodiff', 'registry_nodiff')} | \
+    {('syscheck', 'diff', t, x) for t in ('disk_quota', 'file_size') for x in ('enabled', 'limit')}
+# attributes by their element's place in syscheck (an <ignore> elsewhere is another module's)
+FIM_ATTRS = {(('syscheck', 'directories'), x) for x in (
+    'check_all check_sum check_sha1sum check_md5sum check_sha256sum check_size check_owner check_group check_perm '
+    'check_mtime check_inode check_device check_attrs follow_symbolic_link realtime report_changes restrict whodata '
+    'recursion_level tags diff_size_limit').split()} | \
+    {(p, 'type') for p in (('syscheck', 'ignore'), ('syscheck', 'nodiff'), ('syscheck', 'diff', 'nodiff'),
+                           ('syscheck', 'diff', 'registry_nodiff'))} | {(('syscheck', 'diff', 'registry_nodiff'), 'arch')}
 
 
 # two passes. `pre-upgrade` runs while any agent of the group is 4.x (phase 6): it removes only what makes a
@@ -140,7 +160,7 @@ def clean(data, report, source='agent.conf'):
                              rule='agent.client', option=False)
             report.decide(row, 'confirmed', lambda x: x == 'confirmed')
         for attr, value in node.attrs.items():
-            cls = CARRY if (node.tag, attr) in KNOWN_ATTRS or PHASE['value'] == 'pre-upgrade' else UNKNOWN
+            cls = CARRY if (node.tag, attr) in KNOWN_ATTRS or (tuple(tags), attr) in FIM_ATTRS or PHASE['value'] == 'pre-upgrade' else UNKNOWN
             row = report.add(source, node.path + '/@' + attr, cls, GROUPS,
                        'Preserved byte for byte; validate selection/attribute on target agents.' if cls == CARRY else
                        'Unspecified attribute preserved byte for byte; check target agent schema.', value, 'agent.attribute', output=True)
@@ -168,9 +188,7 @@ def clean(data, report, source='agent.conf'):
                 report.add(source, node.path, CARRY, GROUPS, 'References %s; keep the file in the group folder.' % name, node.text, 'agent.file-reference', output=True)
             return
         if not node.children or node.text:
-            if tags == ['syscheck', 'restart_audit']:
-                cls, action, name = DECIDE, 'Still applied but deprecated; choose syscheck/whodata/restart_audit, respecting existing precedence.', 'agent.restart-audit'
-            elif client:
+            if client:
                 cls, action, name = DECIDE, 'Group client content may be rejected; verify centralized-configuration support. Do not rewrite manager addresses automatically.', 'agent.client'
             elif PHASE['value'] == 'pre-upgrade' and tags:
                 cls, action, name = CARRY, 'Kept until every agent of the group runs 5.0: the 4.x agents accept and apply their group file as it was. The post-upgrade pass decides it.', 'agent.kept-until-upgrade'
@@ -180,7 +198,7 @@ def clean(data, report, source='agent.conf'):
                 cls, action, name = CARRY, 'Keep empty agent_config wrapper.', 'agent.keep'
             else:
                 cls, action, name = UNKNOWN, 'Unspecified option preserved byte for byte; verify against target agent schema. Unknowns can be fatal.', 'agent.unknown'
-            row = report.add(source, node.path, cls, UPGRADE if name == 'agent.restart-audit' else GROUPS,
+            row = report.add(source, node.path, cls, GROUPS,
                              action, node.text, name, output=True)
             if cls in (DECIDE, UNKNOWN):
                 decision = report.decide(row, node.text)

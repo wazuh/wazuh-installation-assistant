@@ -396,9 +396,23 @@ def settings_left(d, names=None):
                 seen.add(key)
                 out.append(t)
     walk(d.get("settings"), "")
-    for g, ent in sorted((d.get("groups-pre-upgrade") or {}).items()):
-        if isinstance(ent, dict):
-            walk(ent, "agent group %s" % g)
+    # a group setting left out is gone from what its agents get (no Wazuh 5.0.0 value takes its place): one line per group
+    # names them, from either pass. A file that is not well-formed has its own line (group_files_left)
+    pre, post = d.get("groups-pre-upgrade") or {}, d.get("groups-post-upgrade") or {}
+    for g in sorted(set(pre) | set(post)):
+        left = []
+        for ent in (pre.get(g), post.get(g)):
+            for i, e in sorted(ent.items() if isinstance(ent, dict) else []):
+                q = e.get("question") if isinstance(e, dict) and isinstance(e.get("question"), dict) else {}
+                if not isinstance(e, dict) or e.get("action") != "omit" or q.get("rule") == "agent.syntax":
+                    continue
+                n = re.sub(r"^agent_config/", "", plain_name(q, i))
+                if n not in left:
+                    left.append(n)
+        if left:
+            it = "it" if len(left) == 1 else "them"
+            out.append("Agent group %s: %s %s left out of its agent.conf for Wazuh 5.0.0 agents. Check %s, and set %s on the group in "
+                       "Wazuh 5.0.0 if your agents need %s." % (g, ", ".join(left), "was" if len(left) == 1 else "were", it, it, it))
     for node, nd in sorted((d.get("nodes") or {}).items()):
         if isinstance(nd, dict):
             walk(nd.get("settings"), "")
