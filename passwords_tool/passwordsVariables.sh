@@ -14,6 +14,10 @@ restart_dashboard=""
 manager_keystore_updated=""
 dashboard_keystore_updated=""
 save_failed=""
+# The Wazuh indexer can reject a securityadmin.sh request for a moment while it is busy
+# (circuit breaker), so the backup and the load are tried again before giving up.
+securityadmin_attempts=5
+securityadmin_retry_delay=5
 indexer_accounts=("admin" "kibanaserver" "wazuh-manager")
 api_accounts=("wazuh" "wazuh-internal-client")
 hash_tool="/usr/share/wazuh-indexer/plugins/opensearch-security/tools/hash.sh"

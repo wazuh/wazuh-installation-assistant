@@ -123,6 +123,7 @@
 
 | Issue | Comment |
 | - | - |
+| [#1249](https://github.com/wazuh/wazuh-installation-assistant/issues/1249) | In wazuh-passwords-tool.sh, try the `securityadmin.sh` backup and load up to 5 times, 5 seconds apart, so a request the Wazuh indexer rejects for a moment while it is busy does not abort the password rotation |
 | [#1216](https://github.com/wazuh/wazuh-installation-assistant/issues/1216) | Fix the documentation drift for 5.0.0: build workflow inputs and SHA512 checksums, password rule and unit test names, unit test module table, OpenSearch 3.6 references, and the `-d` option requirements |
 | [#1200](https://github.com/wazuh/wazuh-installation-assistant/issues/1200) | Add `localhost`, `127.0.0.1` and `::1` to the agent listener certificate (`remoted.pem`) of each Wazuh manager node, as the Wazuh manager package does, so an enrollment token for a loopback address works on a distributed or step-by-step installation |
 | [#1201](https://github.com/wazuh/wazuh-installation-assistant/issues/1201) | Move the multi-address example of the `config.yml` template into the Wazuh manager section so it can be uncommented in place, give each commented node its own placeholder, and shorten the `load_balancer` comment |
