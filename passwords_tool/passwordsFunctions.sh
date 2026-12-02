@@ -11,7 +11,7 @@ function passwords_changePassword() {
     if [ -n "${changeall}" ]; then
         if [ -n "${indexer_installed}" ]; then
             eval "mkdir /etc/wazuh-indexer/backup/ ${debug}"
-            eval "cp /etc/wazuh-indexer/opensearch-security/* /etc/wazuh-indexer/backup/ ${debug}"
+            eval "cp ${security_conf}/* /etc/wazuh-indexer/backup/ ${debug}"
             passwords_createBackUp
         fi
 
@@ -29,7 +29,7 @@ function passwords_changePassword() {
     else
         if [ -z "${api}" ] && [ -n "${indexer_installed}" ]; then
             eval "mkdir /etc/wazuh-indexer/backup/ ${debug}"
-            eval "cp /etc/wazuh-indexer/opensearch-security/* /etc/wazuh-indexer/backup/ ${debug}"
+            eval "cp ${security_conf}/* /etc/wazuh-indexer/backup/ ${debug}"
             passwords_createBackUp
         fi
 
@@ -227,7 +227,7 @@ function passwords_createBackUp() {
     fi
     securityadmin_attempt=1
     while true; do
-        eval "JAVA_HOME=/usr/share/wazuh-indexer/jdk/ OPENSEARCH_CONF_DIR=/etc/wazuh-indexer /usr/share/wazuh-indexer/plugins/opensearch-security/tools/securityadmin.sh -backup /etc/wazuh-indexer/backup -icl -p 9200 -nhnv -cacert ${capem} -cert ${adminpem} -key ${adminkey} -h ${IP} ${debug}; e_code=\${PIPESTATUS[0]}"
+        eval "JAVA_HOME=/usr/share/wazuh-indexer/jdk/ OPENSEARCH_CONF_DIR=/etc/wazuh-indexer ${security_tools}/securityadmin.sh -backup /etc/wazuh-indexer/backup -icl -p 9200 -nhnv -cacert ${capem} -cert ${adminpem} -key ${adminkey} -h ${IP} ${debug}; e_code=\${PIPESTATUS[0]}"
         if [ "${e_code}" == 0 ] || [ "${securityadmin_attempt}" -ge "${securityadmin_attempts}" ]; then
             break
         fi
@@ -378,7 +378,7 @@ function passwords_readUsers() {
     passwords_updateInternalUsers
     users=()
     for account in "${indexer_accounts[@]}"; do
-        if grep -q "^${account}:$" /etc/wazuh-indexer/opensearch-security/internal_users.yml; then
+        if grep -q "^${account}:$" ${security_conf}/internal_users.yml; then
             users+=("${account}")
         fi
     done
@@ -669,7 +669,7 @@ function passwords_runSecurityAdmin() {
     common_logger -d "Loading new passwords changes."
     securityadmin_attempt=1
     while true; do
-        eval "OPENSEARCH_CONF_DIR=/etc/wazuh-indexer /usr/share/wazuh-indexer/plugins/opensearch-security/tools/securityadmin.sh -f /etc/wazuh-indexer/backup/internal_users.yml -t internalusers -p 9200 -nhnv -cacert ${capem} -cert ${adminpem} -key ${adminkey} -icl -h ${IP} ${debug}; e_code=\${PIPESTATUS[0]}"
+        eval "OPENSEARCH_CONF_DIR=/etc/wazuh-indexer ${security_tools}/securityadmin.sh -f /etc/wazuh-indexer/backup/internal_users.yml -t internalusers -p 9200 -nhnv -cacert ${capem} -cert ${adminpem} -key ${adminkey} -icl -h ${IP} ${debug}; e_code=\${PIPESTATUS[0]}"
         if [ "${e_code}" == 0 ] || [ "${securityadmin_attempt}" -ge "${securityadmin_attempts}" ]; then
             break
         fi
@@ -682,7 +682,7 @@ function passwords_runSecurityAdmin() {
         passwords_removeBackUp
         exit 1;
     fi
-    cp /etc/wazuh-indexer/backup/internal_users.yml /etc/wazuh-indexer/opensearch-security/internal_users.yml
+    cp /etc/wazuh-indexer/backup/internal_users.yml ${security_conf}/internal_users.yml
     passwords_removeBackUp
 
     if [[ -n "${nuser}" ]]; then
@@ -830,7 +830,7 @@ function passwords_updateInternalUsers() {
     eval "chown -R wazuh-indexer:wazuh-indexer ${internal_users_backup_path} ${debug}"
     common_logger "A backup of the internal users has been saved in the /etc/wazuh-indexer/internalusers-backup folder."
 
-    eval "cp /etc/wazuh-indexer/backup/internal_users.yml /etc/wazuh-indexer/opensearch-security/internal_users.yml ${debug}"
+    eval "cp /etc/wazuh-indexer/backup/internal_users.yml ${security_conf}/internal_users.yml ${debug}"
     eval "rm -rf /etc/wazuh-indexer/backup/ ${debug}"
     common_logger -d "The internal users have been updated before changing the passwords."
 

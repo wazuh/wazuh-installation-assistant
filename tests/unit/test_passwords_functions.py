@@ -15,6 +15,8 @@ Covers: passwords_checkPassword, passwords_generatePassword,
         passwords_restartService
 """
 
+import os
+
 import pytest
 
 from tests.unit.conftest import VERBOSE_DEBUG, assert_failure, assert_success, run_bash_function
@@ -1334,6 +1336,55 @@ class TestPasswordsBackupDirectoryCleanup:
 
 
 SECURITYADMIN = "/usr/share/wazuh-indexer/plugins/opensearch-security/tools/securityadmin.sh"
+
+FORK_LAYOUT = ("/usr/share/wazuh-indexer/plugins/wazuh-indexer-security/tools",
+               "/etc/wazuh-indexer/wazuh-indexer-security")
+OLD_LAYOUT = ("/usr/share/wazuh-indexer/plugins/opensearch-security/tools",
+              "/etc/wazuh-indexer/opensearch-security")
+
+
+class TestSecurityPluginPaths:
+    """The tool uses the security plugin tools and configuration of the
+    wazuh-indexer-security fork, and those of opensearch-security on earlier
+    packages (#1257)."""
+
+    @pytest.mark.skipif(os.path.isdir(FORK_LAYOUT[0]) or os.path.isdir(FORK_LAYOUT[1]),
+                        reason="the fork layout exists on this host")
+    def test_falls_back_to_opensearch_security(self):
+        result = run_bash_function(
+            BASE_SOURCES, 'echo "${security_tools}|${security_conf}|${hash_tool}"')
+        assert_success(result)
+        assert result.stdout.strip() == f"{OLD_LAYOUT[0]}|{OLD_LAYOUT[1]}|{OLD_LAYOUT[0]}/hash.sh"
+
+    def _run(self, call, layout, extra_mocks):
+        tools, conf = layout
+        mocks = {
+            "common_logger": 'echo "LOG:$*"',
+            "grep": "true",
+            "mkdir": "true",
+            "cp": 'echo "CP:$*"',
+            "passwords_removeBackUp": "true",
+            **extra_mocks,
+        }
+        return run_bash_function(
+            BASE_SOURCES, call, mocks,
+            {"indexer_installed": "yes", "debug": "", "security_tools": tools, "security_conf": conf},
+        )
+
+    @pytest.mark.parametrize("layout", [FORK_LAYOUT, OLD_LAYOUT])
+    def test_backup_runs_securityadmin_of_the_layout(self, layout):
+        result = self._run("passwords_createBackUp", layout,
+                           {f"{layout[0]}/securityadmin.sh": 'echo "BACKUP:$*"'})
+        assert_success(result)
+        assert "BACKUP:-backup /etc/wazuh-indexer/backup" in result.stdout
+
+    @pytest.mark.parametrize("layout", [FORK_LAYOUT, OLD_LAYOUT])
+    def test_load_saves_internal_users_in_the_layout(self, layout):
+        result = self._run("passwords_runSecurityAdmin", layout,
+                           {f"{layout[0]}/securityadmin.sh": 'echo "LOAD:$*"'})
+        assert_success(result)
+        assert "LOAD:-f /etc/wazuh-indexer/backup/internal_users.yml -t internalusers" in result.stdout
+        assert f"CP:/etc/wazuh-indexer/backup/internal_users.yml {layout[1]}/internal_users.yml" in result.stdout
 
 
 class TestPasswordsVerboseExitCode:
