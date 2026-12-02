@@ -42,7 +42,8 @@ with more room.
 sudo WAZUH_MIGRATE_HOME=/bigger/disk/wazuh-migrate ./wazuh-migrate.sh export -o /bigger/disk/wazuh-export.tar.gz.gpg
 ```
 
-Use the same `WAZUH_MIGRATE_HOME` on later exports of this machine.
+Use the same `WAZUH_MIGRATE_HOME` on later exports of this machine. A disk in memory (`tmpfs`) is refused for the file
+and its folder: a reboot empties it.
 
 ## What you see
 
@@ -60,7 +61,7 @@ Keep this passphrase safe: the file cannot be opened without it.
   Archives      done (4)
 Export finished. The file: /root/wazuh-export-wazuh-aio-20261130-102355.tar.gz.gpg (36K).
 Wazuh 4.x is stopped, so nothing arrives after the copy. Your agents keep only their last few minutes of events while it is stopped: install Wazuh 5.0.0 and import soon. To start it again meanwhile, sudo systemctl enable --now wazuh-manager filebeat (then export again just before you switch).
-Next: copy the file to the Wazuh 5.0.0 machine (keep it safe: it holds your agents' keys), then run there, with the place you copied it to: sudo ./wazuh-migrate.sh import /root/wazuh-export-wazuh-aio-20261130-102355.tar.gz.gpg
+Next: copy the file to the Wazuh 5.0.0 machine, or off this one if Wazuh 5.0.0 goes here (keep it safe: it holds your agents' keys). Then run on Wazuh 5.0.0, with the place you copied it to: sudo ./wazuh-migrate.sh import /root/wazuh-export-wazuh-aio-20261130-102355.tar.gz.gpg
 Details: /root/wazuh-migrate/export-20261130-102355/report.md
 ```
 
@@ -110,7 +111,9 @@ of them on a Linux agent, part of them on a Windows agent (see
 
 The export reads the Wazuh 4.x admin passwords in the `wazuh-install-files.tar` that the Wazuh 4.x installation
 assistant wrote. It looks in the current folder, in `/root` and in the folder of `wazuh-migrate.sh`, or takes the place
-you give with `V4_INSTALL_FILES_TAR=/path`.
+you give with `V4_INSTALL_FILES_TAR=/path`. The file keeps the passwords of the install: when the indexer's admin password
+was changed since, the export stops before it changes anything and says so. Give the current one then, for example
+`sudo V4_INDEXER_ADMIN_PASSWORD='PASSWORD' ./wazuh-migrate.sh export`.
 
 Wazuh 4.x installed another way (with Ansible, for example) has no such file. The export then reads:
 

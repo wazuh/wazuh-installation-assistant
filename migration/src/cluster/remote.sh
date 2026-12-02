@@ -29,6 +29,7 @@ if command -v apt-get >/dev/null 2>&1 && command -v dpkg-query >/dev/null 2>&1; 
 else
   pkgver() { rpm -q --qf '%{VERSION}-%{RELEASE}\n' "$1" 2>/dev/null | grep -v 'not installed' | head -n1 || true; }
 fi
+py38() { python3 -I -c 'import sys; sys.exit(sys.version_info < (3, 8))' >/dev/null 2>&1; }   # the tool needs 3.8 or later
 role_of() { # role_of <conf> <4|5>: single, master or worker, from the <cluster> section (Wazuh 5.0.0 has no <disabled>: always on)
   local t; t=$(sed 's/<!--.*-->//' "$1" 2>/dev/null | tr '\n' ' ' | sed -n 's/.*<cluster>\(.*\)<\/cluster>.*/\1/p')
   [ -n "$t" ] || { echo single; return; }
@@ -39,7 +40,7 @@ case "$op" in
     for p in wazuh-manager wazuh-indexer wazuh-dashboard; do v=$(pkgver "$p"); [ -z "$v" ] || echo "pkg $p $v"; done
     [ ! -f "$R/var/ossec/etc/ossec.conf" ] || echo "role4 $(role_of "$R/var/ossec/etc/ossec.conf" 4)"
     [ ! -f "$R/etc/wazuh-manager/wazuh-manager.conf" ] || echo "role5 $(role_of "$R/etc/wazuh-manager/wazuh-manager.conf" 5)"
-    if command -v python3 >/dev/null 2>&1 || [ -x "$R/var/wazuh-manager/framework/python/bin/python3" ]; then echo "python3 yes"; else echo "python3 no"; fi
+    if py38 || [ -x "$R/var/wazuh-manager/framework/python/bin/python3" ]; then echo "python3 yes"; else echo "python3 no"; fi
     echo "host $(host_short)";;
   settings4)
     [ -f "$R/var/ossec/etc/ossec.conf" ] || { echo "no Wazuh 4.x manager on this node" >&2; exit 2; }
@@ -49,12 +50,12 @@ case "$op" in
     cj=$( [ -x "$py" ] && cd / && "$py" -B -I -c 'import os, wazuh.core.cluster.utils as u; print(os.path.join(os.path.dirname(u.__file__), "cluster.json"))' 2>/dev/null || true)
     [ -n "$cj" ] && [ -s "$cj" ] || cj=$R/var/ossec/framework/wazuh/core/cluster/cluster.json
     [ ! -s "$cj" ] || f+=("${cj#$R/}")
-    tar -C "$R/" -cf - "${f[@]}";;
+    tar -C "$R/" -cf - ${f[@]+"${f[@]}"};;
   idx-creds)
     d=$R/etc/wazuh-indexer; f=()
     for x in certs/root-ca.pem certs/admin.pem certs/admin-key.pem export/credentials.env; do [ ! -f "$d/$x" ] || f+=("$x"); done
     [ ${#f[@]} -gt 0 ] || { echo "no indexer certificates on this node ($d/certs)" >&2; exit 2; }
-    tar -C "$d" -cf - "${f[@]}";;
+    tar -C "$d" -cf - ${f[@]+"${f[@]}"};;
   stop4)
     [ -f "$R/var/ossec/etc/ossec.conf" ] || { echo "no Wazuh 4.x manager on this node" >&2; exit 2; }
     systemctl stop wazuh-manager || exit 1
@@ -64,7 +65,7 @@ case "$op" in
   push)
     umask 077; mkdir -p "$NH"; chmod 700 "$NH"; rm -rf "$NH/src.part"; mkdir -p "$NH/src.part"
     tar -xzf - -C "$NH/src.part" && rm -rf "$NH/src" && mv "$NH/src.part" "$NH/src" || exit 1
-    if ! command -v python3 >/dev/null 2>&1 && [ -x "$R/var/wazuh-manager/framework/python/bin/python3" ]; then
+    if ! py38 && [ -x "$R/var/wazuh-manager/framework/python/bin/python3" ]; then
       mkdir -p "$NH/bin"; ln -sf "$R/var/wazuh-manager/framework/python/bin/python3" "$NH/bin/python3"; fi
     echo "the tool is in $NH/src on $(host_short)";;
   run)

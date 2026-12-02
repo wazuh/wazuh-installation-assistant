@@ -1751,6 +1751,18 @@ class DashboardsNeverHoldBackTheAlerts(unittest.TestCase):
         self.assertIn("import-saved-objects: problem: the Wazuh 5.0.0 dashboard refused 1 object(s) (visualization v-ip: "
                       "missing_references)", out)
 
+    def test_a_pattern_of_indices_of_your_own_is_named_left_out(self):
+        """A custom index pattern (migtest-custom-*) was exported and dropped without a word (its indices are not
+        migrated); the stock ones (monitoring, statistics) stay quiet."""
+        own = {"type": "index-pattern", "id": "p-own", "attributes": {"title": "migtest-custom-*", "timeFieldName": "ts"}}
+        mon = {"type": "index-pattern", "id": "p-mon", "attributes": {"title": "wazuh-monitoring-*", "timeFieldName": "timestamp"}}
+        r, out, sent = self._run([own, mon, self.VIS])
+        self.assertEqual(r, 0, out)
+        self.assertIn("import-saved-objects: index-pattern p-own (migtest-custom-*) left out: it reads data the migration does "
+                      "not carry", out)
+        self.assertNotIn("p-mon (wazuh-monitoring-*) left out", out)
+        self.assertIn("the index pattern(s) $np left out", open(os.path.join(SRC, "migrate.sh")).read())
+
 
 class TheDashboardsStepNeverStopsTheImport(_Lab):
     """The same finding, end to end: the dashboards come before the old alerts (a failed alerts part must not lose them),
@@ -1808,3 +1820,47 @@ class RestrictedRolesKeepTheArchives(unittest.TestCase):
         """guard"""
         new, _, _ = self.IS.translate_role("r", self.role(["wazuh-alerts-*"]), {}, {}, False)
         self.assertEqual(self.legacy_archives(new), [])
+
+
+class TheReplacedUsersLineSurvivesAStoppedRun(unittest.TestCase):
+    """The run that replaced Server API users stopped at a later part, and an --only run finished the import: the
+    To-do list lost the line naming them, because an earlier import had saved an empty users list (todo-open.json) and
+    this run's lines were taken only for a part with nothing saved."""
+
+    def test_an_only_run_keeps_the_replaced_users_line(self):
+        R = helpers.load(os.path.join(SRC, "report.py"), "b26_report_users", extra_path=SRC)
+        home = tempfile.mkdtemp(prefix="users-todo-")
+        self.addCleanup(shutil.rmtree, home, True)
+        json.dump({"users": [], "alerts": []}, open(os.path.join(home, "todo-open.json"), "w"))
+        json.dump({"replaced": {"users": ["created-on-5x"], "roles": ["role-on-5x"]}, "copy": "/x/rbac.db.before-import-1"},
+                  open(os.path.join(home, "users-replaced.json"), "w"))
+        lines = R.todo_union(home, {"users": R.users_todo(home)}, ["archives"])
+        self.assertEqual(len([l for l in lines if "users created-on-5x; roles role-on-5x" in l]), 1, lines)
+        self.assertIn("created-on-5x", json.load(open(os.path.join(home, "todo-open.json")))["users"][0])
+
+    def test_a_part_with_no_lines_now_keeps_what_was_saved(self):   # guard: the rule for the other parts is unchanged
+        R = helpers.load(os.path.join(SRC, "report.py"), "b26_report_users_2", extra_path=SRC)
+        home = tempfile.mkdtemp(prefix="users-todo-")
+        self.addCleanup(shutil.rmtree, home, True)
+        json.dump({"users": ["an earlier line"], "ruleset": ["a rules line"]}, open(os.path.join(home, "todo-open.json"), "w"))
+        lines = R.todo_union(home, {"users": [], "ruleset": ["this run's rules line"]}, ["archives"])
+        self.assertIn("an earlier line", lines)
+        self.assertIn("a rules line", lines)
+        self.assertNotIn("this run's rules line", lines)
+
+
+class TheRaisedLimitOfZeroSaysNoLimit(unittest.TestCase):
+    """identity-stage-run.log said "manager restart (limit raised to 0)": 0 is the Server API's "no limit", which reads
+    oddly. The line says so now (the grep that counts these restarts still matches "limit raised to")."""
+
+    def test_the_restart_line_says_no_limit(self):
+        t = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, t, True)
+        api_yaml = write(os.path.join(t, "api.yaml"), b"host: 0.0.0.0\nport: 55000\n")
+        mod = helpers.load(os.path.join(SRC, "identity_stage.py"), "b26_identity_limit", extra_path=SRC)
+        said = []
+        with mock.patch.object(mod, "API_YAML", api_yaml), mock.patch.object(mod, "log", lambda m: None), \
+                mock.patch.object(mod, "restart_manager", lambda st, why: said.append(why) or 0.0), \
+                mock.patch.object(mod, "chown_like", lambda p, r: None):
+            mod.raise_limit(mod.State(os.path.join(t, "st")), 0)
+        self.assertEqual(said, ["limit raised to 0: no limit"])

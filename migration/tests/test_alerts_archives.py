@@ -194,8 +194,8 @@ class RetentionSaidWithARealOption(_Lab):
         rc, out = self.import_(f, FAKE_EXPIRED_MONTH="2026.10")
         # The deletion date of the oldest month loaded comes after "as on Wazuh 4.x"
         self.assertRegex(out, r"Old alerts: 2 alert\(s\), kept 90 days from the newest day of each month, as on Wazuh 4\.x; the oldest "
-                              r"month, 2026-11, is deleted on \d{4}-\d\d-\d\d; not loaded: 3 alert\(s\) of 2026\.10, older than the retention "
-                              r"4\.x had: to load them, run the same command again with --alerts-retention and a longer time, for example "
+                              r"month, 2026-11, is deleted on \d{4}-\d\d-\d\d; not loaded: 3 alert\(s\) of 2026\.10, older than the retention"
+                              r": to load them, run the same command again with --alerts-retention and a longer time, for example "
                               r"--alerts-retention 400d")
         self.assertEqual(sum(len(t["docs"]) for t in self.v5()["history"].values()), 2)
         rc, out = self.import_(f, "--alerts-retention", "400d", FAKE_EXPIRED_MONTH="2026.10")
@@ -755,7 +755,7 @@ class TheOldAlertsLineSaysWhatWasNotKept(unittest.TestCase):
         old = dict(os.environ)
         os.environ.update(PARTNOTES=d, BUNDLE_DIR=d, IMPORT_HOME=d, STATE=d)
         try:
-            self.assertEqual(R.import_status("alerts"), "done (97,515; 4,691 older than your 4.x retention were not kept)")
+            self.assertEqual(R.import_status("alerts"), "done (97,515; 4,691 older than the retention (90 days) were not loaded)")
             self.assertEqual(R.import_status("archives"), "done (4,176)")
         finally:
             os.environ.clear()

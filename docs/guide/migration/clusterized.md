@@ -41,7 +41,8 @@ are the ones of [All in one](./all-in-one.md), with these differences:
     It asks the passphrase and, once, the SSH access to the Wazuh 5.0.0 workers and one indexer node.
 
 5. **Point the agents to the new hosts.** Move the DNS name or the load balancer the agents use: they reconnect by
-   themselves, without a restart. Editing `<client><server><address>` in the `ossec.conf` of each agent works too, but
+   themselves, without a restart. A load balancer (or a proxy or firewall in front of the managers) forwards `1514`,
+   `1515` and `1517` to the Wazuh manager 5.0.0 nodes: the agents upgraded to Wazuh 5.0.0 use `1517`. Editing `<client><server><address>` in the `ossec.conf` of each agent works too, but
    the agent restart it needs drops the events the agent kept. Either way, each agent reloads its settings once on its
    first connection, and can lose the events it kept then (see
    [The agents come in last](./import.md#the-agents-come-in-last)).
@@ -70,8 +71,11 @@ node, and the export file as the only copy of the 4.x data.
    `wazuh-install.sh`, download it again with `curl -sO https://packages.wazuh.com/4.14/wazuh-install.sh`.
 4. **Install Wazuh 5.0.0.** Follow [Clusterized](../installation-assistant-deployments/clusterized.md), with a new Wazuh 5.0.0
    `config.yml`.
-5. **Import, on the Wazuh 5.0.0 master**, then **upgrade the agents** and **do what the "To do later" list says**, as for new
-   hosts.
+5. **Import, on the Wazuh 5.0.0 master.**
+6. **Open `1517/tcp` on every Wazuh manager node**, once the import is done, as [Before you start](./before-you-start.md)
+   says. The host firewall of Wazuh 4.x stays, and it opens only the 4.x ports; the agents upgraded to Wazuh 5.0.0 connect
+   on `1517`. A load balancer in front of the managers forwards it too.
+7. **Upgrade the agents** and **do what the "To do later" list says**, as for new hosts.
 
 ## The nodes
 

@@ -1818,3 +1818,49 @@ class TheNodeAddressOptionIsTheTools(_Lab):
         page = " ".join(open(os.path.join(_DOCS_B22, "ref", "migration", "command-line-options.md")).read().split())
         self.assertIn("| `--node-address NODE=ADDR` | import `--upgrade-agents` |", page)
         self.assertIn("--node-address NODE=", FU_4.UNRESOLVED_WORDS)
+
+
+class AnAgentWhoseAddressTheCertificateCarriesIsNotToldToMove(_Upgrade):
+    """A load balancer that forwarded 1514 and 1515 but not 1517: the installer stopped (error 2) and the tool gave the
+    certificate as the likely cause, and pointing the agent at the manager's IP address (off its load balancer) as the fix,
+    although its own check had found the address the agent dials in the certificate. Then the words name port 1517 and
+    what is in between; the live line names both causes. The guide says what a load balancer must forward."""
+
+    def test_the_last_line_names_port_1517(self):
+        self.connect("001", "002")
+        rc, scr = self.upgrade(FAKE_UPGRADE_FAIL="002", FAKE_FAIL_DIALED="wazuh-lb.lab")
+        line = next(l for l in scr.splitlines() if l.startswith("  1. 002 (db-01)"))
+        self.assertIn("not upgraded, still on Wazuh 4.x: its installer stopped; the address it uses for the manager "
+                      "(wazuh-lb.lab) is in the Wazuh 5.0.0 certificate, so most often it cannot reach the manager on port "
+                      "1517 (a load balancer, proxy or firewall in front of the managers must forward 1517 as well as 1514 "
+                      "and 1515)", line)
+        self.assertRegex(line, r"Next: fix what that log says, then run: sudo \S+ import --upgrade-agents$")
+        self.assertNotIn("IP address", line)
+        self.assertNotIn("--agents-moved", line)
+
+    def test_without_the_address_the_words_stay_as_they_were(self):
+        self.connect("001", "002")
+        rc, scr = self.upgrade(FAKE_UPGRADE_FAIL="002")
+        self.assertIn("most often: point it at the manager's IP address", scr)
+
+    def test_the_live_line_and_the_guide_name_1517(self):
+        w = CON.failed_words("failed", "the agent reported upgrade result error 2: Upgrade failed; still on v4.14.11")
+        self.assertIn("or it cannot reach the manager on port 1517", w)
+        self.assertIn("A load balancer, proxy or firewall in front of the Wazuh manager 5.0.0 nodes must forward `1514`, "
+                      "`1515` and `1517` to them", guide("before-you-start"))
+        self.assertIn("forwards `1514`, `1515` and `1517`", guide("clusterized"))
+        # same hosts: the 4.x host firewall stays, with the 4.x ports only
+        self.assertIn("Open `1517/tcp` on every Wazuh manager node**, once the import is done", guide("clusterized"))
+
+
+class NoFalsePackagesNotFound(_Upgrade):
+    """A run given --packages, whose location answered, upgraded no agent for other reasons (an agent below 4.14 whose
+    location has no 4.14 package): it said "The agent packages for this Wazuh 5.0.0 were not found", because a To-do
+    reason names "every agent package". Only the download's own failure says that now."""
+
+    def test_a_reason_naming_agent_packages_is_not_a_download_failure(self):
+        self.connect("001", "002")
+        rc, scr = self.upgrade("--packages", "http://mirror/wpk/", FAKE_BELOW_414="001 002", FAKE_NEVER="003")
+        self.assertIn("No agent was upgraded", scr)
+        self.assertIn("agent is below 4.14", scr)
+        self.assertNotIn("were not found", scr)

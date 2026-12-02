@@ -625,3 +625,222 @@ echo "OPEN=$(find "$top" -perm /077 ! -type l | tr '\n' ' ')"
             self.assertEqual(rc, 0, out)
             self.assertIn("RAN export --only agents", out)
             self.assertEqual(re.search(r"OPEN=(.*)", out).group(1).strip(), "", (path, out))
+
+
+# a python3 older than 3.8 (CentOS 7, RHEL 8, Amazon Linux 2): the version checks fail, anything else runs as 3.6 would
+# fail at the first 3.7+ call; here it fails every call that is not the real interpreter's own work
+_OLD_PY = r'''#!/bin/sh
+case "$*" in *version_info*) echo 3.6; exit 1;; esac
+echo "  File \"<old python>\", line 1: SyntaxError: invalid syntax" >&2; exit 1
+'''
+
+
+class TheLauncherFindsAPython38(unittest.TestCase):
+    """Wazuh 4.x on CentOS 7, RHEL 8 or Amazon Linux 2, whose python3 is 3.6 or 3.7: the export stopped with an argparse
+    traceback and --self-test said "a Python file does not parse". The launcher now takes a Python 3.8 or later: python3,
+    else python3.8 to python3.13 on the PATH, else the one the Wazuh manager includes, put first on the PATH of the run;
+    with none, the self-test and the run say what to install, and nothing is changed."""
+
+    STUB = r'''#!/usr/bin/env bash
+echo "RAN $*"
+echo "PY=$(readlink "$(command -v python3)")"
+'''
+
+    @classmethod
+    def setUpClass(cls):
+        cls.t = tempfile.mkdtemp(prefix="oldpy-")
+        tree = os.path.join(cls.t, "src")
+        shutil.copytree(SRC, tree, ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+        cls.out = os.path.join(cls.t, "wazuh-migrate.sh")
+        build(tree, cls.out, "022")
+        open(os.path.join(tree, "migrate.sh"), "w").write(cls.STUB)
+        cls.stubbed = os.path.join(cls.t, "stubbed.sh")
+        build(tree, cls.stubbed, "022")
+        cls.oldpy = _path_without(os.path.join(cls.t, "oldpy"), "python3")
+        _stub(cls.oldpy, "python3", _OLD_PY.replace("#!/bin/sh\n", ""))
+        cls.root4 = os.path.join(cls.t, "root4")
+        cls.py4 = os.path.join(cls.root4, "var", "ossec", "framework", "python", "bin", "python3")
+        os.makedirs(os.path.dirname(cls.py4))
+        os.symlink(sys.executable, cls.py4)
+        cls.py38 = os.path.join(cls.t, "py38")
+        os.makedirs(cls.py38)
+        os.symlink(sys.executable, os.path.join(cls.py38, "python3.9"))
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(cls.t, True)
+
+    def run_file(self, f, *args, **env):
+        home = tempfile.mkdtemp(prefix="home-", dir=self.t)
+        os.chmod(home, 0o700)
+        return _run(["bash", f] + list(args), dict({"WAZUH_MIGRATE_TMP": home, "PATH": self.oldpy}, **env))
+
+    def test_the_wazuh_4x_python_runs_the_tool(self):
+        rc, out = self.run_file(self.out, "--self-test", WM_ROOT=self.root4)
+        self.assertEqual(rc, 0, out)
+        self.assertIn("python: %s (" % self.py4, out)
+        self.assertIn("scripts: every bash and Python file parses", out)
+        self.assertIn("self-test passed", out)
+        rc, out = self.run_file(self.stubbed, "export", WM_ROOT=self.root4)
+        self.assertEqual(rc, 0, out)
+        self.assertIn("RAN export", out)
+        self.assertIn("PY=%s\n" % self.py4, out)          # the python3 every step of the run calls
+
+    def test_a_python3_dot_n_package_runs_the_tool(self):
+        rc, out = self.run_file(self.out, "--self-test", PATH=self.py38 + ":" + self.oldpy)
+        self.assertEqual(rc, 0, out)
+        self.assertIn("python: %s (" % os.path.join(self.py38, "python3.9"), out)
+        self.assertIn("self-test passed", out)
+
+    def test_a_good_python3_on_the_path_is_left_as_it_is(self):
+        rc, out = self.run_file(self.stubbed, "export", PATH=os.environ["PATH"], WM_ROOT=self.root4)
+        self.assertEqual(rc, 0, out)
+        self.assertNotIn("PY=%s" % self.py4, out)
+
+    def test_without_any_python_38_the_self_test_says_what_to_install(self):
+        rc, out = self.run_file(self.out, "--self-test")
+        self.assertEqual(rc, 1, out)
+        self.assertIn("self-test FAILED: this machine has no Python 3.8 or later to run the tool (the file itself is whole: "
+                      "its sha256 matches). Install a Python 3.8 or later package of this system: migration guide, "
+                      "\"Before you start\"", out)
+        self.assertNotIn("does not parse", out)
+        self.assertNotIn("SyntaxError", out)
+
+
+_ARRAY_EXP = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\[([@*])\]")
+
+
+def _bash_files(tree):
+    """Every bash file of the tool: *.sh, and any file whose first line runs bash."""
+    out = []
+    for r, ds, fs in os.walk(tree):
+        ds[:] = [d for d in ds if d != "__pycache__"]
+        for f in fs:
+            p = os.path.join(r, f)
+            try:
+                first = open(p, "rb").readline()
+            except OSError:
+                continue
+            if f.endswith(".sh") or (first.startswith(b"#!") and b"bash" in first):
+                out.append(p)
+    return sorted(out)
+
+
+def _bash42_refused(text):
+    """[(line, expansion)] of each ${a[@]...} or ${a[*]...} that bash 4.2 refuses under set -u when the array is empty
+    ("a[@]: unbound variable"; bash 4.4 allows it): any form but the -, +, :- and :+ ones, unless it sits inside such a
+    form of the same array (${a[@]+"${a[@]}"}, ${a[*]:+${a[*]%% *}}). ${#a[@]} and ${!a[@]} are allowed. Whole-line
+    comments are left out."""
+    text = "\n".join(" " * len(l) if l.lstrip().startswith("#") else l for l in text.split("\n"))
+
+    def guard(m):
+        r = text[m.end():m.end() + 2]
+        return r[:1] in ("-", "+") or r in (":-", ":+")
+
+    def close(i):
+        depth = 0
+        for j in range(i, len(text)):
+            depth += {"{": 1, "}": -1}.get(text[j], 0)
+            if depth == 0:
+                return j
+        return len(text)
+    spans = [(m.start(), close(m.start() + 1), m.group(1)) for m in _ARRAY_EXP.finditer(text) if guard(m)]
+    return [(text.count("\n", 0, m.start()) + 1, m.group(0)) for m in _ARRAY_EXP.finditer(text)
+            if not guard(m) and not any(a < m.start() < b and n == m.group(1) for a, b, n in spans)]
+
+
+class Bash42(unittest.TestCase):
+    """Amazon Linux 2 and CentOS 7 have bash 4.2, which under set -u refuses "${a[@]}" and ${a[*]} on an empty array: the
+    export of every all-in-one stopped there ("loc[@]: unbound variable"), with Wazuh 4.x already stopped. Every such
+    expansion of the tool's bash files is guarded (${a[@]+"${a[@]}"}, ${a[*]-}), and no bash 4.3 or later feature is
+    used. The whole suite was also run with the bash 4.2 of CentOS 7 first on the PATH."""
+
+    def test_no_array_expansion_bash_42_refuses(self):
+        files = _bash_files(SRC)
+        self.assertIn(os.path.join(SRC, "migrate.sh"), files)
+        self.assertIn(os.path.join(SRC, "cluster", "remote.sh"), files)
+        self.assertIn(os.path.join(SRC, "build-wazuh-migrate.sh"), files)      # the one-file launcher is written there
+        bad = ["%s:%d %s" % (os.path.relpath(p, SRC), n, x) for p in files for n, x in _bash42_refused(open(p).read())]
+        self.assertEqual(bad, [])
+
+    def test_the_check_finds_what_bash_42_refuses(self):
+        for x in ('f "${a[@]}"', "echo ${a[*]}", 'x=" ${need[*]} "', 'b=("${a[@]}")', 'echo "${a[@]:1}"',
+                  'echo "${a[*]%% *}"', 'echo "${a[@]/x/y}"', 'for x in "${a[@]}"; do :; done'):
+            self.assertEqual(len(_bash42_refused(x)), 1, x)
+        for x in ('f ${a[@]+"${a[@]}"}', "echo ${a[*]-}", 'echo "${a[*]:-none}"', 'echo "${#a[@]}"', 'echo "${!h[@]}"',
+                  'echo "${a[*]:+${a[*]%% *}}"', '  # f "${a[@]}"', 'echo "$@" "${@:2}"', 'f ${b[@]+"${b[@]}"} ${c[@]+"${c[@]}"}'):
+            self.assertEqual(_bash42_refused(x), [], x)
+        self.assertEqual(_bash42_refused('f ${b[@]+"${a[@]}"}'), [(1, "${a[@]")])      # another array's guard does not count
+
+    def test_a_subshell_is_told_by_its_process_id(self):
+        """bash 4.2 leaves BASH_SUBSHELL at 0 in a process substitution: a `tail` that failed in `done < <(tail ...)` (the
+        sweep at the end of an import, before its status file exists) said "Stopped: the tool met an error it did not
+        expect" while the run went on. The error traps tell a subshell by its process ID; one in the main part still
+        stops (with bash 4.2 first on the PATH this runs under it)."""
+        text = open(os.path.join(SRC, "migrate.sh")).read()
+        self.assertNotRegex(text, r"\$\{?BASH_SUBSHELL")
+        trap = re.search(r"(?m)^STEP_ERR_TRAP=.*$", text).group(0)
+        code = trap + "\nset -Eeuo pipefail; trap \"$STEP_ERR_TRAP\" ERR\n" \
+            "f() { local l; while read -r l; do :; done < <(tail -n +1 /nonexistent/status 2>/dev/null); echo READ; }\n" \
+            "f; ( false ) || echo SUBSHELL; false; echo NOT REACHED\n"
+        probe = os.path.join(_tmpdir(self), "probe.sh")
+        with open(probe, "w") as f:
+            f.write(code)
+        p = subprocess.run(["bash", probe], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=30)
+        out = p.stdout.decode()
+        self.assertEqual(p.returncode, 1, out)
+        self.assertEqual([l for l in out.splitlines() if l.startswith("STEP STOPPED")],
+                         ['STEP STOPPED: the command "false" exited 1 (line 4 of probe.sh)'], out)
+        self.assertIn("READ\nSUBSHELL\n", out)
+        self.assertNotIn("NOT REACHED", out)
+
+    def test_no_bash_43_or_later_feature(self):
+        later = re.compile(r"\b(?:declare|local|typeset) -n\b|\$\{[A-Za-z_][A-Za-z0-9_]*(?:\[[^]]*\])?@[QEPAaKkUuL]\}|"
+                           r"\b(?:mapfile|readarray)\b[^\n;|]* -d\b|\$\{[A-Za-z_][A-Za-z0-9_]*\[-[0-9]+\]\}|\bwait -[nfp]\b|"
+                           r"\binherit_errexit\b|\blocal -\s|\bEPOCH(?:SECONDS|REALTIME)\b|\bSRANDOM\b|\bBASH_ARGV0\b")
+        bad = []
+        for p in _bash_files(SRC):
+            for n, line in enumerate(open(p), 1):
+                if not line.lstrip().startswith("#") and later.search(line):
+                    bad.append("%s:%d %s" % (os.path.relpath(p, SRC), n, line.strip()[:120]))
+        self.assertEqual(bad, [])
+        for x in ("local -n ref=x", 'echo "${v@Q}"', "mapfile -t -d '' a < f", 'echo "${a[-1]}"', "wait -n", "shopt -s inherit_errexit"):
+            self.assertTrue(later.search(x), x)
+
+
+class GpgTwoZero(unittest.TestCase):
+    """CentOS 7 and Amazon Linux 2 have gpg 2.0.22, which refused --pinentry-mode ("invalid option"), and Ubuntu 18.04's
+    2.2.4 refused --no-symkey-cache: the export could not write its file. The options are given only to the gpg that
+    knows them; the packet format is the same (gpg 2.4 opens a file gpg 2.0 wrote, checked on CentOS 7 and Amazon Linux 2)."""
+
+    def args_with(self, version):
+        t = _tmpdir(self)
+        log = os.path.join(t, "args")
+        _stub(os.path.join(t, "bin"), "gpg", 'case "$1" in --version) echo "gpg (GnuPG) %s"; echo "libgcrypt 1.5.3";; '
+              '*) printf "%%s\\n" "$@" > "%s";; esac\n' % (version, log))
+        with mock.patch.dict(os.environ, {"PATH": os.path.join(t, "bin") + os.pathsep + os.environ["PATH"]}):
+            ef = helpers.load(os.path.join(SRC, "export_file.py"), "export_file_gpg_%s" % version.replace(".", "_"))
+            g = ef.Gpg(t)
+            try:
+                g.popen(["--symmetric"], "a passphrase", stdout=subprocess.DEVNULL).wait()
+            finally:
+                g.close()
+        return open(log).read().split()
+
+    def test_gpg_20_gets_only_the_options_it_knows(self):
+        a = self.args_with("2.0.22")
+        self.assertNotIn("--pinentry-mode", a)
+        self.assertNotIn("--no-symkey-cache", a)
+        self.assertNotIn("--no-auto-key-retrieve", a)
+        self.assertIn("--passphrase-fd", a)
+        self.assertEqual(a[-1], "--symmetric")
+
+    def test_gpg_224_gets_loopback_but_no_symkey_cache_option(self):
+        a = self.args_with("2.2.4")
+        self.assertIn("--pinentry-mode", a)
+        self.assertNotIn("--no-symkey-cache", a)
+
+    def test_a_current_gpg_gets_every_option(self):
+        a = self.args_with("2.4.4")
+        for o in ("--pinentry-mode", "loopback", "--no-symkey-cache", "--no-auto-key-retrieve", "--passphrase-fd"):
+            self.assertIn(o, a)

@@ -294,7 +294,7 @@ class EncryptedFile(unittest.TestCase):
         with mock.patch.object(EF.subprocess, "Popen", spy), contextlib.redirect_stdout(io.StringIO()):
             EF.seal(self.b, os.path.join(self.t, "spy.gpg"), self.pf)
             EF.open_file(os.path.join(self.t, "spy.gpg"), os.path.join(self.t, "spy-into"), None, self.pf)
-        gpg = [c for c in seen if c[0][0] == "gpg"]
+        gpg = [c for c in seen if c[0][0] == "gpg" and c[0][1:] != ["--version"]]   # the version probe carries no passphrase
         self.assertEqual(len(gpg), 2)
         for cmd, env in gpg:
             self.assertNotIn(PASS, " ".join(cmd))
@@ -592,7 +592,7 @@ class TheSpaceCheckCountsThePrimariesOnce(_ScreensLab):
     MB = 1048576
     PRI = 1000 * MB                      # the primaries; store.size counts one replica too
 
-    def run_with(self, free_mb):
+    def run_with(self, free_mb, **env):
         stub = os.path.join(self.lab.tmp, "stub-bin")
         os.makedirs(stub, exist_ok=True)
         curl = os.path.join(self.lab.bin, "curl")
@@ -606,7 +606,14 @@ class TheSpaceCheckCountsThePrimariesOnce(_ScreensLab):
             "    echo \"/dev/fake 1 1 %d 50%% /fakefs\";;\n  *) exec %s \"$@\";;\nesac\n" % (self.lab.tmp, free_mb * self.MB, shutil.which("df")))
         for n in ("curl", "df"):
             os.chmod(os.path.join(stub, n), 0o755)
-        return self.lab.export("--passphrase-file", self.pf, PATH=stub + ":" + self.lab.bin + ":" + os.environ["PATH"])
+        return self.lab.export("--passphrase-file", self.pf, PATH=stub + ":" + self.lab.bin + ":" + os.environ["PATH"], **env)
+
+    def test_the_short_screen_says_the_refusal_once(self):
+        """The screen said it twice: "REFUSED: not enough free disk ..." (the log line), then "Stopped: ..."."""
+        rc, out = self.run_with(1100, **SHORT)
+        self.assertEqual(rc, 2, out)
+        self.assertEqual(out.count("not enough free disk"), 1, out)
+        self.assertNotIn("REFUSED", out)
 
     def test_room_for_the_primaries_and_a_margin_is_enough(self):
         rc, out = self.run_with(1500)      # was refused: 2 x 2000 MB + 200 MB asked
@@ -1036,3 +1043,118 @@ class ExportWithoutInstallFiles(_Lab_2):
         json.dump({"inputs": [{"id": "V4_INSTALL_FILES_TAR", "fill": ["path"], "path": None, "question": "Where is it?"}]}, open(dec, "w"))
         self.test_a_file_made_by_hand_with_the_passwords_only_still_works()
         self.assertEqual(json.load(open(dec)).get("inputs") or [], [])
+
+
+class APythonBelow38IsRefusedFirst(_Lab_2):
+    """A python3 older than 3.8 (CentOS 7, RHEL 8, Amazon Linux 2) gave an argparse traceback at the export's first
+    Python step, before the 3.8 check, and the import's too: now one plain line first, with the way past, nothing made.
+    A Wazuh 5.0.0 worker whose python3 is old now uses the Python Wazuh 5.0.0 includes, as one with none does."""
+
+    # the version check says 3.6; anything else runs (the lab's own stubs read their files with python3)
+    OLD = '#!/bin/sh\ncase "$*" in *version_info*) echo 3.6; exit 1;; esac\nexec %s "$@"\n' % sys.executable
+
+    def old_path(self):
+        d = os.path.join(self.lab.tmp, "oldpy")
+        fakehost.write(os.path.join(d, "python3"), self.OLD, 0o755)
+        return d + ":" + self.lab.bin + ":" + os.environ["PATH"]
+
+    def test_export_and_import_say_it_in_one_line(self):
+        line = ("Not started: the tool needs Python 3.8 or later, and the python3 of this machine is 3.6 (wazuh-migrate.sh "
+                "also looks for python3.8 to python3.13 and for the Wazuh manager's own Python, and found none it can use). "
+                "Install a Python 3.8 or later package of this system (migration guide, \"Before you start\"), then run the "
+                "same command again. Nothing was changed.")
+        for root, run in ((self.lab.v4root, lambda: self.lab.export("--passphrase-file", self.pf, PATH=self.old_path())),
+                          (self.lab.v5root, lambda: self.lab.import_(os.path.join(self.lab.tmp, "none.gpg"), "--passphrase-file",
+                                                                     self.pf, PATH=self.old_path()))):
+            rc, out = run()
+            self.assertEqual(rc, 2, out)
+            self.assertEqual([l for l in out.splitlines() if l.strip()], [line])
+            self.assertFalse(os.path.exists(self.lab.home(root)))
+        self.assertIn("sudo dnf install python39", guide("before-you-start"))
+        self.assertIn("sudo amazon-linux-extras install python3.8", guide("before-you-start"))
+
+    def test_a_worker_with_an_old_python3_uses_the_wazuh_python(self):
+        remote = os.path.join(SRC, "cluster", "remote.sh")
+        env = dict(os.environ, PATH=self.old_path(), WM_ROOT=self.lab.v4root, WAZUH_MIGRATE_HOME=os.path.join(self.lab.tmp, "wm"))
+        p = subprocess.run(["bash", remote, "facts"], env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        self.assertIn("python3 no\n", p.stdout.decode())      # no Wazuh 5.0.0 Python there, and python3 is too old
+        py5 = fakehost.write(os.path.join(self.lab.v4root, "var", "wazuh-manager", "framework", "python", "bin", "python3"),
+                             "#!/bin/sh\n", 0o755)
+        p = subprocess.run(["bash", remote, "facts"], env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        self.assertIn("python3 yes\n", p.stdout.decode())
+        buf = io.BytesIO()
+        with tarfile.open(fileobj=buf, mode="w:gz") as t:
+            ti = tarfile.TarInfo("migrate.sh")
+            t.addfile(ti, io.BytesIO(b""))
+        p = subprocess.run(["bash", remote, "push"], env=env, input=buf.getvalue(), stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        self.assertEqual(p.returncode, 0, p.stdout.decode())
+        self.assertEqual(os.readlink(os.path.join(self.lab.tmp, "wm", "node", "bin", "python3")), py5)
+
+
+class AChangedIndexerPasswordIsFoundBeforeTheStop(_ScreensLab):
+    """The indexer's admin password in wazuh-install-files.tar is the install's; one changed since passed every check,
+    Wazuh 4.x was stopped, then the dashboards export failed with HTTP 401. It is tried before the stop now, and the
+    refusal names the variable that gives the current one."""
+
+    def test_a_changed_password_stops_nothing_and_the_variable_works(self):
+        self.lab.set_world(lambda w: w["v4"].__setitem__("admin_password", "a-changed-admin-password"))
+        rc, out = self.lab.export("--passphrase-file", self.pf)
+        self.assertEqual(rc, 2, out)
+        self.assertIn("Not started: the Wazuh 4.x indexer refuses the admin password in ", out)
+        self.assertIn("(it keeps the one of the install: was it changed since?). Give the current one: sudo "
+                      "V4_INSTALL_FILES_TAR=%s V4_INDEXER_ADMIN_PASSWORD='PASSWORD' " % self.lab.env(self.lab.v4root)["V4_INSTALL_FILES_TAR"], out)
+        self.assertIn("Wazuh 4.x still runs.", out)
+        self.assertNotIn("systemctl stop", self.calls4())
+        self.assertNotIn("a-changed-admin-password", out)
+        rc, out = self.lab.export("--passphrase-file", self.pf, V4_INDEXER_ADMIN_PASSWORD="a-changed-admin-password")
+        self.assertEqual(rc, 0, out)
+        self.assertIn("V4_INDEXER_ADMIN_PASSWORD='PASSWORD' ./wazuh-migrate.sh export", guide("export"))
+
+    def test_the_password_of_the_install_still_passes(self):   # guard
+        f, out = self.export()
+        self.assertEqual(self.stopped4(), ["filebeat", "wazuh-manager"])
+
+    def test_the_command_given_keeps_the_install_files_the_person_named(self):
+        """The person gave V4_INSTALL_FILES_TAR (a copy elsewhere); the command the refusal gave dropped it, so
+        it read /root/wazuh-install-files.tar. The command keeps it, quoted for the shell, and works as printed."""
+        import shlex
+        self.lab.set_world(lambda w: w["v4"].__setitem__("admin_password", "a-changed-admin-password"))
+        tar = os.path.join(self.lab.tmp, "a copy", "wazuh-install-files.tar")
+        os.makedirs(os.path.dirname(tar))
+        shutil.copy(self.lab.env(self.lab.v4root)["V4_INSTALL_FILES_TAR"], tar)
+        rc, out = self.lab.export("--passphrase-file", self.pf, V4_INSTALL_FILES_TAR=tar)
+        self.assertEqual(rc, 2, out)
+        m = re.search(r"Give the current one: (sudo .*? export)\. ", out)
+        self.assertTrue(m, out)
+        words = shlex.split(m.group(1))
+        given = dict(w.split("=", 1) for w in words if "=" in w)
+        self.assertEqual(given, {"V4_INSTALL_FILES_TAR": tar, "V4_INDEXER_ADMIN_PASSWORD": "PASSWORD"}, m.group(1))
+        given["V4_INDEXER_ADMIN_PASSWORD"] = "a-changed-admin-password"
+        rc, out = self.lab.export("--passphrase-file", self.pf, **given)
+        self.assertEqual(rc, 0, out)
+
+
+class ChecksBeforeTheStop(_Lab_2):
+    """Run as another user, the export stopped at "mkdir: cannot create directory '/root'"; a passphrase file under 12
+    characters was refused only at the seal, after Wazuh 4.x was stopped and copied. Both are said first now."""
+
+    def test_a_short_passphrase_file_stops_nothing(self):
+        short = self.lab.passfile("eleven-char")
+        rc, out = self.lab.export("--passphrase-file", short)
+        self.assertEqual(rc, 2, out)
+        self.assertIn("is shorter than 12 characters: use a longer one", out)
+        self.assertNotIn("systemctl stop", open(os.path.join(self.lab.v4root, "fake", "calls.log")).read())
+
+    @unittest.skipIf(os.geteuid() == 0, "run as root: the check passes")
+    def test_another_user_is_told_to_run_it_as_root(self):
+        stubs = os.path.join(self.lab.tmp, "pkg")
+        fakehost.write(os.path.join(stubs, "dpkg-query"), "#!/bin/sh\necho 'installed 4.14.1-1'\n", 0o755)
+        fakehost.write(os.path.join(stubs, "apt-get"), "#!/bin/sh\nexit 0\n", 0o755)
+        env = {k: v for k, v in os.environ.items() if k not in ("WM_ROOT", "WAZUH_MIGRATE_HOME")}
+        env["PATH"] = stubs + ":" + os.environ["PATH"]
+        p = subprocess.run(["bash", os.path.join(SRC, "migrate.sh"), "export"], env=env, stdin=subprocess.DEVNULL,
+                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=60, cwd=self.lab.tmp)
+        out = p.stdout.decode()
+        self.assertEqual(p.returncode, 2, out)
+        self.assertEqual(out.strip(), "Not started: run the export as root (sudo %s export). Nothing was changed."
+                         % os.path.join(SRC, "migrate.sh"))

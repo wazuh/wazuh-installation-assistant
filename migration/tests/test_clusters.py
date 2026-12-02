@@ -1151,3 +1151,23 @@ class TheQuestionsOfOneRunAreCountedTogether(unittest.TestCase):
         self.assertIn("Question 2 of 2: how this host reaches the other nodes over SSH", second)
         self.assertNotIn("of 1", first + second)
         self.assertEqual(NF_6.cmd_ssh_open(self.inv, self.dec), 1)          # answered: nothing more to count
+
+
+class SameHostsClusterHasNothingToPoint(_C):
+    """A cluster migrated on the same hosts: the agents dial the managers' own addresses and come back by themselves, but
+    the import said "Your agents are registered: you can point them to Wazuh 5.0.0 now" (the same-address test ran on an
+    all-in-one only). On a cluster it now takes the Wazuh 5.0.0 managers' names and addresses too."""
+
+    def run_with_dials(self, dials):
+        self.lab.world_set("v4", "dials", dials)
+        f, _ = self.export()
+        return self.import_ok(f)
+
+    def test_agents_on_the_managers_addresses_are_not_told_to_point(self):
+        out = self.run_with_dials({"001": ["198.51.100.10"], "002": ["worker-5"], "003": ["198.51.100.11"]})
+        self.assertNotIn("you can point them to Wazuh 5.0.0 now", out)
+        self.assertNotIn("point the address they use to its managers", out)
+
+    def test_an_agent_on_another_address_still_is(self):   # guard: a load balancer or the old hosts
+        out = self.run_with_dials({"001": ["198.51.100.10"], "002": ["lb.example.com"], "003": ["198.51.100.11"]})
+        self.assertIn("you can point them to Wazuh 5.0.0 now", out)

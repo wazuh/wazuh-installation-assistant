@@ -11,7 +11,12 @@ The tool migrates to Wazuh 5.0.0 only. See [Supported versions](migration.md#sup
 On the Wazuh 4.x machine and on the Wazuh 5.0.0 machine:
 
 - bash, Python 3.8 or later (its standard library is enough) and gpg. Ubuntu 22.04 and 24.04, Red Hat Enterprise
-  Linux 9 and Amazon Linux 2023 have them by default.
+  Linux 9 and Amazon Linux 2023 have them by default. Where `python3` is older, the tool uses a `python3.8` to
+  `python3.13` it finds, or the Python the Wazuh manager includes (Wazuh 4.14: Python 3.10), so the export works with
+  nothing to install. If it finds none, it stops before it changes anything. Install one, then run the same command:
+  - Red Hat Enterprise Linux 8, Rocky Linux 8 or AlmaLinux 8 (`python3` is 3.6): `sudo dnf install python39`
+  - Amazon Linux 2 (`python3` is 3.7): `sudo amazon-linux-extras install python3.8`
+  - CentOS 7 (`python3` is 3.6): there is no package of a newer Python; the tool uses the Wazuh 4.x manager's own.
 - Root access. Every command of the tool runs as root.
 
 On the Wazuh 4.x machine:
@@ -26,8 +31,8 @@ On a cluster, also:
 
 - On the master: ssh (OpenSSH 7.6 or later), and an SSH user and key that reach the other nodes (root, or a user who
   can use sudo without a password).
-- On the other nodes: bash and base64. On the Wazuh 5.0.0 workers, Python 3 (when there is none, the tool uses the one
-  Wazuh 5.0.0 includes).
+- On the other nodes: bash and base64. On the Wazuh 5.0.0 workers, Python 3.8 or later (when there is none, the tool
+  uses the one Wazuh 5.0.0 includes).
 
 The tool carries what else it needs inside its one file:
 
@@ -43,7 +48,8 @@ The tool carries what else it needs inside its one file:
   free disk space. See [Requirements](../../ref/getting-started/requirements.md).
 - **Ports.** The 4.x agents connect on `1514/tcp`, and enroll on `1515/tcp`. The agents upgraded to Wazuh 5.0.0 connect and
   enroll on `1517/tcp`. Open the three ports to the agents on the Wazuh manager 5.0.0 nodes, once the import is done
-  (see [Install Wazuh 5.0.0](./install-5x.md)).
+  (see [Install Wazuh 5.0.0](./install-5x.md)). A load balancer, proxy or firewall in front of the Wazuh manager 5.0.0
+  nodes must forward `1514`, `1515` and `1517` to them: without `1517`, the agents behind it are not upgraded.
 - **Agent address.** Every 4.x agent connects to the address in `<client><server><address>` of its `ossec.conf`. The
   Wazuh manager 5.0.0 must be reachable at that address, or you change it on every agent. Once upgraded, a Wazuh 5.0.0 agent also
   checks that this address is in the certificate of the Wazuh manager. On an all-in-one host, the certificate has the
@@ -112,7 +118,9 @@ changed", get the file again.
 
 ## Choose where Wazuh 5.0.0 goes
 
-You can install Wazuh 5.0.0 in two ways. The tool works with both.
+You can install Wazuh 5.0.0 in two ways. The tool works with both. Either way, one Wazuh 4.x deployment goes into one
+Wazuh 5.0.0: bringing two different Wazuh 4.x deployments together in one Wazuh 5.0.0 is not supported (their agent IDs,
+settings and Server API users would replace one another).
 
 - **New machines.** Wazuh 4.x stays on its machines. You can start it again after the export, and export again just
   before you switch it off (see [Export again before you switch Wazuh 4.x off](export-again.md)). Plan how the agents

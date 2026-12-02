@@ -659,7 +659,7 @@ def raise_limit(st, value):
     conf = yaml.safe_load(open(st.saved_yaml, "rb").read()) or {}
     live = yaml.safe_load(cur) if cur.strip() else None
     if ((live or {}).get("access") or {}).get("max_request_per_minute") == value:
-        log("limit: already raised to %s by an earlier run" % value)
+        log("limit: already raised to %s by an earlier run" % ("0: no limit" if value == 0 else value))
         st.data.setdefault("limit", {}).update(raised_to=value, state="raised")
         st.save()
         return 0.0
@@ -671,7 +671,7 @@ def raise_limit(st, value):
     st.data["limit"]["state"] = "raised"
     st.save()
     st.journal(action="limit_raise", value=value)
-    return restart_manager(st, "limit raised to %s" % value)
+    return restart_manager(st, "limit raised to %s" % ("0: no limit" if value == 0 else value))     # 0 is the Server API's "no limit"
 
 
 def put_back_yaml(st):

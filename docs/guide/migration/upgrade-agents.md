@@ -52,7 +52,8 @@ it is not today.
 - The wait names the agents of a later wave too, and why they wait, for example "waiting for 002, 004, then 003,
   after the first agent of the same system".
 - An agent that fails is said when it fails, with why. The agent's own upgrade log, `/var/ossec/logs/upgrade.log` on
-  the agent, has the details.
+  the agent, has the details. "The manager is not reachable at ADDRESS:1517" there means that something between the
+  agent and the managers (a load balancer, proxy or firewall) does not forward port `1517`.
 - While it waits, an import refuses to start and says that the agent upgrade is running.
 
 ### The counts

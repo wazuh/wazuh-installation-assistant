@@ -132,7 +132,9 @@ def import_status(part):
         # retention were said only in the report
         old = num(r"not loaded: (\d+) alert\(s\) of [^;]*?, older than the retention", s)
         if k is not None and old:
-            return "done (%s; %s older than your 4.x retention were not kept)" % (big(k), big(old))
+            # the retention kept: Wazuh 4.x's, the one given, or 365 days when Wazuh 4.x deleted none (not "your 4.x retention")
+            kept = re.search(r"\bkept (\d+ (?:days|hours|minutes))\b", s)
+            return "done (%s; %s older than the retention%s were not loaded)" % (big(k), big(old), " (%s)" % kept.group(1) if kept else "")
     elif part == "archives":
         k = num(r"^(\d+) archived event", s)
     else:
@@ -168,7 +170,10 @@ def cmd_point_now(facts_path, rest):
     """Right after the agents are registered, when the old alerts or archives load next: the agents can be pointed to
     Wazuh 5.0.0 now; nothing to say when they already use this machine's address (Wazuh 5.0.0 on the same machine)."""
     facts = (jload(facts_path, {}) or {}).get("agents") or {}
-    if env("CLUSTER") != "1" and same_address(sorted(facts), facts, env("WM_HOST_ADDRS").split()):
+    here = env("WM_HOST_ADDRS").split()
+    if env("CLUSTER") == "1":      # a cluster on the same hosts: the agents dial the managers' own names and addresses
+        here += managers_here(env("NODES_FILE"))
+    if same_address(sorted(facts), facts, here):
         return 0
     parts = rest.split(",")
     what = " and ".join(w for p, w in (("alerts", "old alerts"), ("archives", "archives")) if p in parts)
@@ -384,6 +389,8 @@ def settings_left(d, names=None):
                 key = fr[0]
                 t = "%s %s not migrated: set %s up again in Wazuh 5.0.0 if you need %s." % (fr[0], "were" if fr[1] else "was",
                                                                                           "them" if fr[1] else "it", "them" if fr[1] else "it")
+            elif section and leaf == "wodle" and names is not None:
+                continue                     # each module has its own line (modules_todo), not "the wodle settings"
             elif section:
                 if names is not None:        # B11 (D1): in the one line of settings to set up again
                     n = "the %s settings" % leaf.replace("_", " ")
@@ -455,6 +462,28 @@ def integration_names(bundle):
                     if m and m.group(1) not in names:
                         names.append(m.group(1))
     return names
+
+
+# the 4.x manager modules with another place in Wazuh 5.0.0 (the agent's inventory, SCA): not named as data sources lost
+MODULES_ELSEWHERE = ("syscollector", "open-scap", "cis-cat")
+
+
+def modules_todo(bundle):
+    """One line per module (<wodle name=...>, not switched off) a Wazuh 4.x manager ran: aws-s3, docker-listener, osquery,
+    command... A Wazuh 5.0.0 manager runs none, so the events of that source stop until an agent runs it."""
+    names = []
+    nd = os.path.join(bundle or "", "nodes")
+    tops = [os.path.join(bundle or "", "v4")] + [os.path.join(nd, w, "v4") for w in (sorted(os.listdir(nd)) if os.path.isdir(nd) else [])]
+    for root, _, files in (x for t in tops for x in os.walk(t)):
+        for f in files:
+            if f == "ossec.conf":
+                text = re.sub(r"<!--.*?-->", "", read(os.path.join(root, f)), flags=re.S)
+                for n, blk in re.findall(r"<wodle\s+name\s*=\s*[\"']([^\"']+)[\"']\s*>(.*?)</wodle>", text, re.S):
+                    if n not in MODULES_ELSEWHERE and n not in names and not re.search(r"<disabled>\s*yes\s*</disabled>", blk):
+                        names.append(n)
+    return ["The %s module ran on your Wazuh 4.x manager and was not migrated: a Wazuh 5.0.0 manager runs no such module, so "
+            "its events are not collected until a Wazuh 5.0.0 agent runs it (the same <wodle name=\"%s\"> block in that agent's "
+            "ossec.conf)." % (n, n) for n in names]
 
 
 def redo_name(setting, bundle):
@@ -588,6 +617,12 @@ def rules_left(d):
     return out
 
 
+def managers_here(nodes_file):
+    """The names and addresses of the Wazuh 5.0.0 managers (master and workers) of the nodes file."""
+    return [str(x) for n in (jload(nodes_file, {}) or {}).get("nodes") or [] if isinstance(n, dict)
+            and n.get("role") in ("master", "worker") for x in (n.get("name"), n.get("address")) if x]
+
+
 def same_address(ids, facts, here):
     """True when every one of these agents used, on Wazuh 4.x, only addresses of this machine (the fleet facts' "dialed"):
     Wazuh 5.0.0 on the same machine as Wazuh 4.x. They connect again by themselves; there is nothing to point."""
@@ -664,6 +699,7 @@ def old_machines_todo(fmt, here):
 
 def agents_todo(cmd, cluster, nodes_file, ip, state, facts_path, here=(), cert=None):
     now = jload(os.path.join(state, "agents.now"))
+    alt = ""     # the other way to point them, with its own command
     facts = (jload(facts_path, {}) or {}).get("agents", {})
     on4x = [i for i in (now or {}).get("never", []) if (facts.get(i) or {}).get("status") == "active"]
     # the agents the "Point" line is about: those not connected yet (every agent when Wazuh 5.0.0 could not be read)
@@ -681,7 +717,12 @@ def agents_todo(cmd, cluster, nodes_file, ip, state, facts_path, here=(), cert=N
         dials = sorted({str(d) for i in pending for d in (facts.get(i) or {}).get("dialed") or []} - {ip} - set(here))
         if dials:
             where = "this machine: move the address they use (%s) to it, for example an Elastic IP, a NAT rule or a DNS " \
-                    "name, or change it on each agent to %s" % (", ".join(dials), ip or "this machine's address")
+                    "name" % ", ".join(dials)
+            # an agent whose address is changed on it is upgraded only when it is named (--agents-moved): the tool cannot
+            # see the change, and the address it knows is not in the certificate
+            moved = sorted(i for i in pending if set(map(str, (facts.get(i) or {}).get("dialed") or [])) & set(dials))
+            alt = "; or change it on each agent to %s, then run: sudo %s import --upgrade-agents --agents-moved %s" % (
+                ip or "this machine's address", cmd, ",".join(moved))
     up = "sudo %s import --upgrade-agents" % cmd
     out = []
     same = not cluster and same_address([i for i in pending if (facts.get(i) or {}).get("status") == "active"] if now is None
@@ -690,7 +731,7 @@ def agents_todo(cmd, cluster, nodes_file, ip, state, facts_path, here=(), cert=N
         if same:
             return ["Your agents already use the address of %s: nothing to change on them. Once they show as connected, "
                     "run: %s" % (where, up)] + windows_line(facts, {}, up)
-        return ["Point your agents to %s; once they show as connected, run: %s" % (where, up)] + windows_line(facts, {}, up)
+        return ["Point your agents to %s; once they show as connected, run: %s%s" % (where, up, alt)] + windows_line(facts, {}, up)
     n4 = len(now.get("on4", [])) + len(now.get("back") or [])
     nd = len(now.get("disconnected", [])) + len(on4x)
     if now.get("off5"):
@@ -704,10 +745,10 @@ def agents_todo(cmd, cluster, nodes_file, ip, state, facts_path, here=(), cert=N
             "s" if n4 and nd == 1 else "", where, "it" if n4 and nd == 1 else "them",
             "it shows as" if n4 and nd == 1 else "they show as", up, " (it upgrades the connected ones too)" if n4 else ""))
     elif nd and not n4:
-        out.append("Point your agents to %s, then run: %s" % (where, up))
+        out.append("Point your agents to %s, then run: %s%s" % (where, up, alt))
     elif nd and n4:
-        out.append("Point the %d agent%s not connected yet to %s, then run: %s (it upgrades the connected ones too)" % (
-            nd, "" if nd == 1 else "s", where, up))
+        out.append("Point the %d agent%s not connected yet to %s, then run: %s (it upgrades the connected ones too)%s" % (
+            nd, "" if nd == 1 else "s", where, up, alt))
     elif n4:
         out.append("Upgrade your agents to Wazuh 5.0.0: %s" % up)
     w = windows_line(facts, now, up)
@@ -764,9 +805,10 @@ def todo_union(home, groups, sel):
     for g in TODO_GROUPS:
         if g.split(".")[0] in sel or g in ("agents.notloaded", "oldhosts"):
             saved[g] = groups.get(g, [])
-        elif g not in saved and groups.get(g):
+        elif (g not in saved or g == "users") and groups.get(g):
             # a part an earlier run loaded and then stopped before its report (a later step failed): its lines are this
-            # run's, never left out
+            # run's, never left out. The users replaced are read from the import's own file (users-replaced.json, kept
+            # until the next users import), so this run's lines are right even over an earlier run's empty ones
             saved[g] = groups[g]
     try:
         write(p, json.dumps(saved, indent=1) + "\n")
@@ -858,6 +900,7 @@ def cmd_import_end(summary_path, *kept):
         redo += [n for n in named if n not in redo]
         if redo:
             todo.append(redo_line(redo))
+        todo += modules_todo(bundle)
         todo += left
         todo += listeners_left(dec)
         todo += enrollment_todo(bundle, home)

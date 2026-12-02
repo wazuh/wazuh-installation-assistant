@@ -431,6 +431,8 @@ def import_saved_objects(ndjson):
                 print(f"import-saved-objects: index pattern {o['id']}: title '{title}' -> '{ARCHIVES_PATTERN}', time field timestamp")
             else:
                 n["skipped_stock"] += 1
+                if not title.startswith("wazuh"):     # a pattern of the person's own indices, which are not migrated: named
+                    print(f"import-saved-objects: index-pattern {o['id']} ({title}) left out: it reads data the migration does not carry")
                 continue    # monitoring, statistics, states: nothing of them is migrated
         elif o.get("type") in ("visualization", "search", "dashboard"):
             reads = {kinds.get(r.get("id"), kinds_5.get(r.get("id"))) for r in o.get("references") or [] if r.get("type") == "index-pattern"}

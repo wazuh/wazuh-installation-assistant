@@ -145,8 +145,9 @@ class ShortScreens(_ScreensLab):
         # The short stop in one sentence
         self.assertEqual(lines[9], "Wazuh 4.x is stopped, so nothing arrives after the copy. %sTo start it again meanwhile, sudo "
                                    "systemctl enable --now wazuh-manager filebeat (then export again just before you switch)." % KEEP_LINE)
-        self.assertRegex(lines[10], r"^Next: copy the file to the Wazuh 5\.0\.0 machine \(keep it safe: it holds your agents' keys\), "
-                                    r"then run there, with the place you copied it to: sudo \S+ import /\S+/wazuh-export-\S+\.tar\.gz\.gpg$")
+        self.assertRegex(lines[10], r"^Next: copy the file to the Wazuh 5\.0\.0 machine, or off this one if Wazuh 5\.0\.0 goes here \(keep it "
+                                    r"safe: it holds your agents' keys\)\. Then run on Wazuh 5\.0\.0, with the place you copied it to: "
+                                    r"sudo \S+ import /\S+/wazuh-export-\S+\.tar\.gz\.gpg$")
         self.assertRegex(lines[11], r"^Details: \S+/export-\d{8}-\d{6}/report\.md$")
         self.assertEqual(len(lines), 12)
         rep = open(lines[11].split(" ", 1)[1]).read()
@@ -288,7 +289,7 @@ class GuideAgent000AndHandUpgradeToken(unittest.TestCase):
     def test_the_guide_says_what_changed(self):
         t = guide()
         self.assertIn("one line updated in place", t)
-        self.assertIn("4,691 older than your\n4.x retention were not kept", t)
+        self.assertIn("4,691 older than the\nretention (90 days) were not loaded", t)
         self.assertIn("uses the name mgr2.acme.lab: change its manager\naddress to 192.0.2.51, then run: sudo ./wazuh-migrate.sh import --upgrade-agents --agents-moved 003", t)
         self.assertIn("Left out by the tool (recommended)", t)
         self.assertIn("The wait's line is said again only when it changes", t)
@@ -1142,8 +1143,9 @@ class TheSameMachineHasNothingToPoint(_ScreensLab):
         rc, out = self.lab.import_(f, "--passphrase-file", self.pf, **SHORT)
         self.assertEqual(rc, 0, out)
         self.assertRegex(out, r"(?m)^  \d\. Point your agents to this machine: move the address they use \(192\.0\.2\.99\) to it, "
-                              r"for example an Elastic IP, a NAT rule or a DNS name, or change it on each agent to \S+, then run: "
-                              r"sudo \S+ import --upgrade-agents$")
+                              r"for example an Elastic IP, a NAT rule or a DNS name, then run: sudo \S+ import --upgrade-agents; "
+                              r"or change it on each agent to \S+, then run: sudo \S+ import --upgrade-agents --agents-moved "
+                              r"\d{3}(,\d{3})*$")
         self.assertNotIn("already use the address", out)
 
     def test_unit_some_connected_and_the_line_goes_after_the_upgrade(self):
@@ -1164,9 +1166,60 @@ class TheSameMachineHasNothingToPoint(_ScreensLab):
         json.dump({"agents": {"001": {"status": "active", "dialed": ["192.0.2.51"]},
                               "002": {"status": "active", "dialed": ["192.0.2.51", "manager.example.com"]}}}, open(facts, "w"))
         out = REPORT.agents_todo("./wazuh-migrate.sh", False, "", "192.0.2.51", st, facts, ["192.0.2.51", "aio"])
-        self.assertTrue(out[0].startswith("Point the 1 agent not connected yet to this machine: move the address they use "
-                                          "(manager.example.com) to it, for example an Elastic IP, a NAT rule or a DNS name, or "
-                                          "change it on each agent to 192.0.2.51, then run:"), out)
+        self.assertEqual(out[0], "Point the 1 agent not connected yet to this machine: move the address they use "
+                                 "(manager.example.com) to it, for example an Elastic IP, a NAT rule or a DNS name, then run: "
+                                 "sudo ./wazuh-migrate.sh import --upgrade-agents (it upgrades the connected ones too); or change "
+                                 "it on each agent to 192.0.2.51, then run: sudo ./wazuh-migrate.sh import --upgrade-agents "
+                                 "--agents-moved 002")
+
+
+class AnAgentWhoseAddressIsChangedIsNamedInTheCommand(unittest.TestCase):
+    """A new host: the "To do later" line and the guide's last step said to change the manager address on each agent,
+    then run plain --upgrade-agents, which refuses such an agent (the tool cannot see the change, and the address it
+    knows is not in the certificate). That way now has its own command, with --agents-moved and the agents' IDs."""
+
+    def todo(self, now):
+        d = tempfile.mkdtemp(prefix="moved-")
+        self.addCleanup(lambda: shutil.rmtree(d, ignore_errors=True))
+        facts = os.path.join(d, "facts.json")
+        json.dump({"agents": {"001": {"status": "never"}, "002": {"status": "active", "dialed": ["192.0.2.10"]},
+                              "003": {"status": "active", "dialed": ["192.0.2.10"]}}}, open(facts, "w"))
+        st = os.path.join(d, "state"); os.makedirs(st)
+        if now is not None:
+            json.dump(now, open(os.path.join(st, "agents.now"), "w"))
+        return REPORT.agents_todo("./wazuh-migrate.sh", False, "", "192.0.2.51", st, facts, ["192.0.2.51", "new5"])
+
+    def test_the_line_gives_both_ways_with_their_commands(self):
+        out = self.todo({"on5": [], "on4": [], "disconnected": ["001", "002", "003"], "never": [], "off5": [], "back": []})
+        self.assertEqual(out[0], "Point your agents to this machine: move the address they use (192.0.2.10) to it, for "
+                                 "example an Elastic IP, a NAT rule or a DNS name, then run: sudo ./wazuh-migrate.sh import "
+                                 "--upgrade-agents; or change it on each agent to 192.0.2.51, then run: sudo ./wazuh-migrate.sh "
+                                 "import --upgrade-agents --agents-moved 002,003")
+        self.assertTrue(REPORT.AGENT_TODO.match("5. " + out[0]))     # replaced by the upgrade's own list afterwards
+
+    def test_without_the_state_of_wazuh_500_too(self):
+        out = self.todo(None)
+        self.assertTrue(out[0].endswith("; once they show as connected, run: sudo ./wazuh-migrate.sh import --upgrade-agents; "
+                                        "or change it on each agent to 192.0.2.51, then run: sudo ./wazuh-migrate.sh import "
+                                        "--upgrade-agents --agents-moved 002,003"), out)
+
+    def test_agents_already_on_this_machine_get_no_such_command(self):   # guard
+        d = tempfile.mkdtemp(prefix="moved-")
+        self.addCleanup(lambda: shutil.rmtree(d, ignore_errors=True))
+        facts = os.path.join(d, "facts.json")
+        json.dump({"agents": {"002": {"status": "active", "dialed": ["192.0.2.51"]}}}, open(facts, "w"))
+        st = os.path.join(d, "state"); os.makedirs(st)
+        json.dump({"on5": [], "on4": [], "disconnected": ["002"], "never": [], "off5": [], "back": []},
+                  open(os.path.join(st, "agents.now"), "w"))
+        out = REPORT.agents_todo("./wazuh-migrate.sh", False, "", "192.0.2.51", st, facts, ["192.0.2.51", "new5"])
+        self.assertNotIn("--agents-moved", " ".join(out))
+
+    def test_the_guide_says_it_in_the_last_step(self):
+        page = guide("all-in-one")
+        step = page[page.index("**Upgrade the agents**"):page.index("**Do what the \"To do later\" list says.**")]
+        self.assertIn("If you changed the manager address on the agents in step 6, name them with `--agents-moved` and "
+                      "their IDs", step)
+        self.assertIn("sudo ./wazuh-migrate.sh import --upgrade-agents --agents-moved 002,003", step)
 
 
 class OnlyARestartAfterTheAgentsIsSaid(_ScreensLab):

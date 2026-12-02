@@ -63,6 +63,13 @@ Wazuh 4.x stays on its host. The export stops only its Wazuh manager and Filebea
     sudo ./wazuh-migrate.sh import --upgrade-agents
     ```
 
+    If you changed the manager address on the agents in step 6, name them with `--agents-moved` and their IDs (the
+    tool cannot see the change); the "To do later" list gives the command with them, for example:
+
+    ```bash
+    sudo ./wazuh-migrate.sh import --upgrade-agents --agents-moved 002,003
+    ```
+
     See [Upgrade the agents](./upgrade-agents.md).
 
 8. **Do what the "To do later" list says.** See [After the migration](#after-the-migration).

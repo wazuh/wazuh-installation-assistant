@@ -20,6 +20,10 @@ alerts while you install Wazuh 5.0.0 and import. Just before you switch Wazuh 4.
 
 The import adds the alerts written in between and any new agent, and duplicates nothing.
 
+Import only exports of the same Wazuh 4.x deployment. Importing the export of a second, different Wazuh 4.x deployment
+into the same Wazuh 5.0.0 is not supported: its agent IDs, settings and Server API users would replace those of the
+first, and its old alerts would mix with the first one's alerts of the same days.
+
 - Parts that did not change since the first import are not loaded again.
 - The answers you gave the first time still stand.
 - Your rules, when they did not change, are left as they are. When they did change, the rules already switched on are
@@ -32,7 +36,7 @@ The import adds the alerts written in between and any new agent, and duplicates 
 
 **Server API users made on Wazuh 5.0.0.** The users part puts the Wazuh 4.x Server API users, roles and policies in
 place of the ones Wazuh 5.0.0 has. A user, role, policy or security rule you made on Wazuh 5.0.0 between two imports
-(or that an import of another Wazuh 4.x brought) is not kept. So make them after the last import, or import the last
+is not kept. So make them after the last import, or import the last
 file without users (`--only` without `users`). Each import keeps the Wazuh 5.0.0 database it replaces,
 `/var/wazuh-manager/api/configuration/security/rbac.db.before-import-<time>` (root only), and names on the screen and in
 "To do later" what it held that the file does not, so nothing goes without a word.

@@ -359,6 +359,11 @@ elif cmd == "run":
         for i in todo:
             st["agents"][i] = {"name": reg[i][0], "state": "skipped", "reason": "could not download the Wazuh v5.0.0 agent package for ubuntu/x86_64"}
         up, todo = [], []
+    for i in [x for x in os.environ.get("FAKE_BELOW_414", "").split() if x in todo]:   # the real planner's 4.14-step words
+        st["agents"][i] = {"name": reg[i][0], "state": "skipped", "reason": "agent is below 4.14: it needs a 4.14 package first, "
+                           "and the manager takes every agent package from your package location (http://mirror/wpk/), which "
+                           "has no 4.14 package for ubuntu/x86_64"}
+        up, todo = [x for x in up if x != i], [x for x in todo if x != i]
     names = dict(x.split(":", 1) for x in os.environ.get("FAKE_NAME_AGENTS", "").split() if ":" in x)
     for i in todo:
         if str(reg[i][2]).startswith("5"):       # E20: on 5.x already (upgraded by hand): as the real preflight, never asked
@@ -371,6 +376,8 @@ elif cmd == "run":
         elif i in os.environ.get("FAKE_UPGRADE_FAIL", "").split():   # E15-cluster: the agent's installer refused (error 2)
             # E17: the real reason, and the event line the real one logs when it happens
             st["agents"][i] = {"name": reg[i][0], "state": "failed", "reason": "the agent reported upgrade result error 2: Upgrade failed; still on Wazuh v4.14.11"}
+            if os.environ.get("FAKE_FAIL_DIALED"):     # the address it dials, which the real planner found in the certificate
+                st["agents"][i].update(dialed=[os.environ["FAKE_FAIL_DIALED"]], warn=[])
             print("[%s] failed: the agent reported upgrade result error 2: Upgrade failed; still on Wazuh v4.14.11" % i)
         elif i in os.environ.get("FAKE_DISCONNECTED", "").split():   # the real planner's words for an agent not connected
             st["agents"][i] = {"name": reg[i][0], "state": "skipped", "reason": "agent is disconnected: a task waits at most "

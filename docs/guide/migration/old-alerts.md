@@ -27,7 +27,7 @@ A month already older than that is not loaded. The import says so, with how many
 alerts' own line:
 
 ```
-  Old alerts    done (97,515; 4,691 older than your 4.x retention were not kept)
+  Old alerts    done (97,515; 4,691 older than the retention (90 days) were not loaded)
 ```
 
 To load them, run the same import again with a longer time:

@@ -1538,3 +1538,35 @@ class PackageLogFilesAreStock(unittest.TestCase):
                     "<only-future-events>no</only-future-events></localfile>",
                     "<syscheck><log_format>audit</log_format><location>/var/log/audit/audit.log</location></syscheck>"):
             self.assertFalse(st.block_is_stock(block(own)), own)
+
+
+class EachManagerModuleHasItsLine(unittest.TestCase):
+    """aws-s3, docker-listener, osquery and command ran on the 4.x manager: the To-do said "the wodle settings were not
+    migrated", not which source nor where it goes. Now one line per module switched on, saying that a Wazuh 5.0.0 agent
+    runs it (a 5.0.0 manager runs none); the modules with another place (syscollector, SCA) and the ones off are not named."""
+
+    CONF = ('<ossec_config><wodle name="aws-s3"><disabled>no</disabled><bucket type="cloudtrail"><name>b</name></bucket></wodle>'
+            '<wodle name="osquery"><disabled>yes</disabled></wodle><wodle name="syscollector"><disabled>no</disabled></wodle>'
+            '<!-- <wodle name="azure-logs"><disabled>no</disabled></wodle> -->'
+            '<wodle name="command"><command>/bin/true</command></wodle></ossec_config>')
+
+    def test_one_line_per_module_on(self):
+        R = helpers.load(os.path.join(SRC, "report.py"), "b26_report_modules", extra_path=SRC)
+        d = tempfile.mkdtemp(prefix="modules-")
+        self.addCleanup(shutil.rmtree, d, True)
+        def write(p, text):
+            os.makedirs(os.path.dirname(p), exist_ok=True)
+            with open(p, "w") as f:
+                f.write(text)
+        write(os.path.join(d, "v4", "config", "ossec.conf"), self.CONF)
+        write(os.path.join(d, "nodes", "worker-1", "v4", "config", "ossec.conf"),
+              '<ossec_config><wodle name="gcp-pubsub"><enabled>yes</enabled></wodle><wodle name="aws-s3"></wodle></ossec_config>')
+        lines = R.modules_todo(d)
+        self.assertEqual([re.match(r"The (\S+) module", l).group(1) for l in lines], ["aws-s3", "command", "gcp-pubsub"])
+        self.assertEqual(lines[0], "The aws-s3 module ran on your Wazuh 4.x manager and was not migrated: a Wazuh 5.0.0 manager "
+                                   "runs no such module, so its events are not collected until a Wazuh 5.0.0 agent runs it (the "
+                                   "same <wodle name=\"aws-s3\"> block in that agent's ossec.conf).")
+        named = []
+        R.settings_left({"settings": {"ossec.conf:/ossec_config[1]/wodle[1]": {"action": "omit", "question": {
+            "option": "/ossec_config/wodle", "allowed": "omit only: Wazuh 5.0.0 has no such section"}}}}, named)
+        self.assertNotIn("the wodle settings", named)

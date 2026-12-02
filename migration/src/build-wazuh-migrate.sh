@@ -124,20 +124,25 @@ wm_extract() { # wm_extract <dir>: the embedded tool, checked against its sha256
     return 1
   fi
   wm_untar "$1/payload.tgz" "$1" || return 1; rm -f "$1/payload.tgz"; }
-wm_py() { # a python3: on the PATH, else the one Wazuh 5.0.0 or Wazuh 4.x includes (WM_ROOT: tests only)
+wm_py() { # a Python 3.8 or later with what the tool uses: python3 on the PATH, else python3.13 to python3.8 there (a
+  # package of that version leaves an older python3, as on RHEL 8), else the one Wazuh 5.0.0 or Wazuh 4.x includes (the
+  # python3 of CentOS 7, RHEL 8 and Amazon Linux 2 is 3.6 or 3.7; WM_ROOT: tests only)
   local p
-  for p in "$(command -v python3 2>/dev/null || true)" "${WM_ROOT:-}/var/wazuh-manager/framework/python/bin/python3" \
-           "${WM_ROOT:-}/var/ossec/framework/python/bin/python3"; do
-    if [ -n "$p" ] && [ -x "$p" ]; then echo "$p"; return 0; fi
+  for p in python3 python3.13 python3.12 python3.11 python3.10 python3.9 python3.8 \
+           "${WM_ROOT:-}/var/wazuh-manager/framework/python/bin/python3" "${WM_ROOT:-}/var/ossec/framework/python/bin/python3"; do
+    case "$p" in /*) [ -x "$p" ] || continue;; *) p=$(command -v "$p" 2>/dev/null) || continue;; esac
+    if "$p" -I -c 'import sys; sys.exit(sys.version_info < (3, 8))' >/dev/null 2>&1 \
+       && "$p" -I -c 'import hashlib, json, sqlite3, ssl, tarfile, zlib' >/dev/null 2>&1; then echo "$p"; return 0; fi
   done
   return 1; }
 wm_untar() { # wm_untar <file.tgz> <dir>: with tar and gzip when the machine has them, else with python3's tarfile
   # (container images and minimal systems can lack tar and gzip). Owner-only modes whatever the archive says (as root,
   # tar keeps the archive's modes by default): the run refuses a tool file its group or others could change, its own
-  # embedded copy included
+  # embedded copy included. -m: the files get the time of the unpacking (the payload is packed at time 0, which tar 1.26
+  # warns about once per file)
   if command -v tar >/dev/null 2>&1 && command -v gzip >/dev/null 2>&1; then
-    WM_UNPACKED=tar; ( umask 077; tar --no-same-permissions -xzf "$1" -C "$2" ); return; fi
-  local py; py=$(wm_py) || { echo "wazuh-migrate.sh: this machine has no tar (with gzip) and no python3 to unpack the tool: install tar and gzip, or python3" >&2; return 1; }
+    WM_UNPACKED=tar; ( umask 077; tar --no-same-permissions -m -xzf "$1" -C "$2" ); return; fi
+  local py; py=$(wm_py) || { echo "wazuh-migrate.sh: this machine has no tar (with gzip) and no python3 to unpack the tool: install tar and gzip, or python3 3.8 or later" >&2; return 1; }
   WM_UNPACKED="python3 ($py; this machine has no tar or gzip)"
   ( umask 077; "$py" -I - "$1" "$2" <<'PY'
 import os, sys, tarfile
@@ -166,7 +171,8 @@ case "${1:-}" in
     d=$(mktemp -d); trap 'rm -rf "$d"' EXIT
     wm_extract "$d" || exit 1
     echo "payload: sha256 $WM_PAYLOAD_SHA256 matches; unpacked with $WM_UNPACKED"
-    py=$(wm_py) || { echo "self-test FAILED: no python3 on this machine (the tool needs Python 3.8 or later)" >&2; exit 1; }
+    py=$(wm_py) || { echo "self-test FAILED: this machine has no Python 3.8 or later to run the tool (the file itself is whole: its sha256 matches). Install a Python 3.8 or later package of this system: migration guide, \"Before you start\"" >&2; exit 1; }
+    echo "python: $py ($("$py" -I -c 'import platform; print(platform.python_version())'))"
     fp=$(wm_fp "$d/src")
     [ "$fp" = "$WM_TOOL_FINGERPRINT" ] || { echo "self-test FAILED: the extracted tool's fingerprint is $fp, not $WM_TOOL_FINGERPRINT" >&2; exit 1; }
     echo "tool: fingerprint $fp matches"
@@ -204,6 +210,9 @@ WM_DIR=$(mktemp -d "$base/.wazuh-migrate.XXXXXX"); chmod 700 "$WM_DIR"; ( umask 
 trap 'rm -rf "$WM_DIR"' EXIT
 trap 'exit 130' INT; trap 'exit 143' TERM; trap 'exit 129' HUP
 wm_extract "$WM_DIR"
+# the tool calls python3: when the one on the PATH is older than 3.8 (or missing), the one wm_py found is put first
+if WM_PY=$(wm_py) && [ "$WM_PY" != "$(command -v python3 2>/dev/null || true)" ]; then
+  mkdir -p "$WM_DIR/bin"; ln -s "$WM_PY" "$WM_DIR/bin/python3"; export PATH="$WM_DIR/bin:$PATH"; fi
 [ ! -f "$WM_DIR/identity/wazuh-migrate-identity.py" ] || export WM_IDENTITY_TOOL="$WM_DIR/identity/wazuh-migrate-identity.py"
 [ ! -d "$WM_DIR/ruleset-tool/rmig" ] || export WM_RMIG_DIR="$WM_DIR/ruleset-tool" WM_RMIG_COMMIT
 export WM_SELF="${WM_SELF:-$0}" WM_ORIGIN_DIR="$(dirname "$WM_FILE")"

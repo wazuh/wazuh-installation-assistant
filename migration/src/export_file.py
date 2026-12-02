@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
 """export_file.py - the one encrypted file of `wazuh-migrate export`, and its opening at `wazuh-migrate import`.
-Python 3.8+, standard library only, and gpg (GnuPG 2.2 or later: installed by default on Ubuntu 22.04 and 24.04, RHEL 9
-and Amazon Linux 2023).
+Python 3.8+, standard library only, and gpg (GnuPG 2.0 or later: installed by default on every system Wazuh supports;
+CentOS 7 and Amazon Linux 2 have 2.0, which lacks the options of 2.1 and 2.2.7 named in Gpg.popen).
 
     export_file.py seal  --bundle DIR --out FILE [--passphrase-file F]
     export_file.py open  --file FILE --into DIR [--only PARTS] [--passphrase-file F]
     export_file.py parts                          the parts and the bundle paths each one carries
-    export_file.py check-passphrase-file F        exit 0 when F may hold the passphrase (else the reason, exit 2)
+    export_file.py check-passphrase-file F        exit 0 when F may hold an export's passphrase, its length included
+                                                  (else the reason, exit 2): the export checks it before it stops 4.x
     export_file.py ask-passphrase [--twice]       ask at the terminal; print it for the run (read through a pipe)
     export_file.py ask-secret PROMPT              one password asked at the terminal, printed the same way (exit 4: no terminal)
     export_file.py seal ... --passphrase-stdin    the passphrase on the first line of standard input
@@ -16,7 +17,7 @@ and Amazon Linux 2023).
 The file is a gzip tar of the export bundle (FORMAT.json first, MANIFEST.sha256 second, then the parts), encrypted with
 gpg's symmetric mode: AES-256, the integrity check gpg calls MDC (a change anywhere in the file makes the opening fail),
 and the passphrase stretched with SHA-512 at gpg's highest iteration count. That packet format (OpenPGP SEIPD version 1)
-is the one every gpg since 2.2 reads, so a file exported on one system opens on any other.
+is the one every gpg since 2.0 writes and reads, so a file exported on one system opens on any other.
 
 The passphrase never reaches the command line, the environment or the disk: it is read at the terminal (twice at
 export) or from --passphrase-file (a file of the user running the tool, not readable by anyone else), and handed to gpg
@@ -249,6 +250,7 @@ class Gpg:
         os.makedirs(work, mode=0o700, exist_ok=True)
         self.home = tempfile.mkdtemp(prefix=".g", dir=work)      # short: gpg-agent's socket path has a length limit
         os.chmod(self.home, 0o700)
+        self.version = gpg_version()
 
     def popen(self, args, passphrase, **kw):
         r, w = os.pipe()
@@ -256,8 +258,12 @@ class Gpg:
             os.write(w, passphrase.encode("utf-8") + b"\n")
         finally:
             os.close(w)
-        cmd = ["gpg", "--homedir", self.home, "--batch", "--no-tty", "--quiet", "--no-options", "--pinentry-mode", "loopback",
-               "--passphrase-fd", str(r), "--no-symkey-cache", "--no-auto-key-retrieve"] + args
+        # gpg 2.0 refuses the options it does not know ("invalid option"): --pinentry-mode and --no-auto-key-retrieve came
+        # with 2.1, --no-symkey-cache with 2.2.7. 2.0 takes the passphrase from the pipe without them and caches nothing
+        v = self.version or (9, 9, 9)
+        cmd = ["gpg", "--homedir", self.home, "--batch", "--no-tty", "--quiet", "--no-options"] \
+            + (["--pinentry-mode", "loopback"] if v >= (2, 1) else []) + ["--passphrase-fd", str(r)] \
+            + (["--no-symkey-cache"] if v >= (2, 2, 7) else []) + (["--no-auto-key-retrieve"] if v >= (2, 1) else []) + args
         env = {k: v for k, v in os.environ.items() if k in ("PATH", "LANG", "LC_ALL", "HOME")}
         env["LC_ALL"] = "C"        # gpg's messages are read below
         try:
@@ -274,6 +280,16 @@ class Gpg:
             os.rmdir(os.path.dirname(self.home))      # the folder of the key directories, when nothing else is in it
         except OSError:
             pass
+
+
+def gpg_version():
+    """(major, minor, patch) of the gpg on the PATH, or None when its first line names none."""
+    try:
+        out = subprocess.run(["gpg", "--version"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL).stdout.decode(errors="replace")
+    except OSError:
+        return None
+    m = re.search(r"(\d+)\.(\d+)\.(\d+)", (out.splitlines() or [""])[0])
+    return tuple(int(x) for x in m.groups()) if m else None
 
 
 ENCRYPT = ["--symmetric", "--cipher-algo", "AES256", "--s2k-mode", "3", "--s2k-digest-algo", "SHA512", "--s2k-count",
@@ -650,6 +666,7 @@ def main(argv):
             why = check_passphrase_file(a.path)
             if why:
                 raise Refused(why)
+            get_passphrase(a.path, twice=True)      # the length too (it was found only at the seal, after the stop)
             return 0
         if a.cmd == "selftest":
             return selftest(a.work)
