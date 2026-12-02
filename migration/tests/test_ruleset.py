@@ -9,6 +9,7 @@ import json
 import contextlib
 import os
 import pty
+import re
 import shutil
 import subprocess
 import sys
@@ -756,3 +757,82 @@ class OneToDoLinePerRuleLeftOut(unittest.TestCase):
             "which Wazuh 5.0.0 does not have. Set it up again in Wazuh 5.0.0 if you need it.",
             "Rule 100700 was not migrated: it builds on the Wazuh 4.x decoder sshd, which Wazuh 5.0.0 does not have. Set it up "
             "again in Wazuh 5.0.0 if you need it."])
+
+
+class WhatTheRulesDoDifferentlyIsSaid(_ScreensLab):
+    """Experience: a parent rule and its child both gave a finding for one event (12 events, 20 findings) while the
+    import said "2 rule(s) gave the same alerts as on 4.x"; a decoder's own fields were not kept and titles showed
+    <field>. Only the ruleset tool's full report said either. Now the check counts a rule whose events also gave another
+    rule's finding apart, and the plain report and To do later say both, with what to do; a field mapped in the decisions
+    file afterwards is converted and loaded by the next run of the same file. The conversion is the ruleset tool's."""
+    FAKE = {"FAKE_RMIG_SHADOW": "1", "FAKE_RMIG_NOTSTORED": "1", "NX_PROMPT": "", "NX_QUIET": "1"}
+
+    def test_the_words_the_report_and_the_todo(self):
+        os.makedirs(os.path.join(self.lab.rmig, "rmig", "data"), exist_ok=True)
+        with open(os.path.join(self.lab.rmig, "rmig", "data", "wcs-fields.csv"), "w") as h:
+            h.write("ECS_Version,Indexed,Field_Set,Field,Type\n9,true,event,event.action,keyword\n")
+        f, _ = self.export()
+        rc, out = self.lab.import_(f, "--passphrase-file", self.pf, **self.FAKE)
+        self.assertEqual(rc, 0, out)
+        rep = open(self.home5("report.md")).read()
+        self.assertNotIn("2 rule(s) gave the same alerts as on 4.x", rep)
+        self.assertIn("1 rule(s) gave the same alerts as on 4.x, 1 gave them plus a finding of another of your rules for the "
+                      "same events (a parent rule: see the ruleset report), 0 did not", rep)
+        self.assertRegex(out, r"(?m)^  Your rules +done \(2, switched on\)$")
+        self.assertIn("Wazuh 5.0.0 gives a finding for every rule that matches an event, where Wazuh 4.x gave one alert, from the "
+                      "deepest rule: the events of rule 100101 also give a finding of rule 100100, with the parent rule's level.", out)
+        self.assertIn("Some fields of your decoders are not kept on Wazuh 5.0.0 (decoder uxapp: uxaction, uxresult)", out)
+        self.assertIn("--only ruleset (migration guide, \"Fields of your decoders that are not kept\")", out)
+        plain = open(self.home5("reports", "ruleset-report.md")).read()
+        self.assertIn("## Parent rules give findings of their own", plain)
+        self.assertIn("the events of rule 100101 also gave a finding of rule 100100", plain)
+        self.assertIn("## Fields of your decoders that are not kept", plain)
+        self.assertIn("decoder uxapp: uxaction, uxresult", plain)
+        fields = self.home5("reports", "wazuh-5.0.0-fields.csv")
+        self.assertIn("event.action", open(fields).read())            # the field names, where the person finds them
+        self.assertIn("the field names are in %s" % fields, out)
+
+    def test_a_field_mapped_afterwards_is_loaded_by_the_next_run(self):
+        f, _ = self.export()
+        rc, out = self.lab.import_(f, "--passphrase-file", self.pf, **self.FAKE)
+        self.assertEqual(rc, 0, out)
+        dec = self.home5("decisions.json")
+        d = json.load(open(dec))
+        d["ruleset"]["fields"]["uxaction"].update(action="map", wcs="event.action")
+        json.dump(d, open(dec, "w"), indent=1)
+        rc, out = self.lab.import_(f, "--passphrase-file", self.pf, "--only", "ruleset", **self.FAKE)
+        self.assertEqual(rc, 0, out)
+        logs = os.path.join(self.home5("logs"))
+        last = sorted(x for x in os.listdir(logs) if re.fullmatch(r"run-\d+\.log", x))[-1]
+        self.assertIn("they are converted and loaded again", open(os.path.join(logs, last)).read())
+        self.assertIn("Some fields of your decoders are not kept on Wazuh 5.0.0 (decoder uxapp: uxresult)", out)
+        self.assertEqual(json.load(open(os.path.join(self.home5("work", "ruleset-migration"), "decisions.json")))["fields"]["uxaction"]["wcs"],
+                         "event.action")
+        rc, out = self.lab.import_(f, "--passphrase-file", self.pf, "--only", "ruleset", **self.FAKE)
+        self.assertEqual(rc, 0, out)
+        last = sorted(x for x in os.listdir(logs) if re.fullmatch(r"run-\d+\.log", x))[-1]
+        self.assertNotIn("they are converted and loaded again", open(os.path.join(logs, last)).read())   # nothing changed since
+
+
+class RulesWazuhRefusesAreNeverSaidLoaded(_ScreensLab):
+    """Wazuh 5.0.0 refused an integration of the migrated rules (a CDB list over its size limit): the ruleset tool set it
+    aside, its rules were gone, and the screen said the rules were loaded. The rules line says "except", and "To do
+    later" names the rules, Wazuh 5.0.0's message and what to do."""
+
+    def test_the_refusal_is_said_on_screen_and_in_to_do(self):
+        f, _ = self.export()
+        rc, out = self.lab.import_(f, "--passphrase-file", self.pf, FAKE_RMIG_SET_ASIDE="wazuh-local-rules",
+                                   FAKE_RMIG_REPRODUCED="1", FAKE_RMIG_NO_SAMPLE="1", NX_PROMPT="", NX_QUIET="0")
+        self.assertEqual(rc, 0, out)
+        self.assertIn("except 2 rule(s) of wazuh-local-rules, which Wazuh 5.0.0 refused (see To do later)", out)
+        rep = open(self.home5("report.md")).read()
+        self.assertIn("Wazuh 5.0.0 refused 2 of your rules (100100, 100101), of wazuh-local-rules, so they are not on Wazuh "
+                      "5.0.0. Its message: Request body exceeds maximum allowed size of 50000 bytes for type 'kvdb'.", rep)
+
+    def test_nothing_is_said_when_nothing_was_refused(self):
+        """guard"""
+        f, _ = self.export()
+        rc, out = self.lab.import_(f, "--passphrase-file", self.pf, FAKE_RMIG_REPRODUCED="1", FAKE_RMIG_NO_SAMPLE="1", NX_PROMPT="", NX_QUIET="0")
+        self.assertEqual(rc, 0, out)
+        self.assertNotIn("which Wazuh 5.0.0 refused", out)
+        self.assertNotIn("Wazuh 5.0.0 refused", open(self.home5("report.md")).read())

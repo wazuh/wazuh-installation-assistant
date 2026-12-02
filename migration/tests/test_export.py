@@ -9,6 +9,7 @@ import json
 import os
 import re
 import shutil
+import ssl
 import subprocess
 import sys
 import tarfile
@@ -481,7 +482,8 @@ class Export(_Lab_2):
         rc, out = self.lab.export("--passphrase-file", self.pf, V4_INSTALL_FILES_TAR="")
         self.assertEqual(rc, 2, out)
         self.assertNotIn("QUESTION: Where is wazuh-install-files.tar", out)
-        self.assertIn("(or the file's place: V4_INSTALL_FILES_TAR=/path)", out)
+        self.assertIn("(or the file's place: V4_INSTALL_FILES_TAR=/path; the 4.x installation assistant writes it in the folder "
+                      "where you ran it", out)
         rc, out = self.lab.export("--passphrase-file", self.pf, V4_INSTALL_FILES_TAR=os.path.join(self.lab.tmp, "elsewhere.tar"))
         self.assertEqual(rc, 0, out)
         self.assertIn("Export finished.", out)
@@ -1005,7 +1007,8 @@ class ExportWithoutInstallFiles(_Lab_2):
         self.assertIn("Not started: this machine has no wazuh-install-files.tar, so the tool cannot read the Wazuh 4.x password of "
                       "the indexer's admin user (V4_INDEXER_ADMIN_PASSWORD) and the Server API user wazuh (V4_API_PASSWORD): run "
                       "the export in a terminal, where it asks for it, or give it in the variable named (or the file's place: "
-                      "V4_INSTALL_FILES_TAR=/path)", out)
+                      "V4_INSTALL_FILES_TAR=/path; the 4.x installation assistant writes it in the folder where you ran it, "
+                      "such as /home/<user>/wazuh-install/; to find it: sudo find / -name wazuh-install-files.tar)", out)
         self.assertNotIn("systemctl stop", open(os.path.join(self.lab.v4root, "fake", "calls.log")).read())
         rc, out = self.lab.export("--passphrase-file", self.pf, V4_INDEXER_ADMIN_PASSWORD="fake-v4-admin-password",
                                   V4_API_PASSWORD="fake-v4-api-password", **self.NO_TAR)
@@ -1017,8 +1020,9 @@ class ExportWithoutInstallFiles(_Lab_2):
                                [(r"Password of the Wazuh 4\.x Server API user wazuh: ", "not-the-password"),
                                 (r"Password of the Wazuh 4\.x Server API user wazuh: ", "fake-v4-api-password")], **self.NO_TAR)
         self.assertEqual(rc, 0, out)
-        self.assertIn("This machine has no wazuh-install-files.tar (the file the Wazuh 4.x installation assistant writes), so the "
-                      "tool asks for the Wazuh 4.x passwords it cannot read. They are used by this run only and written nowhere.", out)
+        self.assertIn("This machine has no wazuh-install-files.tar in the current folder, /root or the users' homes (the file the "
+                      "Wazuh 4.x installation assistant writes, in the folder where it ran), so the tool asks for the Wazuh 4.x "
+                      "passwords it cannot read. They are used by this run only and written nowhere.", out)
         self.assertNotIn("indexer user admin", out)              # Filebeat's settings gave it
         self.assertEqual(out.count("Not accepted: type it again."), 1)
         self.assertNotIn("fake-v4-api-password", out)
@@ -1034,6 +1038,52 @@ class ExportWithoutInstallFiles(_Lab_2):
         rc, out = self.lab.export("--passphrase-file", self.pf)
         self.assertEqual(rc, 0, out)
         self.assertNotIn("Password of", out)
+
+    def _tar_at(self, where):
+        d = os.path.join(self.lab.tmp, "hand", "wazuh-install-files")
+        write(os.path.join(d, "wazuh-passwords.txt"), "  indexer_username: 'admin'\n  indexer_password: 'fake-v4-admin-password'\n"
+                                                     "  api_username: 'wazuh'\n  api_password: 'fake-v4-api-password'\n")
+        tar = os.path.join(self.lab.v4root, where, "wazuh-install-files.tar")
+        os.makedirs(os.path.dirname(tar), exist_ok=True)
+        subprocess.run(["tar", "-cf", tar, "-C", os.path.dirname(d), "wazuh-install-files"], check=True)
+        os.chmod(tar, 0o600)
+        return tar
+
+    def test_the_file_where_the_assistant_left_it_in_a_home_is_found(self):
+        """Experience: the 4.x assistant left the file in /home/ubuntu/wazuh-install/ (the folder it ran in); the export
+        looked only in the current folder and /root and asked for it. The users' homes are looked in too, the file found
+        is taken and named."""
+        tar = self._tar_at("home/ubuntu/wazuh-install")
+        rc, out = self.lab.export("--passphrase-file", self.pf, **self.NO_TAR)
+        self.assertEqual(rc, 0, out)
+        self.assertNotIn("Password of", out)
+        self.assertNotIn("This machine has no wazuh-install-files.tar", out)
+        log = "".join(open(os.path.join(r, x)).read() for r, _, fs in os.walk(self.lab.home(self.lab.v4root)) for x in fs if x.startswith("run-"))
+        self.assertIn("The 4.x installation files: taken from %s (not in the current folder or /root)." % tar, log)
+
+    def test_the_question_names_root_once_and_says_where_the_file_usually_is(self):
+        nf = helpers.load(os.path.join(helpers.SRC, "next_flow.py"), "next_flow_b28_inputs")
+        d = tempfile.mkdtemp(prefix="b28-inputs-")
+        self.addCleanup(shutil.rmtree, d, True)
+        dec = os.path.join(d, "decisions.json")
+        with mock.patch.dict(os.environ, {"WM_ROOT": d}), contextlib.redirect_stdout(io.StringIO()):
+            rc = nf.cmd_inputs(dec, "V4_INSTALL_FILES_TAR=/root/wazuh-install-files.tar")
+        self.assertEqual(rc, 3)
+        q = nf.flow_entry(nf.load(dec), "inputs", "V4_INSTALL_FILES_TAR")["question"]
+        self.assertEqual(q.count("/root"), 1, q)
+        self.assertIn("The 4.x installation assistant writes it in the folder where you ran it, such as "
+                      "/home/<user>/wazuh-install/. To find it: sudo find / -name wazuh-install-files.tar", q)
+        # two homes hold one: the first is taken, the other named
+        for h in ("alice", "bob/wazuh-install"):
+            os.makedirs(os.path.join(d, "home", h))
+            open(os.path.join(d, "home", h, "wazuh-install-files.tar"), "w").write("x")
+            os.chmod(os.path.join(d, "home", h, "wazuh-install-files.tar"), 0o600)
+        out = io.StringIO()
+        with mock.patch.dict(os.environ, {"WM_ROOT": d}), contextlib.redirect_stdout(out):
+            rc = nf.cmd_inputs(dec, "V4_INSTALL_FILES_TAR=/root/wazuh-install-files.tar")
+        self.assertEqual(rc, 0, out.getvalue())
+        self.assertIn("V4_INSTALL_FILES_TAR=" + os.path.join(d, "home", "alice", "wazuh-install-files.tar"), out.getvalue())
+        self.assertIn("also found: " + os.path.join(d, "home", "bob", "wazuh-install", "wazuh-install-files.tar"), out.getvalue())
 
     def test_a_question_left_open_about_the_file_is_dropped_once_it_is_there(self):
         """A run stopped (Ctrl-C) at "where is wazuh-install-files.tar" left the question open; the person then put the
@@ -1158,3 +1208,143 @@ class ChecksBeforeTheStop(_Lab_2):
         self.assertEqual(p.returncode, 2, out)
         self.assertEqual(out.strip(), "Not started: run the export as root (sudo %s export). Nothing was changed."
                          % os.path.join(SRC, "migrate.sh"))
+
+
+MH_B29E = helpers.load(os.path.join(SRC, "mig_helper.py"), "b29_mig_helper_export", extra_path=SRC)
+DUMP_B29 = helpers.load(os.path.join(SRC, "dump.py"), "b29_dump", extra_path=SRC)
+
+
+class TheIndexerIsCheckedBeforeTheStop(_ScreensLab):
+    """The 4.x indexer did not answer: the export passed its checks, stopped and disabled Wazuh 4.x, then failed at its
+    first indexer step. "No answer" refuses before the stop now, while Wazuh 4.x still runs."""
+
+    def test_an_indexer_that_does_not_answer_stops_nothing(self):
+        rc, out = self.lab.export("--passphrase-file", self.pf, FAKE_IDX4_DOWN="1")
+        self.assertEqual(rc, 2, out)
+        self.assertIn("Not started: the Wazuh 4.x indexer at https://", out)
+        self.assertIn("does not answer, and the parts to export read it.", out)
+        self.assertIn("Wazuh 4.x still runs.", out)
+        self.assertNotIn("systemctl stop", self.calls4())
+        self.assertEqual(self.stopped4(), [])
+
+    def test_an_export_without_the_indexer_parts_does_not_ask_it(self):
+        """guard"""
+        rc, out = self.lab.export("--passphrase-file", self.pf, "--only", "agents,settings,ruleset", FAKE_IDX4_DOWN="1")
+        self.assertEqual(rc, 0, out)
+
+
+class TheApiPortComesFromItsSettings(_ScreensLab):
+    """The 4.x Server API was called on port 55000 whatever its api.yaml said: an export of a 4.x whose API listens
+    elsewhere could not run."""
+
+    def test_the_port_of_api_yaml_is_used(self):
+        p = os.path.join(self.lab.v4root, "var", "ossec", "api", "configuration", "api.yaml")
+        open(p, "a").write("\nport: 55001\n")
+        f, out = self.export()
+        self.assertEqual(open(os.path.join(self.lab.v4root, "fake", "fleet-facts-api")).read(), "https://localhost:55001")
+
+    def test_the_login_check_uses_it(self):
+        seen = []
+        with mock.patch.object(MH_B29E, "http", lambda m, url, **k: (seen.append(url), (200, b"x"))[1]), \
+                mock.patch.dict(os.environ, {"API4_URL": "https://localhost:55001"}), contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(MH_B29E.login_check("api"), 0)
+        self.assertEqual(seen, ["https://localhost:55001/security/user/authenticate?raw=true"])
+
+    def test_without_a_port_it_is_55000(self):
+        """guard"""
+        f, out = self.export()
+        self.assertEqual(open(os.path.join(self.lab.v4root, "fake", "fleet-facts-api")).read(), "https://localhost:55000")
+
+
+class TheClusterIndexerIsChecked(unittest.TestCase):
+    """A cluster export sent the 4.x indexer's admin password to the indexer node with no certificate check (curl -k,
+    dump.py --insecure), while the deployment's CA was at hand. With that CA, the node's certificate is checked."""
+
+    def setUp(self):
+        self.sh = helpers.Shell(os.path.join(SRC, "migrate.sh"), stop_marker="###### main\n")
+        self.addCleanup(self.sh.close)
+        lib = open(self.sh.lib).read()
+        open(self.sh.lib, "w").write("set -- __step\n" + lib)
+        self.ca = os.path.join(self.sh.tmp, "root-ca.pem")
+        open(self.ca, "w").write("ca\n")
+        self.helper = os.path.join(self.sh.tmp, "helper.py")
+        open(self.helper, "w").write("import sys\nprint('HELPER ' + ' '.join(sys.argv[1:]))\n")
+        self.sh.stub("curl", 'echo "CURL $*"')
+
+    def run_(self, code, ca=True):
+        pre = 'HELPER=%s; IDX_HOST=10.0.0.9; MIG_IDX_URL=https://10.0.0.9:9200; MIG_REMOTE_CA=%s; V4_INDEXER_ADMIN_PASSWORD=x\n' % (
+            self.helper, self.ca if ca else os.path.join(self.sh.tmp, "none.pem"))
+        return self.sh.run(pre + code)
+
+    def test_idx4_reads_through_the_ca(self):
+        rc, out = self.run_("idx4 GET /_cluster/health")
+        self.assertIn("HELPER idx4-get /_cluster/health", out)
+        self.assertNotIn("CURL", out)
+        rc, out = self.run_("idx4 GET /_cluster/health", ca=False)     # no CA here (yet): as before
+        self.assertIn("CURL -sS -k", out)
+
+    def test_the_copy_checks_the_certificate(self):
+        stub = os.path.join(self.sh.tmp, "dump.py")
+        open(stub, "w").write("import sys\nprint('DUMP ' + ' '.join(sys.argv[1:]))\n")
+        rc, out = self.run_('stagep() { echo %s; }; idx_ready() { return 0; }; dump_indices "wazuh-alerts-4.x-*" /tmp/x' % stub)
+        self.assertIn("--cafile %s" % self.ca, out)
+        self.assertNotIn("--insecure", out)
+        rc, out = self.run_('IDX_HOST=""; stagep() { echo %s; }; idx_ready() { return 0; }; dump_indices "wazuh-alerts-4.x-*" /tmp/x' % stub)
+        self.assertIn("--insecure", out)                                 # this host's own indexer: loopback, as before
+
+    def test_the_helper_and_dump_check_the_chain(self):
+        seen = []
+        with mock.patch.object(MH_B29E, "http", lambda m, url, **k: (seen.append((url, k.get("user"))), (200, b"{}"))[1]), \
+                mock.patch.dict(os.environ, {"MIG_IDX_URL": "https://10.0.0.9:9200"}), contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(MH_B29E.idx4_get("/_cat/indices"), 0)
+        self.assertEqual(seen, [("https://10.0.0.9:9200/_cat/indices", "admin")])
+        ca = ssl.get_default_verify_paths().cafile
+        if not ca or not os.path.isfile(ca):
+            self.skipTest("no CA bundle on this host to build a context with")
+        c = DUMP_B29.Client("https://10.0.0.9:9200", "admin", "x", cafile=ca)
+        self.assertEqual(c.ctx.verify_mode, ssl.CERT_REQUIRED)
+
+
+class ThePartFileIsNeverALink(unittest.TestCase):
+    """-o FILE wrote FILE.part through whatever was there: a link planted in a folder others can write made root
+    truncate and overwrite the file it pointed to."""
+
+    def test_a_link_is_refused_and_its_target_untouched(self):
+        t = tempfile.mkdtemp(prefix="b29-part-")
+        self.addCleanup(shutil.rmtree, t, True)
+        b = os.path.join(t, "bundle")
+        os.makedirs(b)
+        json.dump({"format": EF.FORMAT_NAME, "format_version": 1, "source": {"deployment": "all-in-one"}}, open(os.path.join(b, "FORMAT.json"), "w"))
+        victim = os.path.join(t, "victim")
+        open(victim, "w").write("keep me\n")
+        out = os.path.join(t, "out", "export.gpg")
+        os.makedirs(os.path.dirname(out))
+        os.symlink(victim, out + ".part")
+        pf = os.path.join(t, "pass")
+        open(pf, "w").write("a long enough passphrase\n")
+        os.chmod(pf, 0o600)
+        with self.assertRaises(EF.Refused), contextlib.redirect_stderr(io.StringIO()):
+            EF.seal(b, out, pf)
+        self.assertEqual(open(victim).read(), "keep me\n")
+
+
+class TheGuideSaysWhatIsNotCarried(unittest.TestCase):
+    """The guide on what the tool leaves to the person: the limits of a second export (an agent removed on 4.x, a month
+    deleted early, a field type that changed, an index without a date), the CA of <auth><ssl_agent_ca>, an address not
+    on the new machine, rules Wazuh 5.0.0 refuses, role permissions not given, and retention in days."""
+
+    def test_the_second_export(self):
+        g = guide("export-again")
+        for w in ("What a second export does not cover", "Agents management > Summary", "`wazuh-legacy-4x-alerts-<YYYY.MM>`",
+                  "exit 4 every time", "deleted up to a few weeks before"):
+            self.assertIn(w, g)
+
+    def test_the_import_page(self):
+        g = guide("import")
+        for w in ("`<auth><ssl_agent_ca>`", "Before the import, copy that file to the same path on the Wazuh 5.0.0 manager",
+                  "`<remote><local_ip>`", "Rules Wazuh 5.0.0 refuses", "is not given at all, never wider"):
+            self.assertIn(w, g)
+
+    def test_the_retention_is_in_days(self):
+        self.assertIn("A time is a whole number of days followed by `d`, at least `1d`", guide("old-alerts"))
+        self.assertNotIn("`12h`", guide("old-alerts"))

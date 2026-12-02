@@ -33,6 +33,7 @@ import hashlib
 import http.client
 import json
 import os
+import re
 import ssl
 import sys
 import threading
@@ -205,6 +206,11 @@ def load_file(conn, bundle, entry, target_index, args, state, tid_stats):
     return stats
 
 
+DAILY = re.compile(r"\d{4}\.\d{2}\.\d{2}$")
+MONTHLY = re.compile(r"(\d{4})\.(\d{2})$")
+WIDENED = {"type": "keyword", "meta": {"widened_by_migration": "true"}}
+
+
 def _day_end_ms(index):
     """End of the UTC day in a daily index's name (wazuh-alerts-4.x-YYYY.MM.DD), epoch ms; None without a date."""
     import calendar
@@ -223,6 +229,18 @@ def creation_ms(name, ent):
     creation date) keeps it as long as the source would have. The date dump.py recorded; never later than the end of the
     day in the index's name (an index the source itself had reloaded counted from its reload); that day's end for a
     bundle dumped before dump.py recorded it. None when neither is known (the age then counts from this load)."""
+    m = MONTHLY.search(name)
+    if m and not DAILY.search(name):
+        # a monthly index (YYYY.MM): 4.x created it on the month's first day, while it holds the whole month; its newest
+        # day is the month's last (never later than now), so its last days are not deleted a month early
+        import calendar
+        try:
+            y, mo = int(m.group(1)), int(m.group(2))
+            end = calendar.timegm((y, mo, calendar.monthrange(y, mo)[1], 23, 59, 59)) * 1000 + 999
+        except ValueError:
+            end = None
+        if end is not None:
+            return min(end, int(time.time() * 1000))
     rec, end = ent.get("creation_date"), _day_end_ms(name)
     try:
         rec = int(rec) if rec is not None else None
@@ -335,9 +353,9 @@ def retention(c, a, targets):
     """B1: the ISM policy that deletes a target --retention after its creation date (the newest day it holds), attached
     to every target that has none yet."""
     import re
-    mm = re.match(r"^(\d+)([dhm])$", a.retention)
+    mm = re.match(r"^([1-9][0-9]*)d$", a.retention)
     if not mm:
-        sys.exit("--retention must be a number of days, hours or minutes (30d, 12h, 90m): %r" % a.retention)
+        sys.exit("--retention must be a whole number of days, at least 1 (400d): %r" % a.retention)
     body = {"policy": {"description": "migrated 4.x archives are deleted %s after the newest day they hold" % a.retention,
                        "default_state": "hot",
                        "states": [{"name": "hot", "actions": [], "transitions": [{"state_name": "delete", "conditions": {"min_index_age": a.retention}}]},
@@ -423,7 +441,7 @@ def retention(c, a, targets):
                 pass
         if cds:
             k = min(cds, key=lambda x: (cds[x], x))
-            secs = int(mm.group(1)) * {"d": 86400, "h": 3600, "m": 60}[mm.group(2)]
+            secs = int(mm.group(1)) * 86400
             print("OLDEST %s %s" % (time.strftime("%Y-%m-%d", time.gmtime(cds[k] / 1000.0 + secs)), k.rsplit("-", 1)[-1]), flush=True)
 
 
@@ -514,7 +532,9 @@ def main():
     ren = a.rename.split("=", 1) if a.rename else None
 
     def target_of(n):
-        t = n[:-3] if a.rollup == "month" else n
+        # only a daily name (YYYY.MM.DD) loses its day: a monthly one (YYYY.MM) is already its month (dropping three
+        # characters made it one index per year)
+        t = n[:-3] if a.rollup == "month" and DAILY.search(n) else n
         if ren and t.startswith(ren[0]):
             t = ren[1] + t[len(ren[0]):]
         return a.index_prefix + t
@@ -545,7 +565,11 @@ def main():
                 if k == "properties" or "properties" in v or "properties" in dst[k]:
                     merge_props(dst[k], v, path + "." + k)
                 elif v != dst[k] and "type" in v and "type" in dst[k]:
-                    raise SystemExit("mapping conflict at %s.%s: %s vs %s" % (path, k, dst[k], v))
+                    # 4.x maps data.* per day, so one field can be a number one day and text another: as the alerts
+                    # loader does, the field becomes a keyword, which takes both (the documents are unchanged)
+                    if dst[k] != WIDENED:
+                        log("mapping: %s.%s: %s one day, %s another -> keyword" % (path, k, dst[k].get("type"), v.get("type")))
+                    dst[k] = dict(WIDENED)
             elif dst[k] != v and k == "type":
                 raise SystemExit("mapping conflict at %s: type %s vs %s" % (path, dst[k], v))
 

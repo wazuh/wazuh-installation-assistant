@@ -865,6 +865,10 @@ def preflight(api, a, facts_4x):
                 home = fx.get("node5") or None     # the Wazuh 5.0.0 node the import paired with its 4.x manager
                 missing = cert_missing(addr, sans_by_node, mf["nodes"], parse_node_addresses(getattr(a, "node_address", None)), home=home)
                 if missing:
+                    # an agent requested as moved (--agents-moved) dialed this address on Wazuh 4.x only: its line says so,
+                    # without the installer's refusal (which is about an agent that still dials it)
+                    moved_words = (f"dialed '{addr}' on Wazuh 4.x, which is not in the listener certificate of node(s) "
+                                   f"{','.join(missing)}")
                     msg = (f"dials '{addr}', which is not in the listener certificate of node(s) {','.join(missing)}: "
                            + ("the Windows installer does not check; the agent would upgrade and then refuse the manager"
                               if platform == "windows" else
@@ -904,7 +908,7 @@ def preflight(api, a, facts_4x):
                         # never "moved": requested only when the person names it as changed (--agents-moved ID), never by
                         # --allow-cert-mismatch or a bare --agents-moved (a Windows agent upgraded and was cut off)
                         if aid.lstrip("0") in moved_ids:
-                            e["warn"].append(msg + " [requested: you said its manager address was changed (--agents-moved %s)]" % aid)
+                            e["warn"].append(moved_words + " [requested: you said its manager address was changed (--agents-moved %s)]" % aid)
                         else:
                             e["skip"] = NAME_WORDS % (give, aid, addr)
                             e["skip_detail"] = msg + "; what it dials now cannot be read on Wazuh 5.0.0"
@@ -912,7 +916,7 @@ def preflight(api, a, facts_4x):
                     if a.allow_cert_mismatch and why != "here":
                         e["warn"].append(msg + " [requested anyway: --allow-cert-mismatch]")
                     elif why == "moved" and aid.lstrip("0") in moved_ids:
-                        e["warn"].append(msg + " [requested: you said its manager address was changed (--agents-moved %s)]" % aid)
+                        e["warn"].append(moved_words + " [requested: you said its manager address was changed (--agents-moved %s)]" % aid)
                     elif why == "moved":
                         # connected to Wazuh 5.0.0, but that proves nothing about the address it dials: an address moved to
                         # this host (an Elastic IP, a NAT or load balancer address) reaches it too, and the agent then

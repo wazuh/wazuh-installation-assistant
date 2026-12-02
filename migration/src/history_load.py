@@ -275,10 +275,12 @@ class Bundle:
 
 # ------------------------------------------------------------------------------- retention journal
 def retention_ms(r):
-    m = re.match(r"^(\d+)([dhm])$", r or "")
+    # a whole number of days, at least 1: "1m" read as one minute, and "0d", deleted every month already loaded within
+    # minutes (the policy applies to them too)
+    m = re.match(r"^([1-9][0-9]*)d$", r or "")
     if not m:
-        raise SystemExit("ERROR --retention must be a number of days, hours or minutes (30d, 12h, 90m): %r" % r)
-    return int(m.group(1)) * {"d": 86400000, "h": 3600000, "m": 60000}[m.group(2)]
+        raise SystemExit("ERROR --retention must be a whole number of days, at least 1 (400d): %r" % r)
+    return int(m.group(1)) * 86400000
 
 
 def iso(ms):
@@ -859,7 +861,12 @@ def shape_and_send(a, b, src, docs, api, rejected):
         if "_routing" in meta:
             act["routing"] = meta["_routing"]
         x = b'{"create":' + json.dumps(act).encode() + b"}\n"
-        y = json.dumps(doc, ensure_ascii=False, separators=(",", ":")).encode() + b"\n"
+        try:
+            y = json.dumps(doc, ensure_ascii=False, separators=(",", ":")).encode() + b"\n"
+        except UnicodeEncodeError:
+            # a lone surrogate (a broken character dump.py kept as it was): written as \uXXXX, as dump.py writes it,
+            # so one odd alert never stops the load
+            y = json.dumps(doc, ensure_ascii=True, separators=(",", ":")).encode() + b"\n"
         pairs.append((x, y))
         nbytes += len(x) + len(y)
         stats["docs"] += 1

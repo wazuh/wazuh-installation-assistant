@@ -84,6 +84,8 @@ class Base:
         self.schema = Schema(d / 'wazuh-manager.schema.json') if (d / 'wazuh-manager.schema.json').is_file() else None
         # The API's own closed schema (api.validator.api_config_schema), dumped on the 5.0 host.
         self.api_schema = json.loads((d / 'api.schema.json').read_text()) if (d / 'api.schema.json').is_file() else None
+        # the addresses of the 5.0 host these files are on (migrate.sh collect_base); None when not known
+        self.addresses = set((d / 'host-addresses.txt').read_text().split()) if (d / 'host-addresses.txt').is_file() else None
 
     def api_check(self, path, value):
         """None if the API schema accepts this key and value; 'unknown' if the key is not in it; else a reason."""

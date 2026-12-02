@@ -119,6 +119,13 @@ def rule_for(path, value):
             if path[1] != 'connection':
                 return NONE, s, 'Remove obsolete IP filter; guide names no same-option replacement. Review required access controls before cutover.', 'remote.remove', None
             return DROP, s, 'Remove secure connection flag; secure communication is now the default.', 'remote.remove', None
+        base = CTX.get('base')
+        if path[1:] == ['local_ip'] and base is not None and getattr(base, 'addresses', None) is not None \
+                and (value or '').strip() not in base.addresses | {'0.0.0.0', '::', '127.0.0.1', '::1'}:
+            # a new machine: the 4.x address is not one of its own, and the 5.0 manager could not open its agent port
+            return DECIDE, s, ('Not an address of this machine: the 5.0 manager could not open its agent port on it. Omit '
+                               'leaves it out (5.0 listens on all its addresses); set remote/legacy/local_ip after the import '
+                               'if it must listen on one address.'), 'remote.local-ip-elsewhere', lambda x: False
         if len(path) == 2 and path[1] in LEGACY:
             validator = None
             if path[1] == 'rids_closing_time':

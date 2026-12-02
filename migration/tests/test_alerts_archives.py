@@ -1549,5 +1549,118 @@ class TheGuardDefaultIsKept(unittest.TestCase):
         code = lambda t: [re.sub(r" ?\(decision 10\)|OF1 \(decision 10\): |OF1: ", "", l.split("  #")[0].rstrip()) for l in t.splitlines() if "breaker" in l.lower() and not l.strip().startswith("#")]
 
 
+
+class TheRetentionIsInDays(_Lab):
+    """--alerts-retention 1m was one minute and 0d was taken: the policy applies to every month already loaded, so the
+    old alerts and archives were deleted within minutes. A whole number of days, at least 1, before anything."""
+
+    def test_the_loaders_take_days_only(self):
+        for bad in ("1m", "0d", "12h", "90m", "d", "-1d"):
+            with self.assertRaises(SystemExit, msg=bad):
+                HISTORY_LOAD.retention_ms(bad)
+        self.assertEqual(HISTORY_LOAD.retention_ms("400d"), 400 * 86400000)
+
+    def test_the_import_refuses_it_before_anything(self):
+        f, _ = self.export()
+        for opt, val in (("--alerts-retention", "1m"), ("--archives-retention", "0d"), ("--alerts-retention", "12h")):
+            open(os.path.join(self.lab.v5root, "fake", "calls.log"), "w").close()
+            rc, out = self.lab.import_(f, "--passphrase-file", self.pf, opt, val)
+            self.assertEqual(rc, 2, out)
+            self.assertIn("%s takes a number of days, at least 1, for example 400d" % opt, out)
+            self.assertIn("Nothing was changed", out)
+            self.assertEqual(open(os.path.join(self.lab.v5root, "fake", "calls.log")).read(), "", out)
+        self.import_(f, "--alerts-retention", "400d")         # guard: days are taken
+
+
+class ArchivesLoadKeepsMonthsAndTypes(unittest.TestCase):
+    """Monthly 4.x archive indices (YYYY.MM) lost three characters each and became one index per year, created on the
+    start of the month; and two days of one month whose mappings gave a field another type stopped the archives on every
+    run ("mapping conflict"). A monthly index keeps its month, created on its last day; a field of two types becomes a
+    keyword, as the alerts loader does."""
+    LU = LOAD_UNCHANGED
+    setUp = ArchivesLoad.setUp
+    run_lu = ArchivesLoad.run_lu
+
+    def record(self):
+        puts, orig = [], self.mem.handle
+
+        def handle(m, p, b):
+            if m == "PUT" and "/" not in p.strip("/"):
+                puts.append((p.strip("/"), b))
+            return orig(m, p, b)
+        self.mem.handle = handle
+        return puts
+
+    def test_monthly_indices_keep_their_month(self):
+        b = history_bundle(os.path.join(self.t, "b"), {"wazuh-archives-4.x-2025.01": ["x1"], "wazuh-archives-4.x-2025.02": ["x2"]}, "arch-m")
+        puts = self.record()
+        rc, err = self.run_lu(b, os.path.join(self.t, "s"), "--add")
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(sorted(self.mem.idx), ["wazuh-legacy-4x-archives-2025.01", "wazuh-legacy-4x-archives-2025.02"])
+        cd = {n: int(body["settings"]["index"]["creation_date"]) for n, body in puts}
+        self.assertEqual(time.strftime("%Y-%m-%d", time.gmtime(cd["wazuh-legacy-4x-archives-2025.01"] / 1000)), "2025-01-31")
+        self.assertEqual(time.strftime("%Y-%m-%d", time.gmtime(cd["wazuh-legacy-4x-archives-2025.02"] / 1000)), "2025-02-28")
+
+    def test_daily_indices_still_go_to_their_month(self):
+        """guard"""
+        b = history_bundle(os.path.join(self.t, "b"), {"wazuh-archives-4.x-2026.11.01": ["x1"], "wazuh-archives-4.x-2026.11.02": ["x2"]}, "arch-d")
+        rc, err = self.run_lu(b, os.path.join(self.t, "s"), "--add")
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(sorted(self.mem.idx), ["wazuh-legacy-4x-archives-2026.11"])
+
+    def test_a_field_of_two_types_in_one_month_becomes_a_keyword(self):
+        b = history_bundle(os.path.join(self.t, "b"), {"wazuh-archives-4.x-2026.11.01": ["x1"], "wazuh-archives-4.x-2026.11.02": ["x2"]}, "arch-t")
+        for n, typ in (("wazuh-archives-4.x-2026.11.01", "long"), ("wazuh-archives-4.x-2026.11.02", "keyword")):
+            p = os.path.join(b, "indices", n + ".json")
+            e = json.load(open(p))
+            e["mappings"]["properties"]["data"] = {"properties": {"port": {"type": typ}}}
+            json.dump(e, open(p, "w"))
+        puts = self.record()
+        rc, err = self.run_lu(b, os.path.join(self.t, "s"), "--add")
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(len(self.mem.idx["wazuh-legacy-4x-archives-2026.11"]["docs"]), 2)
+        body = dict(puts)["wazuh-legacy-4x-archives-2026.11"]
+        self.assertEqual(body["mappings"]["properties"]["data"]["properties"]["port"]["type"], "keyword")
+
+
+class ABrokenCharacterNeverStopsTheAlerts(_LoaderBundle):
+    """One alert with a broken Unicode character (a lone surrogate, which dump.py keeps as \\uXXXX) stopped the old
+    alerts load on every run: UnicodeEncodeError, "surrogates not allowed"."""
+
+    def setUp(self):
+        super().setUp()
+        with gzip.open(os.path.join(self.t, "data", "f1.ndjson.gz"), "wb") as f:
+            for i in range(5):
+                doc = dict(self.DOC, id=str(i), full_log="broken \ud800 here" if i == 2 else "hello")
+                f.write(json.dumps({"_id": "d%d" % i}).encode() + b"\n" + json.dumps(doc, ensure_ascii=True).encode() + b"\n")
+
+    def test_the_alert_is_loaded_with_the_others(self):
+        stats, fake, clock, out = self.load(HL, [0.10], [], breaker_max=0.85, breaker_wait_max=1800)
+        self.assertNotIsInstance(stats, Exception, out)
+        self.assertEqual(len(fake.created), 5)
+
+
 if __name__ == "__main__":
     unittest.main()
+
+
+class TheArchivesPolicyIsSaidForTheArchives(unittest.TestCase):
+    """Experience: the export's log said the archives' ISM policy "covers the alert indices" in the archives part."""
+
+    def test_the_archives_part_names_the_archive_indices(self):
+        h = helpers.load(os.path.join(helpers.SRC, "mig_helper.py"), "mig_helper_b28_ism", extra_path=helpers.SRC)
+        pol = {"policies": [{"_id": "ux-archives-retention", "policy": {"policy_id": "ux-archives-retention", "ism_template": [
+            {"index_patterns": ["wazuh-archives-4.x-*"]}], "states": [{"name": "hot", "actions": [], "transitions": [
+                {"state_name": "delete", "conditions": {"min_index_age": "30d"}}]}, {"name": "delete", "actions": [{"delete": {}}]}]}}]}
+
+        def idx(method, path, pw, body=None, **k):
+            return (200, pol) if "/policies" in path else (200, {})
+        d = tempfile.mkdtemp(prefix="b28-ism-")
+        self.addCleanup(shutil.rmtree, d, True)
+        out = io.StringIO()
+        with mock.patch.object(h, "idx", idx), mock.patch.dict(os.environ, {"V4_INDEXER_ADMIN_PASSWORD": "x"}), \
+                contextlib.redirect_stdout(out):
+            rc = h.retention_4x(os.path.join(d, "retention-4x.json"), "archives")
+        self.assertEqual(rc, 0, out.getvalue())
+        self.assertIn("4.x ISM policy ux-archives-retention covers the archive indices", out.getvalue())
+        self.assertNotIn("alert indices", out.getvalue())

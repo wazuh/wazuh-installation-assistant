@@ -38,6 +38,7 @@ import json
 import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tarfile
@@ -344,7 +345,19 @@ def seal(bundle, out, passphrase_file=None):
     pw = get_passphrase(passphrase_file, twice=True)
     os.makedirs(os.path.dirname(out), exist_ok=True)
     part = out + ".part"
-    fd = os.open(part, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    # a new file of its own, never through a link: a .part an earlier run left is removed only when it is a plain file
+    try:
+        st = os.lstat(part)
+    except FileNotFoundError:
+        st = None
+    if st is not None:
+        if not stat.S_ISREG(st.st_mode):
+            raise Refused("%s is in the way and is not a plain file (a link?): remove it, then run the same command again" % part)
+        os.unlink(part)
+    try:
+        fd = os.open(part, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o600)
+    except FileExistsError:
+        raise Refused("%s appeared while the file was being written: remove it, then run the same command again" % part)
     g = Gpg(os.path.join(os.path.dirname(bundle), ".gpg"))
     try:
         with os.fdopen(fd, "wb") as fh:

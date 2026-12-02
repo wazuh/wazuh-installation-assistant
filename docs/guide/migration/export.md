@@ -110,8 +110,10 @@ of them on a Linux agent, part of them on a Windows agent (see
 ## The installation files
 
 The export reads the Wazuh 4.x admin passwords in the `wazuh-install-files.tar` that the Wazuh 4.x installation
-assistant wrote. It looks in the current folder, in `/root` and in the folder of `wazuh-migrate.sh`, or takes the place
-you give with `V4_INSTALL_FILES_TAR=/path`. The file keeps the passwords of the install: when the indexer's admin password
+assistant wrote. The assistant writes it in the folder where you ran it, such as `/home/<user>/wazuh-install/`. The
+export looks in the current folder, in `/root`, in the folder of `wazuh-migrate.sh`, then in the users' homes
+(`/home/*/` and `/home/*/wazuh-install*/`, and says which one it took), or takes the place you give with
+`V4_INSTALL_FILES_TAR=/path`. To find it: `sudo find / -name wazuh-install-files.tar`. The file keeps the passwords of the install: when the indexer's admin password
 was changed since, the export stops before it changes anything and says so. Give the current one then, for example
 `sudo V4_INDEXER_ADMIN_PASSWORD='PASSWORD' ./wazuh-migrate.sh export`.
 

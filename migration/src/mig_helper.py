@@ -12,6 +12,7 @@ Wazuh 5.0.0 side (import)
   agents-state [OUT]            where the agents are now: connected on Wazuh 5.0.0 or 4.x, disconnected, never connected
   decisions-section, ruleset-review, ruleset-answers-differ, ruleset-open, ruleset-merge, ruleset-hints, rmig-check,
   rmig-outcome                  the ruleset tool's questions and outcomes
+  ruleset-set-aside             the rules Wazuh 5.0.0 refused at the apply
 Clusters (B2)
   cluster-nodes 4|5 <out>       the managers of the cluster this master runs, from its Server API
   dash-probe <url>              exit 0 when a dashboard answers there
@@ -164,8 +165,8 @@ def now_iso():
 class Api:
     """Wazuh Server API on loopback."""
 
-    def __init__(self, password, user="wazuh"):
-        self.base = "https://localhost:55000"
+    def __init__(self, password, user="wazuh", base="https://localhost:55000"):
+        self.base = base
         code, raw = http("POST", self.base + "/security/user/authenticate?raw=true", user=user, password=password)
         if code != 200:
             raise SystemExit(f"Server API login as {user} failed: HTTP {code} {raw[:200]!r}")
@@ -324,9 +325,24 @@ def import_saved_objects(ndjson):
     stock = {o["id"] for o in have5}
     # Rule 20: the tool records, per object it writes, each attribute it changed with the
     # value before and the value written; a rollback resets only those, and only where nobody changed them since. It never
-    # overwrites an object that exists on 5.0 (the import runs without overwrite), so no admin edit is replaced wholesale.
-    ledger_p = os.path.join(os.path.dirname(os.path.abspath(ndjson)), "saved-objects-ledger.json")
+    # overwrites an object that exists on 5.0 and is not its own, nor one changed on 5.0 since it wrote it, so no admin
+    # edit is replaced. The record lives in the import's folder (MIG_SO_LEDGER): beside the file's copy, which every run
+    # deletes, a later import took the tool's own objects for someone else's and left a change made on 4.x unloaded.
+    ledger_p = os.environ.get("MIG_SO_LEDGER") or os.path.join(os.path.dirname(os.path.abspath(ndjson)), "saved-objects-ledger.json")
     ledger = load(os.path.dirname(ledger_p), os.path.basename(ledger_p)) or {}
+    dash5 = os.environ.get("MIG_DASH5_URL", "https://127.0.0.1:443")
+    updates = []          # objects an earlier import wrote, changed on 4.x since and untouched on 5.0: written again
+    kept5 = []            # (key, title, why) of the dashboards, visualizations and searches not loaded: left as on 5.0
+    VIEWS = ("dashboard", "visualization", "search")
+    res = {"new": 0, "updated": 0, "unchanged": 0, "skipped": 0}
+
+    def stored(otype, oid):
+        """The fingerprint of an object as Wazuh 5.0.0 keeps it now; None when it cannot be read."""
+        c, d5 = jget("GET", "%s/api/saved_objects/%s/%s" % (dash5, otype, urllib.parse.quote(str(oid), safe="")),
+                     user="admin", password=pw, headers={"osd-xsrf": "true"})
+        if c != 200 or not isinstance(d5, dict):
+            return None
+        return fingerprint5(otype, d5.get("attributes") or {})
 
     def pre(field):
         return field if field.startswith(("legacy.", "_")) else "legacy.alert." + field
@@ -401,10 +417,33 @@ def import_saved_objects(ndjson):
         at = o.get("attributes", {})
         before = {} if new else json.loads(json.dumps(at))     # a pattern the tool made: every attribute is its own
         key = "%s/%s" % (o.get("type"), o.get("id"))
-        if o.get("id") in stock:     # exists on 5.0: stock, an earlier run's (in the ledger) or someone else's; never overwritten
-            n["skipped_stock"] += 1
-            print(f"import-saved-objects: {key} exists on 5.0 ({'written by an earlier run' if key in ledger else 'not the tool’s'}): not overwritten")
-            continue
+        src = source_digest(o)
+        view = o.get("type") in VIEWS
+        if o.get("id") in stock:     # exists on 5.0: stock, an earlier import's (in the record) or someone else's
+            rec = ledger.get(key) or {}
+            title = at.get("title")
+            if rec.get("source") and rec["source"] == src:
+                # what the earlier import loaded is what the file has: nothing to load
+                n["unchanged"] = n.get("unchanged", 0) + 1
+                res["unchanged"] += 1 if view else 0
+                print(f"import-saved-objects: {key} exists on 5.0 (written by an earlier run): unchanged on Wazuh 4.x since, not sent again")
+                continue
+            now5 = stored(o.get("type"), o.get("id")) if rec.get("stored") else None
+            if rec.get("stored") and now5 == rec["stored"]:
+                # the tool's own, untouched on 5.0, changed on 4.x since: written again (overwrite for these only)
+                updates.append(key)
+                print(f"import-saved-objects: {key} exists on 5.0 (written by an earlier run, not changed there since): "
+                      "changed on Wazuh 4.x, updated")
+            else:
+                why = ("changed on Wazuh 5.0.0 since the import that loaded it" if rec.get("stored") and now5 is not None else
+                       "written by an earlier run; whether it was changed on Wazuh 5.0.0 since cannot be read" if rec else
+                       "made on Wazuh 5.0.0, not by this tool")
+                n["skipped_stock"] += 1
+                if view:
+                    res["skipped"] += 1
+                    kept5.append((key, title, why))
+                print(f"import-saved-objects: {key} exists on 5.0 ({why}{', not the tool’s' if not rec else ''}): not overwritten")
+                continue
         if (o.get("type"), o.get("id")) in left:
             n.setdefault("left_out", 0)
             n["left_out"] += 1
@@ -452,17 +491,32 @@ def import_saved_objects(ndjson):
             b_, w_ = _attr(before, k), _attr(at, k)
             if b_ != w_ and w_ is not _ABSENT:
                 changed[k] = {"before": None if b_ is _ABSENT else b_, "before_absent": b_ is _ABSENT, "written": w_}
-        ledger[key] = {"type": o.get("type"), "id": o.get("id"), "created": True, "attributes": changed}
+        prev = ledger.get(key) or {}
+        # an update keeps what the first import recorded as before (a rollback goes back to before the tool)
+        ledger[key] = {"type": o.get("type"), "id": o.get("id"), "created": True,
+                       "attributes": prev.get("attributes") if key in updates and prev.get("attributes") is not None else changed,
+                       "source": src, "stored": prev.get("stored") if key in updates else None}
+        if view:
+            res["updated" if key in updates else "new"] += 1
         out.append(json.dumps(o))
+
+    def result():
+        # the counts the dashboards part says (dashboards, visualizations and saved searches only), and what was kept
+        print("import-saved-objects: result new=%d updated=%d unchanged=%d skipped=%d" % (
+            res["new"], res["updated"], res["unchanged"], res["skipped"]))
+        for k, t, why in kept5:
+            print("import-saved-objects: kept as on Wazuh 5.0.0: %s%s: %s" % (k, " (%s)" % t if t else "", why))
     if not out:
         print(f"import-saved-objects: {json.dumps(n)}; nothing to import")
+        result()
         return 0
     payload = ("\n".join(out) + "\n").encode()
     boundary = "----mige1" + sha(payload)[:16]
     body = (f"--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"v4.ndjson\"\r\n"
             f"Content-Type: application/ndjson\r\n\r\n").encode() + payload + f"\r\n--{boundary}--\r\n".encode()
     write(os.path.dirname(ledger_p), os.path.basename(ledger_p), ledger)   # before the import: a kill after it still leaves the record
-    code, raw = http("POST", os.environ.get("MIG_DASH5_URL", "https://127.0.0.1:443") + "/api/saved_objects/_import", user="admin", password=pw, body=body,
+    # overwrite only when an object of the tool's is updated: every other object sent does not exist on 5.0
+    code, raw = http("POST", dash5 + "/api/saved_objects/_import" + ("?overwrite=true" if updates else ""), user="admin", password=pw, body=body,
                      headers={"osd-xsrf": "true", "Content-Type": "multipart/form-data; boundary=" + boundary})
     print(f"import-saved-objects: {json.dumps(n)}; HTTP {code} {raw.decode(errors='replace')[:900]}")
     try:
@@ -476,6 +530,14 @@ def import_saved_objects(ndjson):
         print("import-saved-objects: problem: the Wazuh 5.0.0 dashboard refused %s%s" % (
             "%d object(s) (%s)" % (len(errs), what) if errs else "them (HTTP %s)" % code, "" if len(errs) <= 5 else ", ..."))
         return 1
+    # each object as Wazuh 5.0.0 keeps it now: a later import tells an object nobody changed on 5.0 from one changed there
+    for line in out:
+        o = json.loads(line)
+        k = "%s/%s" % (o.get("type"), o.get("id"))
+        if k in ledger:
+            ledger[k]["stored"] = stored(o.get("type"), o.get("id"))
+    write(os.path.dirname(ledger_p), os.path.basename(ledger_p), ledger)
+    result()
     if not history_on:
         return 0
     # an import that succeeds is not a dashboard that works (F6 reported success over a pattern that answered 404):
@@ -554,6 +616,19 @@ TOOL_ATTRS = {"index-pattern": ("title", "timeFieldName"),
               "search": ("columns", "sort", "kibanaSavedObjectMeta.searchSourceJSON"),
               "dashboard": ("kibanaSavedObjectMeta.searchSourceJSON",)}
 _ABSENT = object()
+
+
+def source_digest(o):
+    """The digest of a saved object as the 4.x file has it (attributes and references), before the tool rewrites it."""
+    return sha(json.dumps({"a": o.get("attributes") or {}, "r": o.get("references") or []}, sort_keys=True))
+
+
+def fingerprint5(otype, attrs):
+    """The digest of a saved object as Wazuh 5.0.0 keeps it. An index pattern: its title and time field only (the
+    dashboard writes its field list into it when it is opened, which is no change of the person's)."""
+    if otype == "index-pattern":
+        attrs = {k: attrs.get(k) for k in ("title", "timeFieldName")}
+    return sha(json.dumps(attrs, sort_keys=True))
 
 
 def _attr(attrs, dotted):
@@ -704,7 +779,7 @@ def retention_4x(out, kind="alerts"):
         return 1
     c2, ex = idx("GET", "/_plugins/_ism/explain/wazuh-%s-4.x-*" % kind, pw)
     if c2 != 200:
-        print("retention-4x: explaining the alert indices was refused: HTTP %s %s (needs cluster:admin/opendistro/ism/managedindex/explain)" % (c2, json.dumps(ex)[:300]))
+        print("retention-4x: explaining the %s indices was refused: HTTP %s %s (needs cluster:admin/opendistro/ism/managedindex/explain)" % (kind[:-1] if kind == "alerts" else "archive", c2, json.dumps(ex)[:300]))
         return 1
     r = retention_4x_of(pols, ex)
     r["read_at"] = now_iso()
@@ -713,8 +788,8 @@ def retention_4x(out, kind="alerts"):
     durable_json(os.path.join(os.path.dirname(os.path.abspath(out)), "ism-4x.json"), rec)
     durable_json(out, r)
     for p in r["policies"]:
-        print("4.x ISM policy %s covers the alert indices (%s): deletes after %s (%s)" % (
-            p["policy_id"], "+".join(p["covers_by"]), "%d days" % p["delete_after_days"] if p["delete_after_days"] is not None else "no age", p["how"]))
+        print("4.x ISM policy %s covers the %s indices (%s): deletes after %s (%s)" % (
+            p["policy_id"], kind[:-1] if kind == "alerts" else "archive", "+".join(p["covers_by"]), "%d days" % p["delete_after_days"] if p["delete_after_days"] is not None else "no age", p["how"]))
     print("4.x retention of the %s indices: %s" % (kind[:-1] if kind == "alerts" else "archive", "%d days" % r["retention_days"] if r["retention_days"] is not None else "none (no ISM policy deletes them)"))
     return 0
 
@@ -928,6 +1003,81 @@ PLAIN_ROWS = (   # (count key of review_summary, row name, what it means) in the
 )
 
 
+def ruleset_notes(rwork):
+    """What the person's rules do differently on Wazuh 5.0.0, from the ruleset tool's own files (never changed here):
+    "shadowed": {4.x rule: [other rules of theirs whose finding the same old events also gave]} (verification.json,
+    the rules checked against the old alerts); "possible": [4.x rules that can give a finding together with a parent or
+    an earlier sibling] (report.json, RM-R-SHADOWING, those the check did not see); "not_stored": {decoder: [fields]}
+    (report.json, RM-F-NOT-STORED: the decoder extracts the field, rules can check it, but its value is not kept in the
+    event; a field answered in the decisions file is left out)."""
+    out = {"shadowed": {}, "possible": [], "not_stored": {}, "checked": False}
+    try:
+        ver = json.load(open(os.path.join(rwork, "verification.json"))).get("rules") or []
+        out["checked"] = True
+    except (OSError, ValueError, AttributeError):
+        ver = []
+    for e in ver:
+        if isinstance(e, dict) and e.get("shadowing") and e.get("result") == "REPRODUCED":
+            out["shadowed"][str(e.get("rule_id_4x"))] = [str(x) for x in e["shadowing"]]
+    try:
+        answered = {k.lower() for k, e in (json.load(open(os.path.join(rwork, "decisions.json"))).get("fields") or {}).items()
+                    if isinstance(e, dict) and e.get("action")}
+    except (OSError, ValueError, AttributeError):
+        answered = set()
+    for it in _report_items(rwork):
+        ref = str(it.get("ref", "")).split(":", 1)[-1]
+        for c in it.get("codes") or []:
+            if c.get("code") == "RM-R-SHADOWING" and it.get("kind") == "rule" and ref not in out["shadowed"] \
+                    and ref not in out["possible"]:
+                out["possible"].append(ref)
+            elif c.get("code") == "RM-F-NOT-STORED" and it.get("kind") == "decoder":
+                f = [d for d in c.get("details") or [] if isinstance(d, str) and d.lower() not in answered]
+                if f:
+                    out["not_stored"].setdefault(ref, [])
+                    out["not_stored"][ref] += [x for x in f if x not in out["not_stored"][ref]]
+    return out
+
+
+def notes_words(notes, flow):
+    """The plain report's two sections for ruleset_notes(): what changed and what to do. [] when nothing."""
+    out = []
+    sh, pos = notes.get("shadowed") or {}, notes.get("possible") or []
+    if sh or pos:
+        out += ["## Parent rules give findings of their own", "",
+                "On Wazuh 4.x an event gave one alert, from the deepest of your rules that matched it. On Wazuh 5.0.0 every "
+                "rule that matches gives a finding. So an event that one of your child rules matches also gives a finding "
+                "of its parent rule, with the parent's level: more findings than Wazuh 4.x gave alerts, for the same "
+                "events. This is how Wazuh 5.0.0 works; the migration does not change it.", ""]
+        if sh:
+            out += ["Seen in the check against your old alerts: " + "; ".join(
+                "the events of rule %s also gave a finding of rule %s" % (r, " and ".join(o)) for r, o in sorted(sh.items())) + ".", ""]
+        if pos:
+            out += ["%s: rule%s %s." % ("Can happen too (the old alerts did not show it)" if notes.get("checked") else
+                                        "Rules this can happen to", "" if len(pos) == 1 else "s", ", ".join(sorted(pos))), ""]
+        out += ["What to do: count and search these events by the child rule's ID (rule.id), not by how many findings "
+                "there are; if you do not want the parent rule's findings for them, someone who knows Wazuh 5.0.0 rules "
+                "can add to the parent rule the conditions that leave out its child rules' events.", ""]
+    ns = notes.get("not_stored") or {}
+    if ns:
+        out += ["## Fields of your decoders that are not kept", "",
+                "These fields of your decoders have no Wazuh 5.0.0 field to go to: your rules still check them, but their "
+                "values are not kept in the events, and a finding title that used one on Wazuh 4.x shows its name in "
+                "angle brackets (<field>) instead of its value: " + "; ".join(
+                    "decoder %s: %s" % (d, ", ".join(f)) for d, f in sorted(ns.items())) + ".", "",
+                "To keep one, map it to a Wazuh 5.0.0 field in %s, section \"ruleset\", \"fields\": set its \"action\" "
+                "to \"map\" and \"wcs\" to the Wazuh 5.0.0 field (the field names are in %s), then run the same "
+                "import again with --only ruleset. Events stored before keep the field empty." % (
+                    flow or "the decisions file", os.path.join(os.path.dirname(flow) if flow else "/root/wazuh-migrate/import",
+                                                               "reports", "wazuh-5.0.0-fields.csv")), ""]
+    return out
+
+
+def cmd_ruleset_notes(rwork, out):
+    """ruleset-notes RWORK OUT: ruleset_notes() as JSON in OUT (the import's To do list reads it)."""
+    write(os.path.dirname(out) or ".", os.path.basename(out), ruleset_notes(rwork))
+    return 0
+
+
 def _named_items(rwork, state):
     """E19-aio-same A5: the person's items in one state of the ruleset tool's report (report.json), as "rule 100203"."""
     out = []
@@ -1049,6 +1199,7 @@ def person_report(rwork, flow=None, activation=None):
                                                     for r, st in cov[:20]) + ".", ""]
     if na:
         lines += ["Not needed on Wazuh 5.0.0: " + "; ".join(na) + ".", ""]
+    lines += notes_words(ruleset_notes(rwork), flow)
     lines += ["For someone who knows Wazuh 5.0.0, the ruleset tool's full report: %s" % rep, ""]
     out = os.path.join(rwork, PERSON_REPORT)
     try:
@@ -1464,6 +1615,35 @@ def ruleset_hints(flow, src, rmig_dir):
     return 0
 
 
+def ruleset_set_aside(work, out):
+    """ruleset-set-aside WORKDIR OUT: the integrations Wazuh 5.0.0 refused at the apply (the ruleset tool sets each one
+    aside: its content is taken out and the engine's message kept in work/state.json), with the 4.x rules each held
+    (work/mapping-applied.csv). Written to OUT as JSON (empty when none) and said one line each. Without this the import
+    said the rules were loaded while those were gone."""
+    import csv
+    try:
+        aside = (json.load(open(os.path.join(work, "work", "state.json"))) or {}).get("set_aside") or {}
+    except (OSError, ValueError, AttributeError):
+        aside = {}
+    rules = {}
+    try:
+        with open(os.path.join(work, "work", "mapping-applied.csv"), newline="") as f:
+            for row in csv.DictReader(f):
+                if row.get("integration") in aside and row.get("rule_id_4x"):
+                    rules.setdefault(row["integration"], []).append(row["rule_id_4x"])
+    except OSError:
+        pass
+    res = {k: {"message": str((v or {}).get("message") or "")[:300] if isinstance(v, dict) else "",
+               "rules": sorted(set(rules.get(k, [])), key=lambda x: (len(x), x))} for k, v in sorted(aside.items())}
+    with open(out + ".tmp", "w") as f:
+        json.dump(res, f, indent=1)
+    os.replace(out + ".tmp", out)
+    for k, v in res.items():
+        print("WARNING: Wazuh 5.0.0 refused your rules of %s%s: they are not loaded. Its message: %s" % (
+            k, " (%d rule(s): %s)" % (len(v["rules"]), ", ".join(v["rules"][:10])) if v["rules"] else "", v["message"] or "none"))
+    return 0
+
+
 def rmig_outcome(cmd, log, rc=""):
     """R1 (items 4, 6): what an rmig exit 1 or 2 means, from its own last lines. rmig's exit codes: 0 done, 1 done with
     items waiting (apply: an integration set aside; activate: a detector left out), 2 stopped with nothing written. Two
@@ -1708,6 +1888,11 @@ def _outside_comments(text, i):
     return text.rfind("<!--", 0, i) <= text.rfind("-->", 0, i)
 
 
+def xml_text(v):
+    """A value as XML text: a package location read from a file never adds markup to the manager configuration."""
+    return str(v).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
+
 def task_manager_set(text, values):
     """The 5.0 manager configuration with <task-manager> holding each of values ({option: value}): the option replaced
     where the block has it, added otherwise; the block added before the closing root tag when there is none. 5.0 reads
@@ -1717,8 +1902,9 @@ def task_manager_set(text, values):
         m = blocks[0]
         body = m.group(1)
         for k, v in values.items():
+            v = xml_text(v)
             if re.search(r"<%s>.*?</%s>" % (k, k), body, re.S):
-                body = re.sub(r"<%s>.*?</%s>" % (k, k), "<%s>%s</%s>" % (k, v, k), body, count=1, flags=re.S)
+                body = re.sub(r"<%s>.*?</%s>" % (k, k), lambda _m, k=k, v=v: "<%s>%s</%s>" % (k, v, k), body, count=1, flags=re.S)
             else:
                 body = body.rstrip() + "\n    <%s>%s</%s>\n  " % (k, v, k)
         return text[:m.start(1)] + body + text[m.end(1):]
@@ -1726,7 +1912,7 @@ def task_manager_set(text, values):
     if not ends:
         raise ValueError("no <wazuh_config> root in the manager configuration")
     e = ends[-1].start()
-    block = "  <task-manager>\n" + "".join("    <%s>%s</%s>\n" % (k, v, k) for k, v in values.items()) + "  </task-manager>\n\n"
+    block = "  <task-manager>\n" + "".join("    <%s>%s</%s>\n" % (k, xml_text(v), k) for k, v in values.items()) + "  </task-manager>\n\n"
     return text[:e] + block + text[e:]
 
 
@@ -1847,7 +2033,7 @@ def cluster_nodes(side, out):
         print("cluster-nodes: no Server API password for Wazuh %s.x" % side)
         return 1
     try:
-        api = Api(pw)
+        api = Api(pw, base=os.environ.get("API4_URL") or "https://localhost:55000") if side == "4" else Api(pw)
     except SystemExit as e:
         print("cluster-nodes: %s" % e)
         return 1
@@ -1873,13 +2059,23 @@ def agent_delete5(aid):
     return 0 if code == 200 else 1
 
 
+def idx4_get(path):
+    """idx4-get PATH: a GET on a cluster's 4.x indexer node (MIG_IDX_URL) as its admin, the node's certificate checked
+    with the deployment's CA (ctx_for: MIG_REMOTE_CA): the body on stdout, as migrate.sh idx4's curl gives it. Exit 1
+    when it does not answer."""
+    code, raw = http("GET", os.environ.get("MIG_IDX_URL", "").rstrip("/") + path, user="admin",
+                     password=os.environ.get("V4_INDEXER_ADMIN_PASSWORD", ""), timeout=120)
+    sys.stdout.write(raw.decode(errors="replace"))
+    return 0 if code else 1
+
+
 def login_check(what, url=""):
     """login-check api|indexer [URL]: whether a Wazuh 4.x password is taken, before anything is stopped. api: the
     Server API user wazuh on this host (V4_API_PASSWORD); indexer: the indexer's admin user at URL (default this host,
-    V4_INDEXER_ADMIN_PASSWORD). Exit 0 taken, 1 refused (HTTP 401 or 403), 2 not known (no answer, no CA to check
-    another host with). The password is never printed."""
+    V4_INDEXER_ADMIN_PASSWORD). Exit 0 taken, 1 refused (HTTP 401 or 403), 4 no answer, 2 not known (another answer,
+    no CA to check another host with). The password is never printed."""
     if what == "api":
-        code, _ = http("POST", "https://localhost:55000/security/user/authenticate?raw=true", user="wazuh",
+        code, _ = http("POST", (os.environ.get("API4_URL") or "https://localhost:55000") + "/security/user/authenticate?raw=true", user="wazuh",
                        password=os.environ.get("V4_API_PASSWORD", ""), timeout=30)
     else:
         url = (url or "https://127.0.0.1:9200").rstrip("/") + "/"
@@ -1889,7 +2085,7 @@ def login_check(what, url=""):
             print("login-check %s: %s" % (what, e))
             return 2
     print("login-check %s: HTTP %s" % (what, code or "no answer"))
-    return 0 if code == 200 else 1 if code in (401, 403) else 2
+    return 0 if code == 200 else 1 if code in (401, 403) else 4 if not code else 2
 
 
 def dash_probe(url):
@@ -1991,7 +2187,7 @@ if __name__ == "__main__":
     cmd, args = (sys.argv[1] if len(sys.argv) > 1 else ""), sys.argv[2:]
     fn = {"export-saved-objects": export_saved_objects,
           "import-saved-objects": import_saved_objects, "feed-status": feed_status, "feed-wait": feed_wait, "sync-seen": sync_seen, "group-versions": group_versions, "retention-4x": retention_4x, "source-version": source_version,
-          "decisions-section": decisions_section, "wpk-repo": wpk_repo, "wpk-guess": wpk_guess, "repo-norm": repo_norm_cmd, "task-manager-repo": task_manager_repo, "rmig-check": rmig_check, "ruleset-review": ruleset_review, "ruleset-answers-differ": ruleset_answers_differ, "ruleset-open": ruleset_open, "ruleset-merge": ruleset_merge, "ruleset-hints": ruleset_hints, "rmig-outcome": rmig_outcome, "cluster-nodes": cluster_nodes, "dash-probe": dash_probe, "login-check": login_check, "agent-delete5": agent_delete5, "bundle-settle": bundle_settle, "hash-check": hash_check, "merged-sums": merged_sums, "index-pattern": index_pattern, "strip-stock-examples": stock_examples, "agents-state": agents_state, }.get(cmd)
+          "decisions-section": decisions_section, "wpk-repo": wpk_repo, "wpk-guess": wpk_guess, "repo-norm": repo_norm_cmd, "task-manager-repo": task_manager_repo, "rmig-check": rmig_check, "ruleset-review": ruleset_review, "ruleset-answers-differ": ruleset_answers_differ, "ruleset-open": ruleset_open, "ruleset-merge": ruleset_merge, "ruleset-hints": ruleset_hints, "rmig-outcome": rmig_outcome, "ruleset-set-aside": ruleset_set_aside, "cluster-nodes": cluster_nodes, "dash-probe": dash_probe, "login-check": login_check, "idx4-get": idx4_get, "agent-delete5": agent_delete5, "bundle-settle": bundle_settle, "hash-check": hash_check, "merged-sums": merged_sums, "index-pattern": index_pattern, "strip-stock-examples": stock_examples, "agents-state": agents_state, "ruleset-notes": cmd_ruleset_notes, }.get(cmd)
     if not fn:
         sys.exit(__doc__)
     sys.exit(fn(*args) or 0)

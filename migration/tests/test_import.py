@@ -1764,6 +1764,103 @@ class DashboardsNeverHoldBackTheAlerts(unittest.TestCase):
         self.assertIn("the index pattern(s) $np left out", open(os.path.join(SRC, "migrate.sh")).read())
 
 
+class ALaterImportUpdatesTheToolsOwnDashboards(unittest.TestCase):
+    """Experience: a visualization renamed on 4.x after the first import, exported again and imported into the same 5.0:
+    the import skipped the four objects the first import had loaded as "not the tool's" (its record of them was kept
+    beside the file's copy, which every run deletes), loaded nothing, and the screen said "Dashboards: done (3)". Now the
+    record is kept with the import: an object the tool wrote and nobody changed on 5.0 is updated when it changed on 4.x,
+    one changed on 5.0 is kept and named, one made on 5.0 is kept and named, and none of them is counted as loaded."""
+
+    def setUp(self):
+        import cases
+        self.h = helpers.load(os.path.join(SRC, "mig_helper.py"), "mig_helper_b28_so", extra_path=SRC)
+        self.dash = cases._FakeDashboard()
+        self.d = tempfile.mkdtemp(prefix="b28-so-")
+        self.addCleanup(shutil.rmtree, self.d, True)
+        self.ledger = os.path.join(self.d, "import", "saved-objects-ledger.json")
+        os.makedirs(os.path.dirname(self.ledger))
+        # an object made on Wazuh 5.0.0 with an id the file also has
+        self.dash.objs[("visualization", "theirs")] = {"attributes": {"title": "Made on 5.0"}}
+        self.runs = 0
+
+    def objs(self, vis_title="UX alerts by agent", search_title="UX failed logins"):
+        ref = [{"name": "kibanaSavedObjectMeta.searchSourceJSON.index", "type": "index-pattern", "id": "wazuh-alerts-*"}]
+        return [
+            {"type": "index-pattern", "id": "wazuh-alerts-*", "attributes": {"title": "wazuh-alerts-*", "timeFieldName": "timestamp"}},
+            {"type": "visualization", "id": "ux-alerts-by-agent", "references": ref, "attributes": {
+                "title": vis_title, "visState": json.dumps({"aggs": [{"params": {"field": "agent.name"}}]})}},
+            {"type": "search", "id": "ux-failed-logins", "references": ref, "attributes": {"title": search_title, "columns": ["agent.name"]}},
+            {"type": "dashboard", "id": "ux-overview", "references": [{"name": "panel_0", "type": "visualization", "id": "ux-alerts-by-agent"}],
+             "attributes": {"title": "UX overview"}},
+            {"type": "visualization", "id": "theirs", "references": ref, "attributes": {"title": "From 4.x"}}]
+
+    def run_import(self, objs):
+        """One import of a file, from its own copy (the file's copy is deleted after every run)."""
+        self.runs += 1
+        b = os.path.join(self.d, "bundle-%d" % self.runs)
+        os.makedirs(b)
+        nd = os.path.join(b, "saved-objects.ndjson")
+        with open(nd, "w") as f:
+            f.write("".join(json.dumps(o) + "\n" for o in objs) + json.dumps({"exportedCount": len(objs)}) + "\n")
+        out = io.StringIO()
+        with mock.patch.object(self.h, "http", self.dash.http), mock.patch.object(self.h, "idx_password5", lambda: "x"), \
+                mock.patch.object(self.h, "idx", lambda m, p, pw, body=None, **k: (200, [{"alias": "a"}])), \
+                mock.patch.dict(os.environ, {"MIG_SO_LEDGER": self.ledger, "MIG_DASH5_URL": "https://dash5"}), \
+                contextlib.redirect_stdout(out):
+            rc = self.h.import_saved_objects(nd)
+        shutil.rmtree(b)
+        return rc, out.getvalue()
+
+    def title(self, t, i):
+        return self.dash.objs[(t, i)]["attributes"]["title"]
+
+    def test_a_change_made_on_4x_reaches_5x_and_nothing_skipped_is_counted_as_loaded(self):
+        rc, out = self.run_import(self.objs())
+        self.assertEqual(rc, 0, out)
+        self.assertIn("import-saved-objects: result new=3 updated=0 unchanged=0 skipped=1", out)
+        self.assertIn("kept as on Wazuh 5.0.0: visualization/theirs (From 4.x): made on Wazuh 5.0.0, not by this tool", out)
+        self.assertEqual(self.title("visualization", "theirs"), "Made on 5.0")
+        rc, out = self.run_import(self.objs(vis_title="UX alerts by agent (renamed on 4.x)"))
+        self.assertEqual(rc, 0, out)
+        self.assertNotIn("ux-alerts-by-agent exists on 5.0 (not the tool", out)
+        self.assertIn("import-saved-objects: result new=0 updated=1 unchanged=2 skipped=1", out)
+        self.assertEqual(self.title("visualization", "ux-alerts-by-agent"), "UX alerts by agent (renamed on 4.x)")
+        self.assertTrue(any(c[1].endswith("_import?overwrite=true") for c in self.dash.calls))
+        self.assertEqual(self.title("visualization", "theirs"), "Made on 5.0")          # never overwritten
+
+    def test_an_object_changed_on_5x_since_is_kept_and_named(self):
+        self.run_import(self.objs())
+        self.dash.objs[("search", "ux-failed-logins")]["attributes"]["title"] = "Edited on 5.0"
+        rc, out = self.run_import(self.objs(search_title="UX failed logins, 4.x edit"))
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(self.title("search", "ux-failed-logins"), "Edited on 5.0")
+        self.assertIn("kept as on Wazuh 5.0.0: search/ux-failed-logins (UX failed logins, 4.x edit): changed on Wazuh 5.0.0 "
+                      "since the import that loaded it", out)
+        self.assertIn("result new=0 updated=0 unchanged=2 skipped=2", out)
+
+    def test_the_record_is_kept_with_the_import(self):
+        self.assertIn('MIG_SO_LEDGER="$IMPORT_HOME/saved-objects-ledger.json"', open(os.path.join(SRC, "migrate.sh")).read())
+
+
+class TheKeptDashboardsAreNamedNotCounted(_Lab):
+    """The same finding, end to end: an object of the file that exists on Wazuh 5.0.0 and is not the tool's is said
+    "not loaded" in the part line and named in To do later with how to load it, never counted among the loaded."""
+
+    def test_the_part_line_and_the_todo(self):
+        self.lab.set_world(lambda w: w["v5"].__setitem__("saved_objects", ["v-1"]))
+        f, _ = self.export()
+        rc, out = self.import_(f, NX_QUIET="1")
+        self.assertEqual(rc, 0, out)
+        self.assertRegex(out, r"(?m)^  Dashboards +done \(1\)$")
+        self.assertIn("1 of your dashboards, visualizations or saved searches were not loaded: they exist on Wazuh 5.0.0 and were "
+                      "left as they are there: visualization/v-1 (Top): made on Wazuh 5.0.0, not by this tool. To load the Wazuh "
+                      "4.x copy of one, delete it on Wazuh 5.0.0 (Dashboards Management > Saved objects), then run the same "
+                      "import again with --only dashboards.", out)
+        rep = open(os.path.join(self.lab.home(self.lab.v5root), "import", "report.md")).read()
+        self.assertIn("1 dashboard(s), visualization(s) and saved search(es); 1 not loaded, left as they are on Wazuh 5.0.0 (To do "
+                      "later names them)", rep)
+
+
 class TheDashboardsStepNeverStopsTheImport(_Lab):
     """The same finding, end to end: the dashboards come before the old alerts (a failed alerts part must not lose them),
     so a dashboards part that is not loaded is said, with what to do, and the alerts and archives are loaded all the same;
@@ -1864,3 +1961,197 @@ class TheRaisedLimitOfZeroSaysNoLimit(unittest.TestCase):
                 mock.patch.object(mod, "chown_like", lambda p, r: None):
             mod.raise_limit(mod.State(os.path.join(t, "st")), 0)
         self.assertEqual(said, ["limit raised to 0: no limit"])
+
+
+IS_B29 = helpers.load(os.path.join(SRC, "indexer_stage.py"), "b29_indexer_stage", extra_path=SRC)
+RP_B29 = helpers.load(os.path.join(SRC, "report.py"), "b29_report", extra_path=SRC)
+MH_B29 = helpers.load(os.path.join(SRC, "mig_helper.py"), "b29_mig_helper", extra_path=SRC)
+
+
+class ARoleNeverReadsMoreThanOn4x(unittest.TestCase):
+    """An indexer role limited to some days of the 4.x alerts became read access to every old alert and every new
+    finding on 5.0 (one sample day decided it); other date patterns stayed on index names 5.0 does not have, with no
+    word. A document filter written with query_string or multi_match went to 5.0 untranslated: as an exclusion filter it
+    hid nothing there. Such a permission is not granted at all, and "To do later" names the role."""
+
+    def role(self, patterns, **extra):
+        p = {"index_patterns": patterns, "allowed_actions": ["read"]}
+        p.update(extra)
+        return {"cluster_permissions": [], "index_permissions": [p]}
+
+    def granted(self, new):
+        return sorted(p for ip in new["index_permissions"] for p in ip["index_patterns"])
+
+    def test_a_pattern_of_some_days_is_never_the_whole_history(self):
+        for p in ("wazuh-alerts-4.x-2026.01.*", "wazuh-alerts-4.x-2025.*", "wazuh-alerts-4.x-2026.12.*"):
+            new, _, problems = IS_B29.translate_role("one_month", self.role([p]), {}, {}, False)
+            self.assertEqual(self.granted(new), [], (p, new))
+            self.assertTrue([x for x in problems if p in x and "NOT granted" in x], problems)
+
+    def test_the_rest_of_the_permission_is_kept(self):
+        new, _, _ = IS_B29.translate_role("mixed", self.role(["wazuh-alerts-4.x-2026.01.*", "wazuh-archives-*"]), {}, {}, False)
+        self.assertNotIn("wazuh-findings-v5*", self.granted(new))
+        self.assertIn("wazuh-legacy-4x-archives-*", self.granted(new))
+
+    def test_the_whole_family_is_still_the_history_and_the_findings(self):
+        """guard"""
+        for p in ("wazuh-alerts-*", "wazuh-alerts-4.x-*"):
+            new, _, problems = IS_B29.translate_role("all", self.role([p]), {}, {}, False)
+            self.assertEqual(self.granted(new), ["wazuh-findings-v5*"])
+            self.assertEqual(problems, [])
+
+    def test_a_filter_the_tool_cannot_translate_is_not_granted(self):
+        for q in ({"query_string": {"query": "rule.groups:secret"}}, {"multi_match": {"query": "secret", "fields": ["rule.groups"]}}):
+            dls = json.dumps({"bool": {"must_not": [q]}})
+            new, _, problems = IS_B29.translate_role("no_secret", self.role(["wazuh-alerts-*"], dls=dls), {"rule.groups": "wazuh.rule.tags"}, {}, False)
+            self.assertEqual(self.granted(new), [], q)
+            self.assertTrue([x for x in problems if x.startswith("DLS not translated") and "NOT granted" in x], problems)
+
+    def test_a_filter_it_translates_is_granted(self):
+        """guard"""
+        dls = json.dumps({"bool": {"must_not": [{"term": {"rule.groups": "secret"}}]}})
+        new, _, problems = IS_B29.translate_role("no_secret", self.role(["wazuh-alerts-*"], dls=dls), {"rule.groups": "wazuh.rule.tags"}, {}, False)
+        self.assertEqual(self.granted(new), ["wazuh-findings-v5*"])
+        self.assertIn("legacy.alert.rule.groups", new["index_permissions"][0]["dls"])
+
+    def test_the_to_do_names_the_roles(self):
+        home = tempfile.mkdtemp(prefix="b29-roles-")
+        self.addCleanup(shutil.rmtree, home, True)
+        _, _, p1 = IS_B29.translate_role("one_month", self.role(["wazuh-alerts-4.x-2026.01.*"]), {}, {}, False)
+        _, _, p2 = IS_B29.translate_role("no_secret", self.role(["wazuh-alerts-*"], dls=json.dumps({"query_string": {"query": "x"}})), {}, {}, False)
+        json.dump({"one_month": p1, "no_secret": p2}, open(os.path.join(home, "indexer-roles-not-granted.json"), "w"))
+        lines = RP_B29.roles_todo(home)
+        self.assertEqual(len(lines), 1, lines)
+        self.assertIn("one_month (its index pattern names only some days of the old alerts)", lines[0])
+        self.assertIn("no_secret (its document filter cannot be translated)", lines[0])
+        self.assertIn("never more", lines[0])
+        json.dump({}, open(os.path.join(home, "indexer-roles-not-granted.json"), "w"))
+        self.assertEqual(RP_B29.roles_todo(home), [])
+
+
+class AnAgentRemovedOn4xIsNamed(unittest.TestCase):
+    """An agent removed on 4.x between two exports keeps its key on 5.0 and can still connect; only the agents log said
+    so. "To do later" names the agents Wazuh 5.0.0 has and the newer file does not, with how to remove them."""
+
+    def setUp(self):
+        self.home = tempfile.mkdtemp(prefix="b29-others-")
+        self.addCleanup(shutil.rmtree, self.home, True)
+        os.makedirs(os.path.join(self.home, "identity-stage"))
+
+    def runs(self, *runs):
+        json.dump({"runs": list(runs), "steps": {}}, open(os.path.join(self.home, "identity-stage", "state.json"), "w"))
+        return RP_B29.others_todo(self.home)
+
+    def test_the_last_agents_run_names_them(self):
+        lines = self.runs({}, {"kept_others": ["009", "012"]})
+        self.assertEqual(len(lines), 1, lines)
+        self.assertIn("2 agent(s) this file does not carry: 009, 012", lines[0])
+        self.assertIn("remove those in Wazuh 5.0.0 (Agents management > Summary)", lines[0])
+
+    def test_nothing_when_the_last_run_kept_none(self):
+        """guard"""
+        self.assertEqual(self.runs({"kept_others": ["009"]}, {}), [])
+
+
+def _sh_b29():
+    sh = helpers.Shell(os.path.join(SRC, "migrate.sh"), stop_marker="###### main\n")
+    lib = open(sh.lib).read()
+    open(sh.lib, "w").write("set -- __step\n" + lib)
+    return sh
+
+
+class TheRerunLineRepeatsTheOptions(unittest.TestCase):
+    """After Ctrl-C (or at a question) the line "run the same command again" gave "sudo X import FILE" and dropped the
+    run's options: the retention went back to 365 days (applied at once to the months already loaded) and the parts left
+    out on purpose (users) were loaded. A retention given on the command line was also kept only after the load ended
+    well."""
+
+    def setUp(self):
+        self.sh = _sh_b29()
+        self.addCleanup(self.sh.close)
+
+    def test_the_line_is_the_command_that_ran(self):
+        code = ('ME=./wazuh-migrate.sh; IN_GIVEN="/data/my file.gpg"; IN_FILE="$IN_GIVEN"; UPGRADE=0; NX_PROMPT=auto\n'
+                'RUN_ARGS=(import "/data/my file.gpg" --only alerts,archives --alerts-retention 400d --passphrase-file /root/pp)\n'
+                'BUNDLE_DIR=/nonexistent; WM_ASKING=""; STATE=/nonexistent; say() { printf "%s\\n" "$*"; }\n'
+                'import_interrupted')
+        rc, out = self.sh.run(code)
+        self.assertEqual(rc, 130, out)
+        self.assertIn("run the same command again: sudo ./wazuh-migrate.sh import /data/my\\ file.gpg --only alerts,archives "
+                      "--alerts-retention 400d --passphrase-file /root/pp", out)
+
+    def test_the_question_stops_say_it_too(self):
+        src = open(os.path.join(SRC, "migrate.sh")).read()
+        body = src[src.index("questions_or_stop() {"):src.index("child_failed() {")]
+        self.assertEqual(body.count("$(rerun_cmd)"), 2, body)
+        self.assertNotIn('ac="sudo $ME import', body)
+
+    def test_an_explicit_retention_is_kept_before_the_load(self):
+        src = open(os.path.join(SRC, "migrate.sh")).read()
+        for fn, var, load in (("im_alerts_load() {", "HISTORY_RETENTION", "hload apply"), ("im_archives() {", "ARCHIVES_RETENTION", "load_unchanged.py")):
+            body = src[src.index(fn):]
+            body = body[:body.index("\n}\n")]
+            keep = body.index('echo "$%s" > "$IMPORT_HOME/' % var)
+            self.assertLess(keep, body.index(load), fn)
+
+
+class TheFivePasswordsAreCheckedFirst(_Lab):
+    """A Wazuh 5.0.0 password changed after the install (its credentials.env keeps the install's) gave a 401, or a 300 s
+    wait for an indexer "not answering", with no word on the cause. One login each at the start of the import: a refusal
+    names the file."""
+
+    def test_the_indexer_password(self):
+        f, _ = self.export()
+        rc, out = self.lab.import_(f, "--passphrase-file", self.pf, FAKE_V5_PW_REFUSED=":9200/")
+        self.assertEqual(rc, 2, out)
+        self.assertIn("the Wazuh 5.0.0 indexer refuses the admin password in ", out)
+        self.assertIn("etc/wazuh-indexer/export/credentials.env", out)
+        self.assertNotIn("users", self.v5().get("loaded", {}), out)
+
+    def test_the_server_api_password(self):
+        f, _ = self.export()
+        rc, out = self.lab.import_(f, "--passphrase-file", self.pf, FAKE_V5_PW_REFUSED="security/user/authenticate")
+        self.assertEqual(rc, 2, out)
+        self.assertIn("the Wazuh 5.0.0 Server API refuses the password of its user wazuh in ", out)
+        self.assertIn("etc/wazuh-manager/export/credentials.env", out)
+
+
+class APackagesListIsTakenWithCare(unittest.TestCase):
+    """artifact_urls.yaml in the current folder was taken whatever its owner, and its value written into the manager
+    configuration as it was (markup included)."""
+
+    def test_the_value_is_written_as_text(self):
+        conf = "<wazuh_config>\n  <task-manager>\n    <wpk_repository>old</wpk_repository>\n  </task-manager>\n</wazuh_config>\n"
+        got = MH_B29.task_manager_set(conf, {"wpk_repository": "h.example/x</wpk_repository><y>&\\1"})
+        self.assertIn("<wpk_repository>h.example/x&lt;/wpk_repository&gt;&lt;y&gt;&amp;\\1</wpk_repository>", got)
+        self.assertEqual(got.count("<wpk_repository>"), 1)
+        got = MH_B29.task_manager_set("<wazuh_config>\n</wazuh_config>\n", {"wpk_repository": "a<b"})
+        self.assertIn("<wpk_repository>a&lt;b</wpk_repository>", got)
+
+    def test_a_file_others_can_write_is_not_taken(self):
+        sh = _sh_b29()
+        self.addCleanup(sh.close)
+        p = os.path.join(sh.tmp, "artifact_urls.yaml")
+        open(p, "w").write("x: y\n")
+        os.chmod(p, 0o600)
+        rc, out = sh.run('own_file %s && echo TAKEN || echo LEFT' % p)
+        self.assertIn("TAKEN", out)
+        os.chmod(p, 0o666)
+        rc, out = sh.run('own_file %s && echo TAKEN || echo LEFT' % p)
+        self.assertIn("LEFT", out)
+
+
+class AnScaPolicyIsABareFileName(unittest.TestCase):
+    """An import without agents copied each SCA policy a group's agent.conf names with "etc/shared/<path>", a ".."
+    included: a crafted group file could copy a host file in, or over another one, as root."""
+
+    def regex(self):
+        src = open(os.path.join(SRC, "migrate.sh")).read()
+        body = src[src.index("im_groups_noagents() {"):]
+        return re.compile(eval(re.search(r'for pol in re\.findall\((rb"[^"]+")', body).group(1)))
+
+    def test_a_path_is_not_taken(self):
+        r = self.regex()
+        self.assertEqual(r.findall(b"<policy>etc/shared/../../../etc/shadow</policy>"), [])
+        self.assertEqual(r.findall(b"<policy>etc/shared/sub/x.yml</policy>"), [])
+        self.assertEqual(r.findall(b"<policy> etc/shared/cis_win.yml </policy>"), [b"cis_win.yml"])

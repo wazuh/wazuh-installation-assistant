@@ -535,8 +535,10 @@ class TheWindowsToDoLine(_ScreensLab):
         st = os.path.join(d, "state"); os.makedirs(st)
         json.dump({"on5": [], "on4": ["001", "002"], "disconnected": [], "never": [], "off5": [], "back": []}, open(os.path.join(st, "agents.now"), "w"))
         out = REPORT.agents_todo("./wazuh-migrate.sh", False, "", "192.0.2.51", st, facts)
-        self.assertEqual(out, ["Windows event logs from your Windows agents are not analysed until those agents are upgraded: run "
-                               "sudo ./wazuh-migrate.sh import --upgrade-agents right after the import."])
+        # Experience: "right after the import" while the guide says to keep the rollback first; the line states the trade-off
+        self.assertEqual(out, ["Windows event logs from your Windows agents are not analysed until those agents are upgraded "
+                               "(sudo ./wazuh-migrate.sh import --upgrade-agents). An upgraded agent cannot go back to Wazuh 4.x: "
+                               "upgrade them once you no longer need the rollback."])
         json.dump({"on5": ["001"], "on4": ["002"], "disconnected": [], "never": [], "off5": [], "back": []}, open(os.path.join(st, "agents.now"), "w"))
         self.assertEqual(REPORT.agents_todo("./wazuh-migrate.sh", False, "", "", st, facts),
                          ["Upgrade your agents to Wazuh 5.0.0: sudo ./wazuh-migrate.sh import --upgrade-agents"])   # on 5.x already
@@ -547,7 +549,8 @@ class TheWindowsToDoLine(_ScreensLab):
         rc, out = self.lab.import_(f, "--passphrase-file", self.pf, **SHORT)
         self.assertEqual(rc, 0, out)
         self.assertRegex(out, r"(?m)^  \d\. Windows event logs from your Windows agents are not analysed until those agents are "
-                              r"upgraded: run sudo \S+ import --upgrade-agents right after the import\.$")
+                              r"upgraded \(sudo \S+ import --upgrade-agents\)\. An upgraded agent cannot go back to Wazuh 4\.x: "
+                              r"upgrade them once you no longer need the rollback\.$")
         self.lab.set_world(lambda w: w["v5"].__setitem__("connected", ["001", "002"]))
         rc, out = self.lab.import_("--upgrade-agents", FAKE_NEVER="003", **SHORT)
         self.assertNotIn("Windows event logs", open(self.home5("report.md")).read().split("## Agent upgrade")[0])
@@ -620,6 +623,17 @@ class AgentAddresses(unittest.TestCase):
         e = self.preflight("203.0.113.40", moved="003")
         self.assertIsNone(e["skip"])
         self.assertTrue(any("you said its manager address was changed (--agents-moved 003)" in w for w in e["warn"]))
+
+    def test_an_agent_named_as_moved_is_not_logged_as_staying_on_4x(self):
+        """Experience: for each agent that upgraded, the log said "dials ..., which is not in the listener certificate ...
+        the Linux installer aborts and the agent stays on 4.x" (the address it dialed on 4.x). Named in --agents-moved,
+        the line says it dialed that address on Wazuh 4.x and was requested as moved."""
+        e = self.preflight("203.0.113.40", moved="003")
+        w = [x for x in e["warn"] if "--agents-moved 003" in x]
+        self.assertEqual(len(w), 1, e["warn"])
+        self.assertTrue(w[0].startswith("dialed '203.0.113.40' on Wazuh 4.x, which is not in the listener certificate"), w[0])
+        self.assertNotIn("stays on 4.x", " ".join(e["warn"]))
+        self.assertNotIn("aborts", " ".join(e["warn"]))
 
     def test_the_to_do_line_ends_with_the_command(self):
         t = REPORT.todo_agent("003", "ag2", FU_4.CERT_WORDS % ("203.0.113.40", "203.0.113.40", "003"), "./wazuh-migrate.sh")

@@ -81,6 +81,11 @@ These never stop the import. Each one is one line on the screen and one in "To d
   has no syslog listener, so a `<remote>` that receives syslog (from firewalls and network devices) is left out. To
   keep receiving those logs, send them to a syslog server (rsyslog, for example) that writes them to a file, read
   that file with a Wazuh agent, and point the devices that sent syslog to Wazuh 4.x at that server. A second agent listener is left out too: Wazuh 5.0.0 has one.
+- **An agent listener address (`<remote><local_ip>`) that is not an address of this machine** (Wazuh 5.0.0 on new
+  machines). It is left out, and Wazuh 5.0.0 listens for agents on all of this machine's addresses; the line says where
+  to set one.
+- **Rules Wazuh 5.0.0 refuses** (a CDB list larger than it accepts, for example). Those rules are not loaded: the rules
+  line on the screen says "except", and the line names them with Wazuh 5.0.0's own message and what to do.
 - **A setting written twice inside one section** of `ossec.conf` (Wazuh 5.0.0 does not accept that). Wazuh 5.0.0 keeps
   its own value; the line names the setting, to set it again in Wazuh 5.0.0.
 - **Server API users, roles and policies made on Wazuh 5.0.0** before a later import: see
@@ -94,7 +99,13 @@ These never stop the import. Each one is one line on the screen and one in "To d
 
 Indexer roles keep what they gave on Wazuh 4.x. A role that read the archives (`wazuh-archives-*`) reads the old
 archives on Wazuh 5.0.0 (`wazuh-legacy-4x-archives-*`) with the same document-level and field-level rules: the
-archives keep their Wazuh 4.x fields.
+archives keep their Wazuh 4.x fields. A permission the tool cannot carry exactly is not given at all, never wider: an
+index pattern that names only some days of the old alerts (`wazuh-alerts-4.x-2026.01.*`), or a document filter it
+cannot translate (`query_string`, `multi_match`). "To do later" names the role, to give it what it needs by hand.
+
+**A CA for agent certificates (`<auth><ssl_agent_ca>`)** keeps the path Wazuh 4.x gave it (for example
+`/var/ossec/etc/rootCA.pem`), and the CA file itself is not carried. Before the import, copy that file to the same path
+on the Wazuh 5.0.0 manager (on the same machine too, where the removal of Wazuh 4.x took it away).
 
 A setting written in two `<ossec_config>` blocks is carried as Wazuh 4.x uses it: the value of the last block, under the
 usual Wazuh 5.0.0 rules (an `agents_disconnection_time` under 3 minutes is set to 15m, for example). The settings
@@ -161,10 +172,11 @@ Wazuh 5.0.0 does not analyse the Windows event logs of a Wazuh 4.x Windows agent
 file has Windows agents, the "To do later" list says so in one line:
 
 ```
-Windows event logs from your Windows agents are not analysed until those agents are upgraded: run sudo ./wazuh-migrate.sh import --upgrade-agents right after the import.
+Windows event logs from your Windows agents are not analysed until those agents are upgraded (sudo ./wazuh-migrate.sh import --upgrade-agents). An upgraded agent cannot go back to Wazuh 4.x: upgrade them once you no longer need the rollback.
 ```
 
-`--upgrade-agents` upgrades the Windows agents first.
+So you choose: upgrade them soon, to have their Windows event logs analysed, or keep the rollback until you have
+checked Wazuh 5.0.0. `--upgrade-agents` upgrades the Windows agents first.
 
 In its first seconds on Wazuh 5.0.0, a Windows agent may log "Duplicate agent name ... Unable to add agent (from
 manager)": it then connects as itself, with its own ID. There is nothing to do.
@@ -184,7 +196,10 @@ How you point them matters for the events they kept while Wazuh 4.x was stopped:
   address itself). Nothing changes on the agents: they reconnect by themselves, without a restart. They still reload
   their settings once on that first connection (see [The agents come in last](#the-agents-come-in-last)).
 - **Change the manager address in each agent's `ossec.conf`.** The agent must then be restarted, and a restart drops
-  the events it kept. (This follows from how a Wazuh 4.x agent keeps them; it was not measured.)
+  the events it kept. (This follows from how a Wazuh 4.x agent keeps them; it was not measured.) To upgrade these
+  agents, name them with `--agents-moved` and their IDs: the tool cannot see the change, and the address they used on
+  Wazuh 4.x is not in the Wazuh 5.0.0 certificate. The "To do later" list gives the command with them, for example
+  `sudo ./wazuh-migrate.sh import --upgrade-agents --agents-moved 002,003`.
 
 So, when you can, move the name or address. On the same machine there is nothing to point: the address stays, and
 the "To do later" list says that the agents already use it.
@@ -192,6 +207,46 @@ the "To do later" list says that the agents already use it.
 If your agents reach the manager by a name (for example `manager.example.com`), read
 [Agents that reach the manager by a name](upgrade-agents.md#agents-that-reach-the-manager-by-a-name) before you
 upgrade them.
+
+## What your rules do differently on Wazuh 5.0.0
+
+The ruleset migration tool converts your rules, decoders and lists. Two differences of Wazuh 5.0.0 show in what they
+give. The import names both in the ruleset report (`reports/ruleset-report.md`) and in the "To do later" list.
+
+### Parent rules give findings of their own
+
+On Wazuh 4.x an event gave one alert, from the deepest of your rules that matched it. On Wazuh 5.0.0 every rule that
+matches gives a finding. So an event that a child rule matches also gives a finding of its parent rule, with the
+parent's level: more findings than Wazuh 4.x gave alerts, for the same events. The check against your old alerts says
+which rules do it ("1 gave them plus a finding of another of your rules for the same events"), and never counts them
+among the rules that gave the same alerts as on Wazuh 4.x.
+
+Count and search these events by the child rule's ID (`rule.id`). If you do not want the parent rule's findings for
+them, someone who knows Wazuh 5.0.0 rules can add to the parent rule the conditions that leave out its child rules'
+events.
+
+### Fields of your decoders that are not kept
+
+A field your decoder extracts that has no Wazuh 5.0.0 field to go to is still checked by your rules, but its value is
+not stored in the events, and a finding title that used it on Wazuh 4.x (`$(uxaction)`) shows its name instead
+(`<uxaction>`). The ruleset report names these fields, decoder by decoder.
+
+To keep one, map it to a Wazuh 5.0.0 field in the decisions file, `/root/wazuh-migrate/import/decisions.json`, section
+`"ruleset"`, `"fields"`. Set `"action"` to `"map"` and `"wcs"` to the Wazuh 5.0.0 field. The import lists the Wazuh
+5.0.0 field names in `/root/wazuh-migrate/import/reports/wazuh-5.0.0-fields.csv`. For example, to keep `uxaction` in
+`event.action`:
+
+```json
+"ruleset": {
+  "fields": {
+    "uxaction": {"action": "map", "wcs": "event.action", "required": false, "used_by": ["decoder:uxapp"]}
+  }
+}
+```
+
+Change only `"action"` and `"wcs"` of the entry that is already there. Then run the same import again with
+`--only ruleset`: the import sees the changed answer, converts your rules again and loads them. Events stored before
+keep the field empty.
 
 ## Answer the questions yourself
 

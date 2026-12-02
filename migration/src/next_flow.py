@@ -444,12 +444,27 @@ def drop_open(path, section, ident):
         save(path, d)
 
 
+def home_places(name):
+    """The installation files where the 4.x installation assistant leaves them: it writes wazuh-install-files.tar in the
+    folder it ran in, most often a user's home or a folder in it (/home/ubuntu/wazuh-install/). Looked for after the
+    usual places, in name order."""
+    if name != "V4_INSTALL_FILES_TAR":
+        return []
+    root = os.environ.get("WM_ROOT", "")
+    return sorted(set(glob.glob(root + "/home/*/wazuh-install-files.tar") + glob.glob(root + "/home/*/wazuh-install*/wazuh-install-files.tar")))
+
+
+WHERE_USUALLY = {"V4_INSTALL_FILES_TAR": "The 4.x installation assistant writes it in the folder where you ran it, such as "
+                                         "/home/<user>/wazuh-install/. To find it: sudo find / -name wazuh-install-files.tar"}
+
+
 def input_candidates(path, name, given):
-    """Where an input is looked for, in order: the given path, the answer in the decisions file, the usual places."""
+    """Where an input is looked for, in order: the given path, the answer in the decisions file, the usual places, then
+    (the installation files) the users' homes."""
     e = flow_entry(load(path), "inputs", name)
     answered = e.get("path") if e is not None and not flow_open(e) else None
     roots = [os.getcwd(), "/root", os.environ.get("WM_ORIGIN_DIR", "")]
-    return [given, answered] + [os.path.join(r, n) for r in roots if r for n in INPUTS[name][2]]
+    return [given, answered] + [os.path.join(r, n) for r in roots if r for n in INPUTS[name][2]] + home_places(name)
 
 
 def cmd_input_found(path, name, given=""):
@@ -513,13 +528,15 @@ def cmd_inputs(path, *pairs):
             continue
         e = flow_entry(d, "inputs", name)
         answered = e.get("path") if e is not None and not flow_open(e) else None
-        cands = [given] if explicit else [given, answered] + [os.path.join(r, n) for r in roots if r for n in names]
+        homes = [] if explicit else home_places(name)
+        cands = [given] if explicit else [given, answered] + [os.path.join(r, n) for r in roots if r for n in names] + homes
         if explicit and answered:
             cands.append(answered)           # an explicit copy refused as unsafe: the answer given since
         val, refused = None, None
         for c in cands:
             if not c or not (os.path.exists(c) if explicit and c == given else found(kind, c)):
                 continue
+            src_found = c
             w = unsafe(c)
             if w:
                 cp, made = private_copy(name, kind, c, copies)
@@ -529,6 +546,10 @@ def cmd_inputs(path, *pairs):
                 if made:
                     notes.append("%s at %s could be changed by users other than root, so the tool uses a copy of it that only root can change." % (PLAIN[name], c))
                 c = cp
+            if src_found in homes:     # not where the tool looks first: said, with the others found
+                more = [h for h in homes if h != src_found]
+                notes.append("%s: taken from %s (not in the current folder or /root)%s." % (
+                    PLAIN[name], src_found, "; also found: %s" % ", ".join(more) if more else ""))
             val = c
             break
         if val:
@@ -544,9 +565,14 @@ def cmd_inputs(path, *pairs):
                                    "answer": "write the absolute path in \"path\""})
         else:
             bad = e.get("path") if e and e.get("path") else None
+            # /root is named once: the default place is in /root
+            looked = "in the current directory or /root" if not given or os.path.dirname(given) == "/root" else \
+                "at %s nor in the current directory or /root" % given
             ask(path, "inputs", {"id": name, "fill": ["path"], "path": None,
-                                 "question": "Where is %s? It was not found at %s nor in the current directory or /root%s." % (
-                                     what, given or "its default place", (" (the path answered, %s, does not hold it)" % bad) if bad else ""),
+                                 "question": "Where is %s? It was not found %s%s%s.%s" % (
+                                     what, looked, ", nor in the users' homes" if name in WHERE_USUALLY else "",
+                                     (" (the path answered, %s, does not hold it)" % bad) if bad else "",
+                                     (" " + WHERE_USUALLY[name]) if name in WHERE_USUALLY else ""),
                                  "answer": "write the absolute path in \"path\""})
         rc = 3
     for n in notes:

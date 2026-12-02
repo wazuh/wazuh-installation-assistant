@@ -45,6 +45,26 @@ KNOWN_LEAVES |= {('syscheck', 'file_limit', x) for x in ('enabled', 'entries')} 
     {('syscheck', 'synchronization', x) for x in ('enabled', 'interval', 'integrity_interval')} | \
     {('syscheck', 'diff', x) for x in ('nodiff', 'registry_nodiff')} | \
     {('syscheck', 'diff', t, x) for t in ('disk_quota', 'file_size') for x in ('enabled', 'limit')}
+# Log collection, SCA and active response as the Wazuh 5.0.0 agent reads them (localfile-config.c Read_Localfile,
+# wmodules-sca.c Read_SCA, os_execd config.c ExecdConfig): carried byte for byte, never asked. As unknown options the
+# default run took "leave it out": an event query went (every event of the channel), a command log source lost its
+# <command> (the API then refused the group file on every run), SCA switched off came back on.
+KNOWN_LEAVES |= {('localfile', x) for x in (
+    'command frequency alias only-future-events query target out_format reconnect_time age exclude ignore_binaries '
+    'ignore restrict multiline_regex filter').split()}
+KNOWN_LEAVES |= {('sca', x) for x in ('enabled', 'scan_on_start', 'max_eps')} | \
+    {('sca', 'synchronization', x) for x in ('enabled', 'interval', 'integrity_interval')}
+# <active-response> in a group file: the 5.0.0 agent accepts the block (config.c) and its execd reads these from its own
+# ossec.conf only, as 4.x did; kept as the person wrote it
+KNOWN_LEAVES |= {('active-response', x) for x in ('disabled', 'repeated_offenders', 'allowlist')}
+# a Windows event query may be written as XML (a <QueryList>): carried whole, as 4.x reads it
+WHOLE = {('localfile', 'query')}
+LOCALFILE_ATTRS = {(('localfile', 'only-future-events'), 'max-size'), (('localfile', 'query'), 'type'),
+                   (('localfile', 'query'), 'level'), (('localfile', 'out_format'), 'target'),
+                   (('localfile', 'ignore'), 'type'), (('localfile', 'restrict'), 'type'),
+                   (('localfile', 'filter'), 'field'), (('localfile', 'filter'), 'ignore_if_missing'),
+                   (('sca', 'policies', 'policy'), 'enabled')} | \
+    {(('localfile', 'multiline_regex'), x) for x in ('match', 'replace', 'timeout')}
 # attributes by their element's place in syscheck (an <ignore> elsewhere is another module's)
 FIM_ATTRS = {(('syscheck', 'directories'), x) for x in (
     'check_all check_sum check_sha1sum check_md5sum check_sha256sum check_size check_owner check_group check_perm '
@@ -153,6 +173,10 @@ def clean(data, report, source='agent.conf'):
             report.subtree(source, node, cls, guide, action, name)
             cuts.append((node.start, node.end))
             return
+        if tuple(tags) in WHOLE and node.children and PHASE['value'] != 'pre-upgrade':
+            report.subtree(source, node, CARRY, GROUPS, 'Preserve exact bytes: an event query written as XML, read as 4.x reads it.',
+                           'agent.keep', output=True)
+            return
         client = bool(tags and tags[0] == 'client') and PHASE['value'] != 'pre-upgrade'
         if tags == ['client'] and node.children and PHASE['value'] != 'pre-upgrade':
             row = report.add(source, node.path + '/$centralized-support', DECIDE, GROUPS,
@@ -160,7 +184,8 @@ def clean(data, report, source='agent.conf'):
                              rule='agent.client', option=False)
             report.decide(row, 'confirmed', lambda x: x == 'confirmed')
         for attr, value in node.attrs.items():
-            cls = CARRY if (node.tag, attr) in KNOWN_ATTRS or (tuple(tags), attr) in FIM_ATTRS or PHASE['value'] == 'pre-upgrade' else UNKNOWN
+            cls = CARRY if (node.tag, attr) in KNOWN_ATTRS or (tuple(tags), attr) in FIM_ATTRS | LOCALFILE_ATTRS \
+                or PHASE['value'] == 'pre-upgrade' else UNKNOWN
             row = report.add(source, node.path + '/@' + attr, cls, GROUPS,
                        'Preserved byte for byte; validate selection/attribute on target agents.' if cls == CARRY else
                        'Unspecified attribute preserved byte for byte; check target agent schema.', value, 'agent.attribute', output=True)

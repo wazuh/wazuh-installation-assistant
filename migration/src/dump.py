@@ -56,6 +56,10 @@ class Client(object):
         self.ctx = None
         if self.scheme == "https":
             self.ctx = ssl.create_default_context(cafile=cafile)
+            if cafile and not insecure:
+                # the chain is checked against the deployment's CA; its certificates name addresses, not always the one
+                # this run dials (as mig_helper.py ctx_for)
+                self.ctx.check_hostname = False
             if insecure:
                 self.ctx.check_hostname = False
                 self.ctx.verify_mode = ssl.CERT_NONE

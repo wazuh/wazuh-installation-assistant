@@ -84,7 +84,7 @@ class ManagerTests(unittest.TestCase):
         self.assertEqual(row_at(r, 'port[1]')['classification'], DECIDE)
 
     def test_malformed_xml_refused(self):
-        for data in (b'', wrap('<global><foo>a&b</foo></global>'), wrap('<! legacy !>'), wrap('<!-- a -- b -->'),
+        for data in (b'', wrap('<global><foo>a</bar></global>'), wrap('<! legacy !>'), wrap('<!-- a -- b'),
                      b'<!DOCTYPE ossec_config [<!ENTITY x "DTD-SENSITIVE-VALUE">]><ossec_config>&x;</ossec_config>'):
             with self.subTest(data=data):
                 r = Report()
@@ -493,7 +493,7 @@ class AgentTests(unittest.TestCase):
             agent.clean(data, r)
 
     def test_bad_group_root_or_syntax(self):
-        for data in (b'<ossec_config/>', b'<agent_config><x>a&b</x></agent_config>', b''):
+        for data in (b'<ossec_config/>', b'<agent_config><x>a</y></agent_config>', b''):
             self.assertIsNone(agent.clean(data, Report()))
 
     def test_windows_registry_monitoring_is_carried_as_the_5_0_agent_reads_it(self):

@@ -90,7 +90,7 @@ ANSWERS = {
                "replace": "write the value given in \"value\" instead",
                "omit": "remove the option from the group's agent.conf"},
 }
-OMIT_ONLY = ("xml.duplicate", "internal.syntax", "remote.syslog", "remote.second-listener", "agent.syntax")   # the converter accepts only omit
+OMIT_ONLY = ("xml.duplicate", "internal.syntax", "remote.syslog", "remote.second-listener", "agent.syntax", "remote.local-ip-elsewhere")   # the converter accepts only omit
 LISTENER = ("remote.syslog", "remote.second-listener")   # a <remote> Wazuh 5.0.0 cannot carry: one question for the whole block
 NO_REASON = "no reason given"                        # what the converter's report records for an answer given without one
 DECIDED = []                                         # one line per question with one possible answer, answered by the stage
@@ -163,7 +163,7 @@ def tool_decides(e, key, q, group=None):
     elif (q or {}).get("rule") == "agent.attribute":
         DECIDED.append("%s%s in %s: an attribute the tool does not know for Wazuh 5.0.0 agents; it is kept as it is (the tool "
                        "cannot leave out an attribute alone). Check it on your Wazuh 5.0.0 agents" % (where, re.sub(r"^agent_config/", "", name), src))
-    elif (q or {}).get("rule") in LISTENER:
+    elif (q or {}).get("rule") in LISTENER + ("remote.local-ip-elsewhere",):
         DECIDED.append("%s%s: it is left out. %s" % (where, q.get("what_left") or "a <remote> listener in %s" % src, q.get("todo") or ""))
     elif (q or {}).get("rule") == "xml.duplicate" or "accepts the option once" in ((q or {}).get("allowed") or ""):
         DECIDED.append("%s%s in %s is set more than once in one section; Wazuh 5.0.0 accepts it once, so Wazuh 5.0.0 keeps its own value. Set your value "
@@ -211,6 +211,15 @@ def question(name, row):
                      "keeps its default agent.conf for the group." % ((" (line %s)" % q["line"]) if q["line"] else ""))
         q["allowed"] = "omit only: the file is not well-formed XML"
         ans = {"omit": "carry the group and its agents without this agent.conf"}
+    if row.get("rule") == "remote.local-ip-elsewhere":
+        q["what_left"] = ("the address the agent listener of the 4.x %s was bound to (<remote><local_ip>), which is not an "
+                          "address of this machine" % (row.get("source") or "ossec.conf"))
+        q["todo"] = ("Wazuh 5.0.0 listens for agents on every address of this machine. To bind it to one, set remote > legacy > "
+                     "local_ip in /etc/wazuh-manager/wazuh-manager.conf, then restart the manager")
+        q["asks"] = "%s cannot be carried: the manager could not open its agent port on it. Answer \"omit\" to go on without it." % (
+            q["what_left"][:1].upper() + q["what_left"][1:])
+        q["allowed"] = "omit only: the address is not on this machine"
+        ans = {"omit": "do not carry the address; Wazuh 5.0.0 listens on all of this machine's addresses"}
     m = re.search(r"range (-?[0-9]+)\.\.(-?[0-9]+)", row.get("action") or "")   # the converter's text names the Wazuh 5.0.0 range of the renamed key
     if m:
         q["allowed"] = "an integer from %s to %s (the Wazuh 5.0.0 build's range table)" % m.groups()

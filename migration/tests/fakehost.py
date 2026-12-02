@@ -60,6 +60,8 @@ exit 0
     "curl": r'''#!/usr/bin/env bash
 echo "curl $*" >> "$WM_ROOT/fake/calls.log"
 url=""; quiet=""; prev=""; for a in "$@"; do case "$a" in http*) url="$a";; esac; [ "$prev" = -o ] && quiet=1; prev="$a"; done
+# a Wazuh 5.0.0 password changed since the install: its login (the HTTP code only) answers 401
+if [ -n "${FAKE_V5_PW_REFUSED:-}" ] && [[ " $* " == *" -w "* ]] && [[ "$url" == *"$FAKE_V5_PW_REFUSED"* ]]; then printf 401; exit 0; fi
 [ -z "$quiet" ] || exit 0
 case "$url" in
   *_cluster/health*) echo '{"status":"green"}';;
@@ -302,6 +304,10 @@ if cmd == "run":
         print("REFUSE: the 5.0 registry holds agents that are not this bundle's: name or key differs for %s; not in the bundle: %s" % (wrong, foreign)); sys.exit(3)
     if foreign:
         print("agents on 5.x that this bundle does not carry, left as they are: %s" % foreign)
+    if arg("--state"):         # as the real stage: each run in its state, the agents it left as they are named
+        os.makedirs(arg("--state"), exist_ok=True); sp_ = os.path.join(arg("--state"), "state.json")
+        s_ = json.load(open(sp_)) if os.path.exists(sp_) else {"runs": [], "steps": {}}
+        s_.setdefault("runs", []).append({"kept_others": foreign} if foreign else {}); json.dump(s_, open(sp_, "w"))
     new = [i for i in want if i not in reg]
     if set(want) & set(reg):
         print("cut import: %d agent(s) already on 5.0, every one equal to the bundle by id, name and key; resuming" % len(set(want) & set(reg)))
@@ -329,6 +335,7 @@ else:
 if "wazuh-manager" in open(os.path.join(os.environ["WM_ROOT"], "fake", "stopped")).read().split() if os.path.exists(os.path.join(os.environ["WM_ROOT"], "fake", "stopped")) else False:
     sys.exit("<urlopen error [Errno 111] Connection refused> (the 4.x manager is stopped)")   # B10 (J-B): no Server API
 w = world(); out = arg("--out")
+open(os.path.join(os.environ["WM_ROOT"], "fake", "fleet-facts-api"), "w").write(arg("--api") or "")   # where it was sent
 agents = {i: {"name": a[0], "version": "Wazuh v4.14.11", "os": {"platform": (w["v4"].get("platforms") or {}).get(i, "ubuntu")},
               "status": "never_connected" if a[0].startswith("never") else "active",   # E17: as 4.x lists them (the lab's never-01)
               "dialed": list((w["v4"].get("dials") or {}).get(i, []))} for i, a in w["v4"]["agents"].items()}   # E17: what each agent dials
@@ -421,15 +428,29 @@ elif cmd == "import-saved-objects":
     if not w["v5"].get("alias"):   # as the real helper since E14: imported; they read the old alerts once those are on
         print("import-saved-objects: the old alerts are not on yet (no alias matches wazuh-findings-v5*legacy-4x, HTTP 200): the dashboards are imported and show them once they are loaded")
     have = w["v5"].setdefault("saved_objects", [])
+    mine = w["v5"].setdefault("saved_objects_tool", [])      # as the real helper's record: the ones the tool wrote
     n = 0
+    res = {"new": 0, "updated": 0, "unchanged": 0, "skipped": 0}
+    kept = []
     for l in open(rest[0]):
         o = json.loads(l)
-        if "type" in o and o["id"] not in have:
-            have.append(o["id"]); n += 1
+        view = o.get("type") in ("dashboard", "visualization", "search")
+        if "type" in o and o["id"] in have:
+            if o["id"] in mine:
+                res["unchanged"] += 1 if view else 0
+            elif view:
+                res["skipped"] += 1
+                kept.append("%s/%s (%s): made on Wazuh 5.0.0, not by this tool" % (o["type"], o["id"], o["attributes"].get("title")))
+        elif "type" in o:
+            have.append(o["id"]); mine.append(o["id"]); n += 1
+            res["new"] += 1 if view else 0
             if o["type"] == "index-pattern":      # as the real helper: the 4.x alerts pattern retitled
                 w["v5"].setdefault("index_patterns", {})["wazuh-findings-v5*-legacy-4x"] = {"time": "@timestamp", "id": o["id"]}
                 print("import-saved-objects: index pattern %s: title '%s' -> 'wazuh-findings-v5*-legacy-4x', time field @timestamp" % (o["id"], o["attributes"]["title"]))
     save(w); print("import-saved-objects: %d imported, %d already there" % (n, len(have) - n))
+    print("import-saved-objects: result new=%(new)d updated=%(updated)d unchanged=%(unchanged)d skipped=%(skipped)d" % res)
+    for k in kept:
+        print("import-saved-objects: kept as on Wazuh 5.0.0: " + k)
 elif cmd == "index-pattern":          # E15: the dashboard keeps the patterns by title
     pats = w["v5"].setdefault("index_patterns", {})
     if os.environ.get("FAKE_NO_DASHBOARD"):
@@ -470,8 +491,12 @@ elif cmd == "agent-delete5":          # this machine's own agent removed through
     gone = w["v5"].setdefault("agents", {}).pop(rest[0], None)
     w["v5"].setdefault("deleted", []).append(rest[0]); save(w)
     print("agent-delete5 %s: HTTP 200, %s" % (rest[0], "removed" if gone else "not there"))
+elif cmd == "idx4-get":              # a cluster's 4.x indexer node read through its CA: the lab's indexer answers as to curl
+    sys.exit(subprocess.run(["curl", "-sS", os.environ.get("MIG_IDX_URL", "").rstrip("/") + rest[0]]).returncode)
 elif cmd == "login-check":           # a 4.x password checked before the stop: the world's (the install files' by default)
     api = rest[0] == "api"
+    if os.environ.get("FAKE_IDX4_DOWN") and not api:      # the 4.x indexer does not answer
+        print("login-check indexer: HTTP no answer"); sys.exit(4)
     want = w["v4"].get("api_password" if api else "admin_password") or ("fake-v4-api-password" if api else "fake-v4-admin-password")
     got = os.environ.get("V4_API_PASSWORD" if api else "V4_INDEXER_ADMIN_PASSWORD")
     print("login-check %s: HTTP %s" % (rest[0], 200 if got == want else 401)); sys.exit(0 if got == want else 1)
@@ -520,6 +545,14 @@ if cmd == "migrate":
         if dec:
             open(os.path.join(w, "out", "recipes", "decoder-migtest.md"), "w").write("# decoder migtest\n\nSteps by hand.\n")
             items.append({"kind": "decoder", "ref": "decoder:migtest", "state": "RECIPE"})
+    if os.environ.get("FAKE_RMIG_NOTSTORED"):   # B28: a decoder's own fields with no Wazuh 5.0.0 field (RM-F-NOT-STORED)
+        items.append({"kind": "decoder", "ref": "decoder:uxapp", "state": "AUTO",
+                      "codes": [{"code": "RM-F-NOT-STORED", "details": ["uxaction", "uxresult"]}]})
+        d0 = json.load(open(os.path.join(w, "decisions.json")))
+        d0["fields"] = {f: {"action": None, "wcs": None, "required": False, "used_by": ["decoder:uxapp"]} for f in ("uxaction", "uxresult")}
+        json.dump(d0, open(os.path.join(w, "decisions.json"), "w"))
+    if os.environ.get("FAKE_RMIG_SHADOW"):      # B28: a child rule that can fire with its parent (RM-R-SHADOWING)
+        items.append({"kind": "rule", "ref": "rule:100101", "state": "AUTO", "codes": [{"code": "RM-R-SHADOWING", "details": []}]})
     open(os.path.join(w, "report.md"), "w").write(rep_)
     json.dump({"items": items}, open(os.path.join(w, "report.json"), "w"))
     import glob, re
@@ -569,8 +602,23 @@ if cmd == "apply":
     for sid in own:
         v["test"][sid] = v["draft"][sid]
     print("POST /_plugins/_content_manager/promote  (promote draft -> test: %d rules)" % len(own))
+    if os.environ.get("FAKE_RMIG_SET_ASIDE"):   # the engine refused one integration (a CDB list too large): set aside
+        key = os.environ["FAKE_RMIG_SET_ASIDE"]
+        msg = "Request body exceeds maximum allowed size of 50000 bytes for type 'kvdb'"
+        st["set_aside"] = {key: {"message": msg, "when": "2026-12-02T00:00:00Z"}}
+        save_state(st)
+        open(os.path.join(w, "work", "mapping-applied.csv"), "w").write(
+            "rule_id_4x,state,reasons,integration,resource_title,local_id,server_id\n"
+            "100100,MIGRATED,,%s,r1,rule-100100,\n100101,MIGRATED,,%s,r2,rule-100101,\n" % (key, key))
+        save_server(v); save_state(st)
+        print("apply: the engine refused %s; setting it aside: %s" % (key, msg)); print("apply: set aside: 1"); sys.exit(1)
     save_server(v); save_state(st); print("apply: ok"); sys.exit(0)
 if cmd == "verify":
+    if os.environ.get("FAKE_RMIG_SHADOW"):      # B28: the child's old events also gave the parent's finding
+        json.dump({"version": 1, "rules": [
+            {"rule_id_4x": "100100", "result": "REPRODUCED", "shadowing": []},
+            {"rule_id_4x": "100101", "result": "REPRODUCED", "shadowing": ["100100"], "codes": ["RM-R-SHADOWING"]}]},
+            open(os.path.join(w, "verification.json"), "w"))
     print("verify: REPRODUCED %s, NOT_REPRODUCED 0, NOT_SILENCED 0, NO_SAMPLE %s" % (os.environ.get("FAKE_RMIG_REPRODUCED", "2"), os.environ.get("FAKE_RMIG_NO_SAMPLE", "0"))); sys.exit(0)
 if cmd == "activate":
     d = json.load(open(os.path.join(w, "decisions.json")))

@@ -467,11 +467,16 @@ def _flow_q(sec, e, d, path, where):
 def plain_verify(summary):
     """rmig's verification line in plain words: how many rules reproduced their 4.x alerts, how many did not, and how
     many had no old alert to check with."""
-    nums = dict((k, int(v)) for k, v in re.findall(r"\b(REPRODUCED|NOT_REPRODUCED|NOT_SILENCED|NO_SAMPLE) (\d+)", summary or ""))
+    nums = dict((k, int(v)) for k, v in re.findall(r"\b(REPRODUCED|NOT_REPRODUCED|NOT_SILENCED|NO_SAMPLE|WITH_OTHERS) (\d+)", summary or ""))
     if not nums:
         return "the check gave no summary"
-    return "%d rule(s) gave the same alerts as on 4.x, %d did not, %d had no old alert to check with" % (
-        nums.get("REPRODUCED", 0), nums.get("NOT_REPRODUCED", 0) + nums.get("NOT_SILENCED", 0), nums.get("NO_SAMPLE", 0))
+    # WITH_OTHERS (migrate.sh, from the ruleset tool's verification.json): rules whose old events gave their finding and
+    # also another rule's (a parent's): Wazuh 4.x gave one alert per event, so those are not "the same alerts"
+    other = min(nums.get("WITH_OTHERS", 0), nums.get("REPRODUCED", 0))
+    return "%d rule(s) gave the same alerts as on 4.x, %s%d did not, %d had no old alert to check with" % (
+        nums.get("REPRODUCED", 0) - other,
+        "%d gave them plus a finding of another of your rules for the same events (a parent rule: see the ruleset report), " % other
+        if other else "", nums.get("NOT_REPRODUCED", 0) + nums.get("NOT_SILENCED", 0), nums.get("NO_SAMPLE", 0))
 
 
 def dashboard(path, d):

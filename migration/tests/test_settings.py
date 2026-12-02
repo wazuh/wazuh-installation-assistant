@@ -14,6 +14,7 @@ import re
 import shutil
 import stat
 import subprocess
+import sys
 import tempfile
 import unittest
 import unittest.mock
@@ -1570,3 +1571,153 @@ class EachManagerModuleHasItsLine(unittest.TestCase):
         R.settings_left({"settings": {"ossec.conf:/ossec_config[1]/wodle[1]": {"action": "omit", "question": {
             "option": "/ossec_config/wodle", "allowed": "omit only: Wazuh 5.0.0 has no such section"}}}}, named)
         self.assertNotIn("the wodle settings", named)
+
+
+_CONV = os.path.join(SRC, "converter")
+CAC_B29 = helpers.load(os.path.join(_CONV, "clean_agent_conf.py"), "b29_clean_agent_conf", extra_path=_CONV)
+MC_B29 = sys.modules.get("migration_common") or helpers.load(os.path.join(_CONV, "migration_common.py"), "migration_common", extra_path=_CONV)
+RP_B29 = helpers.load(os.path.join(SRC, "report.py"), "b29_report_settings", extra_path=SRC)
+SS_B29 = helpers.load(os.path.join(SRC, "settings_stage.py"), "b29_settings_stage", extra_path=SRC)
+
+WINDOWS_GROUP = b'''<agent_config os="Windows">
+  <!-- set by the SOC -- do not change & keep -->
+  <active-response>
+    <disabled>yes</disabled>
+  </active-response>
+  <sca>
+    <enabled>no</enabled>
+    <scan_on_start>no</scan_on_start>
+    <policies>
+      <policy enabled="no">etc/shared/cis_win.yml</policy>
+    </policies>
+  </sca>
+  <localfile>
+    <location>Security</location>
+    <log_format>eventchannel</log_format>
+    <query>Event/System[EventID != 4624]</query>
+  </localfile>
+  <localfile>
+    <location>System</location>
+    <log_format>eventchannel</log_format>
+    <query><QueryList><Query Id="0"><Select Path="System">*[System[(Level=1)]]</Select></Query></QueryList></query>
+  </localfile>
+  <localfile>
+    <log_format>full_command</log_format>
+    <command>netstat -an && echo done</command>
+    <frequency>360</frequency>
+    <alias>netstat</alias>
+    <only-future-events max-size="5MB">yes</only-future-events>
+  </localfile>
+</agent_config>
+'''
+
+
+def clean_b29(data, phase="post-upgrade", decisions=None):
+    CAC_B29.PHASE["value"] = phase
+    CAC_B29.CARRY_FILES.clear()
+    rep = CAC_B29.Report(decisions or {})
+    return CAC_B29.clean(data, rep), rep
+
+
+class TheAgentUpgradeKeepsWhatTheAgentsRead(unittest.TestCase):
+    """--upgrade-agents rewrote the group files with the tool's recommended answers: SCA switched off came back on, an
+    event query went (every event of the channel), a command log source lost its <command> (the API refused the group
+    file on every run). The log collection, SCA and active-response options the Wazuh 5.0.0 agent reads are carried as
+    they are, never asked."""
+
+    def test_a_windows_group_is_carried_byte_for_byte(self):
+        out, rep = clean_b29(WINDOWS_GROUP)
+        self.assertEqual(out, WINDOWS_GROUP)
+        asked = [(r["option"], r["classification"]) for r in rep.rows if r["classification"] in (MC_B29.DECIDE, MC_B29.UNKNOWN)]
+        self.assertEqual(asked, [])
+
+    def test_options_5x_does_not_read_are_still_removed(self):
+        """guard"""
+        g = WINDOWS_GROUP.replace(b"<scan_on_start>no</scan_on_start>", b"<scan_on_start>no</scan_on_start>\n    <day>1</day>")
+        g = g.replace(b"  <!-- set by the SOC -- do not change & keep -->\n", b"").replace(b" && ", b"; ")   # XML any reader takes
+        out, _ = clean_b29(g)
+        self.assertNotIn(b"<day>", out)
+        self.assertIn(b"<enabled>no</enabled>", out)
+
+
+class ValidXmlIsReadAs4xReadsIt(unittest.TestCase):
+    """A "--" inside a comment or a bare "&" (a <command> with "&&"), both read by Wazuh 4.x, made the manager settings a
+    question no answer closes (expat refuses them), and a group's whole agent.conf was left out."""
+
+    def setUp(self):
+        self.t = tempfile.mkdtemp(prefix="b29-xml-")
+        self.addCleanup(shutil.rmtree, self.t, True)
+
+    def test_a_group_file_keeps_its_bytes_and_its_cuts_land_where_they_should(self):
+        g = (b'<agent_config>\n  <!-- old -- note -->\n  <localfile>\n    <log_format>full_command</log_format>\n'
+             b'    <command>a && b & c</command>\n  </localfile>\n  <rootcheck>\n    <check_files>yes</check_files>\n'
+             b'    <disabled>no</disabled>\n  </rootcheck>\n</agent_config>\n')
+        out, rep = clean_b29(g)
+        self.assertIsNotNone(out, [r for r in rep.rows if r["rule"] == "agent.syntax"])
+        self.assertEqual(out, g.replace(b"<check_files>yes</check_files>", b""))
+
+    def test_the_manager_settings_are_converted(self):
+        v4 = os.path.join(self.t, "v4")
+        shutil.copytree(os.path.join(FX, "e1x-aio"), v4)
+        os.unlink(os.path.join(v4, "decisions.json"))
+        conf = os.path.join(v4, "ossec.conf")
+        text = open(conf).read().replace("<!-- Policy monitoring -->", "<!-- Policy monitoring -- set by hand & kept -->", 1)
+        text = text.replace("<connection>secure</connection>", "<connection>secure</connection><!-- a -- b -->", 1)
+        open(conf, "w").write(text)
+        dec = os.path.join(self.t, "decisions.json")
+        SS_B29.REFUSED[:] = []
+        SS_B29.DECIDED[:] = []
+        rc, out = quiet(SS_B29.main, ["plan", "--v4", v4, "--stock", STOCK, "--base", BASE, "--decisions", dec, "--work", os.path.join(self.t, "work")])
+        d = json.load(open(dec))["settings"]
+        self.assertFalse([k for k in d if k.endswith("/$syntax")], out)
+        self.assertEqual([k for k, e in d.items() if e.get("action") is None], [DAY_WAIT], out)
+
+
+class AnAddressNotOnThisMachineIsLeftOut(unittest.TestCase):
+    """<remote><local_ip> was copied to new machines, where the Wazuh 5.0.0 manager cannot open its agent port on it, and
+    every run failed. An address that is not one of this machine's is left out (the tool answers the one possible
+    "omit"), and "To do later" says where to set one."""
+
+    def setUp(self):
+        self.t = tempfile.mkdtemp(prefix="b29-localip-")
+        self.addCleanup(shutil.rmtree, self.t, True)
+        self.v4 = os.path.join(self.t, "v4")
+        shutil.copytree(os.path.join(FX, "e1x-aio"), self.v4)
+        os.unlink(os.path.join(self.v4, "decisions.json"))
+        conf = os.path.join(self.v4, "ossec.conf")
+        text = open(conf).read().replace("<port>1514</port>", "<port>1514</port>\n    <local_ip>192.0.2.77</local_ip>", 1)
+        open(conf, "w").write(text)
+        self.base = os.path.join(self.t, "base")
+        shutil.copytree(BASE, self.base)
+        self.dec = os.path.join(self.t, "decisions.json")
+        SS_B29.REFUSED[:] = []
+        SS_B29.DECIDED[:] = []
+
+    def run_stage(self, addresses):
+        open(os.path.join(self.base, "host-addresses.txt"), "w").write(addresses + "\n")
+        rc, out = quiet(SS_B29.main, ["plan", "--v4", self.v4, "--stock", STOCK, "--base", self.base, "--decisions", self.dec,
+                                      "--work", os.path.join(self.t, "work")])
+        self.assertEqual(rc, 3, out)
+        d = json.load(open(self.dec))
+        d["settings"][DAY_WAIT].update(action="replace", value=10, reason="r")
+        json.dump(d, open(self.dec, "w"))
+        cand = os.path.join(self.t, "cand")
+        rc, out2 = quiet(SS_B29.main, ["convert", "--v4", self.v4, "--stock", STOCK, "--base", self.base, "--decisions", self.dec, "--out", cand])
+        self.assertEqual(rc, 0, out + out2)
+        return open(os.path.join(cand, "wazuh-manager.conf")).read(), json.load(open(self.dec)), out + out2
+
+    def test_an_address_of_another_machine_is_left_out_and_named(self):
+        conf, d, out = self.run_stage("10.0.0.5 fe80::1")
+        self.assertNotIn("192.0.2.77", conf)
+        e = d["settings"]["ossec.conf:/ossec_config[1]/remote[1]/local_ip[1]"]
+        self.assertEqual((e["action"], e["decided_by"]), ("omit", "tool"))
+        self.assertIn("not an address of this machine", out)
+        lines = RP_B29.listeners_left(d)
+        self.assertEqual(len([l for l in lines if "local_ip" in l]), 1, lines)
+        self.assertIn("listens for agents on every address of this machine", " ".join(lines))
+
+    def test_an_address_of_this_machine_is_carried(self):
+        """guard: the same machine"""
+        conf, d, _ = self.run_stage("10.0.0.5 192.0.2.77")
+        self.assertIn("192.0.2.77", conf)
+        self.assertNotIn("ossec.conf:/ossec_config[1]/remote[1]/local_ip[1]", d["settings"])

@@ -36,8 +36,8 @@ To load them, run the same import again with a longer time:
 sudo ./wazuh-migrate.sh import wazuh-export-<machine>-<time>.tar.gz.gpg --alerts-retention 400d
 ```
 
-For the archives, use `--archives-retention` the same way. A time is a number followed by `d` (days) or `h` (hours),
-for example `400d` or `12h`.
+For the archives, use `--archives-retention` the same way. A time is a whole number of days followed by `d`, at least
+`1d`, for example `400d`. Any other value is refused before anything is loaded.
 
 - The time you give applies to every old month on Wazuh 5.0.0, the ones loaded before included.
 - Later imports keep it without the option.

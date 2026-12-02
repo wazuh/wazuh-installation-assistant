@@ -1,4 +1,5 @@
 """Offline migration primitives. Python 3.9+, standard library only."""
+import bisect
 import collections
 import hashlib
 import json
@@ -42,6 +43,30 @@ class Node:
         return e
 
 
+LENIENT = re.compile(br'(<!\[CDATA\[.*?\]\]>)|<!--(.*?)-->|&(?!(?:[A-Za-z_][A-Za-z0-9_.-]*|#[0-9]+|#x[0-9A-Fa-f]+);)', re.S)
+
+
+def as_4x_reads(work):
+    """What Wazuh 4.x reads and expat refuses: "--" inside a comment (4.x ends a comment at the first "-->") and a bare
+    "&" (4.x takes it as it is, as in a <command> with "&&"). A comment's inside becomes spaces (same length, its lines
+    kept); a bare & becomes &amp;, and where each one was is returned, so the byte spans of a group edit still point
+    into the original file. A CDATA section is left as it is."""
+    out, added, last, extra = [], [], 0, 0
+    for m in LENIENT.finditer(work):
+        if m.group(1) is not None:
+            continue
+        out.append(work[last:m.start()])
+        if m.group(0).startswith(b'<!--'):
+            out.append(b'<!--' + re.sub(br'[^\n]', b' ', m.group(2)) + b'-->')
+        else:
+            added.append(m.start() + extra)       # where "&amp;" starts in the new text
+            out.append(b'&amp;')
+            extra += 4
+        last = m.end()
+    out.append(work[last:])
+    return b''.join(out), added
+
+
 def parse_xml(data):
     """Read sibling roots, with byte spans for surgical group edits. No DTDs."""
     if isinstance(data, str):
@@ -53,6 +78,7 @@ def parse_xml(data):
     # Spaces retain byte positions and line numbers of an optional declaration/BOM.
     work = re.sub(br'^\xef\xbb\xbf', b'   ', data)
     work = re.sub(br'<\?xml\s[^?]*\?>', lambda m: b' ' * len(m[0]), work, count=1)
+    work, added = as_4x_reads(work)
     prefix = b'<migration_input>'
     parser = expat.ParserCreate('UTF-8')
     roots, stack = [], []
@@ -109,6 +135,16 @@ def parse_xml(data):
         raise InputError('Malformed XML at line %d; normalize legacy syntax manually.' % e.lineno)
     if not roots:
         raise InputError('No XML root found.')
+    if added:
+        # spans back in the original file's bytes: an element boundary is never inside an "&amp;" the reading added
+        def back(o):
+            return o - 4 * bisect.bisect_left(added, o)
+
+        def walk(ns):
+            for n in ns:
+                n.start, n.end = back(n.start), back(n.end)
+                walk(n.children)
+        walk(roots)
 
     def paths(nodes, base):
         counts = collections.Counter()

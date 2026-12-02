@@ -46,6 +46,8 @@ MARK = "[migrated from Wazuh 4.x]"
 LEGACY_TAG = "v4-legacy"
 FINDINGS = "wazuh-findings-v5*"                     # what the 5.0 modules read; holds the history through two aliases
 SAMPLE_4X_ALERT = "wazuh-alerts-4.x-2026.01.01"
+# a second day, far from the first: a pattern that matches one and not the other names only some days of the alerts
+OTHER_4X_ALERT = "wazuh-alerts-4.x-1999.12.31"
 SAMPLE_5X_NAMES = ["wazuh-findings-v5-system-activity", "wazuh-findings-v5-legacy-4x", "wazuh-legacy-4x-alerts-2026.01"]
 SAMPLE_4X_ARCHIVE = "wazuh-archives-4.x-2026.01.01"
 # the import loads the 4.x archives unchanged (4.x field names) into these monthly indices
@@ -322,7 +324,13 @@ def load_maps(a):
 M1_OWNERS = {}
 
 
-LEAF = {"term", "terms", "match", "match_phrase", "prefix", "wildcard", "range", "regexp", "fuzzy", "match_phrase_prefix"}
+LEAF = {"term", "terms", "match", "match_phrase", "prefix", "wildcard", "range", "regexp", "fuzzy", "match_phrase_prefix",
+        "match_bool_prefix"}
+# queries whose field names the tool cannot rewrite one by one (in a query text, a list of fields, a script...): a role
+# filter that uses one is not granted (an exclusion filter left with 4.x field names hides nothing on 5.0)
+OPAQUE = {"query_string", "simple_query_string", "multi_match", "combined_fields", "script", "script_score", "has_child",
+          "has_parent", "nested", "more_like_this", "terms_set", "intervals", "percolate", "wrapper", "distance_feature",
+          "rank_feature", "function_score"}
 
 
 def rename_fields(q, fn):
@@ -344,7 +352,7 @@ def rename_fields(q, fn):
                     if n is None:
                         missing.append(v["field"])
                     out[k] = dict(v, field=n or v["field"])
-                elif k in ("query_string", "simple_query_string", "script", "has_child", "has_parent", "nested", "more_like_this", "terms_set"):
+                elif k in OPAQUE or k.startswith(("span_", "geo_")):
                     missing.append(f"<{k}>")
                     out[k] = v
                 else:
@@ -366,7 +374,10 @@ def translate_dls(dls, filt):
         q = json.loads(dls)
     except ValueError:
         return None, "not JSON", None
-    hist, _ = rename_fields(q, lambda f: f if f.startswith("legacy.") else "legacy.alert." + f)
+    hist, opaque = rename_fields(q, lambda f: f if f.startswith("legacy.") else "legacy.alert." + f)
+    opaque = sorted({m.strip("<>") for m in opaque if m.startswith("<")})
+    if opaque:
+        return None, "uses %s, whose field names the tool cannot translate" % ", ".join(opaque), None
     nat, missing = rename_fields(q, lambda f: filt.get(f))
     tag = {"term": {"tags": LEGACY_TAG}}
     native = {"bool": {"must_not": [tag], "filter": [nat]}} if not missing else {"match_none": {}}
@@ -408,12 +419,34 @@ def matches_any(patterns, names):
     return any(fnmatch.fnmatch(n, p) for p in patterns for n in names)
 
 
+def narrow_alerts(p):
+    """A 4.x alerts pattern that does not cover the whole family: it matches one sample day and not the other, or it
+    names some 4.x alert days (wazuh-alerts-4.x-2025.*) and matches neither."""
+    a, b = fnmatch.fnmatch(SAMPLE_4X_ALERT, p), fnmatch.fnmatch(OTHER_4X_ALERT, p)
+    if a and b:
+        return False
+    lit = re.split(r"[*?\[]", p, 1)[0]
+    return a or b or (lit.startswith("wazuh-alerts-4.x-") and len(lit) > len("wazuh-alerts-4.x-"))
+
+
 def translate_role(name, role, filt, hide, grant_states):
     """Returns (new role body, changes[], problems[])."""
     new = {k: role[k] for k in ("cluster_permissions", "tenant_permissions", "description") if k in role}
     changes, problems, perms = [], [], []
     for ip in role.get("index_permissions", []):
         pats = ip.get("index_patterns", [])
+        # a pattern that names only some days of the 4.x alerts (wazuh-alerts-4.x-2026.01.*): 5.0 keeps all of them, and
+        # the new findings, in the same indices, so it is not granted at all (never as the whole history, never on index
+        # names 5.0 does not have) and named for the person to set by hand
+        narrow = [p for p in pats if narrow_alerts(p)]
+        for p in narrow:
+            problems.append(f"pattern {p} names only some days of the 4.x alerts: NOT granted on 5.0, where the old alerts and "
+                            f"the new findings are read in {FINDINGS}; give this role the days it needs by hand")
+        if narrow:
+            pats = [p for p in pats if p not in narrow]
+            if not pats:
+                continue
+            ip = dict(ip, index_patterns=pats)
         alerts = matches_any(pats, [SAMPLE_4X_ALERT])
         five = matches_any(pats, SAMPLE_5X_NAMES)
         for p in pats:
@@ -549,6 +582,7 @@ def cmd_import(a):
         rep.add(kind, name, "changed" if why_changed else "carried", why_changed or "as on 4.x")
         return True
 
+    not_granted = {}      # role -> what of it was not given on 5.0 (the import's "To do later" names them)
     for kind in OBJ_TYPES:
         for name, (c, why) in sorted(cl["objects"][kind].items()):
             if c == "stock":
@@ -565,6 +599,9 @@ def cmd_import(a):
                 changed = "; ".join(changes) if changes else None
                 for p in problems:
                     rep.add("roles", name, "left to the user", p)
+                held = [p for p in problems if "not granted" in p.lower()]
+                if held:
+                    not_granted[name] = held
             if kind == "internalusers":
                 if not o.get("hash"):
                     rep.add(kind, name, "left to the user", "no password hash in the 4.x security index")
@@ -578,6 +615,8 @@ def cmd_import(a):
             continue
         body = {"users": add["users"], "backend_roles": [b for b in add["backend_roles"] if b], "description": marked("")}
         put("rolesmapping", role, body, f"stock 4.x mapping: only the users the site added ({add['users']}); 4.x backend roles {add['backend_roles']}")
+    if not a.dry_run:
+        wjson(os.path.join(os.path.dirname(state_path), "indexer-roles-not-granted.json"), not_granted)
     import_backends(a, conn, sec, live, state, state_path, rep)
     import_settings(a, conn, st, state, state_path, rep)
     rep.save("Indexer stage: import report")

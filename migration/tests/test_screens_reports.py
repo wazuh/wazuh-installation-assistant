@@ -303,6 +303,7 @@ class GuideImportOrderAndWindows(unittest.TestCase):
                   "**The agents come in last.**",
                   "Waiting until Wazuh 5.0.0 uses your rules, before\nyour agents come in", "your rules may start a few minutes late",
                   "Windows event logs from your\nWindows agents are not analysed until those agents are upgraded",
+                  "An upgraded agent cannot go back to Wazuh 4.x: upgrade them once you no longer need the rollback.",
                   "in waves, the Windows agents first", "Your agents keep only their last few minutes of events while it is stopped"):
             self.assertIn(w, t)
         self.assertNotIn("how many events an agent keeps over a long stop is not\nmeasured yet", t)
@@ -314,8 +315,9 @@ class SmallWords(unittest.TestCase):
 
     def test_the_ctrl_c_line_keeps_ask(self):
         t = open(os.path.join(SRC, "migrate.sh")).read()
-        fn = t[t.index("import_interrupted() {"):t.index("\ninputs_or_ask() {")]      # the function alone, as migrate.sh has it
-        code = 'say() { echo "SAY $*"; }; ME=./wazuh-migrate.sh; IN_FILE=wazuh-export-x.tar.gz.gpg; IN_GIVEN=""\n%s\nimport_interrupted' % fn
+        fn = t[t.index("rerun_cmd() {"):t.index("\ninputs_or_ask() {")]      # the functions alone, as migrate.sh has them
+        code = ('say() { echo "SAY $*"; }; ME=./wazuh-migrate.sh; IN_FILE=wazuh-export-x.tar.gz.gpg; IN_GIVEN=""\n'
+                'RUN_ARGS=(import wazuh-export-x.tar.gz.gpg)\n%s\nimport_interrupted' % fn)
         for prompt, want in (("1", " --ask\n"), ("auto", ".gpg\n")):
             out = subprocess.run(["bash", "-c", code], env=dict(os.environ, NX_PROMPT=prompt, BUNDLE_DIR="/nonexistent"),
                                  stdout=subprocess.PIPE, stderr=subprocess.STDOUT).stdout.decode()
@@ -357,7 +359,11 @@ class AnImportThatStoppedAtTheAgentsSaysSo(_ScreensLab):
         self.assertEqual(rc, 4, out)
         rc, out = self.lab.import_(f, "--passphrase-file", self.pf, "--only", "dashboards", **SHORT)
         self.assertEqual(rc, 0, out)
-        self.assertIn("Import finished, except your agents: they are not loaded yet (see To do later).", out)
+        # Experience: the last line names every part of this file not in Wazuh 5.0.0 (the stopped run never reached the
+        # old alerts and archives either)
+        self.assertIn("Import finished, except your agents, old alerts and archives: not loaded yet (see To do later).", out)
+        self.assertRegex(out, r"Not loaded yet: old alerts and archives \(this run was not asked for them\)\. To load them: "
+                              r"sudo \S+ import \S+ --only alerts,archives")
         todo = re.search(r"## To do later\n\n(.*?)\n\n", open(self.home5("report.md")).read(), re.S).group(1)
         self.assertNotEqual(todo, "Nothing.")
         self.assertIn("Your agents are not loaded yet", todo)
@@ -370,6 +376,37 @@ class AnImportThatStoppedAtTheAgentsSaysSo(_ScreensLab):
         self.assertNotRegex(out, r"\[\d{4}-\d\d-\d\dT")
         self.assertIn("Not started: your agents are not loaded on this machine yet", out)
         self.assertIn("--only agents", out)
+
+
+class ALaterPartialRunSaysWhatThisFileDidNotLoad(_ScreensLab):
+    """Experience, new host, a newer export after the agents were imported from an earlier file and upgraded: an
+    `--only dashboards` run whose dashboards were not loaded, then `--only archives`. The end said "Import finished,
+    except your agents" and "Your agents are not loaded yet: Wazuh 5.0.0 does not know them" while they worked, and listed
+    the earlier file's dashboards as loaded. The end line names every part of this file not in Wazuh 5.0.0, the agents line reads
+    Wazuh 5.0.0 first, and a part an earlier file loaded is said as such."""
+
+    def test_the_end_line_and_the_lists_are_true(self):
+        f, _ = self.export()
+        rc, out = self.lab.import_(f, "--passphrase-file", self.pf, **SHORT)
+        self.assertEqual(rc, 0, out)
+        self.assertIn("Import finished.", out)
+        self.lab.set_world(lambda w: w["v4"]["indices"]["wazuh-alerts-4.x-2026.11.26"].append("b28-later"))
+        f2, _ = self.export()
+        rc, out = self.lab.import_(f2, "--passphrase-file", self.pf, "--only", "dashboards", FAKE_DASH_FAIL="1", **SHORT)
+        self.assertEqual(rc, 0, out)
+        rc, out = self.lab.import_(f2, "--passphrase-file", self.pf, "--only", "archives", **SHORT)
+        self.assertEqual(rc, 0, out)
+        # this file's dashboards failed; the other parts are in Wazuh 5.0.0 from the earlier file (said in the summary),
+        # and its agents work
+        self.assertIn("Import finished, except dashboards: not loaded yet (see To do later).", out)
+        self.assertNotIn("Your agents are not loaded yet", out)
+        self.assertIn("This file's agents were not loaded. Wazuh 5.0.0 already has 3 agent(s), from an earlier import: they "
+                      "keep working. To load this file's agents too", out)
+        self.assertNotIn("Not loaded yet:", out)               # a later file's --only run is a choice: no line per part
+        self.assertIn("Dashboards were not loaded", out)                       # this file's dashboards, with what to do
+        rep = open(self.home5("report.md")).read()
+        self.assertRegex(rep, r"Dashboards: [^\n]*\(from another file, exported [^;]*; this file's copy is not loaded\)")
+        self.assertNotIn("- Loaded:", rep)
 
 
 class GuideTokenUpgradeReportAndRefusedApi(unittest.TestCase):
@@ -1809,3 +1846,24 @@ class TheAgentsDoNotWaitForTheOldAlerts(_ScreensLab):
     def test_the_guide_says_when(self):
         self.assertIn("Point them as soon as the screen says your agents are registered: you do not need to wait for the "
                       "old alerts and archives", guide("import"))
+
+
+class TheGuideSaysWhatTheExperienceReportFound(unittest.TestCase):
+    """Experience report 2: the guide gave plain --upgrade-agents to agents whose address was changed on them (cluster
+    and import pages), never said what migrated rules do differently nor how to keep a decoder's fields, nor what a
+    later import does with dashboards an earlier one loaded, and placed the installation files in the current folder
+    and /root only."""
+
+    def test_the_pages(self):
+        cl, im = guide("clusterized"), guide("import")
+        self.assertIn("If you changed the manager address on the agents in step 5, name them with `--agents-moved`", cl)
+        self.assertIn("sudo ./wazuh-migrate.sh import --upgrade-agents --agents-moved 002,003", cl)
+        self.assertIn("To upgrade these agents, name them with `--agents-moved` and their IDs", im)
+        self.assertIn("### Parent rules give findings of their own", im)
+        self.assertIn("### Fields of your decoders that are not kept", im)
+        self.assertIn('"uxaction": {"action": "map", "wcs": "event.action"', im)
+        self.assertIn("run the same import again with `--only ruleset`", im)
+        self.assertIn("/root/wazuh-migrate/import/reports/wazuh-5.0.0-fields.csv", im)
+        self.assertIn("are updated when they changed on Wazuh 4.x", guide("export-again"))
+        self.assertIn("such as `/home/<user>/wazuh-install/`", guide("export"))
+        self.assertIn("sudo find / -name wazuh-install-files.tar", guide("export"))
