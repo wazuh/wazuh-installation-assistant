@@ -1291,6 +1291,7 @@ class TestPasswordsBackupDirectoryCleanup:
             "common_logger": 'echo "LOG:$*"',
             "installCommon_rollBack": "true",
             "grep": "true",
+            "sleep": "true",
             "eval": 'echo "EVAL:$*"; e_code=0; case "$*" in *securityadmin*) e_code=1 ;; esac',
         }
         return run_bash_function(BASE_SOURCES, call, mocks, {"indexer_installed": "yes"})
@@ -1345,6 +1346,7 @@ class TestPasswordsVerboseExitCode:
             "grep": "true",
             "mkdir": "true",
             "journalctl": "true",
+            "sleep": "true",
             "passwords_removeBackUp": 'echo "BACKUP_REMOVED"',
             **extra_mocks,
         }
@@ -1389,6 +1391,95 @@ class TestPasswordsVerboseExitCode:
         )
         assert_success(result)
         assert "LOG:-d wazuh-manager started." in result.stdout
+
+
+class TestPasswordsSecurityAdminRetry:
+    """The Wazuh indexer can reject a securityadmin.sh request for a moment
+    while it is busy (circuit breaker). The backup and the load are tried
+    again before giving up, and the error is printed only when every try
+    failed (#1249)."""
+
+    BACKUP_WARNING = "LOG:-w The backup could not be created. Retrying in 5 seconds"
+    LOAD_WARNING = "LOG:-w Could not load the changes. Retrying in 5 seconds"
+
+    def _run(self, call, debug, tmp_path, failures):
+        # The counter lives in a file: with -v the command runs in a subshell.
+        counter = tmp_path / "securityadmin_calls"
+        mocks = {
+            "common_logger": 'echo "LOG:$*"',
+            "grep": "true",
+            "mkdir": "true",
+            "cp": "true",
+            "sleep": 'echo "SLEEP:$*"',
+            "passwords_removeBackUp": 'echo "BACKUP_REMOVED"',
+            "installCommon_rollBack": 'echo "ROLLBACK"',
+            SECURITYADMIN: (
+                f'n=$(( $(cat "{counter}" 2>/dev/null || echo 0) + 1 )); '
+                f'echo "$n" > "{counter}"; echo "SECURITYADMIN_CALL:$n"; '
+                f'[ "$n" -gt {failures} ]'
+            ),
+        }
+        return run_bash_function(
+            BASE_SOURCES, call, mocks,
+            {"indexer_installed": "yes", "debug": debug, "logfile": "/dev/null"},
+        )
+
+    @staticmethod
+    def _calls(result):
+        return result.stdout.count("SECURITYADMIN_CALL:")
+
+    @pytest.mark.parametrize("debug", ["", VERBOSE_DEBUG])
+    def test_backup_succeeds_after_a_transient_failure(self, debug, tmp_path):
+        result = self._run("passwords_createBackUp", debug, tmp_path, failures=2)
+        assert_success(result)
+        assert self._calls(result) == 3
+        assert result.stdout.count(self.BACKUP_WARNING) == 2
+        assert f"{self.BACKUP_WARNING} (1/5)." in result.stdout
+        assert f"{self.BACKUP_WARNING} (2/5)." in result.stdout
+        assert result.stdout.count("SLEEP:5") == 2
+        assert "LOG:-e The backup could not be created" not in result.stdout
+        assert "BACKUP_REMOVED" not in result.stdout
+        assert "LOG:-d Passwords backup created in /etc/wazuh-indexer/backup." in result.stdout
+
+    @pytest.mark.parametrize("debug", ["", VERBOSE_DEBUG])
+    def test_backup_fails_after_every_try_fails(self, debug, tmp_path):
+        result = self._run("passwords_createBackUp", debug, tmp_path, failures=99)
+        assert_failure(result)
+        assert self._calls(result) == 5
+        assert result.stdout.count(self.BACKUP_WARNING) == 4
+        assert f"{self.BACKUP_WARNING} (4/5)." in result.stdout
+        assert result.stdout.count("SLEEP:5") == 4
+        assert result.stdout.count("LOG:-e The backup could not be created") == 1
+        assert "BACKUP_REMOVED" in result.stdout
+        # The error comes after the last try.
+        assert result.stdout.index("SECURITYADMIN_CALL:5") < result.stdout.index(
+            "LOG:-e The backup could not be created")
+
+    @pytest.mark.parametrize("debug", ["", VERBOSE_DEBUG])
+    def test_backup_is_not_retried_when_it_succeeds(self, debug, tmp_path):
+        result = self._run("passwords_createBackUp", debug, tmp_path, failures=0)
+        assert_success(result)
+        assert self._calls(result) == 1
+        assert "SLEEP:" not in result.stdout
+        assert "LOG:-w" not in result.stdout
+
+    @pytest.mark.parametrize("debug", ["", VERBOSE_DEBUG])
+    def test_load_succeeds_after_a_transient_failure(self, debug, tmp_path):
+        result = self._run("passwords_runSecurityAdmin", debug, tmp_path, failures=1)
+        assert_success(result)
+        assert self._calls(result) == 2
+        assert f"{self.LOAD_WARNING} (1/5)." in result.stdout
+        assert result.stdout.count("SLEEP:5") == 1
+        assert "LOG:-e Could not load the changes." not in result.stdout
+
+    @pytest.mark.parametrize("debug", ["", VERBOSE_DEBUG])
+    def test_load_fails_after_every_try_fails(self, debug, tmp_path):
+        result = self._run("passwords_runSecurityAdmin", debug, tmp_path, failures=99)
+        assert_failure(result)
+        assert self._calls(result) == 5
+        assert result.stdout.count(self.LOAD_WARNING) == 4
+        assert result.stdout.count("LOG:-e Could not load the changes.") == 1
+        assert "BACKUP_REMOVED" in result.stdout
 
 class TestPasswordsOtherHostsMessages:
     """The tool updates the keystores of the host it runs on. It only warns about

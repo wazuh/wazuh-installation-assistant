@@ -225,7 +225,16 @@ function passwords_createBackUp() {
     if [ ! -d "/etc/wazuh-indexer/backup" ]; then
         eval "mkdir /etc/wazuh-indexer/backup ${debug}"
     fi
-    eval "JAVA_HOME=/usr/share/wazuh-indexer/jdk/ OPENSEARCH_CONF_DIR=/etc/wazuh-indexer /usr/share/wazuh-indexer/plugins/opensearch-security/tools/securityadmin.sh -backup /etc/wazuh-indexer/backup -icl -p 9200 -nhnv -cacert ${capem} -cert ${adminpem} -key ${adminkey} -h ${IP} ${debug}; e_code=\${PIPESTATUS[0]}"
+    securityadmin_attempt=1
+    while true; do
+        eval "JAVA_HOME=/usr/share/wazuh-indexer/jdk/ OPENSEARCH_CONF_DIR=/etc/wazuh-indexer /usr/share/wazuh-indexer/plugins/opensearch-security/tools/securityadmin.sh -backup /etc/wazuh-indexer/backup -icl -p 9200 -nhnv -cacert ${capem} -cert ${adminpem} -key ${adminkey} -h ${IP} ${debug}; e_code=\${PIPESTATUS[0]}"
+        if [ "${e_code}" == 0 ] || [ "${securityadmin_attempt}" -ge "${securityadmin_attempts}" ]; then
+            break
+        fi
+        common_logger -w "The backup could not be created. Retrying in ${securityadmin_retry_delay} seconds (${securityadmin_attempt}/${securityadmin_attempts})."
+        securityadmin_attempt=$((securityadmin_attempt+1))
+        sleep "${securityadmin_retry_delay}"
+    done
     if [ "${e_code}" != 0 ]; then
         common_logger -e "The backup could not be created"
         passwords_removeBackUp
@@ -658,7 +667,16 @@ function passwords_runSecurityAdmin() {
     fi
 
     common_logger -d "Loading new passwords changes."
-    eval "OPENSEARCH_CONF_DIR=/etc/wazuh-indexer /usr/share/wazuh-indexer/plugins/opensearch-security/tools/securityadmin.sh -f /etc/wazuh-indexer/backup/internal_users.yml -t internalusers -p 9200 -nhnv -cacert ${capem} -cert ${adminpem} -key ${adminkey} -icl -h ${IP} ${debug}; e_code=\${PIPESTATUS[0]}"
+    securityadmin_attempt=1
+    while true; do
+        eval "OPENSEARCH_CONF_DIR=/etc/wazuh-indexer /usr/share/wazuh-indexer/plugins/opensearch-security/tools/securityadmin.sh -f /etc/wazuh-indexer/backup/internal_users.yml -t internalusers -p 9200 -nhnv -cacert ${capem} -cert ${adminpem} -key ${adminkey} -icl -h ${IP} ${debug}; e_code=\${PIPESTATUS[0]}"
+        if [ "${e_code}" == 0 ] || [ "${securityadmin_attempt}" -ge "${securityadmin_attempts}" ]; then
+            break
+        fi
+        common_logger -w "Could not load the changes. Retrying in ${securityadmin_retry_delay} seconds (${securityadmin_attempt}/${securityadmin_attempts})."
+        securityadmin_attempt=$((securityadmin_attempt+1))
+        sleep "${securityadmin_retry_delay}"
+    done
     if [  "${e_code}" != 0  ]; then
         common_logger -e "Could not load the changes."
         passwords_removeBackUp
