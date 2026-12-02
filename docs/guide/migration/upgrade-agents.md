@@ -142,10 +142,11 @@ NODE is the Wazuh 5.0.0 node's name, as the cluster lists it.
 The tool never asks such an agent on a guess. Wazuh 5.0.0 cannot see which address a Wazuh 4.x agent uses now, and an
 agent asked while it still uses the name fails about 15 minutes later (a Windows agent installs Wazuh 5.0.0 and then
 cannot connect). So `--upgrade-agents` says, per agent, when it still uses a name the certificate does not carry. Its
-line says what to do first and ends with the command, alone at the end of the line, for example:
+line gives both ways, each with its command: change the agent's manager address, or add the name to the certificate,
+which changes nothing on the agent. For example:
 
 ```
-003 (acme-w-01) uses the name mgr2.acme.lab: change its manager address to 192.0.2.51, then run: sudo ./wazuh-migrate.sh import --upgrade-agents --agents-moved 003
+003 (acme-w-01) uses the name mgr2.acme.lab: change its manager address to 192.0.2.51, then run: sudo ./wazuh-migrate.sh import --upgrade-agents --agents-moved 003; or, with nothing to change on the agent, add mgr2.acme.lab to the Wazuh 5.0.0 certificate (migration guide, "The address your agents dial is not in the certificate"), then run: sudo ./wazuh-migrate.sh import --upgrade-agents
 ```
 
 After those lines, one line says that you can also upgrade them by hand later (see

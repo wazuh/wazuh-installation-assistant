@@ -229,6 +229,7 @@ SHOW_AS_IS = (
     re.compile(r"\b(FATAL|ERROR|REFUSED)\b"),
     # after a crash, a reboot or a stopped indexer: what the tool waits for or starts, said once (F10)
     re.compile(r"nothing is lost|: waiting for (it|yellow or green)\b|: starting it$|the earlier run ended|still waiting for the earlier run|the indexer answers \(cluster"),
+    re.compile(r"^Your agents are registered: you can point them to Wazuh 5\.0\.0 now"),     # on the short and the long screen
 )
 TOTAL = re.compile(r"(?:run \d+: )?(\d+) (?:file\(s\)|files) to (write|load)")
 ITEM = re.compile(r"\b(dump|load|history): (wrote|loaded) ")

@@ -53,7 +53,8 @@ are the ones of [All in one](./all-in-one.md), with these differences:
 
 To roll back, stop the Wazuh manager 5.0.0 nodes, start the 4.x ones again with
 `sudo systemctl enable --now wazuh-manager filebeat`, master first, and point the agents back to them. This works only for
-agents that still run 4.x. When you no longer need the 4.x deployment, remove it with `bash wazuh-install.sh -u` on
+agents that still run 4.x. Stopping the Wazuh manager 5.0.0 nodes drops the events they received in their last seconds
+(Wazuh 5.0.0 does not keep its queues on disk). When you no longer need the 4.x deployment, remove it with `bash wazuh-install.sh -u` on
 every 4.x node.
 
 ## Same hosts

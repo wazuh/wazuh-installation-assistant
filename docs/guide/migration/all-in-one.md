@@ -34,8 +34,8 @@ Wazuh 4.x stays on its host. The export stops only its Wazuh manager and Filebea
 
     It asks for a passphrase, stops the Wazuh manager and Filebeat, copies everything into one file and says where the
     file is. The Wazuh indexer and the Wazuh dashboard keep running, so you can still consult the 4.x data. From now on,
-    the agents keep their events, up to a limit, until they reach Wazuh 5.0.0, and can lose them when they first
-    connect. See [Export from Wazuh 4.x](./export.md).
+    the events your agents produce are lost until they reach Wazuh 5.0.0: they lose what they kept when they first
+    connect to it (all of it on Linux, part of it on Windows). See [Export from Wazuh 4.x](./export.md).
 
 4. **Copy the file to the new host**, next to `wazuh-migrate.sh`. It holds your agents' keys: handle it like a
    password.
@@ -72,7 +72,8 @@ If Wazuh 4.x has to run while you install and import, start it again with the co
 [Export again before you switch Wazuh 4.x off](./export-again.md).
 
 To roll back, stop the Wazuh manager 5.0.0, start the 4.x one again with `sudo systemctl enable --now wazuh-manager filebeat`,
-and point the agents back to the 4.x host. This works only for agents that still run 4.x.
+and point the agents back to the 4.x host. This works only for agents that still run 4.x. Stopping the Wazuh manager
+5.0.0 drops the events it received in its last seconds (Wazuh 5.0.0 does not keep its queues on disk).
 
 When you no longer need the 4.x deployment or the rollback, remove it with the 4.x installation assistant:
 `bash wazuh-install.sh -u` on the 4.x host.

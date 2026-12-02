@@ -519,6 +519,22 @@ class TheToDoNamesTheRulesToSetUpByHand(_ScreensLab):
         self.assertIn(line, out)
         self.assertIn(line, open(self.home5("report.md")).read())
 
+    def test_a_decoder_set_up_by_hand_says_its_events_are_not_stored(self):
+        """QA: the events of a source whose decoder became written steps were stored nowhere on Wazuh 5.0.0, and the To do
+        line said only "set them up by hand"."""
+        f, _ = self.export()
+        rc, out = self.lab.import_(f, "--passphrase-file", self.pf, FAKE_RMIG_RECIPE="decoder", NX_PROMPT="", NX_QUIET="1")
+        self.assertEqual(rc, 0, out)
+        line = ("2 of your rules cannot be written as Wazuh 5.0.0 rules (rule 100203, decoder migtest): set them up by hand with "
+                "the written steps in %s. Wazuh 5.0.0 does not store the events of the source your decoder migtest read until "
+                "it is set up again." % self.home5("reports", "recipes"))
+        self.assertIn(line, out)
+        self.assertIn(line, open(self.home5("report.md")).read())
+        R = helpers.load(os.path.join(SRC, "report.py"), "b25_report_recipes", extra_path=SRC)
+        self.assertEqual(R.decoders_unread(["rule 1", "decoder a", "decoder b"]),
+                         " Wazuh 5.0.0 does not store the events of the sources your decoders a, b read until they are set up again.")
+        self.assertEqual(R.decoders_unread(["rule 1"]), "")
+
     def test_two_rules_are_named_and_none_named_says_nothing_more(self):
         R = helpers.load(os.path.join(SRC, "report.py"), "b21_report_recipes", extra_path=SRC)
         self.assertEqual(R.named_items(["rule 100203", "rule 100603"]), " (rules 100203, 100603)")
@@ -720,3 +736,23 @@ class TheReviewIsNotCalledMandatory(unittest.TestCase):
         text = self.mh.review_customer(self.FULL.split("## Summary")[0], self.d)
         self.assertNotIn("mandatory", text)
         self.assertIn("the default run accepts it, as the tool recommends; a run with --ask asks you first", text)
+
+
+class OneToDoLinePerRuleLeftOut(unittest.TestCase):
+    """QA: one custom rule with <if_level> builds on 212 Wazuh 4.x stock rules and gave 212 "To do later" lines (one per
+    stock rule), burying the agents' line. One line per custom rule now, the stock rules named in short."""
+
+    def test_one_line_per_rule_and_the_stock_rules_in_short(self):
+        R = helpers.load(os.path.join(SRC, "report.py"), "b25_report_rules_left", extra_path=SRC)
+        stock = {"rule:%d" % k: {"leave_out": True, "used_by": ["rule:100514"]} for k in range(5701, 5913)}
+        stock["rule:5716"] = {"leave_out": True, "used_by": ["rule:100300", "rule:100301", "rule:100514"]}
+        stock["rule:5402"] = {"leave_out": False, "integration": "x", "used_by": ["rule:100600"]}
+        stock["decoder:sshd"] = {"leave_out": True, "used_by": ["rule:100700"]}
+        lines = R.rules_left({"ruleset": {"stock": stock}})
+        self.assertEqual(lines, [
+            "Rule 100300, rule 100301 were not migrated: they build on the Wazuh 4.x rule 5716, which Wazuh 5.0.0 does not have. "
+            "Set them up again in Wazuh 5.0.0 if you need them.",
+            "Rule 100514 was not migrated: it builds on 212 Wazuh 4.x stock rules (rule 5701, rule 5702, rule 5703 and 209 more), "
+            "which Wazuh 5.0.0 does not have. Set it up again in Wazuh 5.0.0 if you need it.",
+            "Rule 100700 was not migrated: it builds on the Wazuh 4.x decoder sshd, which Wazuh 5.0.0 does not have. Set it up "
+            "again in Wazuh 5.0.0 if you need it."])

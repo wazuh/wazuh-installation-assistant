@@ -1511,3 +1511,30 @@ def glob_one(pattern):
     found = sorted(glob.glob(pattern))
     assert len(found) == 1, (pattern, found)
     return found[0]
+
+
+class PackageLogFilesAreStock(unittest.TestCase):
+    """The stock reference is the Ubuntu (deb) package's ossec.conf; the rpm package (RHEL, Amazon Linux) writes a
+    <localfile> for /var/log/audit/audit.log instead of /var/log/dpkg.log, so the settings report said that stock line
+    was the person's ("if you used it, set it up again"). A <localfile> that only names a log file a 4.x Linux package
+    sets counts as stock, as the agent 000 To do line already treats it."""
+
+    def test_a_package_log_file_is_stock_and_the_persons_own_is_not(self):
+        conv = os.path.join(SRC, "converter")
+        MC = helpers.load(os.path.join(conv, "migration_common.py"), "b25_mc", extra_path=conv)
+        C4 = helpers.load(os.path.join(conv, "c4_ext.py"), "b25_c4", extra_path=conv)
+        empty = tempfile.mkdtemp(prefix="b25-stock-")
+        self.addCleanup(shutil.rmtree, empty, True)
+        st = C4.Stock(empty, MC.parse_xml, None)
+
+        def block(x):
+            return MC.parse_xml("<ossec_config>%s</ossec_config>" % x)[0].children[0]
+        self.assertTrue(st.block_is_stock(block("<localfile><log_format>audit</log_format><location>/var/log/audit/audit.log"
+                                                "</location></localfile>")))
+        self.assertTrue(st.block_is_stock(block("<localfile><log_format>syslog</log_format><location>/var/log/dpkg.log"
+                                                "</location></localfile>")))
+        for own in ("<localfile><log_format>syslog</log_format><location>/var/log/acme/app.log</location></localfile>",
+                    "<localfile><log_format>audit</log_format><location>/var/log/audit/audit.log</location>"
+                    "<only-future-events>no</only-future-events></localfile>",
+                    "<syscheck><log_format>audit</log_format><location>/var/log/audit/audit.log</location></syscheck>"):
+            self.assertFalse(st.block_is_stock(block(own)), own)

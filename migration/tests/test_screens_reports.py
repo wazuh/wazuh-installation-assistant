@@ -95,18 +95,19 @@ class ShortScreens(_ScreensLab):
         lines = screen_lines(out)
         self.assertRegex(lines[0], r"^Importing Wazuh 4\.14\.11 from \S+ \(exported \d{4}-\d\d-\d\d \d\d:\d\d\)$")
         # The agents come after the users, the settings and the rules
-        self.assertEqual(lines[1:8], ["  Users         done", "  Settings      done", "  Your rules    done (2, switched on)",
-                                      "  Agents        done (3)", "  Dashboards    done (2)", "  Old alerts    done (5)",
-                                      "  Archives      done (4)"])
+        # right after the agents, that they can be pointed now (the old alerts and archives load meanwhile)
+        self.assertEqual(lines[1:9], ["  Users         done", "  Settings      done", "  Your rules    done (2, switched on)",
+                                      "  Agents        done (3)", POINT_NOW % "old alerts and archives", "  Dashboards    done (2)",
+                                      "  Old alerts    done (5)", "  Archives      done (4)"])
         # the agents' reload on their first connection, one line before the list
-        self.assertEqual(lines[8:11], ["Import finished.", "Each Wazuh 4.x agent reloads once when it first connects, and can "
+        self.assertEqual(lines[9:12], ["Import finished.", "Each Wazuh 4.x agent reloads once when it first connects, and can "
                                        "lose the events it kept during the stop.", "To do later:"])
         # Every setting the settings report says to set up again, in one line (syslog alone before)
-        self.assertEqual(lines[11], "  1. %s" % REDO_LINE)
-        self.assertEqual(lines[12], "  2. Wazuh 5.0.0 does not watch its own machine as 4.x did (agent 000). To keep watching it, install a Wazuh agent on it.")
-        self.assertRegex(lines[13], r"^  3\. Point your agents to this machine( \(\S+\))?, then run: sudo \S+ import --upgrade-agents$")
-        self.assertEqual(lines[14], "Details: %s" % self.home5("report.md"))
-        self.assertEqual(len(lines), 15)
+        self.assertEqual(lines[12], "  1. %s" % REDO_LINE)
+        self.assertEqual(lines[13], "  2. Wazuh 5.0.0 does not watch its own machine as 4.x did (agent 000). To keep watching it, install a Wazuh agent on it.")
+        self.assertRegex(lines[14], r"^  3\. Point your agents to this machine( \(\S+\))?, then run: sudo \S+ import --upgrade-agents$")
+        self.assertEqual(lines[15], "Details: %s" % self.home5("report.md"))
+        self.assertEqual(len(lines), 16)
         for w in ("The passphrase is asked on every run", "Kept to go back", "Where to look", "The tool decided", "== ", "Loaded:"):
             self.assertNotIn(w, out)
 
@@ -297,7 +298,7 @@ class GuideAgent000AndHandUpgradeToken(unittest.TestCase):
 class GuideImportOrderAndWindows(unittest.TestCase):
     def test_the_guide_says_the_order_windows_and_the_short_stop(self):
         t = guide()
-        for w in ("**Keep the stop short.**", "about its last 1,000 events", "Windows event logs wait in the",
+        for w in ("**Keep the stop short.**", "all of them on a Linux agent, part of them on a Windows agent",
                   "**The agents come in last.**",
                   "Waiting until Wazuh 5.0.0 uses your rules, before\nyour agents come in", "your rules may start a few minutes late",
                   "Windows event logs from your\nWindows agents are not analysed until those agents are upgraded",
@@ -1288,7 +1289,7 @@ class TheGuideSaysWhatTheImportDoesNow(unittest.TestCase):
         self.assertNotIn("keeps the events they kept during the stop", t)
         self.assertNotIn("Windows event log, and are kept", t)
         self.assertNotIn("Windows event log and are kept", t)
-        self.assertIn("**The first connection reloads the agents' settings, and the events they kept can be lost.**", guide("import"))
+        self.assertIn("**The first connection reloads the agents' settings, and the events they kept are lost.**", guide("import"))
         self.assertIn("Each Wazuh 4.x agent reloads once when it first connects, and can lose the events it kept during "
                       "the stop.", guide("import"))
 
@@ -1333,10 +1334,26 @@ class TheGuideSaysTheSameAboutKeptEventsAndAgent000(unittest.TestCase):
     the first connection; agent-000.md gave no download command and did not show ssh-copy-id's first question; the
     waves were not explained."""
 
-    def test_every_page_says_kept_events_can_be_lost(self):
-        for p in ("before-you-start", "export", "import"):
-            self.assertIn("can be lost", guide(p), p)
+    def test_every_page_says_kept_events_are_lost(self):
+        # QA: every event a Wazuh 4.x Linux agent kept was lost at its first connection to Wazuh 5.0.0, and part of a
+        # Windows agent's; the guide said "can be lost" and offered the agent's buffer as protection
+        for p in ("before-you-start", "export", "import", "migration"):
+            self.assertIn("all of them on a Linux agent, part of them on a Windows agent", guide(p), p)
+        for p in ("before-you-start", "export", "import", "migration", "all-in-one"):
+            for w in ("can be lost", "1,000 events", "buffer", "keep their events"):
+                self.assertNotIn(w, guide(p), p)
         self.assertNotIn("are kept.", re.sub(r"`[^`]*`", "", guide("before-you-start") + guide("export")).replace("They are kept in", ""))
+
+    def test_the_rollback_says_the_stop_drops_the_last_seconds(self):
+        self.assertIn("Stopping the Wazuh manager 5.0.0 drops the events it received in its last seconds", guide("all-in-one"))
+        self.assertIn("Stopping the Wazuh manager 5.0.0 nodes drops the events they received in their last seconds",
+                      guide("clusterized"))
+
+    def test_rules_on_stock_rules_are_left_out_unless_asked(self):
+        t = guide("import")
+        self.assertIn("A rule of yours that builds on a Wazuh 4.x stock rule", t)
+        self.assertIn("is left out by the default run", t)
+        self.assertIn("run the import with `--ask` and choose \"stop here\" at its question", t)
 
     def test_agent_000_download_lines_and_the_host_key_question(self):
         t = guide("agent-000")
@@ -1697,3 +1714,45 @@ class TheGuideCoversTheExperienceFindings(unittest.TestCase):
         b = self.page("dev", "migration", "build.md")
         self.assertIn("### On macOS", b)
         self.assertIn("brew install gnu-tar coreutils", b)
+
+
+POINT_NOW = ("   Your agents are registered: you can point them to Wazuh 5.0.0 now (migration guide, \"Point your agents to "
+             "Wazuh 5.0.0\"). The %s keep loading meanwhile.")
+
+
+class TheAgentsDoNotWaitForTheOldAlerts(_ScreensLab):
+    """The agents are registered before the old alerts and archives load, and nothing restarts the manager after them, but
+    nothing said so before "Import finished": with 3.1 million alerts the agents stayed off for 3 h 19 min, waiting for a
+    load they did not need."""
+
+    def test_the_line_comes_right_after_the_agents(self):
+        self.lab.set_world(lambda w: w["v4"].__setitem__("dials", {i: ["192.0.2.99"] for i in w["v4"]["agents"]}))
+        f, _ = self.export()
+        rc, out = self.lab.import_(f, "--passphrase-file", self.pf, **SHORT)
+        self.assertEqual(rc, 0, out)
+        lines = screen_lines(out)
+        i = lines.index("  Agents        done (3)")
+        self.assertEqual(lines[i + 1], POINT_NOW % "old alerts and archives")
+        self.assertEqual(lines[i + 2], "  Dashboards    done (2)")
+        rc, out = self.lab.import_(f, "--passphrase-file", self.pf)        # the long output says it too
+        self.assertIn(POINT_NOW.strip() % "old alerts and archives", out)
+
+    def test_only_the_parts_that_follow_are_named(self):
+        f, _ = self.export()
+        rc, out = self.lab.import_(f, "--passphrase-file", self.pf, "--only", "agents,archives", **SHORT)
+        self.assertEqual(rc, 0, out)
+        self.assertIn(POINT_NOW % "archives", screen_lines(out))
+        rc, out = self.lab.import_(f, "--passphrase-file", self.pf, "--only", "agents", **SHORT)
+        self.assertNotIn("you can point them", out)            # nothing loads after them
+
+    def test_the_same_machine_has_nothing_to_point(self):
+        here = _short_host()
+        self.lab.set_world(lambda w: w["v4"].__setitem__("dials", {i: [here] for i in w["v4"]["agents"]}))
+        f, _ = self.export()
+        rc, out = self.lab.import_(f, "--passphrase-file", self.pf, **SHORT)
+        self.assertEqual(rc, 0, out)
+        self.assertNotIn("you can point them", out)
+
+    def test_the_guide_says_when(self):
+        self.assertIn("Point them as soon as the screen says your agents are registered: you do not need to wait for the "
+                      "old alerts and archives", guide("import"))

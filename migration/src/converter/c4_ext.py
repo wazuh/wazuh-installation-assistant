@@ -255,6 +255,22 @@ def section_key(node):
     return node.tag + ('[' + node.attrs.get('name', '') + ']' if node.tag == 'wodle' else '')
 
 
+# The stock reference is the Ubuntu (deb) package's ossec.conf; the rpm package (RHEL, Amazon Linux) writes other log
+# files (audit.log instead of dpkg.log). A <localfile> that only names a log file some 4.x Linux package sets is stock
+# (report.py PACKAGE_LOGS, for agent 000, holds the same list).
+PACKAGE_LOGS = {('audit', '/var/log/audit/audit.log'), ('syslog', '/var/ossec/logs/active-responses.log'),
+                ('syslog', '/var/log/messages'), ('syslog', '/var/log/secure'), ('syslog', '/var/log/maillog'),
+                ('syslog', '/var/log/syslog'), ('syslog', '/var/log/auth.log'), ('syslog', '/var/log/dpkg.log'),
+                ('syslog', '/var/log/kern.log'), ('journald', 'journald')}
+
+
+def package_log(node):
+    kids = [(c.tag, c.text) for c in node.children]
+    if node.tag != 'localfile' or node.attrs or sorted(t for t, _ in kids) != ['location', 'log_format'] or any(c.children for c in node.children):
+        return False
+    return (dict(kids)['log_format'], dict(kids)['location']) in PACKAGE_LOGS
+
+
 class Stock:
     def __init__(self, directory, parse_xml, internal_entries):
         d = Path(directory)
@@ -279,7 +295,7 @@ class Stock:
             yield from self._leaves(c, tags + [c.tag])
 
     def block_is_stock(self, node):
-        return canonical(node) in self.blocks
+        return canonical(node) in self.blocks or package_log(node)
 
     def leaf_is_stock(self, section, tags, value):
         return (section_key(section), tuple(tags), value) in self.leaves

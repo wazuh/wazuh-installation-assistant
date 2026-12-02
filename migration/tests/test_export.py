@@ -18,7 +18,7 @@ import unittest
 import unittest.mock
 
 from cases import (_ScreensLab, _Lab, _Lab_2, KEEP_LINE, BS_3 as BS, BS_4, DEFAULT, DF_STUB, EF, PASS, quiet_2 as quiet,
-    SHORT, SRC, tree_digest, write_2 as write)
+    SHORT, SRC, guide, tree_digest, write_2 as write)
 
 
 class WrongPassphraseAskedAgain(_Lab):
@@ -74,7 +74,7 @@ class Stop4xFirst(_ScreensLab):
         self.assertEqual(self.stopped4(), ["filebeat", "wazuh-manager"])
         f2, out = self.export()
         self.assertNotEqual(f1, f2)
-        self.assertIn("Agents: 3 agents, 2 groups", out)
+        self.assertIn("Agents: 3 agents, 3 groups", out)
         log = re.search(r"Details: (\S+)/report\.md", out).group(1) + "/logs/run-01.log"
         self.assertIn("what it knew of each agent comes from that export", open(log).read())
         rc, out = self.lab.import_(f2, "--passphrase-file", self.pf, **DEFAULT)
@@ -334,7 +334,7 @@ class Export(_Lab_2):
         self.assertEqual(sorted(open(os.path.join(self.lab.v4root, "fake", "stopped")).read().split()), ["filebeat", "wazuh-manager"])
         self.assertEqual(os.stat(f).st_mode & 0o777, 0o600)
         self.assertTrue(f.startswith(os.path.join(self.lab.v4root, "root") + os.sep))
-        for part in ("Agents: 3 agents, 2 groups", "Users: Server API users and roles; indexer users, roles and mappings",
+        for part in ("Agents: 3 agents, 3 groups", "Users: Server API users and roles; indexer users, roles and mappings",
                      "Settings: the manager configuration", "Your rules: 3 file(s)", "Dashboards: 2 dashboard(s)",
                      "Old alerts: 5 alert(s) in 2 daily index(es)", "Archives: 4 archived event(s) in 1 daily index(es)"):
             self.assertIn(part, out)
@@ -512,17 +512,19 @@ class ExportAndImportInATerminal(_Lab_2):
         self.assertEqual(lines[1], "Importing Wazuh 4.14.11 from %s (exported %s)" % (re.search(r"Importing Wazuh 4\.14\.11 from (\S+)", im).group(1),
                                                                                         re.search(r"\(exported (\d{4}-\d\d-\d\d \d\d:\d\d)\)", im).group(1)))
         # The agents come after the users, the settings and the rules
-        self.assertEqual(lines[2:9], ["  Users         done", "  Settings      done", "  Your rules    done (2, switched on)",
-                                      "  Agents        done (3)", "  Dashboards    done (2)", "  Old alerts    done (5)",
-                                      "  Archives      done (4)"])
-        self.assertEqual(lines[9:12], ["Import finished.", "Each Wazuh 4.x agent reloads once when it first connects, and can lose "
-                                       "the events it kept during the stop.", "To do later:"])
+        # right after the agents, that they can be pointed now (the old alerts and archives load meanwhile)
+        self.assertEqual(lines[2:10], ["  Users         done", "  Settings      done", "  Your rules    done (2, switched on)",
+                                       "  Agents        done (3)", "   Your agents are registered: you can point them to Wazuh 5.0.0 now "
+                                       "(migration guide, \"Point your agents to Wazuh 5.0.0\"). The old alerts and archives keep "
+                                       "loading meanwhile.", "  Dashboards    done (2)", "  Old alerts    done (5)", "  Archives      done (4)"])
+        self.assertEqual(lines[10:13], ["Import finished.", "Each Wazuh 4.x agent reloads once when it first connects, and can lose "
+                                        "the events it kept during the stop.", "To do later:"])
         # Every setting to set up again, in one line
-        self.assertRegex(lines[12], r"^  1\. Email alerts, the integration \(custom-acme-webhook\), syslog output and active response "
+        self.assertRegex(lines[13], r"^  1\. Email alerts, the integration \(custom-acme-webhook\), syslog output and active response "
                                     r"were not migrated: set them up again in Wazuh 5\.0\.0 if you need them\.$")
         self.assertRegex(lines[-2], r"^  \d\. Point your agents to this machine( \(\S+\))?, then run: sudo \S+ import --upgrade-agents$")
         self.assertRegex(lines[-1], r"^Details: \S+/root/wazuh-migrate/import/report\.md$")
-        self.assertLessEqual(len(lines), 16)
+        self.assertLessEqual(len(lines), 17)
         ex_lines = [l for l in ex.splitlines() if l.strip()]
         self.assertRegex(ex_lines[0], r"^Exporting Wazuh 4\.14\.11 from \S+ \(Wazuh 4\.x is stopped before the copy\)$")
         self.assertIn("  Archives      done (4)", ex_lines)
@@ -581,6 +583,52 @@ class AFullFolderIsRefusedBeforeTheStop(_ScreensLab):
     def test_a_write_that_fails_later_says_it_plainly(self):
         src = open(os.path.join(SRC, "migrate.sh")).read()
         self.assertIn('is full. Free some space there, or choose another place (-o FILE), then run the same command again."', src)
+
+
+class TheSpaceCheckCountsThePrimariesOnce(_ScreensLab):
+    """The export's space check counted every copy of the old alerts and archives (replicas included, store.size) and
+    asked twice that, while the export copies only the primaries, compressed; a refusal printed "something went wrong",
+    and the way past (WAZUH_MIGRATE_HOME, -o) was nowhere."""
+    MB = 1048576
+    PRI = 1000 * MB                      # the primaries; store.size counts one replica too
+
+    def run_with(self, free_mb):
+        stub = os.path.join(self.lab.tmp, "stub-bin")
+        os.makedirs(stub, exist_ok=True)
+        curl = os.path.join(self.lab.bin, "curl")
+        open(os.path.join(stub, "curl"), "w").write(
+            "#!/bin/bash\nfor a in \"$@\"; do case \"$a\" in\n"
+            "  *'_cat/indices/wazuh-alerts-4.x-*,wazuh-archives-4.x-*'*h=pri.store.size*) echo %d; exit 0;;\n"
+            "  *'_cat/indices/wazuh-alerts-4.x-*,wazuh-archives-4.x-*'*h=store.size*) echo %d; exit 0;;\n"
+            "esac; done\nexec %s \"$@\"\n" % (self.PRI, 2 * self.PRI, curl))
+        open(os.path.join(stub, "df"), "w").write(
+            "#!/bin/bash\nlast=\"${@: -1}\"\ncase \"$last\" in\n  %s*) echo \"Filesystem 1-blocks Used Available Capacity Mounted on\"\n"
+            "    echo \"/dev/fake 1 1 %d 50%% /fakefs\";;\n  *) exec %s \"$@\";;\nesac\n" % (self.lab.tmp, free_mb * self.MB, shutil.which("df")))
+        for n in ("curl", "df"):
+            os.chmod(os.path.join(stub, n), 0o755)
+        return self.lab.export("--passphrase-file", self.pf, PATH=stub + ":" + self.lab.bin + ":" + os.environ["PATH"])
+
+    def test_room_for_the_primaries_and_a_margin_is_enough(self):
+        rc, out = self.run_with(1500)      # was refused: 2 x 2000 MB + 200 MB asked
+        self.assertEqual(rc, 0, out)
+        self.assertNotIn("not enough free disk", out)
+
+    def test_a_refusal_says_the_way_past_in_plain_words(self):
+        rc, out = self.run_with(1100)      # under the primaries and the margin
+        self.assertEqual(rc, 2, out)
+        self.assertNotIn("something went wrong", out)
+        self.assertIn("Stopped: not enough free disk for the copy of the old alerts and archives: about 1200 MB are needed", out)
+        self.assertIn("1100 MB are free", out)
+        self.assertIn("sudo WAZUH_MIGRATE_HOME=/bigger/disk/wazuh-migrate ", out)
+        self.assertIn("export -o /bigger/disk/wazuh-export.tar.gz.gpg", out)
+        self.assertEqual(self.stopped4(), [])                        # Wazuh 4.x still runs
+
+    def test_the_guide_and_the_help_name_the_work_folder(self):
+        g = guide("export")
+        self.assertIn("WAZUH_MIGRATE_HOME=/bigger/disk/wazuh-migrate", g)
+        self.assertIn("without their replicas, plus 200 MB", g)
+        h = subprocess.run(["bash", os.path.join(SRC, "migrate.sh"), "--help"], stdout=subprocess.PIPE, universal_newlines=True).stdout
+        self.assertIn("WAZUH_MIGRATE_HOME", h)
 
 
 class KeepTheStopShort(_ScreensLab):

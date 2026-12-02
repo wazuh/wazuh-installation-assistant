@@ -505,10 +505,14 @@ if cmd == "migrate":
     rep_ = REPORT.replace("| migrate | 2 |", "| migrate | 0 |") if os.environ.get("FAKE_RMIG_NONE") else REPORT
     items = []
     if os.environ.get("FAKE_RMIG_RECIPE"):      # E20: a rule 5.x cannot express, with its written steps in out/recipes
-        rep_ = rep_.replace("| manual recipe | 0 |", "| manual recipe | 1 |")
+        dec = os.environ["FAKE_RMIG_RECIPE"] == "decoder"       # a decoder too
+        rep_ = rep_.replace("| manual recipe | 0 |", "| manual recipe | %d |" % (2 if dec else 1))
         os.makedirs(os.path.join(w, "out", "recipes"), exist_ok=True)
         open(os.path.join(w, "out", "recipes", "rule-100203.md"), "w").write("# rule 100203\n\nSteps by hand.\n")
         items.append({"kind": "rule", "ref": "rule:100203", "state": "RECIPE"})
+        if dec:
+            open(os.path.join(w, "out", "recipes", "decoder-migtest.md"), "w").write("# decoder migtest\n\nSteps by hand.\n")
+            items.append({"kind": "decoder", "ref": "decoder:migtest", "state": "RECIPE"})
     open(os.path.join(w, "report.md"), "w").write(rep_)
     json.dump({"items": items}, open(os.path.join(w, "report.json"), "w"))
     import glob, re

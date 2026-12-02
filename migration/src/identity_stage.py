@@ -26,9 +26,9 @@ What it does differently from the identity tool's import (G1's findings):
   * group names over 128 characters are created with the manager's own agent_groups CLI;
   * memberships are assigned with the bulk endpoint in rounds (round p = every agent's p-th group);
   * agents are never deleted; an id 5.0 still refuses (1763) is retried later, not re-imported;
-  * the limit, when raised for the import, is saved first and restored before the stage ends; a rerun
-    after a kill restores it; the clean restart that restores it also applies the carried secrets;
-  * after that restart the target is compared with the bundle again, and repaired if it differs.
+  * the limit, when raised for the import, is saved first and its api.yaml put back before the stage ends, with no
+    restart after the agents (it applies again from the manager's next restart); a rerun after a kill puts it back;
+  * the target is then compared with the bundle again, and repaired if it differs.
 State and journal live in --state (one JSON file, one NDJSON journal, the saved api.yaml).
 
 B1 (export and import, 2026-11-27): --keep-others (run, verify, preflight), for the import of a newer export of the same
@@ -599,6 +599,8 @@ def restart_manager(st, why):
         raise SystemExit("the API did not come back after the restart")
     if r.returncode == 0 and st.data.pop("restart_pending", None):
         st.save()           # everything written before this restart is applied
+    if r.returncode == 0 and (st.data.get("limit") or {}).pop("at_next_restart", None):
+        st.save()           # the api.yaml put back with no restart is in effect now
     return s
 
 
@@ -1306,7 +1308,10 @@ def cmd_run(args):
     if args.with_password and os.path.isfile(os.path.join(args.bundle, "authd.pass")):
         secrets["authd.pass"] = install_password_after_agents(st, args.bundle, d)
 
-    # the API limit back (a restart only when it was raised: the secrets were applied before the agents)
+    # the API limit back in api.yaml, with no restart for it: the agents hold their keys now, and a restart drops the
+    # events the connected ones sent in its last seconds. Wazuh 5.0.0 reads api.yaml only when its API starts and cannot
+    # restart the API alone (wazuh-manager-control acts on every daemon; a reload restarts every one but remoted), so the
+    # raised limit stays in effect until the manager's next restart (the To do list says so)
     t = time.time()
     restored = put_back_yaml(st)
     done("limit_file", time.time() - t)
@@ -1316,13 +1321,17 @@ def cmd_run(args):
     # feed load in progress (E3-cluster: three identity-stage restarts discarded 8,400 to 93,300 documents each)
     pending = st.data.get("restart_pending")
     limit_pending = restored or (st.data.get("limit") or {}).get("state") == "restored-pending-restart"
-    if pending or limit_pending:
-        restart_manager(st, "apply %s%s%s" % (pending or "nothing", " and the original API limit" if limit_pending else "",
+    if pending:     # a secret whose restart before the agents failed (rbac.db): it applies only at a restart
+        restart_manager(st, "apply %s%s%s" % (pending, " and the original API limit" if limit_pending else "",
                                                " (the enrollment password with it)" if secrets.get("authd.pass") == "installed" else ""))
     else:
-        st.journal(action="restart_skipped", why="nothing written since the last restart")
+        st.journal(action="restart_skipped", why="nothing written since the last restart needs one")
         log("manager restart skipped: nothing written since the last restart needs one (the agents, groups and "
-            "memberships take effect without it; no secret or API limit), so the connected agents are not dropped")
+            "memberships take effect without it; no secret), so the connected agents are not dropped")
+        if limit_pending:
+            st.data["limit"]["at_next_restart"] = True
+            log("limit: the original api.yaml is back; the raised Server API request limit stays in effect until the "
+                "manager's next restart (none now: the agents are connected)")
     if os.path.isfile(st.saved_yaml):
         st.data["limit"]["state"] = "restored"
         st.data["limit"]["restored_at"] = time.strftime("%Y-%m-%dT%H:%M:%S%z")

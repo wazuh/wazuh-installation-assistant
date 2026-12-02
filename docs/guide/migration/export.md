@@ -33,6 +33,17 @@ the copy or in the file's folder, or when no passphrase is given. If the file st
 (for example, the folder is full), one line says why in plain words and the next line gives the command to start
 Wazuh 4.x again.
 
+**Free disk space.** The export copies the old alerts and archives into `/root/wazuh-migrate`, then writes the file in
+`/root`. It needs about the size they take in the indexer, without their replicas, plus 200 MB. When that disk has
+less, it stops before anything changes and gives this command: run it with the tool's folder and the file on a disk
+with more room.
+
+```
+sudo WAZUH_MIGRATE_HOME=/bigger/disk/wazuh-migrate ./wazuh-migrate.sh export -o /bigger/disk/wazuh-export.tar.gz.gpg
+```
+
+Use the same `WAZUH_MIGRATE_HOME` on later exports of this machine.
+
 ## What you see
 
 ```
@@ -90,12 +101,10 @@ Then run the export again just before you switch. An export of a stopped Wazuh 4
 export read of your agents while the manager ran. See
 [Export again before you switch Wazuh 4.x off](export-again.md).
 
-**Keep the stop short.** While the manager is stopped, your agents keep their events and send them once they reach a
-manager again, but only their last few minutes: a Wazuh 4.x Linux agent keeps about its last 1,000 events (about 10
-minutes at a normal rate) and drops the older ones. Windows event logs wait in the Windows event log. Even so, each
-Wazuh 4.x agent reloads its settings once when it first connects to Wazuh 5.0.0, and the events it kept can be lost then
-(see [The agents come in last](import.md#the-agents-come-in-last)). So install Wazuh 5.0.0 and import soon after the
-export.
+**Keep the stop short.** The events your agents produce while the manager is stopped are lost. A Wazuh 4.x agent keeps
+some of them while it waits, but it reloads its settings when it first connects to Wazuh 5.0.0 and loses them then: all
+of them on a Linux agent, part of them on a Windows agent (see
+[The agents come in last](import.md#the-agents-come-in-last)). So install Wazuh 5.0.0 and import soon after the export.
 
 ## The installation files
 

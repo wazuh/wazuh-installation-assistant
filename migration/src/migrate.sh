@@ -49,6 +49,9 @@
 #            --no-prompt (no question at the terminal: open questions go into the decisions file and the run stops with
 #            exit 3; run the same command again after answering), --decisions FILE (that file; default
 #            /root/wazuh-migrate/import/decisions.json), --version, --help
+#   Disk: the export copies the old alerts and archives into /root/wazuh-migrate first; it needs about their size in
+#            the indexer (primaries, without replicas) plus 200 MB free there. On a fuller disk, put that folder and the
+#            file elsewhere: sudo WAZUH_MIGRATE_HOME=/bigger/disk/wazuh-migrate ./migrate.sh export -o /bigger/disk/FILE
 #   Exit codes: 0 done, 2 refused (nothing was changed), 3 a question is open, 4 the import stopped part-way (the parts
 #               it names are loaded; the same command goes on from the part that failed), or --upgrade-agents left some
 #               agents on Wazuh 4.x, 130 stopped with Ctrl-C (the same command goes on), 1 any other failure (the log says
@@ -807,22 +810,27 @@ ex_out_check() { # the export file: never where the 4.x removal deletes or a reb
   d=$(dirname "$OUT_FILE"); [ -d "$d" ] || refuse "the folder $d does not exist: create it or choose another place (-o FILE)"
   if [ "$(stat -f -c %T "$d" 2>/dev/null)" = tmpfs ]; then refuse "the folder $d is in memory (tmpfs): a reboot empties it. Choose a place such as /root (-o FILE)"; fi
 }
-ex_space() { # the copy and the file both fit: the indices' size, with room to spare
+ex_space() { # the copy and the file both fit. The export copies the primaries only (never a replica), compressed, and the
+  # file is about as big (the file was 0.17 to 0.28 of the primaries in the exports measured): the primaries once and a
+  # fixed margin are enough
   local need free b=0
   if part_on alerts || part_on archives; then
-    b=$(idx4 GET "/_cat/indices/wazuh-alerts-4.x-*,wazuh-archives-4.x-*?h=store.size&bytes=b" 2>/dev/null | awk '{s+=$1} END{print s+0}') || b=0
-    need=$(( b * 2 + 200 * 1048576 ))
+    b=$(idx4 GET "/_cat/indices/wazuh-alerts-4.x-*,wazuh-archives-4.x-*?h=pri.store.size&bytes=b" 2>/dev/null | awk '{s+=$1} END{print s+0}') || b=0
+    need=$(( b + 200 * 1048576 ))
     free=$(df -PB1 "$WAZUH_MIGRATE_HOME" 2>/dev/null | awk 'NR==2{print $4}') || free=""; free=${free:-0}
-    echo "space: the old alerts and archives take $((b / 1048576)) MB in the indexer; $((free / 1048576)) MB free for the copy"
-    [ "$free" -ge "$need" ] || [ "$free" = 0 ] || refuse "not enough free disk for the copy and the file: about $((need / 1048576)) MB are needed in $WAZUH_MIGRATE_HOME, $((free / 1048576)) MB are free"
+    echo "space: the old alerts and archives take $((b / 1048576)) MB in the indexer (primaries); $((free / 1048576)) MB free for the copy"
+    if [ "$free" -lt "$need" ] && [ "$free" != 0 ]; then
+      stop_words "Not enough free disk for the copy of the old alerts and archives: about $((need / 1048576)) MB are needed in $WAZUH_MIGRATE_HOME, $((free / 1048576)) MB are free. Nothing was changed: Wazuh 4.x still runs." \
+        "Put the tool's work folder and the file on a disk with more room, for example: sudo WAZUH_MIGRATE_HOME=/bigger/disk/wazuh-migrate $ME export -o /bigger/disk/wazuh-export.tar.gz.gpg (use the same WAZUH_MIGRATE_HOME on later exports of this machine)."
+      refuse "not enough free disk for the copy: about $((need / 1048576)) MB are needed in $WAZUH_MIGRATE_HOME, $((free / 1048576)) MB are free"; fi
   fi
 }
 ex_out_space() { # B11 (E23-aio-same A1): the folder of the file itself, checked before the passphrase and before Wazuh 4.x
   # is stopped (a full -o folder was found only by gpg, after the stop and the copy): the file is at most about the size
-  # of the old alerts and archives in the indexer, plus room to spare; on the tool's own disk the copy's check covers it
+  # of the old alerts and archives in the indexer (primaries), plus room to spare; on the tool's own disk the copy's check covers it
   local b=0 od fo nf dh do_
   if part_on alerts || part_on archives; then
-    b=$(idx4 GET "/_cat/indices/wazuh-alerts-4.x-*,wazuh-archives-4.x-*?h=store.size&bytes=b" 2>/dev/null | awk '{s+=$1} END{print s+0}') || b=0; fi
+    b=$(idx4 GET "/_cat/indices/wazuh-alerts-4.x-*,wazuh-archives-4.x-*?h=pri.store.size&bytes=b" 2>/dev/null | awk '{s+=$1} END{print s+0}') || b=0; fi
   od=$(dirname "$OUT_FILE"); fo=$(df -PB1 "$od" 2>/dev/null | awk 'NR==2{print $4}') || fo=""; fo=${fo:-0}
   dh=$(df -P "$WAZUH_MIGRATE_HOME" 2>/dev/null | awk 'NR==2{print $6}') || dh=""; do_=$(df -P "$od" 2>/dev/null | awk 'NR==2{print $6}') || do_=""
   nf=$(( ${b:-0} + 50 * 1048576 ))
@@ -968,9 +976,9 @@ import json, os, sys
 b = sys.argv[1]
 try:
     m = json.load(open(os.path.join(b, "identity", "manifest.json")))
-    a, g = len(m.get("agents", [])), len(m.get("groups", []))
+    a, g = len(m.get("agents", [])), len(m.get("groups", [])) + (1 if m.get("default_group") else 0)   # default is carried too
 except (OSError, ValueError):
-    a, g = 0, len([x for x in os.listdir(os.path.join(b, "groups4")) if x != "default"])
+    a, g = 0, len(os.listdir(os.path.join(b, "groups4")))
 print("%d agent%s, %d group%s" % (a, "" if a == 1 else "s", g, "" if g == 1 else "s"))
 PY
 )
@@ -1548,7 +1556,7 @@ im_agents() {
   # registered, and the API gives "default" back when an agent's last group is removed): said in one line
   local s; s=$(python3 -I -c '
 import json,sys
-m=json.load(open(sys.argv[1])); ags=m.get("agents",[]); a=len(ags); g=len(m.get("groups",[]))
+m=json.load(open(sys.argv[1])); ags=m.get("agents",[]); a=len(ags); g=len(m.get("groups",[]))+(1 if m.get("default_group") else 0)
 none=["%03d" % x["id"] for x in ags if not x.get("groups")]
 print("%d agent%s with their IDs and keys, %d group%s%s" % (a, "" if a==1 else "s", g, "" if g==1 else "s",
       ("; %s had no group on Wazuh 4.x: Wazuh 5.0.0 puts every agent in a group, so %s in the group default" % (", ".join(none[:10]) + (" and others" if len(none) > 10 else ""), "it is" if len(none)==1 else "they are")) if none else ""))' "$BUNDLE_DIR/identity/manifest.json")
@@ -2546,6 +2554,11 @@ patterns_again() { # the old alerts' and archives' patterns an earlier run could
     echo made > "$STATE/archives.pattern"; fi
   return 0; }
 part_end() { python3 "$HERE/report.py" part-line "$1" "$2" 2>/dev/null || true; }   # B10 (J-C): the part's one line on the short screen
+agents_now() { # the agents do not wait for the old alerts and archives: once they are registered, they can be pointed to
+  # Wazuh 5.0.0 while the history loads (nothing restarts the manager after them); said when the history comes next
+  local rest; rest=$(parts_after agents)
+  case ",$rest," in *,alerts,*|*,archives,*) ;; *) return 0;; esac
+  python3 "$HERE/report.py" point-now "$IMPORT_HOME/preflight/fleet-facts.json" "$rest" 2>/dev/null || true; }
 run_plan() { # the questions, before anything is loaded (a child of the run)
   log "=== PHASE 2 plan BEGIN"
   if part_on settings && [ "$MATCH" = 1 ]; then qstep plan.match "settings: which Wazuh 4.x settings go to each manager" pl_match; fi
@@ -2591,6 +2604,7 @@ run_import() { # the parts, in the order they depend on each other (a child of t
     step agents.check "agents: compare with the file" im_agents_check
     local_agent_back
     part_end import agents
+    agents_now
   fi
   if part_on dashboards; then   # before the alerts (E14 gap 4: a failed alerts part lost them); not loaded by an earlier run: tried again
     [ -n "$(imported get dashboards | cut -f1)" ] || rm -f "$STATE/dashboards.load"
@@ -3306,7 +3320,9 @@ child_failed() { # a step failed: which one, its log, its last lines; the same c
   elif [ "$unexp" = 1 ]; then say "   Run the same command again: what is done is not done again. If it stops at the same place, the log names the command that failed."
   elif [ "$rc" = 2 ]; then say "   Fix what the lines above say, then run the same command again: what is loaded is not loaded again."
   else say "   Run the same command again: it goes on from the part that failed (what is done is not done again)."; fi
-  if [ -n "$done_parts" ]; then rc=4; else rc=1; fi
+  if [ -n "$done_parts" ]; then rc=4
+  elif [ "$CMD" = export ] && [ "$rc" = 2 ] && [ ! -e "${STATE:-/nonexistent}/stopped4" ]; then rc=2   # refused before the stop: nothing changed
+  else rc=1; fi
   exit "$rc"; }
 file_parts() { # "<parts this file put in>\t<parts not loaded yet>", in plain part names
   # E15: what THIS file put in: a part counts when this run found it already there unchanged, or this file's own

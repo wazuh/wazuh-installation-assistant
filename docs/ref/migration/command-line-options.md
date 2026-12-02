@@ -50,6 +50,7 @@ You do not need any of these for a normal run. Each is given before the command,
 | `DASHBOARD4_URL=https://ADDRESS` | Export: the 4.x dashboard's address, when the 4.x installation files hold no `config.yml` (on a cluster). |
 | `DASHBOARD5_URL=https://ADDRESS` | Import: the Wazuh 5.0.0 dashboard's address, when the tool cannot find it. Kept for the next runs. |
 | `V4_INSTALL_FILES_TAR=PATH` | Export: where `wazuh-install-files.tar` is, when it is not in the current folder or in `/root`. |
+| `WAZUH_MIGRATE_HOME=DIR` | The tool's own folder (its work copy, logs and state). Default: `/root/wazuh-migrate`. Export: the old alerts and archives are copied there first, and the file goes next to it unless `-o` says otherwise; give a folder on a larger disk when the export says there is not enough room (see [Export](../../guide/migration/export.md#what-happens)). |
 | `WAZUH_MIGRATE_TMP=DIR` | The folder where the file unpacks the tool while it runs. Default: `/root` (never `/tmp`: a reboot cleans `/tmp` while the tool runs). |
 | `RMIG_DIR=DIR` | Use another copy of the ruleset migration tool instead of the one the file carries (a copy of its `tools/ruleset-migration` folder, with `rmig/` inside). |
 | `IDENTITY_TOOL=FILE` | Use another copy of the identity tool (`wazuh-migrate-identity.py`) instead of the one the file carries. |

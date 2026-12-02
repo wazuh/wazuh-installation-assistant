@@ -112,9 +112,11 @@ class UpgradeScreen(_ScreensLab):
         i = next(k for k, l in enumerate(lines) if l.startswith("Agent upgrade finished:"))
         self.assertEqual(lines[i], "Agent upgrade finished: 1 of 2 agent(s) upgraded.")
         self.assertEqual(lines[i + 1], "To do later:")
-        # The action first, the command alone at the end of the line, no "certificate"
+        # The action first, each way with its command (the certificate too, nothing changed on the agent)
         self.assertRegex(lines[i + 2], r"^  1\. 001 \(web-01\) uses the name mgr2\.acme\.lab: change its manager address to \S+, "
-                                       r"then run: sudo \S+ import --upgrade-agents --agents-moved 001$")
+                                       r"then run: sudo \S+ import --upgrade-agents --agents-moved 001; or, with nothing to change "
+                                       r"on the agent, add mgr2\.acme\.lab to the Wazuh 5\.0\.0 certificate \(migration guide, \"The "
+                                       r"address your agents dial is not in the certificate\"\), then run: sudo \S+ import --upgrade-agents$")
         self.assertEqual(lines[i + 3], '  You can also upgrade 001 by hand, without this tool (migration guide, "Upgrade an agent by hand").')
         self.assertEqual(lines[i + 4], "Details: %s" % self.home5("report.md"))
         self.assertEqual(len(lines), i + 5)
@@ -206,7 +208,7 @@ class HandUpgradeAndWaitCounts(unittest.TestCase):
         self.assertRegex(t, r"It stops the\s+Wazuh 4\.x manager and\s+Filebeat")
         self.assertTrue(guide("agent-000").startswith("# The manager's own machine (agent 000)"))
         self.assertIn("run the import with `--ask`", t)
-        self.assertIn("a Wazuh 4.x Linux agent keeps about its last 1,000 events", t)      # Measured since
+        self.assertIn("all of them on a Linux agent, part of them on a Windows agent", t)      # what a 4.x agent kept is lost at its first connection
 
 
 class UpgradeAgents(_Lab_2):
@@ -380,8 +382,11 @@ class TheAgentLinesEndWithTheCommand(unittest.TestCase):
         R = helpers.load(os.path.join(SRC, "report.py"), "b11_report_f8", extra_path=SRC)
         t = R.todo_agent("003", "acme-w-01", "change its manager address to 198.51.100.15 and run again with --agents-moved 003 "
                          "(mgr2.acme.lab is not in the certificate); it stays on 4.x until then", "./wazuh-migrate.sh")
+        # the other way too, which changes nothing on the agent (no restart)
         self.assertEqual(t, "003 (acme-w-01) uses the name mgr2.acme.lab: change its manager address to 198.51.100.15, then run: "
-                            "sudo ./wazuh-migrate.sh import --upgrade-agents --agents-moved 003")
+                            "sudo ./wazuh-migrate.sh import --upgrade-agents --agents-moved 003; or, with nothing to change on "
+                            "the agent, add mgr2.acme.lab to the Wazuh 5.0.0 certificate (migration guide, \"The address your "
+                            "agents dial is not in the certificate\"), then run: sudo ./wazuh-migrate.sh import --upgrade-agents")
         for words in ("not upgraded, still on Wazuh 4.x: it did not check in before the request ran out; run the upgrade again once it is connected",
                       "not connected, still on 4.x: its upgrade waits for it to connect (run again once it is back)",
                       "not upgraded, still on Wazuh 4.x: its installer stopped; most often the address it uses for the manager is not in the "
@@ -730,6 +735,101 @@ class NoRestartForUnchangedAgents(unittest.TestCase):
     def test_many_agents_to_add_still_raise_the_limit(self):         # guard: the raise stays for a big first import
         calls, _ = self.run_stage(["%03d" % i for i in range(1, 200)])
         self.assertIn("raise", calls)
+
+
+class NoManagerRestartAfterTheAgentsForTheApiLimit(unittest.TestCase):
+    """The identity stage raised the Server API request limit for a big agents step (a restart before the agents), then
+    put api.yaml back and restarted the manager again, after the agents held their keys: the connected agents lost their
+    last seconds of events, and import.md says no manager restarts after them. Wazuh 5.0.0 reads api.yaml only when its
+    API starts, and has no way to restart the API alone (wazuh-manager-control acts on every daemon; a reload restarts
+    every one but remoted): api.yaml is put back with no restart, and the To do list says the limit comes back at the
+    manager's next restart."""
+
+    def run_stage(self, d, missing):
+        calls = []
+        diff = {k: [] for k in ("groups_missing", "conf_differs", "policies_missing", "agents_missing", "agents_extra", "renamed",
+                                "keys_differ", "membership_differs", "conf_cleaned")}
+        seq = [dict(diff, agents_missing=list(missing)), dict(diff), dict(diff)]
+
+        class Api:
+            stats = {}
+
+            def __init__(self, *a):
+                pass
+
+            def set_budget(self, *a):
+                pass
+
+        def raise_limit(st, value):
+            calls.append("raise")
+            st.data["limit"] = {"state": "raised", "raised_to": value}
+            open(st.saved_yaml, "w").write("access: {}\n")
+            open(IS_5.API_YAML, "w").write("access: {}\n")      # the file as put back at the end
+
+        def put_back(st):         # as the real one: the saved file written back, a restart still to come
+            if (st.data.get("limit") or {}).get("state") != "raised":
+                st.data.setdefault("limit", {})["state"] = "restored"
+                return False
+            st.data["limit"]["state"] = "restored-pending-restart"
+            return True
+        args = types.SimpleNamespace(state=d, limit_mode="raise", raised_value=0, workers=1, with_password=False, with_rbac=False,
+                                     bundle=d, expected_conf=None, keep_others=True, chunk=500, max_passes=1, cooldown_wait=0)
+        p = [mock.patch.object(IS_5, "Api", Api), mock.patch.object(IS_5, "read_api_yaml_limit", lambda: (300, None)),
+             mock.patch.object(IS_5, "load_bundle", lambda b: ({"groups": []}, {"001": []}, {"001": {"name": "a", "key": "k"}})),
+             mock.patch.object(IS_5, "preflight", lambda *a: {"blockers": [], "conf_refused": []}),
+             mock.patch.object(IS_5, "raise_limit", raise_limit), mock.patch.object(IS_5, "put_back_yaml", put_back),
+             mock.patch.object(IS_5, "API_YAML", os.path.join(d, "api.yaml")),
+             mock.patch.object(IS_5, "restart_manager", lambda st, why: calls.append("restart " + why)),
+             mock.patch.object(IS_5, "read_registry", lambda api: ({}, set())), mock.patch.object(IS_5, "registry_keys", lambda: {}),
+             mock.patch.object(IS_5, "cut_import_check", lambda *a: (["001"], [], [], [])),
+             mock.patch.object(IS_5, "compare", lambda *a, **k: (seq.pop(0) if seq else dict(diff), {}, set())),
+             mock.patch.object(IS_5, "do_groups", lambda *a, **k: (0, 0)), mock.patch.object(IS_5, "do_inserts", lambda *a, **k: 0),
+             mock.patch.object(IS_5, "do_memberships", lambda *a, **k: 0), mock.patch.object(IS_5, "plan_memberships", lambda *a: {})]
+        for x in p:
+            x.start()
+        try:
+            _, out = quiet(IS_5.cmd_run, args)
+        finally:
+            for x in p:
+                x.stop()
+        return calls, out, json.load(open(os.path.join(d, "state.json")))
+
+    def setUp(self):
+        self.d = tempfile.mkdtemp(prefix="b25-is-")
+        self.addCleanup(shutil.rmtree, self.d, True)
+
+    def test_a_big_agents_step_puts_the_limit_back_with_no_restart_after_the_agents(self):
+        calls, out, st = self.run_stage(self.d, ["%03d" % i for i in range(1, 200)])
+        self.assertEqual(calls, ["raise"], out)          # the raise (and its restart) before the agents; nothing after them
+        self.assertEqual(st["limit"]["state"], "restored")
+        self.assertTrue(st["limit"]["at_next_restart"])
+        self.assertIn("the raised Server API request limit stays in effect until the manager's next restart", out)
+        R = helpers.load(os.path.join(SRC, "report.py"), "b25_report_limit", extra_path=SRC)
+        home = tempfile.mkdtemp(prefix="b25-home-")
+        self.addCleanup(shutil.rmtree, home, True)
+        os.symlink(self.d, os.path.join(home, "identity-stage"))
+        self.assertEqual(R.limit_todo(home), [
+            "The Server API request limit was raised for the agents step and is back in api.yaml, but Wazuh 5.0.0 uses it "
+            "again only from the manager's next restart (no restart was made after your agents, to keep their events). "
+            "Restart it at a quiet time if you need it back now: sudo systemctl restart wazuh-manager"])
+        # a later import with nothing to write: no raise, no restart (the limit left in api.yaml is the original)
+        calls, out, st = self.run_stage(self.d, [])
+        self.assertEqual(calls, [], out)
+        self.assertTrue(st["limit"]["at_next_restart"])          # still not restarted: the To do line stays
+
+    def test_a_restart_for_another_reason_brings_the_limit_back(self):
+        st = IS_5.State(self.d)
+        st.data["limit"] = {"state": "restored", "at_next_restart": True}
+        st.save()
+        with mock.patch.object(IS_5.subprocess, "run", lambda *a, **k: types.SimpleNamespace(returncode=0, stdout="", stderr="")), \
+                mock.patch.object(IS_5, "restart_cmd", lambda: ["true"]), \
+                mock.patch.object(IS_5.urllib.request, "urlopen", lambda *a, **k: None):
+            quiet(IS_5.restart_manager, st, "apply rbac.db, before the agents")
+        self.assertNotIn("at_next_restart", json.load(open(os.path.join(self.d, "state.json")))["limit"])
+
+    def test_import_md_says_it(self):
+        self.assertIn("the Server API request limit it raised for many agents comes back at the manager's next restart",
+                      guide("import"))
 
 
 class SecondImportRestartsNothing(_Lab):
@@ -1366,7 +1466,7 @@ class NameAgentsMayBeUpgradedByHand(_Upgrade):
         self.assertEqual(scr.count('\n  You can also upgrade 002 by hand, without this tool (migration guide, "Upgrade an agent by hand").\n'), 1, scr)
         # "002 (db-01) uses the name ...: change its manager address ..., then run: COMMAND"
         self.assertRegex(scr, r"To do later:\n  1\. 002 \(db-01\) uses the name mgr2\.acme\.lab: change its manager address [^\n]*"
-                              r"--agents-moved 002\n  You can also upgrade 002 by hand")
+                              r"--agents-moved 002; or, [^\n]* certificate[^\n]*import --upgrade-agents\n  You can also upgrade 002 by hand")
         # the long output keeps each agent's line and its by-hand line after them
         rc, out = self.upgrade_long(FAKE_NAME_AGENTS="002:mgr2.acme.lab")
         self.assertEqual(rc, 4, out)     # 002 still on Wazuh 4.x

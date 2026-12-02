@@ -45,6 +45,7 @@ Importing Wazuh 4.14.11 from wazuh-aio (exported 2026-11-30 10:23)
   Settings      done
   Your rules    done (2, switched on)
   Agents        done (3)
+   Your agents are registered: you can point them to Wazuh 5.0.0 now (migration guide, "Point your agents to Wazuh 5.0.0"). The old alerts and archives keep loading meanwhile.
   Dashboards    done (2)
   Old alerts    done (5)
   Archives      done (4)
@@ -116,7 +117,9 @@ drops the events that only your rules read until it uses them. So the import wor
 
    If the manager does not confirm in time, the import goes on, and its report says that your rules may start a few
    minutes late.
-3. It registers the agents last. No manager restarts after them, on an all-in-one and on every manager of a cluster.
+3. It registers the agents last. No manager restarts after them, on an all-in-one and on every manager of a cluster:
+   the Server API request limit it raised for many agents comes back at the manager's next restart (its `api.yaml` is
+   put back, and the "To do later" list says so).
 4. It keeps the enrollment rule of Wazuh 5.0.0: an agent needs a password or a token to enroll. A Wazuh 4.x that let
    agents enroll without a password (`<use_password>no</use_password>`, the 4.x default) does not open Wazuh 5.0.0: the
    settings report says "kept the Wazuh 5.0.0 rule", and the "To do later" list says how a new agent enrolls. It puts
@@ -126,10 +129,10 @@ drops the events that only your rules read until it uses them. So the import wor
    against it from the manager's next restart; until then, against the password Wazuh 5.0.0 made when it was
    installed. The agents of the file are not affected: they are already registered.
 
-**The first connection reloads the agents' settings, and the events they kept can be lost.** A Wazuh 4.x manager adds
+**The first connection reloads the agents' settings, and the events they kept are lost.** A Wazuh 4.x manager adds
 its active-response list to each group's files, and Wazuh 5.0.0 does not. So each Wazuh 4.x agent gets its group's files
-once when it reaches Wazuh 5.0.0, and reloads its settings. Events it kept while no manager took them can be lost then,
-on Linux and on Windows. The import cannot avoid this. The import's screen says it in one line ("Each Wazuh 4.x
+once when it reaches Wazuh 5.0.0, and reloads its settings. It loses then the events it kept while no manager took them:
+all of them on a Linux agent, part of them on a Windows agent. The import cannot avoid this. The import's screen says it in one line ("Each Wazuh 4.x
 agent reloads once ..."), and its report in the agents' line. Keep the stop short (see
 [Export from Wazuh 4.x](export.md)).
 
@@ -172,6 +175,9 @@ Your agents still connect to the address they used for Wazuh 4.x. Either point t
 Wazuh 5.0.0 machine, or change the manager address on the agents. Until they are upgraded, they keep working as Wazuh
 4.x agents.
 
+Point them as soon as the screen says your agents are registered: you do not need to wait for the old alerts and
+archives, which keep loading while the agents send events (nothing restarts the manager after the agents).
+
 How you point them matters for the events they kept while Wazuh 4.x was stopped:
 
 - **Move the name or address they already use** to the Wazuh 5.0.0 machine (a DNS name, a hosts file entry, or the IP
@@ -197,6 +203,12 @@ sudo ./wazuh-migrate.sh import wazuh-export-<machine>-<time>.tar.gz.gpg --ask
 
 It asks them one at a time, in plain words. Enter takes the recommended answer. The answers stay in
 `/root/wazuh-migrate/import/decisions.json` for the next runs.
+
+A rule of yours that builds on a Wazuh 4.x stock rule (with `<if_sid>`, `<if_group>`, `<if_level>` or `overwrite`, for
+example) is left out by the default run, unless the tool can propose the Wazuh 5.0.0 integration that stands for that
+stock rule; the "To do later" list names it. To migrate it, run the import with `--ask` and choose "stop here" at its
+question: someone who knows Wazuh 5.0.0 then names that integration in the decisions file (the screen says where and
+how), and runs the same command again.
 
 A recommended answer can be "stop here", for example when indexer roles would lose access to your old alerts. Then
 the run stops with one line that says what to fix.

@@ -83,8 +83,9 @@ There are two ways to migrate. The tool works with both and carries the same dat
 | Operating system | The new hosts run an operating system that Wazuh 5.0.0 supports. | The hosts must already run an operating system that Wazuh 5.0.0 supports. |
 | Agent address | Point the agents to the new hosts: move the name or address they use, or edit each agent. | Stays the same. |
 
-While no Wazuh manager accepts them, the agents keep their events in a buffer of limited size. When the downtime is
-long, the oldest events are lost: a Wazuh 4.x Linux agent keeps about its last 1,000 events (see
+The events your agents produce while no Wazuh manager takes them are lost. A Wazuh 4.x agent keeps some of them while
+it waits, but it reloads its settings when it first connects to Wazuh 5.0.0 and loses them then: all of them on a Linux
+agent, part of them on a Windows agent. So keep the downtime short (see
 [Before you start](./before-you-start.md#keep-the-stop-short)).
 
 An agent upgraded to Wazuh 5.0.0 connects to the Wazuh manager on port `1517`, which the 4.x Wazuh manager does not have, so it

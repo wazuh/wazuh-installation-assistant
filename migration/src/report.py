@@ -8,6 +8,8 @@ later"; "yet too much logs"). Python 3.8+, standard library only.
                                               read from the run's part notes (PARTNOTES) and, at import, the record of
                                               what an earlier run of the same file loaded; nothing when the part did not
                                               run
+    report.py point-now FACTS PARTS           the line said once the agents are registered, when the old alerts or archives
+                                              (PARTS, the parts still to load) come next: point the agents now
     report.py import-end SUMMARY KEPT...      import/report.md (the import's section, the agent upgrade's when there is
                                               one); prints the "To do later" items, one per line
     report.py export-end SUMMARY OUT SIZE STOPPED   the export's report.md beside its logs; prints its "To do" items
@@ -160,6 +162,19 @@ def export_status(part):
     if k is None:
         return "done"
     return "done (%d file%s)" % (k, "" if k == 1 else "s") if part == "ruleset" else "done (%s)" % big(k)
+
+
+def cmd_point_now(facts_path, rest):
+    """Right after the agents are registered, when the old alerts or archives load next: the agents can be pointed to
+    Wazuh 5.0.0 now; nothing to say when they already use this machine's address (Wazuh 5.0.0 on the same machine)."""
+    facts = (jload(facts_path, {}) or {}).get("agents") or {}
+    if env("CLUSTER") != "1" and same_address(sorted(facts), facts, env("WM_HOST_ADDRS").split()):
+        return 0
+    parts = rest.split(",")
+    what = " and ".join(w for p, w in (("alerts", "old alerts"), ("archives", "archives")) if p in parts)
+    print('   Your agents are registered: you can point them to Wazuh 5.0.0 now (migration guide, "Point your agents to Wazuh 5.0.0"). '
+          "The %s keep loading meanwhile." % what)
+    return 0
 
 
 def cmd_part_line(kind, part):
@@ -498,6 +513,17 @@ def named_items(items):
     return " (%s)" % ", ".join(items)
 
 
+def decoders_unread(items):
+    """A decoder of the person's left as written steps: no decoder reads its source on Wazuh 5.0.0, and Wazuh 5.0.0 keeps no
+    event that no decoder reads, so that source's events are not stored until it is set up again. "" for none."""
+    dec = [str(x)[8:] for x in items or [] if str(x).startswith("decoder ")]
+    if not dec:
+        return ""
+    one = len(dec) == 1
+    return " Wazuh 5.0.0 does not store the events of the source%s your decoder%s %s read until %s set up again." % (
+        "" if one else "s", "" if one else "s", ", ".join(dec), "it is" if one else "they are")
+
+
 def listeners_left(d):
     """A 4.x <remote> Wazuh 5.0.0 cannot carry (a syslog listener, a second agent listener): one line each, what was left
     out and what to do (settings_stage.py section_question words it)."""
@@ -534,18 +560,31 @@ def group_files_left(d, home=""):
 
 
 def rules_left(d):
-    """The custom rules the import left out (they build on a 4.x stock rule or decoder Wazuh 5.0.0 does not have)."""
+    """The custom rules the import left out (they build on a 4.x stock rule or decoder Wazuh 5.0.0 does not have): one
+    line per custom rule (the rules that build on the same stock items share it), the stock items named in short. One
+    rule with <if_level> builds on some 200 stock rules: one line per stock item buried the rest of the list."""
     rs = d.get("ruleset") if isinstance(d.get("ruleset"), dict) else {}
-    out = []
+    on = {}
     for k, e in sorted((rs.get("stock") or {}).items()):
         if isinstance(e, dict) and e.get("leave_out"):
-            used = [u.replace("rule:", "rule ") for u in e.get("used_by") or []] or ["a rule of yours"]
-            one = len(used) == 1
-            names = ", ".join(used)
-            out.append("%s%s %s not migrated: %s on the Wazuh 4.x %s, which Wazuh 5.0.0 does not have. Set %s up again in "
-                       "Wazuh 5.0.0 if you need %s." % (names[:1].upper(), names[1:], "was" if one else "were",
-                                                      "it builds" if one else "they build", k.replace(":", " "),
-                                                      "it" if one else "them", "it" if one else "them"))
+            for u in e.get("used_by") or ["a rule of yours"]:
+                on.setdefault(u.replace("rule:", "rule "), []).append(k)
+    by = {}
+    for r, keys in sorted(on.items()):
+        by.setdefault(tuple(keys), []).append(r)
+    out = []
+    for keys, used in sorted(by.items(), key=lambda x: x[1]):
+        one, names = len(used) == 1, ", ".join(used)
+        what = [k.replace(":", " ") for k in keys]
+        if len(what) <= 3:
+            what = "the Wazuh 4.x %s" % " and ".join(what)
+        else:
+            kinds = sorted({k.split(":", 1)[0] for k in keys})
+            what = "%d Wazuh 4.x stock %s (%s and %d more)" % (len(what), " and ".join(x + "s" for x in kinds),
+                                                               ", ".join(what[:3]), len(what) - 3)
+        out.append("%s%s %s not migrated: %s on %s, which Wazuh 5.0.0 does not have. Set %s up again in Wazuh 5.0.0 if you "
+                   "need %s." % (names[:1].upper(), names[1:], "was" if one else "were", "it builds" if one else "they build",
+                                 what, "it" if one else "them", "it" if one else "them"))
     return out
 
 
@@ -776,6 +815,18 @@ def password_todo(home):
             "--create-enrollment-token --address <the manager's address your agents use> --max-uses 1" % k.get("bytes", "fewer than 16")]
 
 
+def limit_todo(home):
+    """The identity stage raised the Server API request limit for a big agents step and put api.yaml back with no restart
+    after the agents (a restart then drops the connected agents' last seconds of events): it applies again from the
+    manager's next restart."""
+    st = jload(os.path.join(home, "identity-stage", "state.json")) if home else None
+    if not ((st or {}).get("limit") or {}).get("at_next_restart"):
+        return []
+    return ["The Server API request limit was raised for the agents step and is back in api.yaml, but Wazuh 5.0.0 uses it "
+            "again only from the manager's next restart (no restart was made after your agents, to keep their events). "
+            "Restart it at a quiet time if you need it back now: sudo systemctl restart wazuh-manager"]
+
+
 def cmd_import_end(summary_path, *kept):
     home, state, bundle = env("IMPORT_HOME"), env("STATE"), env("BUNDLE_DIR")
     cmd = env("WM_SELF_CMD", "./wazuh-migrate.sh")
@@ -818,9 +869,9 @@ def cmd_import_end(summary_path, *kept):
         hints = dec.get("ruleset-hints") if isinstance(dec.get("ruleset-hints"), dict) else {}
         rv = hints.get("review") if isinstance(hints.get("review"), dict) else {}
         if rv.get("recipe"):
-            todo.append("%s of your rules cannot be written as Wazuh 5.0.0 rules%s: set %s up by hand with the written steps in %s." % (
+            todo.append("%s of your rules cannot be written as Wazuh 5.0.0 rules%s: set %s up by hand with the written steps in %s.%s" % (
                 rv["recipe"], named_items(rv.get("recipe_items")), "it" if str(rv["recipe"]) == "1" else "them",
-                os.path.join(home, "reports", "recipes")))
+                os.path.join(home, "reports", "recipes"), decoders_unread(rv.get("recipe_items"))))
         n, _ = note_of("ruleset")
         if n and "not active" in (n.get("summary") or ""):
             todo.append("Your rules are loaded but not switched on: some did not give the same alerts as on Wazuh 4.x. Read %s, "
@@ -850,7 +901,7 @@ def cmd_import_end(summary_path, *kept):
         groups["agents"] = agents_todo(cmd, cluster, env("NODES_FILE"), ip, state, os.path.join(home, "preflight", "fleet-facts.json"),
                                        env("WM_HOST_ADDRS").split(), env("WM_REMOTED_PEM"))
     if "agents" in loaded:
-        groups["agents"] = (groups.get("agents") or []) + password_todo(home) + group_files_left(dec, home)
+        groups["agents"] = (groups.get("agents") or []) + password_todo(home) + group_files_left(dec, home) + limit_todo(home)
     if "users" in loaded:
         groups["users"] = users_todo(home)
     groups["oldhosts"] = old_machines_todo(fmt, env("WM_HOST_ADDRS").split())
@@ -949,13 +1000,16 @@ NAME_LEFT = re.compile(r"^change its manager address to (\S+) and run again with
 
 def todo_agent(i, name, words, cmd):
     """B11 (E23-cluster-rpm F8): an agent's "To do later" line: what to do first, the command alone at the end of the line
-    (a person copying it takes nothing else), no "certificate"."""
+    (a person copying it takes nothing else), no "certificate". An agent on a name gets both ways, each with its command:
+    its manager address changed, or the name added to the certificate (nothing changed on the agent, no restart)."""
     who = "%s%s" % (i, " (%s)" % name if name else "")
     up = "sudo %s import --upgrade-agents" % cmd
     m = NAME_LEFT.match(words)
     if m:
-        return "%s uses the name %s: change its manager address to %s, then run: %s --agents-moved %s" % (
-            who, m.group(3), m.group(1), up, m.group(2))
+        return ("%s uses the name %s: change its manager address to %s, then run: %s --agents-moved %s; or, with nothing to "
+                "change on the agent, add %s to the Wazuh 5.0.0 certificate "
+                "(migration guide, \"The address your agents dial is not in the certificate\"), then run: %s" % (
+                    who, m.group(3), m.group(1), up, m.group(2), m.group(3), up))
     w = re.sub(r"is not (?:in the Wazuh 5\.0\.0 certificate|one the Wazuh 5\.0\.0 certificate carries)", "is not one Wazuh 5.0.0 accepts", words)
     w = re.sub(r"\(([^()]*?) is not in the certificate\)", r"(it uses the name \1)", w)
     w = w.replace("point it at an address in the Wazuh 5.0.0 certificate", "point it at the manager's IP address")
@@ -1134,7 +1188,7 @@ def cmd_export_end(summary_path, out_file, size, stopped):
 def main(argv):
     if len(argv) < 2:
         sys.exit(__doc__)
-    fn = {"part-line": cmd_part_line, "import-end": cmd_import_end, "export-end": cmd_export_end, "upgrade-end": cmd_upgrade_end,
+    fn = {"part-line": cmd_part_line, "point-now": cmd_point_now, "import-end": cmd_import_end, "export-end": cmd_export_end, "upgrade-end": cmd_upgrade_end,
           "monitoring": cmd_monitoring, "fleet-refresh": cmd_fleet_refresh}.get(argv[1])
     if not fn:
         sys.exit(__doc__)

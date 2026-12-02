@@ -320,7 +320,7 @@ class Import(_Lab_2):
         self.assertEqual(sorted(v5["saved_objects"]), ["d-1", "v-1"])
         conf = open(os.path.join(self.lab.v5root, "etc/wazuh-manager/wazuh-manager-internal-options.conf")).read()
         self.assertNotIn("day_wait=0", conf.replace(" ", ""))            # the converted settings are in place
-        for line in ("Agents: 3 agents with their IDs and keys, 2 groups", "Old alerts: 5 alert(s), kept 90 days",
+        for line in ("Agents: 3 agents with their IDs and keys, 3 groups", "Old alerts: 5 alert(s), kept 90 days",
                      "Archives: 4 archived event(s), kept 30 days", "Where to look in the Wazuh 5.0.0 dashboard:",
                      "Old alerts: Discover, index pattern wazuh-findings-v5*-legacy-4x", "Import finished.",
                      "upgrade them to Wazuh 5.0.0: sudo"):
