@@ -14,11 +14,12 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import cases
 import time
 import unittest
 import unittest.mock
 
-from cases import (_ScreensLab, _Lab, answer_all, CONSOLE, DEFAULT, LAB_REPORT, MH, MH_2, newer_4x, NF_8 as NF, quiet, quiet_2,
+from cases import (_Ruleset, RMIG, STOCK_2, _ScreensLab, _Lab, answer_all, CONSOLE, DEFAULT, LAB_REPORT, MH, MH_2, newer_4x, NF_8 as NF, quiet, quiet_2,
     rmig_server, SHORT, SRC, SYNC_LINE)
 
 
@@ -695,7 +696,8 @@ class RulesLeftOffKeepTheirRulesetTool(unittest.TestCase):
         logs = "".join(open(os.path.join(r, x), errors="replace").read() for r, _, fs in os.walk(home) for x in fs if x.endswith(".log"))
         self.assertIn("to activate them later: cd %s && python3 -m rmig activate" % kept, logs)
         rep = open(os.path.join(home, "import", "report.md")).read()
-        self.assertRegex(rep, r"Tools: wazuh-migrate [0-9a-f]{16}, with the ruleset tool at commit %s\." % _COMMIT)
+        self.assertRegex(rep, r"Tools: wazuh-migrate [0-9a-f]{16}, with the ruleset tool \(version unknown\) at commit %s, not the "
+                              r"pinned version\." % _COMMIT)
         exp = [os.path.join(r, x) for r, _, fs in os.walk(lab.home(lab.v4root)) for x in fs if x == "report.md"]
         self.assertTrue(exp)
         self.assertRegex(open(exp[0]).read(), r"Tools: wazuh-migrate [0-9a-f]{16}, with ")
@@ -761,9 +763,9 @@ class OneToDoLinePerRuleLeftOut(unittest.TestCase):
 
 
 class WhatTheRulesDoDifferentlyIsSaid(_ScreensLab):
-    """Experience: a parent rule and its child both gave a finding for one event (12 events, 20 findings) while the
-    import said "2 rule(s) gave the same alerts as on 4.x"; a decoder's own fields were not kept and titles showed
-    <field>. Only the ruleset tool's full report said either. Now the check counts a rule whose events also gave another
+    """Experience: two rules could give a finding for one event (12 events, 20 findings) while the import said "2
+    rule(s) gave the same alerts as on 4.x"; a decoder's own fields were not kept. Only the ruleset tool's full report
+    said either. Now the check counts a rule whose events also gave another
     rule's finding apart, and the plain report and To do later say both, with what to do; a field mapped in the decisions
     file afterwards is converted and loaded by the next run of the same file. The conversion is the ruleset tool's."""
     FAKE = {"FAKE_RMIG_SHADOW": "1", "FAKE_RMIG_NOTSTORED": "1", "NX_PROMPT": "", "NX_QUIET": "1"}
@@ -778,14 +780,20 @@ class WhatTheRulesDoDifferentlyIsSaid(_ScreensLab):
         rep = open(self.home5("report.md")).read()
         self.assertNotIn("2 rule(s) gave the same alerts as on 4.x", rep)
         self.assertIn("1 rule(s) gave the same alerts as on 4.x, 1 gave them plus a finding of another of your rules for the "
-                      "same events (a parent rule: see the ruleset report), 0 did not", rep)
+                      "same events (a related rule the ruleset tool could not leave out: see the ruleset report), 0 did not", rep)
         self.assertRegex(out, r"(?m)^  Your rules +done \(2, switched on\)$")
-        self.assertIn("Wazuh 5.0.0 gives a finding for every rule that matches an event, where Wazuh 4.x gave one alert, from the "
-                      "deepest rule: the events of rule 100101 also give a finding of rule 100100, with the parent rule's level.", out)
+        self.assertIn("Some events give a finding of two of your rules where Wazuh 4.x gave one alert: the events of rule 100101 "
+                      "also give a finding of rule 100100. Each migrated rule leaves out the events of its child rules and of "
+                      "the rules Wazuh 4.x tried before it", out)
+        self.assertNotIn("for every rule that matches", out)
         self.assertIn("Some fields of your decoders are not kept on Wazuh 5.0.0 (decoder uxapp: uxaction, uxresult)", out)
+        self.assertIn("finding titles leave them out", out)
+        self.assertNotIn("<field>", out)
         self.assertIn("--only ruleset (migration guide, \"Fields of your decoders that are not kept\")", out)
         plain = open(self.home5("reports", "ruleset-report.md")).read()
-        self.assertIn("## Parent rules give findings of their own", plain)
+        self.assertIn("## Rules that can give a finding together", plain)
+        self.assertNotIn("Parent rules give findings", plain)
+        self.assertNotIn("<field>", plain)
         self.assertIn("the events of rule 100101 also gave a finding of rule 100100", plain)
         self.assertIn("## Fields of your decoders that are not kept", plain)
         self.assertIn("decoder uxapp: uxaction, uxresult", plain)
@@ -837,3 +845,166 @@ class RulesWazuhRefusesAreNeverSaidLoaded(_ScreensLab):
         self.assertEqual(rc, 0, out)
         self.assertNotIn("which Wazuh 5.0.0 refused", out)
         self.assertNotIn("Wazuh 5.0.0 refused", open(self.home5("report.md")).read())
+
+
+class TheToolsLineNamesTheRulesetToolVersion(unittest.TestCase):
+    """The reports named the ruleset tool by its commit only; they name its version too, and say when the file carries
+    one that is not the pinned version."""
+
+    def line(self, **env):
+        rp = helpers.load(os.path.join(SRC, "report.py"), "report_tools_line", extra_path=SRC)
+        base = {"RMIG_DIR": "", "WM_RMIG_DIR": "/x", "WM_TOOL_FP": "0" * 16, "WM_RMIG_VERSION": "", "WM_RMIG_PIN": "", "WM_RMIG_COMMIT": ""}
+        with mock.patch.dict(os.environ, dict(base, **env)):
+            return rp.tools_line()
+
+    def test_pinned_and_not(self):
+        fp = "0" * 16
+        self.assertEqual(self.line(WM_RMIG_COMMIT=_COMMIT, WM_RMIG_VERSION="1.0.0", WM_RMIG_PIN="pinned"),
+                         "Tools: wazuh-migrate %s, with the ruleset tool 1.0.0 at commit %s." % (fp, _COMMIT))
+        self.assertEqual(self.line(WM_RMIG_COMMIT=_COMMIT, WM_RMIG_VERSION="0.1.0", WM_RMIG_PIN="override"),
+                         "Tools: wazuh-migrate %s, with the ruleset tool 0.1.0 at commit %s, not the pinned version." % (fp, _COMMIT))
+        t = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, t, True)
+        os.makedirs(os.path.join(t, "rmig"))
+        open(os.path.join(t, "rmig", "__init__.py"), "w").write('__version__ = "1.0.0"\n')
+        self.assertEqual(self.line(RMIG_DIR=t), "Tools: wazuh-migrate %s, with the ruleset tool in %s (version 1.0.0)." % (fp, t))
+
+
+class RulesBelowTheAlertLevelAreSaid(_ScreensLab):
+    """The ruleset tool gives no finding for a rule below log_alert_level, as Wazuh 4.x gave no alert, and its review
+    counts them ("Events, tagged"); the import's plain report and its review question counted them nowhere, so those
+    rules were missing from what it said was migrated. They are a row of their own, with what it means."""
+    FAKE = {"FAKE_RMIG_EVENTS": "2", "FAKE_RMIG_REPRODUCED": "1", "FAKE_RMIG_NO_SAMPLE": "1", "NX_PROMPT": "", "NX_QUIET": "1"}
+
+    def test_the_plain_report_counts_them(self):
+        f, _ = self.export()
+        rc, out = self.lab.import_(f, "--passphrase-file", self.pf, **self.FAKE)
+        self.assertEqual(rc, 0, out)
+        plain = open(self.home5("reports", "ruleset-report.md")).read()
+        self.assertIn("| Events, no finding | 2 | Their level is below the level Wazuh 4.x alerted from (log_alert_level), so "
+                      "Wazuh 4.x stored their events without an alert: Wazuh 5.0.0 stores them without a finding too.", plain)
+        self.assertNotIn("not marked", plain)            # a row whose count is 0 is not printed
+
+    def test_the_review_question_says_them(self):
+        at = helpers.load(os.path.join(SRC, "ask_terminal.py"), "ask_terminal_events", extra_path=SRC)
+        q = at.review_q({}, {"review": {"migrate": 2, "telemetry": 3, "untagged": 1, "log_alert_level": 4, "report": "r.md"}}, "")
+        self.assertIn(("Events, no finding", "4 custom rule(s) below the level Wazuh 4.x alerted from (log_alert_level 4): "
+                       "Wazuh 4.x stored their events without an alert, and so does Wazuh 5.0.0, with no finding"), q.facts)
+        q = at.review_q({}, {"review": {"migrate": 2, "report": "r.md"}}, "")
+        self.assertFalse([x for x in q.facts if x[0] == "Events, no finding"])          # guard: none, nothing said
+
+    def test_the_summary_reads_the_rows_and_the_level(self):
+        t = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, t, True)
+        open(os.path.join(t, "report.md"), "w").write(
+            "## Review before activate (mandatory)\n\n| Custom rules | Count | R |\n|---|---:|---|\n| Migrate | 1 | x |\n"
+            "| Events, tagged | 2 | x |\n| Events, untagged | 1 | x |\n| Findings, no tag possible | 1 | x |\n\n"
+            "log_alert_level 5 (`<alerts>` of ossec.conf): a rule below it raises no finding, as in 4.x.\n")
+        s = MH.review_summary(t)
+        self.assertEqual((s.get("migrate"), s.get("telemetry"), s.get("untagged"), s.get("finding_untagged"), s.get("log_alert_level")),
+                         (1, 2, 1, 1, 5))
+
+
+class TheProposedFieldIsSaidAndCanBeAccepted(_ScreensLab):
+    """The ruleset tool proposes a Wazuh 5.0.0 field for an unmapped decoder field ("proposed" in the decisions file),
+    used only once the person accepts it. The report, To do later, the question and the decisions-file help say the
+    proposal and how to accept it; nothing accepts it for the person."""
+    FAKE = {"FAKE_RMIG_NOTSTORED": "1", "FAKE_RMIG_PROPOSE": "1", "NX_PROMPT": "", "NX_QUIET": "1"}
+
+    def test_the_report_and_the_todo(self):
+        f, _ = self.export()
+        rc, out = self.lab.import_(f, "--passphrase-file", self.pf, **self.FAKE)
+        self.assertEqual(rc, 0, out)
+        self.assertIn("The decisions file proposes a field for uxaction (event.action); uxresult (event.outcome): to accept "
+                      "one, set \"wcs\" to the proposed field.", out)
+        plain = open(self.home5("reports", "ruleset-report.md")).read()
+        self.assertIn("For some of them the decisions file proposes a Wazuh 5.0.0 field (\"proposed\"): uxaction: event.action; "
+                      "uxresult: event.outcome. A proposal is not used until you accept it.", plain)
+        d = json.load(open(self.home5("decisions.json")))
+        self.assertIsNone(d["ruleset"]["fields"]["uxaction"]["action"])        # never accepted for the person
+        self.assertEqual(d["ruleset"]["fields"]["uxaction"]["proposed"], "event.action")
+
+    def test_the_question_and_the_help(self):
+        at = helpers.load(os.path.join(SRC, "ask_terminal.py"), "ask_terminal_prop", extra_path=SRC)
+        e = {"action": None, "wcs": None, "used_by": ["rule:100201"], "proposed": "event.outcome", "proposed_note": "success, failure, unknown"}
+        q = at.field_q(e, "uxresult", "")
+        self.assertIn(("Proposed", "event.outcome, which takes only success, failure, unknown (a guess from the field's name: "
+                       "check that its values fit)"), q.facts)
+        labels = [c["label"] for c in q.choices]
+        self.assertTrue(labels[q.default - 1].startswith("drop it"))          # the recommended answer is unchanged
+        q.choices[labels.index("keep its value in the proposed field, event.outcome")]["apply"]([])
+        self.assertEqual((e["action"], e["wcs"]), ("map", "event.outcome"))
+        self.assertEqual(len(at.field_q({"action": None, "used_by": []}, "uxresult", "").choices), 2)   # guard: no proposal
+        q = [x for x in NF.open_questions({"ruleset": {"fields": {"uxresult": {"action": None, "used_by": ["rule:100201"],
+                                                                              "proposed": "event.outcome"}}}}) if x[1] == "fields/uxresult"]
+        self.assertIn('to accept the proposed field, "action": "map" and "wcs": "event.outcome"', q[0][3])
+
+
+class AnUntaggableFindingIsAskedInItsOwnWords(unittest.TestCase):
+    """With RMIG_FINDINGS=mitre the ruleset tool keeps a rule without a technique as a finding when its events cannot
+    be tagged (decisions "findings", why "no tag possible ..."); the question said it "looks like a security finding" and
+    that telemetry tags its events, neither true for it."""
+
+    def test_the_words(self):
+        at = helpers.load(os.path.join(SRC, "ask_terminal.py"), "ask_terminal_notag", extra_path=SRC)
+        q = at.finding_q({"action": None, "why": "no tag possible: a list lookup"}, "100300", "")
+        self.assertEqual(q.title, "a custom rule with no MITRE technique whose events cannot be marked")
+        self.assertIn("keep only its events, without a finding and without the rule's tag", [c["label"] for c in q.choices])
+        q = at.finding_q({"action": None, "why": "level 12"}, "100301", "")       # guard: the security-finding question
+        self.assertEqual(q.title, "a custom rule with no MITRE technique that looks like a security finding")
+
+
+def _rmig_version(d):
+    m = re.search(r'__version__\s*=\s*"(\d+)\.(\d+)', open(os.path.join(d, "rmig", "__init__.py")).read()) if d else None
+    return tuple(int(x) for x in m.groups()) if m else (0, 0)
+
+
+@unittest.skipUnless(RMIG and STOCK_2 and _rmig_version(RMIG) >= (1, 0),
+                     "needs the ruleset tool 1.0.0 or later and the 4.14.10 stock ruleset: set MIG_TEST_RMIG_DIR and MIG_TEST_STOCK_RULESET")
+class EveryManagersAlertLevelIsKept(_Ruleset):
+    """The ruleset tool takes the level a rule must reach to give a finding from <alerts><log_alert_level> of the
+    ossec.conf it reads, the master's; a cluster's worker with a lower level alerted on rules the master did not, and
+    those became events without a finding. The rules take the lowest level of all the managers. With the real ruleset
+    tool: rule 200110 has level 3."""
+
+    def shell(self, tree):
+        sh = helpers.Shell(os.path.join(tree, "migrate.sh"), stop_marker="###### main\n")
+        self.addCleanup(sh.close)
+        lib = open(sh.lib).read()
+        open(sh.lib, "w").write("set -- __step\n" + lib)
+        cases.custom_etc(os.path.join(sh.bundle, "ruleset-src"))
+        os.symlink(STOCK_2, os.path.join(sh.bundle, "ruleset-src", "ruleset"))
+        return sh
+
+    def build(self, sh, env=None):
+        return super().build(sh, dict({"STATE": os.path.join(sh.tmp, "state"), "LOGS": os.path.join(sh.tmp, "logs"),
+                                       "RESULTS": os.path.join(sh.tmp, "results")}, **(env or {})))
+
+    def run_levels(self, master, workers):
+        sh = self.shell(SRC)
+        conf = os.path.join(sh.bundle, "ruleset-src", "etc", "ossec.conf")
+        with open(conf, "a") as f:
+            f.write("<ossec_config>\n  <alerts>\n    <log_alert_level>%d</log_alert_level>\n  </alerts>\n</ossec_config>\n" % master)
+        for n, lv in workers.items():
+            d = os.path.join(sh.bundle, "nodes", n, "v4", "config")
+            os.makedirs(d)
+            open(os.path.join(d, "ossec.conf"), "w").write(
+                "<ossec_config>\n  <alerts>\n    <log_alert_level>%d</log_alert_level>\n  </alerts>\n</ossec_config>\n" % lv)
+        rc, out = self.build(sh)
+        self.assertIn(rc, (0, 1, 3), out)                              # 3: the review question is open
+        tele = {i["ref"] for i in self.report(sh).get("items", []) for c in i.get("codes", []) if c.get("code", "").startswith("RM-R-TELEMETRY")}
+        return sh, out, tele, open(conf).read()
+
+    def test_a_worker_with_a_lower_level_keeps_the_findings(self):
+        sh, out, tele, conf = self.run_levels(4, {"worker-1": 3, "worker-2": 5})
+        self.assertNotIn("rule:200110", tele)
+        lv = json.load(open(os.path.join(sh.bundle, "ruleset-migration", "alert-levels.json")))
+        self.assertEqual(lv, {"master": 4, "nodes": {"worker-1": 3, "worker-2": 5}, "used": 3})
+        self.assertIn("the Wazuh 4.x managers alerted from different levels: your rules take the lowest, 3", out)
+        self.assertNotIn("<log_alert_level>3", conf)                  # the bundle's ossec.conf is not changed
+
+    def test_the_masters_level_alone_is_the_ruleset_tools(self):
+        sh, out, tele, _ = self.run_levels(4, {"worker-1": 5})
+        self.assertIn("rule:200110", tele)                            # below 4 on every manager: events, no finding
+        self.assertFalse(os.path.exists(os.path.join(sh.bundle, "ruleset-source")))
+        self.assertNotIn("alerted from different levels", out)

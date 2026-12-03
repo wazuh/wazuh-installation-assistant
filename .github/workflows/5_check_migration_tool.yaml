@@ -3,7 +3,8 @@ name: (5.x) PR Check - Migration Tool
 
 # The migration tool's unit tests (migration/tests, standard library unittest) on pull requests that change it. When the
 # repository secret GH_CLONE_TOKEN is available (not on pull requests from forks), the ruleset migration tool
-# (wazuh/intelligence-data, tools/ruleset-migration) is checked out too: the ruleset cases then run, and the one-file
+# (wazuh/intelligence-data, tools/ruleset-migration) is checked out too, at the version migration/src/manifest/
+# builds.json pins: the ruleset cases then run, and the one-file
 # build (builder.sh -m) is made and checked. Without it those cases are skipped and say so. The identity tool
 # (wazuh/wazuh tools/migration/wazuh-migrate-identity.py, public) is downloaded at the commit migration/src/manifest/
 # builds.json pins and checked against the sha256 it pins, so the cases that need it run.
@@ -36,13 +37,22 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@v6
 
+      # The version the build manifest pins (its tag): the one the release build embeds.
+      - name: Read the pinned ruleset migration tool version
+        id: rmig
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag=$(python3 -c 'import json; print(json.load(open("migration/src/manifest/builds.json"))["ruleset_tool"]["tag"])')
+          echo "ref=$tag" >> "$GITHUB_OUTPUT"
+
       # The token is used for this checkout only and is not kept in the checkout's git settings.
       - name: Checkout the ruleset migration tool (wazuh/intelligence-data, tools/ruleset-migration)
         if: ${{ env.HAS_RULESET_TOKEN == 'true' }}
         uses: actions/checkout@v6
         with:
           repository: wazuh/intelligence-data          # tools/ruleset-migration only (sparse checkout)
-          ref: main
+          ref: ${{ steps.rmig.outputs.ref }}
           token: ${{ secrets.GH_CLONE_TOKEN }}
           path: rmig-checkout
           sparse-checkout: tools/ruleset-migration
@@ -93,6 +103,7 @@ jobs:
         if: ${{ env.HAS_RULESET_TOKEN == 'true' }}
         env:
           RMIG_SRC_DIR: ${{ github.workspace }}/${{ env.RULESET_TOOL_PATH }}
+          RMIG_REQUIRE_PIN: "1"
         run: |
           bash builder.sh -m
           bash wazuh-migrate.sh --self-test

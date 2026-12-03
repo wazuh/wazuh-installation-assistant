@@ -1397,8 +1397,12 @@ class TheGuideSaysWhatTheImportDoesNow(unittest.TestCase):
 
     def test_the_version_example_says_both_sources(self):
         t = guide("before-you-start")
-        self.assertIn("The released file says `(fetched at main)`", t)
-        self.assertIn("says `(local folder)` there instead", t)
+        self.assertIn("The released file says `the pinned version`. A file that says `NOT the pinned version` was built with "
+                      "another ruleset tool, for testing: do not use it for your migration", t)
+        self.assertIn("tools/ruleset-migration 1.0.0 at commit e196b9abb40e3bd2ef5e23e91ae6926f2b99b903 (tag rmig-v1.0.0, the "
+                      "pinned version): embedded", t)
+        self.assertNotIn("fetched at main", t)
+        self.assertNotIn("so each file carries the current one", t)
 
 
 class TheWaitSaysWhyALaterWaveWaits(unittest.TestCase):
@@ -1889,9 +1893,9 @@ class TheGuideSaysWhatTheExperienceReportFound(unittest.TestCase):
         self.assertIn("sudo ./wazuh-migrate.sh import --upgrade-agents --agents-moved 002,003", cl)
         self.assertIn("An agent whose manager address you changed (by name or IP address) needs `--agents-moved` with its ID "
                       "to be upgraded", im)
-        self.assertIn("### Parent rules give findings of their own", im)
+        self.assertIn("### Rules that can give a finding together", im)
         self.assertIn("### Fields of your decoders that are not kept", im)
-        self.assertIn('"uxaction": {"action": "map", "wcs": "event.action"', im)
+        self.assertIn('"uxaction": {"action": "map", "wcs": "event.action", "proposed": "event.action"', im)
         self.assertIn("run the same import again with `--only ruleset`", im)
         self.assertIn("/root/wazuh-migrate/import/reports/wazuh-5.0.0-fields.csv", im)
         self.assertIn("are updated when they changed on Wazuh 4.x", guide("export-again"))
@@ -1899,17 +1903,24 @@ class TheGuideSaysWhatTheExperienceReportFound(unittest.TestCase):
         self.assertIn("sudo find / -name wazuh-install-files.tar", guide("export"))
 
 
-class TheGuideSaysRulesBelowTheAlertLevelGiveFindings(unittest.TestCase):
-    """A rule below the 4.x <log_alert_level> (3 in the settings a 4.x install writes) never alerted on Wazuh 4.x, and
-    gives findings on Wazuh 5.0.0: the import page says so, with what to do if they are not wanted."""
+class TheGuideSaysWhatTheRulesDoNow(unittest.TestCase):
+    """The guide said that rules below the 4.x <log_alert_level> give findings on Wazuh 5.0.0, that a parent rule gives a
+    finding of its own with its child, and that titles show <field> for a field not kept. The migrated rules now follow
+    Wazuh 4.x: no finding below the level (the lowest of a cluster's managers), one finding per event, and a title leaves
+    such a field out; the decisions file proposes a field for some, and the page says how to accept it."""
 
     def test_the_import_page(self):
         im = guide("import")
-        self.assertIn("Three differences of Wazuh 5.0.0 show in what they give. The import names the first two", im)
-        self.assertIn("### Rules below the Wazuh 4.x alert level give findings", im)
-        self.assertIn("On Wazuh 4.x, a rule whose level is below the manager's `<log_alert_level>` (3 in the settings a Wazuh "
-                      "4.x install writes, so levels 0 to 2) never gave an alert.", im)
-        self.assertIn("On Wazuh 5.0.0 these rules give findings: if you do not want them, raise their level or disable them.", im)
+        for gone in ("Rules below the Wazuh 4.x alert level give findings", "On Wazuh 5.0.0 these rules give findings",
+                     "so levels 0 to 2", "Parent rules give findings of their own", "On Wazuh 5.0.0 every rule that matches gives",
+                     "`<uxaction>`", "shows its name instead", "Three differences"):
+            self.assertNotIn(gone, im)
+        self.assertIn("### Rules below the Wazuh 4.x alert level", im)
+        self.assertIn("The migrated rule gives no finding either", im)
+        self.assertIn("On a cluster whose managers had different levels, your rules follow the lowest", im)
+        self.assertIn("Your migrated rules do the same:\neach one leaves out the events of its child rules", im)
+        self.assertIn("a finding title that used it on Wazuh 4.x (`$(uxaction)`) leaves it out", im)
+        self.assertIn("`\"proposed\"`: it is not used until you accept it", im)
 
 
 class TheHelpGivesOneRuleAndCommandsThatWork(unittest.TestCase):

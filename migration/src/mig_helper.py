@@ -899,6 +899,56 @@ RMIG_REVIEW_BLOCK = "## Review before activate"
 COVERED_CODE, TELEMETRY_CODES = "RM-S-STOCK-COVERED", ("RM-R-TELEMETRY", "RM-R-TELEMETRY-UNTAGGED")
 
 
+DEFAULT_LOG_ALERT_LEVEL = 3      # what a Wazuh 4.x install writes in ossec.conf, and what the ruleset tool takes when none
+
+
+def log_alert_level(path):
+    """<alerts><log_alert_level> of a Wazuh 4.x ossec.conf as the ruleset tool reads it (in one file the last value
+    wins), or None when the file sets none (or cannot be read)."""
+    try:
+        text = re.sub(r"<!--.*?-->", "", open(path, errors="replace").read(), flags=re.S)
+    except (OSError, TypeError):
+        return None
+    found = None
+    for blk in re.findall(r"<alerts\b[^>]*>(.*?)</alerts>", text, re.S):
+        for v in re.findall(r"<log_alert_level\b[^>]*>\s*([^<]*?)\s*</log_alert_level>", blk):
+            if v.isdigit():
+                found = int(v)
+    return found
+
+
+def alert_levels(master_conf, nodes_dir):
+    """The level each Wazuh 4.x manager alerted from: the master's (or the all-in-one's) ossec.conf the ruleset part
+    carries, and each worker's the settings part carries (nodes/<worker>/v4/config/ossec.conf). "used" is the lowest:
+    the converted rules are one set for the whole cluster, and a rule that alerted on any manager keeps its findings."""
+    m = log_alert_level(master_conf)
+    out = {"master": DEFAULT_LOG_ALERT_LEVEL if m is None else m, "nodes": {}}
+    for conf in sorted(glob.glob(os.path.join(nodes_dir or "", "*", "v4", "config", "ossec.conf"))):
+        n = log_alert_level(conf)
+        out["nodes"][conf.split(os.sep)[-4]] = DEFAULT_LOG_ALERT_LEVEL if n is None else n
+    out["used"] = min([out["master"]] + list(out["nodes"].values()))
+    return out
+
+
+def cmd_alert_levels(master_conf, nodes_dir, out=""):
+    """alert-levels MASTER_OSSEC_CONF NODES_DIR [OUT]: alert_levels() as JSON in OUT; prints the level the ruleset tool
+    must take when it is lower than the master's (the master's ossec.conf already gives the master's), else nothing."""
+    d = alert_levels(master_conf, nodes_dir)
+    if out:
+        write(os.path.dirname(out) or ".", os.path.basename(out), d)
+    if d["used"] < d["master"]:
+        print(d["used"])
+    return 0
+
+
+def alert_level_set(conf, level):
+    """alert-level-set OSSEC_CONF LEVEL: one <alerts> block with that log_alert_level at the end of a copy of ossec.conf
+    (the last value wins, as Wazuh 4.x and the ruleset tool read it)."""
+    with open(conf, "a") as f:
+        f.write("\n<ossec_config>\n  <alerts>\n    <log_alert_level>%d</log_alert_level>\n  </alerts>\n</ossec_config>\n" % int(level))
+    return 0
+
+
 def rmig_pin():
     """What the build manifest says of the ruleset tool (manifest/builds.json, ruleset_tool): where it comes from."""
     return build_manifest().get("ruleset_tool") or {}
@@ -920,6 +970,22 @@ def rmig_commit(rmig_dir):
         return ""
 
 
+def rmig_version(rmig_dir):
+    """The ruleset tool's version: the one the one-file build recorded (SOURCE, "version X"), else what its rmig/__init__.py
+    says (rmig --version prints the same), else ""."""
+    try:
+        for line in open(os.path.join(rmig_dir, "SOURCE")):
+            if line.startswith("version "):
+                return line.split(None, 1)[1].strip()
+    except OSError:
+        pass
+    try:
+        m = re.search(r'__version__\s*=\s*"([^"]+)"', open(os.path.join(rmig_dir, "rmig", "__init__.py"), errors="replace").read())
+        return m.group(1) if m else ""
+    except OSError:
+        return ""
+
+
 def rmig_check(rmig_dir):
     """R1: the ruleset tool at rmig_dir knows what this tool passes it and reads from it: the mandatory review
     (RM-P-REVIEW-PENDING), --findings on migrate, plan and build, and --engine-limit on activate. An older rmig refuses
@@ -933,8 +999,8 @@ def rmig_check(rmig_dir):
             txt = ""
         if token not in txt:
             missing.append("%s (%s)" % (token, rel))
-    head = rmig_commit(rmig_dir)
-    at = (" at commit %s" % head[:12]) if re.fullmatch(r"[0-9a-f]{40}", head or "") else ""
+    head, ver = rmig_commit(rmig_dir), rmig_version(rmig_dir)
+    at = (" %s" % ver if ver and ver != "unknown" else "") + ((" at commit %s" % head[:12]) if re.fullmatch(r"[0-9a-f]{40}", head or "") else "")
     if missing:
         print("ruleset tool %s%s is older than this tool needs: it lacks %s" % (rmig_dir, at, ", ".join(missing)))
         return 1
@@ -950,13 +1016,15 @@ def _report_items(rwork):
 
 
 def ruleset_kinds(rwork):
-    """Rule ids rmig left out because stock 5.0 covers them, and the rules it made telemetry (--findings mitre):
-    {"covered": {id: stock rule}, "telemetry": [id], "untagged": [id]} from report.json and decisions.json."""
+    """Rule ids rmig left out because stock 5.0 covers them, the rules whose events give no finding (below the 4.x
+    log_alert_level, or --findings mitre without a technique: tagged in their decoder, or untagged), and with --findings
+    mitre the rules kept as findings because their events cannot be tagged: {"covered": {id: stock rule}, "telemetry":
+    [id], "untagged": [id], "finding_untagged": [id]} from report.json and decisions.json."""
     try:
         cov = json.load(open(os.path.join(rwork, "decisions.json"))).get("covered") or {}
     except (OSError, ValueError, AttributeError):
         cov = {}
-    out = {"covered": {}, "telemetry": [], "untagged": []}
+    out = {"covered": {}, "telemetry": [], "untagged": [], "finding_untagged": []}
     for it in _report_items(rwork):
         if it.get("kind") != "rule":
             continue
@@ -968,6 +1036,8 @@ def ruleset_kinds(rwork):
             out["telemetry"].append(rid)
         elif "RM-R-TELEMETRY-UNTAGGED" in codes:
             out["untagged"].append(rid)
+        elif "RM-R-FINDING-UNTAGGED" in codes:
+            out["finding_untagged"].append(rid)
     return out
 
 
@@ -1009,7 +1079,8 @@ def review_customer(text, rwork, recipes=None):
 
 
 REVIEW_ROWS = {"covered by 5.0 stock": "covered", "migrate": "migrate", "needs your decision": "decision",
-               "manual recipe": "recipe", "not applicable": "not_applicable"}
+               "manual recipe": "recipe", "not applicable": "not_applicable", "events, tagged": "telemetry",
+               "events, untagged": "untagged", "findings, no tag possible": "finding_untagged"}
 
 
 PERSON_REPORT = "report-for-you.md"
@@ -1024,6 +1095,13 @@ PLAIN_ROWS = (   # (count key of review_summary, row name, what it means) in the
      "then switches them on if every check passes, or asks you first."),
     ("decision", "Your answers", "Your answers in the terminal decide what happens to them."),
     ("recipe", "To set up by hand", "Wazuh 5.0.0 cannot express them as rules: the written steps for each one are in %(recipes)s."),
+    ("telemetry", "Events, no finding", "Their level is below the level Wazuh 4.x alerted from (log_alert_level), so Wazuh 4.x "
+     "stored their events without an alert: Wazuh 5.0.0 stores them without a finding too. Each such event carries the "
+     "Wazuh 4.x rule's ID, description and level."),
+    ("untagged", "Events, no finding, not marked", "As the row above, but Wazuh 5.0.0 cannot check their conditions where it "
+     "reads the events: their events are stored without the Wazuh 4.x rule's ID."),
+    ("finding_untagged", "Findings without a technique", "RMIG_FINDINGS=mitre: no MITRE technique, but their events cannot be "
+     "marked otherwise, so they stay findings, as the alerts Wazuh 4.x gave."),
     ("not_applicable", "Not needed", "Nothing in them changes what Wazuh 5.0.0 detects (they only group or adjust other "
      "rules, or Wazuh 4.x never loaded them)."),
 )
@@ -1033,10 +1111,18 @@ def ruleset_notes(rwork):
     """What the person's rules do differently on Wazuh 5.0.0, from the ruleset tool's own files (never changed here):
     "shadowed": {4.x rule: [other rules of theirs whose finding the same old events also gave]} (verification.json,
     the rules checked against the old alerts); "possible": [4.x rules that can give a finding together with a parent or
-    an earlier sibling] (report.json, RM-R-SHADOWING, those the check did not see); "not_stored": {decoder: [fields]}
-    (report.json, RM-F-NOT-STORED: the decoder extracts the field, rules can check it, but its value is not kept in the
-    event; a field answered in the decisions file is left out)."""
-    out = {"shadowed": {}, "possible": [], "not_stored": {}, "checked": False}
+    a sibling the ruleset tool could not leave out] (report.json, RM-R-SHADOWING, those the check did not see);
+    "not_stored": {decoder: [fields]} (report.json, RM-F-NOT-STORED: the decoder extracts the field, rules can check it,
+    but its value is not kept in the event; a field answered in the decisions file is left out), with "proposed":
+    {field: the Wazuh 5.0.0 field the decisions file proposes for it}; "alert_levels" (alert-levels.json beside the
+    build) when the Wazuh 4.x managers of a cluster alerted from different levels."""
+    out = {"shadowed": {}, "possible": [], "not_stored": {}, "proposed": {}, "checked": False}
+    try:
+        lv = json.load(open(os.path.join(rwork, "alert-levels.json")))
+        if isinstance(lv, dict) and len(set([lv.get("master")] + list((lv.get("nodes") or {}).values()))) > 1:
+            out["alert_levels"] = lv
+    except (OSError, ValueError, AttributeError, TypeError):
+        pass
     try:
         ver = json.load(open(os.path.join(rwork, "verification.json"))).get("rules") or []
         out["checked"] = True
@@ -1046,10 +1132,12 @@ def ruleset_notes(rwork):
         if isinstance(e, dict) and e.get("shadowing") and e.get("result") == "REPRODUCED":
             out["shadowed"][str(e.get("rule_id_4x"))] = [str(x) for x in e["shadowing"]]
     try:
-        answered = {k.lower() for k, e in (json.load(open(os.path.join(rwork, "decisions.json"))).get("fields") or {}).items()
-                    if isinstance(e, dict) and e.get("action")}
+        fields = json.load(open(os.path.join(rwork, "decisions.json"))).get("fields") or {}
+        answered = {k.lower() for k, e in fields.items() if isinstance(e, dict) and e.get("action")}
+        proposed = {k.lower(): e["proposed"] for k, e in fields.items()
+                    if isinstance(e, dict) and not e.get("action") and isinstance(e.get("proposed"), str) and e["proposed"]}
     except (OSError, ValueError, AttributeError):
-        answered = set()
+        answered, proposed = set(), {}
     for it in _report_items(rwork):
         ref = str(it.get("ref", "")).split(":", 1)[-1]
         for c in it.get("codes") or []:
@@ -1061,41 +1149,57 @@ def ruleset_notes(rwork):
                 if f:
                     out["not_stored"].setdefault(ref, [])
                     out["not_stored"][ref] += [x for x in f if x not in out["not_stored"][ref]]
+                    out["proposed"].update({x: proposed[x.lower()] for x in f if x.lower() in proposed})
     return out
 
 
 def notes_words(notes, flow):
-    """The plain report's two sections for ruleset_notes(): what changed and what to do. [] when nothing."""
+    """The plain report's sections for ruleset_notes(): what changed and what to do. [] when nothing."""
     out = []
     sh, pos = notes.get("shadowed") or {}, notes.get("possible") or []
     if sh or pos:
-        out += ["## Parent rules give findings of their own", "",
-                "On Wazuh 4.x an event gave one alert, from the deepest of your rules that matched it. On Wazuh 5.0.0 every "
-                "rule that matches gives a finding. So an event that one of your child rules matches also gives a finding "
-                "of its parent rule, with the parent's level: more findings than Wazuh 4.x gave alerts, for the same "
-                "events. This is how Wazuh 5.0.0 works; the migration does not change it.", ""]
+        out += ["## Rules that can give a finding together", "",
+                "On Wazuh 4.x an event gave one alert, from the deepest of your rules that matched it. Your migrated rules do "
+                "the same: each one leaves out the events of its child rules and of the rules Wazuh 4.x tried before it. "
+                "Where the other rule is a Wazuh 5.0.0 rule, or its conditions cannot be left out, the same event gives a "
+                "finding of both rules: more findings than Wazuh 4.x gave alerts, for those events.", ""]
         if sh:
             out += ["Seen in the check against your old alerts: " + "; ".join(
                 "the events of rule %s also gave a finding of rule %s" % (r, " and ".join(o)) for r, o in sorted(sh.items())) + ".", ""]
         if pos:
             out += ["%s: rule%s %s." % ("Can happen too (the old alerts did not show it)" if notes.get("checked") else
                                         "Rules this can happen to", "" if len(pos) == 1 else "s", ", ".join(sorted(pos))), ""]
-        out += ["What to do: count and search these events by the child rule's ID (rule.id), not by how many findings "
-                "there are; if you do not want the parent rule's findings for them, someone who knows Wazuh 5.0.0 rules "
-                "can add to the parent rule the conditions that leave out its child rules' events.", ""]
+        out += ["What to do: count and search these events by the rule ID (rule.id) of the rule Wazuh 4.x alerted with; if "
+                "you do not want the other rule's findings for them, someone who knows Wazuh 5.0.0 rules can add to that rule "
+                "the conditions that leave these events out.", ""]
+    lv = notes.get("alert_levels") or {}
+    if lv:
+        out += ["## Your managers alerted from different levels", "",
+                "On Wazuh 4.x each manager gave alerts from the level in <alerts><log_alert_level> of its ossec.conf: %s. "
+                "Your migrated rules are one set for the whole cluster, so they follow the lowest level, %s: a rule that "
+                "gave alerts on any manager gives findings. For the events of the managers that had a higher level, the "
+                "rules between the two levels now give findings that Wazuh 4.x did not give there." % (levels_words(lv), lv.get("used")), ""]
     ns = notes.get("not_stored") or {}
     if ns:
+        pr = notes.get("proposed") or {}
         out += ["## Fields of your decoders that are not kept", "",
                 "These fields of your decoders have no Wazuh 5.0.0 field to go to: your rules still check them, but their "
-                "values are not kept in the events, and a finding title that used one on Wazuh 4.x shows its name in "
-                "angle brackets (<field>) instead of its value: " + "; ".join(
-                    "decoder %s: %s" % (d, ", ".join(f)) for d, f in sorted(ns.items())) + ".", "",
-                "To keep one, map it to a Wazuh 5.0.0 field in %s, section \"ruleset\", \"fields\": set its \"action\" "
-                "to \"map\" and \"wcs\" to the Wazuh 5.0.0 field (the field names are in %s), then run the same "
-                "import again with --only ruleset. Events stored before keep the field empty." % (
+                "values are not kept in the events, and a finding title that used one on Wazuh 4.x leaves it out: " + "; ".join(
+                    "decoder %s: %s" % (d, ", ".join(f)) for d, f in sorted(ns.items())) + ".", ""]
+        if pr:
+            out += ["For some of them the decisions file proposes a Wazuh 5.0.0 field (\"proposed\"): " + "; ".join(
+                "%s: %s" % (f, w) for f, w in sorted(pr.items())) + ". A proposal is not used until you accept it.", ""]
+        out += ["To keep one, map it to a Wazuh 5.0.0 field in %s, section \"ruleset\", \"fields\": set its \"action\" "
+                "to \"map\" and \"wcs\" to the Wazuh 5.0.0 field (the proposed one, to accept it, or another: the field names "
+                "are in %s), then run the same import again with --only ruleset. Events stored before keep the field empty." % (
                     flow or "the decisions file", os.path.join(os.path.dirname(flow) if flow else "/root/wazuh-migrate/import",
                                                                "reports", "wazuh-5.0.0-fields.csv")), ""]
     return out
+
+
+def levels_words(lv):
+    """"master 3, worker-1 2": the level each Wazuh 4.x manager alerted from (alert_levels())."""
+    return ", ".join(["the master %s" % lv.get("master")] + ["%s %s" % (n, v) for n, v in sorted((lv.get("nodes") or {}).items())])
 
 
 def cmd_ruleset_notes(rwork, out):
@@ -1300,6 +1404,12 @@ def review_summary(rwork):
                 out[REVIEW_ROWS[m.group(1).lower()]] = int(m.group(2))
     except OSError:
         pass
+    try:
+        m = re.search(r"^log_alert_level (\d+)", open(os.path.join(rwork, "report.md"), errors="replace").read(), re.M)
+        if m:
+            out["log_alert_level"] = int(m.group(1))
+    except OSError:
+        pass
     out["report"] = person_report(rwork)      # E17 C8: the question points to the plain one
     out["covered_rules"] = dict(sorted(ruleset_kinds(rwork)["covered"].items()))
     out["recipe_items"] = _named_items(rwork, "RECIPE")      # "rule 100203": the To do list names them
@@ -1367,9 +1477,10 @@ def ruleset_review_show(rwork, flow=""):
             print("  rule %s: %s" % (rid, stock))
         print("  to build one anyway: \"action\": \"migrate\" in its entry of the \"covered\" part of the ruleset decisions")
     if k["telemetry"] or k["untagged"]:
-        print("telemetry: %d rule(s) tagged in their decoder (rule.id, rule.description, rule.level of the 4.x rule), "
-              "%d untagged: not detection rules%s" % (len(k["telemetry"]), len(k["untagged"]),
-                                                      (": " + ", ".join(sorted(k["telemetry"] + k["untagged"])[:20]))))
+        print("events without a finding (below the 4.x log_alert_level, as Wazuh 4.x stored them without an alert%s): %d "
+              "rule(s) tagged in their decoder (rule.id, rule.description, rule.level of the 4.x rule), %d untagged: %s" % (
+                  "; or with RMIG_FINDINGS=mitre, no MITRE technique" if os.environ.get("RMIG_FINDINGS") == "mitre" else "",
+                  len(k["telemetry"]), len(k["untagged"]), ", ".join(sorted(k["telemetry"] + k["untagged"], key=lambda x: (len(x), x))[:20])))
     print("the whole report: %s" % rep)
     print("----")
     if flow:
@@ -2229,7 +2340,7 @@ if __name__ == "__main__":
     cmd, args = (sys.argv[1] if len(sys.argv) > 1 else ""), sys.argv[2:]
     fn = {"export-saved-objects": export_saved_objects,
           "import-saved-objects": import_saved_objects, "feed-status": feed_status, "feed-wait": feed_wait, "sync-seen": sync_seen, "group-versions": group_versions, "retention-4x": retention_4x, "source-version": source_version,
-          "decisions-section": decisions_section, "wpk-repo": wpk_repo, "wpk-guess": wpk_guess, "repo-norm": repo_norm_cmd, "task-manager-repo": task_manager_repo, "rmig-check": rmig_check, "ruleset-review": ruleset_review, "ruleset-answers-differ": ruleset_answers_differ, "ruleset-open": ruleset_open, "ruleset-merge": ruleset_merge, "ruleset-hints": ruleset_hints, "rmig-outcome": rmig_outcome, "ruleset-set-aside": ruleset_set_aside, "cluster-nodes": cluster_nodes, "dash-probe": dash_probe, "dash4-probe": dash4_probe, "login-check": login_check, "idx4-get": idx4_get, "agent-delete5": agent_delete5, "bundle-settle": bundle_settle, "hash-check": hash_check, "merged-sums": merged_sums, "index-pattern": index_pattern, "strip-stock-examples": stock_examples, "agents-state": agents_state, "ruleset-notes": cmd_ruleset_notes, }.get(cmd)
+          "decisions-section": decisions_section, "wpk-repo": wpk_repo, "wpk-guess": wpk_guess, "repo-norm": repo_norm_cmd, "task-manager-repo": task_manager_repo, "rmig-check": rmig_check, "ruleset-review": ruleset_review, "ruleset-answers-differ": ruleset_answers_differ, "ruleset-open": ruleset_open, "ruleset-merge": ruleset_merge, "ruleset-hints": ruleset_hints, "rmig-outcome": rmig_outcome, "ruleset-set-aside": ruleset_set_aside, "cluster-nodes": cluster_nodes, "dash-probe": dash_probe, "dash4-probe": dash4_probe, "login-check": login_check, "idx4-get": idx4_get, "agent-delete5": agent_delete5, "bundle-settle": bundle_settle, "hash-check": hash_check, "merged-sums": merged_sums, "index-pattern": index_pattern, "strip-stock-examples": stock_examples, "agents-state": agents_state, "ruleset-notes": cmd_ruleset_notes, "alert-levels": cmd_alert_levels, "alert-level-set": alert_level_set, }.get(cmd)
     if not fn:
         sys.exit(__doc__)
     sys.exit(fn(*args) or 0)

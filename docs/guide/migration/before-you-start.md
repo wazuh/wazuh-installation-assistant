@@ -38,8 +38,8 @@ The tool carries what else it needs inside its one file:
 
 - The identity tool of Wazuh 5.0.0 (`wazuh-migrate-identity.py`, from `tools/migration` in `wazuh/wazuh`). It carries
   the agents. The file carries it at the commit its build manifest names (`migration/src/manifest/builds.json`).
-- The ruleset migration tool (`rmig`). It converts your own rules, decoders and lists. It is taken when the file is
-  built, so each file carries the current one. `./wazuh-migrate.sh --version` names its commit.
+- The ruleset migration tool (`rmig`). It converts your own rules, decoders and lists. The file carries the version
+  its build manifest names. `./wazuh-migrate.sh --version` names its version and commit.
 
 ## The Wazuh 5.0.0 machines
 
@@ -129,17 +129,17 @@ Two commands check the file. Neither changes anything.
 sudo ./wazuh-migrate.sh --version
 ```
 
-It shows the tool's fingerprint, the commit of the ruleset tool it carries and the identity tool it carries, for
-example:
+It shows the tool's fingerprint, the version and commit of the ruleset tool it carries, and the identity tool it
+carries, for example:
 
 ```
 wazuh-migrate.sh b8c216b32bfbba37 (tool fingerprint)
-ruleset tool wazuh/intelligence-data tools/ruleset-migration at commit fcfd48fb4555d8b3dda03213c38bb69c134c483a (fetched at main): embedded
+ruleset tool wazuh/intelligence-data tools/ruleset-migration 1.0.0 at commit e196b9abb40e3bd2ef5e23e91ae6926f2b99b903 (tag rmig-v1.0.0, the pinned version): embedded
 identity tool embedded: wazuh/wazuh tools/migration/wazuh-migrate-identity.py at f3da36e4fda342bab5949897fe1b7ef2eec1c58b (sha256 dff28a0fa5f58bf2)
 ```
 
-The released file says `(fetched at main)`: its build took the ruleset tool from GitHub. A file built from a local copy
-says `(local folder)` there instead. Both are right; the commit is what counts (see
+The released file says `the pinned version`. A file that says `NOT the pinned version` was built with another ruleset
+tool, for testing: do not use it for your migration (see
 [Build the migration tool](../../dev/migration/build.md#where-the-ruleset-tool-comes-from)).
 
 ```

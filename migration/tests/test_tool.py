@@ -376,11 +376,12 @@ class TheFileCarriesTheRulesetTool(unittest.TestCase):
         out = os.path.join(t, "wazuh-migrate.sh")
         rc, log = _build_with(out, RMIG_SRC_DIR=_STAND_IN, RMIG_SRC_COMMIT=_COMMIT)
         self.assertEqual(rc, 0, log)
-        named = "wazuh/intelligence-data tools/ruleset-migration at commit %s (local folder)" % _COMMIT
-        self.assertIn("ruleset tool %s, embedded" % named, log)
+        named = "wazuh/intelligence-data tools/ruleset-migration 0.0.0-stand-in at commit %s (local folder), NOT the pinned version" % _COMMIT
+        self.assertIn("ruleset tool %s" % named, log)
         rc, v = _run(["bash", out, "--version"])
         self.assertEqual(rc, 0, v)
-        self.assertIn("ruleset tool %s: embedded" % named, v)
+        self.assertIn("ruleset tool %s" % named, v)
+        self.assertTrue(v.splitlines()[1].endswith(": embedded"), v)
         self.assertNotIn("asks where the ruleset tool is", v)
         self.assertNotIn("RMIG_DIR", v)
         rc, st = _run(["bash", out, "--self-test"])
@@ -395,6 +396,8 @@ class TheFileCarriesTheRulesetTool(unittest.TestCase):
         src = tf.extractfile("ruleset-tool/SOURCE").read().decode()
         self.assertIn("commit %s\n" % _COMMIT, src)
         self.assertIn("from local folder\n", src)
+        self.assertIn("version 0.0.0-stand-in\n", src)
+        self.assertIn("pin override\n", src)
 
     def test_a_ruleset_tool_that_lacks_what_the_tool_uses_writes_no_file(self):
         t = _tmpdir(self)
@@ -477,11 +480,15 @@ class TheRunUsesTheEmbeddedRulesetTool(unittest.TestCase):
         self.assertIn('WM_RMIG_COMMIT="%s"' % _COMMIT, launcher)
 
     def test_version_from_the_source_tree(self):
-        rc, v = _run(["bash", os.path.join(SRC, "migrate.sh"), "--version"], {"WM_RMIG_COMMIT": _COMMIT})
+        rc, v = _run(["bash", os.path.join(SRC, "migrate.sh"), "--version"], {"WM_RMIG_COMMIT": _COMMIT, "WM_RMIG_VERSION": "1.0.0",
+                                                                               "WM_RMIG_PIN": "pinned"})
         self.assertEqual(rc, 0, v)
-        self.assertIn("ruleset tool (rmig) commit %s;" % _COMMIT, v)
+        self.assertIn("ruleset tool (rmig) 1.0.0 at commit %s, the pinned version;" % _COMMIT, v)
+        rc, v = _run(["bash", os.path.join(SRC, "migrate.sh"), "--version"], {"WM_RMIG_COMMIT": _COMMIT, "WM_RMIG_VERSION": "0.1.0",
+                                                                               "WM_RMIG_PIN": "override"})
+        self.assertIn("ruleset tool (rmig) 0.1.0 at commit %s, NOT the pinned version 1.0.0 (tag rmig-v1.0.0, commit " % _COMMIT, v)
         rc, v = _run(["bash", os.path.join(SRC, "migrate.sh"), "--version"], {"WM_RMIG_COMMIT": None})
-        self.assertIn("ruleset tool (rmig) commit not carried (run from the source tree);", v)
+        self.assertIn("ruleset tool (rmig) not carried (run from the source tree; the build pins 1.0.0 (tag rmig-v1.0.0, commit ", v)
 
     def test_the_check_names_the_embedded_commit(self):
         t = _tmpdir(self)
@@ -492,17 +499,153 @@ class TheRunUsesTheEmbeddedRulesetTool(unittest.TestCase):
         self.assertEqual(rc, 0, out)
         self.assertIn("at commit %s:" % _COMMIT[:12], out)
         self.assertNotIn("tested with", out)
+        open(os.path.join(d, "SOURCE"), "a").write("version 1.0.0\n")
+        rc, out = _run([sys.executable, os.path.join(SRC, "mig_helper.py"), "rmig-check", d])
+        self.assertIn(" 1.0.0 at commit %s:" % _COMMIT[:12], out)
 
 
-class TheManifestPinsNoRulesetCommit(unittest.TestCase):
-    """The build manifest says the ruleset tool is taken at build time; no commit is pinned there by hand."""
+class TheManifestPinsTheRulesetTool(unittest.TestCase):
+    """The build took the ruleset tool at main, so two builds of the same tree could carry different ones. The build
+    manifest pins it as it pins the identity tool: version, tag, commit and content fingerprint."""
 
-    def test_no_commit(self):
+    def test_the_pin(self):
         m = json.load(open(os.path.join(SRC, "manifest", "builds.json")))
         r = m["ruleset_tool"]
-        self.assertNotIn("commit", r)
-        self.assertIn("taken at build time", r["embedded"])
-        self.assertFalse(re.search(r"\b[0-9a-f]{40}\b", json.dumps(r)), r)
+        self.assertEqual((r["repository"], r["path"]), ("wazuh/intelligence-data", "tools/ruleset-migration"))
+        self.assertEqual((r["version"], r["tag"]), ("1.0.0", "rmig-v1.0.0"))
+        self.assertEqual(r["commit"], "e196b9abb40e3bd2ef5e23e91ae6926f2b99b903")
+        self.assertRegex(r["fingerprint"], r"^[0-9a-f]{16}$")
+        self.assertNotIn("no commit is pinned", json.dumps(r))
+        self.assertIn("validated by QA", r["embedded"])
+
+
+def _pinned_tree(case, commit=_COMMIT):
+    """A copy of the source tree whose build manifest pins the stand-in at `commit` (its content fingerprint, as the
+    build computes it): the build cases of the pin, without the private repository."""
+    t = _tmpdir(case)
+    src = os.path.join(t, "src")
+    shutil.copytree(SRC, src, ignore=shutil.ignore_patterns("__pycache__"))
+    rc, log = _run(["bash", os.path.join(src, "build-wazuh-migrate.sh"), "--out", os.path.join(t, "probe.sh")],
+                   {"RMIG_SRC_DIR": _STAND_IN, "RMIG_SRC_COMMIT": commit})
+    case.assertEqual(rc, 0, log)
+    fp = re.findall(r"content fingerprint ([0-9a-f]{16})", log)[-1]
+    p = os.path.join(src, "manifest", "builds.json")
+    m = json.load(open(p))
+    m["ruleset_tool"].update(version="0.0.0-stand-in", tag="rmig-v0.0.0-stand-in", commit=commit, fingerprint=fp)
+    json.dump(m, open(p, "w"), indent=1)
+    return t, src
+
+
+def _fake_git(case, t, commit, content):
+    """A git on PATH that 'fetches' `content` (a folder with rmig/) as tools/ruleset-migration at `commit`, and records
+    the ref it was asked for."""
+    log = os.path.join(t, "git.log")
+    body = ('echo "$*" >> %s\n'
+            'case " $* " in\n'
+            '  *" checkout "*) mkdir -p tools && cp -a %s tools/ruleset-migration;;\n'
+            '  *" rev-parse HEAD"*) echo %s;;\n'
+            'esac\nexit 0\n' % (log, content, commit))
+    return _stub(os.path.join(t, "bin"), "git", body), log
+
+
+class TheBuildTakesThePinnedRulesetTool(unittest.TestCase):
+    """The build fetched the ruleset tool at main: whatever main held that day went into the file. It now fetches the
+    tag the manifest pins and refuses a copy whose commit or content differ; RMIG_REF and RMIG_SRC_DIR still take
+    another one, for testing, and the file then says it is not the pinned version."""
+
+    def test_the_default_build_fetches_the_pinned_tag_and_says_so(self):
+        t, src = _pinned_tree(self)
+        bin_, glog = _fake_git(self, t, _COMMIT, _STAND_IN)
+        out = os.path.join(t, "wazuh-migrate.sh")
+        rc, log = _run(["bash", os.path.join(src, "build-wazuh-migrate.sh"), "--out", out],
+                       dict(_NO_RULESET_SOURCE, PATH=bin_ + ":" + os.environ["PATH"], INTELLIGENCE_DATA_TOKEN="x"))
+        self.assertEqual(rc, 0, log)
+        self.assertIn("origin rmig-v0.0.0-stand-in", open(glog).read())
+        named = "0.0.0-stand-in at commit %s (tag rmig-v0.0.0-stand-in, the pinned version)" % _COMMIT
+        self.assertIn(named, log)
+        self.assertNotIn("WARNING", log)
+        rc, v = _run(["bash", out, "--version"])
+        self.assertIn(named + ": embedded", v)
+        rc, st = _run(["bash", out, "--self-test"])
+        self.assertEqual(rc, 0, st)
+        self.assertIn("self-test passed", st)
+        self.assertIn("pin pinned\n", _payload_tar(out).extractfile("ruleset-tool/SOURCE").read().decode())
+
+    def test_a_tag_that_gives_other_content_is_refused(self):
+        t, src = _pinned_tree(self)
+        other = os.path.join(t, "moved")
+        shutil.copytree(_STAND_IN, other)
+        open(os.path.join(other, "rmig", "cli.py"), "a").write("# changed after the tag was pinned\n")
+        for commit, content in ((_COMMIT, other), ("4567cdef" * 5, _STAND_IN)):
+            bin_, _ = _fake_git(self, t, commit, content)
+            out = os.path.join(t, "wazuh-migrate.sh")
+            rc, log = _run(["bash", os.path.join(src, "build-wazuh-migrate.sh"), "--out", out],
+                           dict(_NO_RULESET_SOURCE, PATH=bin_ + ":" + os.environ["PATH"], INTELLIGENCE_DATA_TOKEN="x"))
+            self.assertEqual(rc, 1, log)
+            self.assertIn("the ruleset tool could not be embedded: wazuh/intelligence-data tools/ruleset-migration at "
+                          "rmig-v0.0.0-stand-in is now commit %s" % commit, log)
+            self.assertIn("the manifest pins commit %s" % _COMMIT, log)
+            self.assertIn("No file was written.", log)
+            self.assertFalse(os.path.exists(out) or os.path.exists(out + ".part"))
+
+    def test_another_ref_or_folder_is_embedded_and_said_not_pinned(self):
+        t, src = _pinned_tree(self)
+        other = os.path.join(t, "other")
+        shutil.copytree(_STAND_IN, other)
+        open(os.path.join(other, "rmig", "cli.py"), "a").write("# a branch under test\n")
+        bin_, glog = _fake_git(self, t, "89abcdef" * 5, other)
+        out = os.path.join(t, "wazuh-migrate.sh")
+        rc, log = _run(["bash", os.path.join(src, "build-wazuh-migrate.sh"), "--out", out],
+                       dict(_NO_RULESET_SOURCE, PATH=bin_ + ":" + os.environ["PATH"], INTELLIGENCE_DATA_TOKEN="x", RMIG_REF="main"))
+        self.assertEqual(rc, 0, log)
+        self.assertIn("origin main", open(glog).read())
+        self.assertIn("WARNING: this build embeds a ruleset tool that is not the pinned version", log)
+        self.assertIn("at commit %s (fetched at main), NOT the pinned version 0.0.0-stand-in (tag rmig-v0.0.0-stand-in, "
+                      "commit %s)" % ("89abcdef" * 5, _COMMIT), log)
+        rc, v = _run(["bash", out, "--version"])
+        self.assertIn("NOT the pinned version", v)
+        rc, log = _run(["bash", os.path.join(src, "build-wazuh-migrate.sh"), "--out", out], {"RMIG_SRC_DIR": other, "RMIG_SRC_COMMIT": _COMMIT})
+        self.assertEqual(rc, 0, log)
+        self.assertIn("(local folder), NOT the pinned version", log)          # the pinned commit with other content
+        os.remove(out)
+        rc, log = _run(["bash", os.path.join(src, "build-wazuh-migrate.sh"), "--out", out],
+                       {"RMIG_SRC_DIR": other, "RMIG_SRC_COMMIT": _COMMIT, "RMIG_REQUIRE_PIN": "1"})
+        self.assertEqual(rc, 1, log)
+        self.assertIn("No file was written.", log)
+        self.assertFalse(os.path.exists(out))
+        rc, log = _run(["bash", os.path.join(src, "build-wazuh-migrate.sh"), "--out", out],
+                       {"RMIG_SRC_DIR": _STAND_IN, "RMIG_SRC_COMMIT": _COMMIT, "RMIG_REQUIRE_PIN": "1"})
+        self.assertEqual(rc, 0, log)
+        self.assertIn("(tag rmig-v0.0.0-stand-in, the pinned version)", log)     # a local copy of the pinned one is pinned
+
+
+class TheWorkflowsTakeThePinnedRulesetTool(unittest.TestCase):
+    """The build workflow embedded the ruleset tool at main by default, and the pull request check tested against main.
+    Both take the manifest's tag; the build workflow's reference, when given, overrides it and its summary says so."""
+
+    def wf(self, name):
+        for d in (os.environ.get("MIG_TEST_WORKFLOWS"), os.path.join(os.path.dirname(SRC), "export", "workflows"),
+                  os.path.join(os.path.dirname(os.path.dirname(SRC)), ".github", "workflows")):
+            if d and os.path.isfile(os.path.join(d, name)):
+                return open(os.path.join(d, name)).read()
+        self.skipTest("the workflows are not beside the tool")
+
+    def test_the_build_workflow(self):
+        w = self.wf("5_builder_migration_tool.yml")
+        self.assertNotIn("default: 'main'", w)
+        self.assertEqual(w.count("default: ''"), 2)
+        self.assertIn("ref: ${{ steps.rmig.outputs.ref }}", w)
+        self.assertIn('["ruleset_tool"]', w)
+        self.assertIn("RMIG_REQUIRE_PIN: ${{ steps.rmig.outputs.require_pin }}", w)
+        self.assertIn("**Ruleset tool version**", w)
+        self.assertIn("**Ruleset tool pin**", w)
+        self.assertIn("override (not the pinned version)", w)
+
+    def test_the_pull_request_check(self):
+        w = self.wf("5_check_migration_tool.yaml")
+        self.assertNotIn("ref: main", w)
+        self.assertIn("ref: ${{ steps.rmig.outputs.ref }}", w)
+        self.assertIn('RMIG_REQUIRE_PIN: "1"', w)
 
 
 class TheParallelRunnerGivesTheSerialResult(unittest.TestCase):

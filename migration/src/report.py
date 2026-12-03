@@ -63,12 +63,15 @@ def num(rx, s):
 
 # ------------------------------------------------------------------------------------------------ one line per part
 def tools_line():
-    """The tool and the ruleset tool this run used: the tool fingerprint, and the ruleset tool commit the one-file build
-    recorded (or the folder given instead)."""
+    """The tool and the ruleset tool this run used: the tool fingerprint, and the ruleset tool's version and commit the
+    one-file build recorded, said "not the pinned version" when the build took another one (or the folder given
+    instead, with the version it says)."""
     if env("WM_RMIG_COMMIT") and (not env("RMIG_DIR") or env("RMIG_DIR") == env("WM_RMIG_DIR")):
-        rmig = "the ruleset tool at commit %s" % env("WM_RMIG_COMMIT")
+        rmig = "the ruleset tool %s at commit %s%s" % (env("WM_RMIG_VERSION") or "(version unknown)", env("WM_RMIG_COMMIT"),
+                                                     "" if env("WM_RMIG_PIN") == "pinned" else ", not the pinned version")
     elif env("RMIG_DIR"):
-        rmig = "the ruleset tool in %s" % env("RMIG_DIR")
+        m = re.search(r'__version__\s*=\s*"([^"]+)"', read(os.path.join(env("RMIG_DIR"), "rmig", "__init__.py")))
+        rmig = "the ruleset tool in %s%s" % (env("RMIG_DIR"), " (version %s)" % m.group(1) if m else "")
     else:
         rmig = "no ruleset tool"
     return "Tools: wazuh-migrate %s, with %s." % (env("WM_TOOL_FP") or "?", rmig)
@@ -821,8 +824,9 @@ def windows_line(facts, now, up):
 
 def ruleset_notes_todo(home, cmd, infile, flow):
     """What the person's rules do differently on Wazuh 5.0.0 (mig_helper ruleset-notes, import/ruleset-notes.json): the
-    parent rules that now give findings of their own, and the decoder fields whose values are not kept, each with what
-    to do. The conversion itself is the ruleset tool's."""
+    rules that can still give a finding together with another rule for the same event, the cluster's managers that
+    alerted from different levels, and the decoder fields whose values are not kept, each with what to do. The
+    conversion itself is the ruleset tool's."""
     n = jload(os.path.join(home, "ruleset-notes.json")) if home else None
     if not isinstance(n, dict):
         return []
@@ -833,18 +837,30 @@ def ruleset_notes_todo(home, cmd, infile, flow):
         said = "; ".join("the events of rule %s also give a finding of rule %s" % (r, " and ".join(o)) for r, o in sorted(sh.items()))
         if pos:
             said += ("; " if said else "") + "rule%s %s can do the same" % ("" if len(pos) == 1 else "s", ", ".join(sorted(pos)))
-        out.append("Wazuh 5.0.0 gives a finding for every rule that matches an event, where Wazuh 4.x gave one alert, from "
-                   "the deepest rule: %s, with the parent rule's level. Expect more findings than Wazuh 4.x gave alerts for "
-                   "these events. What to do: read \"Parent rules give findings of their own\" in %s." % (said, rep))
+        out.append("Some events give a finding of two of your rules where Wazuh 4.x gave one alert: %s. Each migrated rule "
+                   "leaves out the events of its child rules and of the rules Wazuh 4.x tried before it, but not when the "
+                   "other rule is a Wazuh 5.0.0 rule or its conditions cannot be left out. What to do: read \"Rules that "
+                   "can give a finding together\" in %s." % (said, rep))
+    lv = n.get("alert_levels") or {}
+    if lv:
+        levels = ", ".join(["the master %s" % lv.get("master")] + ["%s %s" % (k, v) for k, v in sorted((lv.get("nodes") or {}).items())])
+        out.append("Your Wazuh 4.x managers alerted from different levels (<alerts><log_alert_level> of ossec.conf: %s). "
+                   "Your rules follow the lowest, %s, so a rule that gave alerts on any manager gives findings; on the "
+                   "managers that had a higher level, the rules between the two levels now give findings Wazuh 4.x did not "
+                   "give there. What to do: nothing, unless you do not want those findings (read \"Your managers alerted "
+                   "from different levels\" in %s)." % (levels, lv.get("used"), rep))
     ns = n.get("not_stored") or {}
     if ns:
+        pr = n.get("proposed") or {}
         out.append("Some fields of your decoders are not kept on Wazuh 5.0.0 (%s): your rules still check them, but their "
-                   "values are not stored in the events, and finding titles show <field> instead. To keep one, map it to a "
+                   "values are not stored in the events, and finding titles leave them out.%s To keep one, map it to a "
                    "Wazuh 5.0.0 field in %s (section \"ruleset\", \"fields\": \"action\": \"map\", \"wcs\": the field; the "
                    "field names are in %s), "
                    "then run: sudo %s import %s --only ruleset (migration guide, \"Fields of your decoders that are not kept\")." % (
-                       "; ".join("decoder %s: %s" % (d, ", ".join(f)) for d, f in sorted(ns.items())), flow or "the decisions file",
-                       os.path.join(home, "reports", "wazuh-5.0.0-fields.csv"), cmd, infile))
+                       "; ".join("decoder %s: %s" % (d, ", ".join(f)) for d, f in sorted(ns.items())),
+                       (" The decisions file proposes a field for %s: to accept one, set \"wcs\" to the proposed field." % "; ".join(
+                           "%s (%s)" % (f, w) for f, w in sorted(pr.items()))) if pr else "",
+                       flow or "the decisions file", os.path.join(home, "reports", "wazuh-5.0.0-fields.csv"), cmd, infile))
     return out
 
 

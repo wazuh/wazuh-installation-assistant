@@ -58,8 +58,9 @@ def _rmig_stand_in():
     d = tempfile.mkdtemp(prefix="rmig-stand-in-")
     atexit.register(shutil.rmtree, d, True)
     files = {"NOTICE": "A stand-in for the ruleset migration tool, for the build tests only: it migrates nothing.\n",
-             "rmig/__init__.py": "",
-             "rmig/__main__.py": "import sys\nprint('usage: python3 -m rmig COMMAND (a stand-in: it migrates nothing)')\n"
+             "rmig/__init__.py": "__version__ = \"0.0.0-stand-in\"\n",
+             "rmig/__main__.py": "import sys\nif sys.argv[1:] == ['--version']:\n    print('rmig 0.0.0-stand-in')\n    sys.exit(0)\n"
+                                 "print('usage: python3 -m rmig COMMAND (a stand-in: it migrates nothing)')\n"
                                  "sys.exit(0 if sys.argv[1:] in ([], ['--help']) else 2)\n",
              "rmig/reasons.py": "REVIEW_PENDING = 'RM-P-REVIEW-PENDING'\n",
              "rmig/cli.py": "OPTIONS = ['--findings']\n",

@@ -610,7 +610,16 @@ if cmd == "migrate":
                       "codes": [{"code": "RM-F-NOT-STORED", "details": ["uxaction", "uxresult"]}]})
         d0 = json.load(open(os.path.join(w, "decisions.json")))
         d0["fields"] = {f: {"action": None, "wcs": None, "required": False, "used_by": ["decoder:uxapp"]} for f in ("uxaction", "uxresult")}
+        if os.environ.get("FAKE_RMIG_PROPOSE"):  # the ruleset tool 1.0.0 proposes a field by the end of the name
+            d0["fields"]["uxaction"]["proposed"] = "event.action"
+            d0["fields"]["uxresult"].update(proposed="event.outcome", proposed_note="success, failure, unknown")
         json.dump(d0, open(os.path.join(w, "decisions.json"), "w"))
+    if os.environ.get("FAKE_RMIG_EVENTS"):      # the ruleset tool 1.0.0: rules below log_alert_level give no finding
+        n = int(os.environ["FAKE_RMIG_EVENTS"])
+        rep_ = rep_.replace("| not applicable | 0 |", "| not applicable | 0 |\n| Events, tagged | %d |\n| Events, untagged | 0 |" % n)
+        rep_ = rep_.replace("\n## Details", "log_alert_level 3 (`<alerts>` of ossec.conf): a rule below it raises no finding, as in 4.x.\n\n## Details")
+        for k in range(n):
+            items.append({"kind": "rule", "ref": "rule:1002%02d" % k, "state": "AUTO", "codes": [{"code": "RM-R-TELEMETRY", "details": ["below log_alert_level 3"]}]})
     if os.environ.get("FAKE_RMIG_SHADOW"):      # B28: a child rule that can fire with its parent (RM-R-SHADOWING)
         items.append({"kind": "rule", "ref": "rule:100101", "state": "AUTO", "codes": [{"code": "RM-R-SHADOWING", "details": []}]})
     open(os.path.join(w, "report.md"), "w").write(rep_)

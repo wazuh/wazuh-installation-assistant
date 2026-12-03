@@ -345,18 +345,24 @@ def stock_q(rs, key, e, h, where):
 
 def field_q(e, name, where):
     used = ", ".join(u.replace("rule:", "rule ") for u in (e.get("used_by") or [])) or "a custom rule"
+    prop = e.get("proposed") if isinstance(e.get("proposed"), str) else None
     facts = [("Field", "%s, used by %s" % (name, used)),
              ("On Wazuh 5.0.0", "events use a fixed list of field names; this 4.x field is not one of them")]
+    if prop:     # the ruleset tool's suggestion, by the end of the field's name: used only when accepted
+        facts.append(("Proposed", "%s%s (a guess from the field's name: check that its values fit)" % (
+            prop, ", which takes only %s" % e["proposed_note"] if e.get("proposed_note") else "")))
 
     def drop(*_):
         e["action"], e["wcs"] = "drop", None
 
     def keep(vals):
         e["action"], e["wcs"] = "map", vals[0]
-    return Q("a 4.x field Wazuh 5.0.0 has no place for", facts, [
-        choice("drop it: Wazuh 5.0.0 does not keep its value; a rule that needs it is left for after the migration, with a written "
-               "recipe (recommended)", drop),
-        choice("keep its value in a Wazuh 5.0.0 field you name", keep, ask=[("Wazuh 5.0.0 field", None, check_field)])], 1, where)
+    ch = [choice("drop it: Wazuh 5.0.0 does not keep its value; a rule that needs it is left for after the migration, with a written "
+                 "recipe (recommended)", drop)]
+    if prop:
+        ch.append(choice("keep its value in the proposed field, %s" % prop, lambda *_: keep([prop])))
+    ch.append(choice("keep its value in a Wazuh 5.0.0 field you name", keep, ask=[("Wazuh 5.0.0 field", prop, check_field)]))
+    return Q("a 4.x field Wazuh 5.0.0 has no place for", facts, ch, 1, where)
 
 
 def feed_q(e, rid, where):
@@ -376,6 +382,13 @@ def finding_q(e, rid, where):
 
     def mitre(vals):
         e["mitre"] = [x.strip() for x in vals[0].split(",") if x.strip()]
+    if str(e.get("why") or "").startswith("no tag possible"):
+        # RMIG_FINDINGS=mitre: its events cannot carry the rule's tag, so it stays a finding unless the loss is accepted
+        return Q("a custom rule with no MITRE technique whose events cannot be marked",
+                 [("Custom rule", "%s (%s)" % (rid, e["why"]))],
+                 [choice("keep it as a finding, as Wazuh 4.x alerted on its events (recommended)", put("finding")),
+                  choice("keep only its events, without a finding and without the rule's tag", put("telemetry")),
+                  choice("add MITRE techniques", mitre, ask=[("Techniques, for example T1110,T1078: ", None, check_text)])], 1, where)
     return Q("a custom rule with no MITRE technique that looks like a security finding",
              [("Custom rule", "%s (%s)" % (rid, e.get("why") or "a high level or a security group"))],
              [choice("keep it as a finding (a detection rule without technique) (recommended)", put("finding")),
@@ -397,6 +410,11 @@ def review_q(rs, hints, where):
                           "MITRE technique%s" % (s.get("covered", len(cov)), "".join(
                               "; rule %s by %s" % (r, re.sub(r"\s*\([0-9a-f-]{8,}\)", "", st).replace(" (exact)", ""))
                               for r, st in list(cov.items())[:5]))))
+        ev = s.get("telemetry", 0) + s.get("untagged", 0)
+        if ev:
+            facts.append(("Events, no finding", "%s custom rule(s) below the level Wazuh 4.x alerted from (log_alert_level %s): "
+                          "Wazuh 4.x stored their events without an alert, and so does Wazuh 5.0.0, with no finding" % (
+                              ev, s.get("log_alert_level", "3"))))
         later = s.get("recipe", 0)
         if later or left:
             facts.append(("For after it", "; ".join(x for x in (
@@ -471,11 +489,12 @@ def plain_verify(summary):
     if not nums:
         return "the check gave no summary"
     # WITH_OTHERS (migrate.sh, from the ruleset tool's verification.json): rules whose old events gave their finding and
-    # also another rule's (a parent's): Wazuh 4.x gave one alert per event, so those are not "the same alerts"
+    # also another rule's (one the ruleset tool could not leave out): Wazuh 4.x gave one alert per event, so those are
+    # not "the same alerts"
     other = min(nums.get("WITH_OTHERS", 0), nums.get("REPRODUCED", 0))
     return "%d rule(s) gave the same alerts as on 4.x, %s%d did not, %d had no old alert to check with" % (
         nums.get("REPRODUCED", 0) - other,
-        "%d gave them plus a finding of another of your rules for the same events (a parent rule: see the ruleset report), " % other
+        "%d gave them plus a finding of another of your rules for the same events (a related rule the ruleset tool could not leave out: see the ruleset report), " % other
         if other else "", nums.get("NOT_REPRODUCED", 0) + nums.get("NOT_SILENCED", 0), nums.get("NO_SAMPLE", 0))
 
 

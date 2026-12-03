@@ -215,36 +215,48 @@ upgrade them.
 
 ## What your rules do differently on Wazuh 5.0.0
 
-The ruleset migration tool converts your rules, decoders and lists. Three differences of Wazuh 5.0.0 show in what they
-give. The import names the first two in the ruleset report (`reports/ruleset-report.md`) and in the "To do later" list.
+The ruleset migration tool converts your rules, decoders and lists so that they give what they gave on Wazuh 4.x: one
+finding per event, and no finding below the level the manager alerted from. A few differences remain. The import names
+them in the ruleset report (`reports/ruleset-report.md`) and in the "To do later" list.
 
-### Parent rules give findings of their own
+### Rules that can give a finding together
 
-On Wazuh 4.x an event gave one alert, from the deepest of your rules that matched it. On Wazuh 5.0.0 every rule that
-matches gives a finding. So an event that a child rule matches also gives a finding of its parent rule, with the
-parent's level: more findings than Wazuh 4.x gave alerts, for the same events. The check against your old alerts says
-which rules do it ("1 gave them plus a finding of another of your rules for the same events"), and never counts them
-among the rules that gave the same alerts as on Wazuh 4.x.
+On Wazuh 4.x an event gave one alert, from the deepest of your rules that matched it. Your migrated rules do the same:
+each one leaves out the events of its child rules and of the rules Wazuh 4.x tried before it. Where the other rule is a
+Wazuh 5.0.0 rule, or its conditions cannot be left out, the same event gives a finding of both rules. The check against
+your old alerts says which rules do it ("1 gave them plus a finding of another of your rules for the same events"), and
+never counts them among the rules that gave the same alerts as on Wazuh 4.x.
 
-Count and search these events by the child rule's ID (`rule.id`). If you do not want the parent rule's findings for
-them, someone who knows Wazuh 5.0.0 rules can add to the parent rule the conditions that leave out its child rules'
-events.
+Count and search these events by the rule ID (`rule.id`) of the rule Wazuh 4.x alerted with. If you do not want the
+other rule's findings for them, someone who knows Wazuh 5.0.0 rules can add to that rule the conditions that leave
+these events out.
+
+### Rules below the Wazuh 4.x alert level
+
+On Wazuh 4.x, a rule whose level is below the manager's `<log_alert_level>` (in `<alerts>` of `ossec.conf`, 3 in the
+settings a Wazuh 4.x install writes) gave no alert. The migrated rule gives no finding either: Wazuh 5.0.0 stores its
+events, with the Wazuh 4.x rule's ID, description and level where the rule's conditions can be checked when the event
+is read, else as plain events. The ruleset report counts these rules ("Events, no finding").
+
+On a cluster whose managers had different levels, your rules follow the lowest, so a rule that gave alerts on any
+manager gives findings. The "To do later" list then names each manager's level.
 
 ### Fields of your decoders that are not kept
 
 A field your decoder extracts that has no Wazuh 5.0.0 field to go to is still checked by your rules, but its value is
-not stored in the events, and a finding title that used it on Wazuh 4.x (`$(uxaction)`) shows its name instead
-(`<uxaction>`). The ruleset report names these fields, decoder by decoder.
+not stored in the events, and a finding title that used it on Wazuh 4.x (`$(uxaction)`) leaves it out. The ruleset
+report names these fields, decoder by decoder.
 
 To keep one, map it to a Wazuh 5.0.0 field in the decisions file, `/root/wazuh-migrate/import/decisions.json`, section
-`"ruleset"`, `"fields"`. Set `"action"` to `"map"` and `"wcs"` to the Wazuh 5.0.0 field. The import lists the Wazuh
-5.0.0 field names in `/root/wazuh-migrate/import/reports/wazuh-5.0.0-fields.csv`. For example, to keep `uxaction` in
-`event.action`:
+`"ruleset"`, `"fields"`. For some fields the entry already proposes one, from the end of the field's name, in
+`"proposed"`: it is not used until you accept it. Set `"action"` to `"map"` and `"wcs"` to the Wazuh 5.0.0 field, the
+proposed one or another. The import lists the Wazuh 5.0.0 field names in
+`/root/wazuh-migrate/import/reports/wazuh-5.0.0-fields.csv`. For example, to accept `event.action` for `uxaction`:
 
 ```json
 "ruleset": {
   "fields": {
-    "uxaction": {"action": "map", "wcs": "event.action", "required": false, "used_by": ["decoder:uxapp"]}
+    "uxaction": {"action": "map", "wcs": "event.action", "proposed": "event.action", "required": false, "used_by": ["decoder:uxapp"]}
   }
 }
 ```
@@ -252,12 +264,6 @@ To keep one, map it to a Wazuh 5.0.0 field in the decisions file, `/root/wazuh-m
 Change only `"action"` and `"wcs"` of the entry that is already there. Then run the same import again with
 `--only ruleset`: the import sees the changed answer, converts your rules again and loads them. Events stored before
 keep the field empty.
-
-### Rules below the Wazuh 4.x alert level give findings
-
-On Wazuh 4.x, a rule whose level is below the manager's `<log_alert_level>` (3 in the settings a Wazuh 4.x install
-writes, so levels 0 to 2) never gave an alert. On Wazuh 5.0.0 these rules give findings: if you do not want them, raise
-their level or disable them.
 
 ## Answer the questions yourself
 

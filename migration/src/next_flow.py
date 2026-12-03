@@ -140,8 +140,10 @@ def open_questions(d):
         skip = not_built(rs)
         for name, e in sorted((rs.get("fields") or {}).items()):
             if isinstance(e, dict) and e.get("action") is None and e.get("required", True) is not False and not only_unbuilt(e, skip):
+                prop = e.get("proposed") if isinstance(e.get("proposed"), str) else None
                 out.append(("ruleset", "fields/" + name, "the 4.x field %s (used by %s) has no 5.0 field" % (name, ", ".join(e.get("used_by") or [])),
-                            "set \"action\" to \"map\" with the 5.0 field in \"wcs\", or to \"drop\""))
+                            "set \"action\" to \"map\" with the 5.0 field in \"wcs\", or to \"drop\"" + (
+                                "; to accept the proposed field, \"action\": \"map\" and \"wcs\": \"%s\"" % prop if prop else "")))
         hints = d.get("ruleset-hints") if isinstance(d.get("ruleset-hints"), dict) else {}
         for key, e in sorted((rs.get("stock") or {}).items()):
             if isinstance(e, dict) and not e.get("leave_out") and (not e.get("integration") or (not key.startswith("decoder:") and not e.get("selection"))):

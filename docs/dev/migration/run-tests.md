@@ -55,7 +55,8 @@ python3 -m unittest -v test_export.SomeClass
 Some cases run the real ruleset migration tool on the Wazuh 4.14.10 stock ruleset. They are skipped, and say which
 variable to set, when these are not given:
 
-- `MIG_TEST_RMIG_DIR`: a copy of `tools/ruleset-migration` (with `rmig/` inside). It is in a private repository: see
+- `MIG_TEST_RMIG_DIR`: a copy of `tools/ruleset-migration` (with `rmig/` inside), at the version the build manifest
+  pins (its tag, for example `rmig-v1.0.0`). It is in a private repository: see
   [Build the migration tool](build.md#where-the-ruleset-tool-comes-from).
 - `MIG_TEST_STOCK_RULESET`: the 4.14.10 stock ruleset, a folder with `rules/` and `decoders/`. The `ruleset/` folder
   of `wazuh/wazuh` at the tag `v4.14.10` is one.
@@ -73,7 +74,7 @@ small stand-in that the tests write when they start, so they need no network.
 The workflow `PR Check - Migration Tool` (`.github/workflows/5_check_migration_tool.yaml`) runs these tests on pull
 requests that change `migration/`, `builder.sh` or the migration tool workflows (not while the pull request is a
 draft, as the other checks). When the repository secret `GH_CLONE_TOKEN` is available, it also checks out the
-ruleset tool, so the ruleset cases run, and builds and checks `wazuh-migrate.sh`. On pull requests from forks the
+ruleset tool at the pinned version, so the ruleset cases run, and builds and checks `wazuh-migrate.sh`. On pull requests from forks the
 secret is not available: those cases are skipped and the summary says so.
 
 The build workflow runs the same tests before every build: see

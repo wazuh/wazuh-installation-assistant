@@ -1478,6 +1478,42 @@ class RetentionJournal(unittest.TestCase):
             quiet_2(HL_6.classify_months, self._api([]), self.a, self.b, j, self.now)
 
 
+class HistoryUserFieldsFollowTheRulesetTool(unittest.TestCase):
+    """The old alerts' user fields go where the ruleset tool puts the same decoder fields in new events: data.dstuser
+    is user.name, unless the event also has data.srcuser, which is then user.name and data.dstuser user.target.name.
+    The history put data.dstuser in user.target.name always, so a search on user.name missed the old alerts of a
+    decoder with one user field. CONSTRUCTED ALERTS of a custom decoder."""
+
+    BASE = {"timestamp": "2026-11-25T17:00:00.000+0000", "rule": {"id": "100200", "level": 5, "groups": ["customapp"], "description": "x"},
+            "decoder": {"name": "customapp"}, "agent": {"id": "001", "name": "lin-1"}, "manager": {"name": "m"}, "id": "1",
+            "location": "/var/log/customapp.log"}
+
+    def user(self, **data):
+        lm = helpers.load(os.path.join(SRC, "loader_map.py"), "lm_users_%d" % abs(hash(SRC)), extra_path=SRC)
+        a = dict(json.loads(json.dumps(self.BASE)), data=data)
+        u = lm.LoaderMapper("wazuh", True, {}, spec=json.load(open(os.path.join(SRC, "history-loader-map.json")))).convert(a, "i", "d").get("user") or {}
+        return u.get("name"), (u.get("target") or {}).get("name")
+
+    def test_dstuser_alone_is_the_user(self):
+        self.assertEqual(self.user(dstuser="bob"), ("bob", None))
+
+    def test_with_srcuser_dstuser_is_the_target(self):
+        self.assertEqual(self.user(srcuser="alice", dstuser="bob"), ("alice", "bob"))       # unchanged
+
+    def test_srcuser_alone_and_user_alone_are_the_user(self):
+        self.assertEqual(self.user(srcuser="alice"), ("alice", None))                       # unchanged
+        self.assertEqual(self.user(user="carol"), ("carol", None))                          # unchanged
+
+    def test_roles_hide_and_never_translate_dstuser(self):
+        hide = LM.field_hiding_map(json.load(open(os.path.join(SRC, "history-loader-map.json"))))
+        self.assertEqual(sorted(hide["data.dstuser"]), ["user.name", "user.target.name"])    # both places it can go
+        IS = helpers.load(os.path.join(SRC, "indexer_stage.py"), "indexer_stage_users", extra_path=SRC)
+        filt, hide = IS.load_maps(types.SimpleNamespace(field_map="", history_map=os.path.join(SRC, "history-loader-map.json")))
+        self.assertNotIn("data.dstuser", filt)          # two places: a role filter on it keeps the old alerts and is reported
+        self.assertEqual(filt.get("data.srcuser"), "user.name")                             # unchanged
+        self.assertEqual(sorted(hide["data.dstuser"]), ["user.name", "user.target.name"])
+
+
 class FieldHidingMap(unittest.TestCase):
     def test_generated_from_the_rules_the_loader_evaluates(self):
         g = LM.field_hiding_map()

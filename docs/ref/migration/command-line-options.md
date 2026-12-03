@@ -36,7 +36,7 @@ wazuh-migrate.sh --version | --self-test | --help
 | `--decisions FILE` | export, import | The decisions file (JSON) that holds the answers. Default: `/root/wazuh-migrate/import/decisions.json` for the import, `/root/wazuh-migrate/export-decisions.json` for the export. |
 | `--verbose` | export, import | Print every line, with its time, as without a terminal. |
 | `--quiet` | export, import | Keep the screen short also without a terminal (progress at 25, 50 and 75 % at most). |
-| `--version` | | The tool's fingerprint, the commit of the ruleset tool it carries and the identity tool it carries. Changes nothing. |
+| `--version` | | The tool's fingerprint, the version and commit of the ruleset tool it carries, and the identity tool it carries. Changes nothing. |
 | `--self-test` | | Checks the file: its checksum, the fingerprints of the tool and of the ruleset tool, and that every script can be read. Changes nothing. Ends with `self-test passed`. |
 | `-h`, `--help` | | The tool's own help, with every command. |
 

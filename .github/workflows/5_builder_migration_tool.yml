@@ -2,10 +2,12 @@ run-name: Build Migration Tool ${{ inputs.id }} - Branch ${{ github.ref_name }} 
 name: (5.x) Build Migration Tool
 
 # Builds wazuh-migrate.sh, the Wazuh 4.14.x to Wazuh 5.0.0 migration tool as one file (migration/), with the ruleset tool
-# (rmig, tools/ruleset-migration of wazuh/intelligence-data) embedded at the reference given, so every build carries the
-# current one. Before the build it runs the ruleset tool's own tests and the migration unit tests: a broken ruleset tool
-# fails the build, not a user's import. The ruleset tool's repository is private: the repository secret GH_CLONE_TOKEN
-# (the token the other workflows clone private repositories with) must be able to read it.
+# (rmig, tools/ruleset-migration of wazuh/intelligence-data) embedded at the version migration/src/manifest/builds.json
+# pins ("ruleset_tool"); the build refuses a copy that is not that one. A ruleset tool reference given here overrides it,
+# for testing: the file then says it is not the pinned version. Before the build it runs the ruleset tool's own tests and
+# the migration unit tests: a broken ruleset tool fails the build, not a user's import. The ruleset tool's repository is
+# private: the repository secret GH_CLONE_TOKEN (the token the other workflows clone private repositories with) must be
+# able to read it.
 
 on:
   workflow_dispatch:
@@ -15,9 +17,9 @@ on:
         required: true
         default: '5.0.0'
       ruleset_tool_reference:
-        description: "Branch, tag or commit of the ruleset migration tool (tools/ruleset-migration) to embed."
+        description: "Empty: the ruleset migration tool version the build manifest pins. A branch, tag or commit overrides it (testing only)."
         required: false
-        default: 'main'
+        default: ''
       is_stage:
         description: "Is stage?"
         type: boolean
@@ -43,10 +45,10 @@ on:
         required: true
         default: '5.0.0'
       ruleset_tool_reference:
-        description: "Branch, tag or commit of the ruleset migration tool (tools/ruleset-migration) to embed."
+        description: "Empty: the ruleset migration tool version the build manifest pins. A branch, tag or commit overrides it (testing only)."
         type: string
         required: false
-        default: 'main'
+        default: ''
       is_stage:
         description: "Is stage?"
         type: boolean
@@ -118,12 +120,29 @@ jobs:
         with:
           ref: ${{ inputs.wazuh_installation_assistant_reference }}
 
+      # The pinned version (the manifest's tag), unless a reference is given; the build then says which one it embedded.
+      - name: Choose the ruleset migration tool reference
+        id: rmig
+        shell: bash
+        env:
+          GIVEN: ${{ inputs.ruleset_tool_reference }}
+        run: |
+          set -euo pipefail
+          read -r tag commit version < <(python3 -c 'import json; t = json.load(open("migration/src/manifest/builds.json"))["ruleset_tool"]; print(t["tag"], t["commit"], t["version"])')
+          if [ -n "$GIVEN" ]; then
+            echo "ref=$GIVEN" >> "$GITHUB_OUTPUT"; echo "require_pin=" >> "$GITHUB_OUTPUT"
+            echo "ruleset tool: $GIVEN, given (the build manifest pins $version, tag $tag, commit $commit)"
+          else
+            echo "ref=$tag" >> "$GITHUB_OUTPUT"; echo "require_pin=1" >> "$GITHUB_OUTPUT"
+            echo "ruleset tool: the pinned version $version, tag $tag, commit $commit"
+          fi
+
       # The token is used for this checkout only and is not kept in the checkout's git settings.
       - name: Checkout the ruleset migration tool (wazuh/intelligence-data, tools/ruleset-migration)
         uses: actions/checkout@v6
         with:
           repository: wazuh/intelligence-data          # tools/ruleset-migration only (sparse checkout)
-          ref: ${{ inputs.ruleset_tool_reference || 'main' }}
+          ref: ${{ steps.rmig.outputs.ref }}
           token: ${{ secrets.GH_CLONE_TOKEN }}
           path: rmig-checkout
           sparse-checkout: tools/ruleset-migration
@@ -182,9 +201,11 @@ jobs:
           echo "Version: $WAZUH_VERSION"
           echo "S3 Path: $S3_REPOSITORY_PATH"
 
+      # Without a reference given, a ruleset tool that is not the pinned one (commit and content fingerprint) stops the build.
       - name: Build the migration tool
         env:
           RMIG_SRC_DIR: ${{ github.workspace }}/${{ env.RULESET_TOOL_PATH }}
+          RMIG_REQUIRE_PIN: ${{ steps.rmig.outputs.require_pin }}
         run: bash builder.sh -m
 
       - name: Check the built file
@@ -228,8 +249,14 @@ jobs:
           echo "| **Wazuh Version** | ${{ env.WAZUH_VERSION }} |" >> $GITHUB_STEP_SUMMARY
           echo "| **Reference** | ${{ inputs.wazuh_installation_assistant_reference }} |" >> $GITHUB_STEP_SUMMARY
           echo "| **Commit SHA** | $(git rev-parse --short ${{ github.sha }}) |" >> $GITHUB_STEP_SUMMARY
-          echo "| **Ruleset tool reference** | ${{ inputs.ruleset_tool_reference || 'main' }} |" >> $GITHUB_STEP_SUMMARY
+          RMIG_VERSION=$(cd "${{ env.RULESET_TOOL_PATH }}" 2>/dev/null && python3 -m rmig --version 2>/dev/null | sed -n 's/^rmig //p' || true)
+          if [ ! -f version.txt ]; then RMIG_PIN="not built"
+          elif grep -q 'the pinned version)' version.txt; then RMIG_PIN="pinned"
+          else RMIG_PIN="override (not the pinned version)"; fi
+          echo "| **Ruleset tool reference** | ${{ steps.rmig.outputs.ref || 'not chosen' }} |" >> $GITHUB_STEP_SUMMARY
+          echo "| **Ruleset tool version** | ${RMIG_VERSION:-unknown} |" >> $GITHUB_STEP_SUMMARY
           echo "| **Ruleset tool commit** | $(git -C rmig-checkout rev-parse HEAD 2>/dev/null || echo 'not fetched') |" >> $GITHUB_STEP_SUMMARY
+          echo "| **Ruleset tool pin** | ${RMIG_PIN} |" >> $GITHUB_STEP_SUMMARY
           echo "| **Is Stage** | ${{ inputs.is_stage }} |" >> $GITHUB_STEP_SUMMARY
           echo "| **Checksum Generated** | ${{ inputs.checksum }} |" >> $GITHUB_STEP_SUMMARY
           echo "" >> $GITHUB_STEP_SUMMARY

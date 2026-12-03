@@ -77,7 +77,7 @@ IDENTITY_TOOL="${IDENTITY_TOOL:-${WM_IDENTITY_TOOL:-/root/mig-tools/wazuh-migrat
 # Import of the ruleset: the ruleset migration tool directory (wazuh/intelligence-data, tools/ruleset-migration). The
 # one-file tool carries it (WM_RMIG_DIR); RMIG_DIR names another copy.
 RMIG_DIR="${RMIG_DIR:-${WM_RMIG_DIR:-/root/ruleset-migration}}"
-RMIG_FINDINGS="${RMIG_FINDINGS:-all}"            # rmig --findings: all (every 4.x rule a detection rule) or mitre
+RMIG_FINDINGS="${RMIG_FINDINGS:-all}"            # rmig --findings: all (every 4.x rule at or above the 4.x alert level a detection rule) or mitre
 RMIG_ENGINE_LIMITS="${RMIG_ENGINE_LIMITS:-}"     # rmig --engine-limit NAME=N, space separated
 RMIG_DECISIONS="${RMIG_DECISIONS:-}"             # rmig's own decisions.json, instead of the decisions file's "ruleset"
 RMIG_ENGINE_HELPERS="${RMIG_ENGINE_HELPERS:-}"   # empty: from the installed Wazuh 5.0.0 build
@@ -124,7 +124,10 @@ usage() { local u; u=$(sed -n '2,/^set -Eeuo/p' "$SELF" | sed '$d' | sed 's/^# \
 tool_fingerprint() { ( cd "$HERE" && find . -type f ! -path "*/__pycache__/*" -print0 | LC_ALL=C sort -z | xargs -0 sha256sum | sed "s#  \./#  src/#" | sha256sum | cut -c1-16 ); }
 version() {
   echo "wazuh-migrate $(tool_fingerprint) (tool fingerprint, LC_ALL=C form)"
-  python3 -I -c 'import json,sys; m=json.load(open(sys.argv[1])); import os; i=m.get("identity_tool",{}); print("export format %s; ruleset tool (rmig) commit %s; identity tool %s at %s" % (m.get("export_format", 1), os.environ.get("WM_RMIG_COMMIT") or "not carried (run from the source tree)", i.get("path","tools/migration/wazuh-migrate-identity.py"), i.get("commit","not pinned")))' "$HERE/manifest/builds.json"
+  python3 -I -c 'import json,sys; m=json.load(open(sys.argv[1])); import os; i=m.get("identity_tool",{}); r=m.get("ruleset_tool",{}); e=os.environ.get
+pin="%s (tag %s, commit %s)" % (r.get("version"), r.get("tag"), r.get("commit"))
+rm=("%s at commit %s, %s" % (e("WM_RMIG_VERSION") or "version unknown", e("WM_RMIG_COMMIT"), "the pinned version" if e("WM_RMIG_PIN") == "pinned" else "NOT the pinned version " + pin)) if e("WM_RMIG_COMMIT") else "not carried (run from the source tree; the build pins %s)" % pin
+print("export format %s; ruleset tool (rmig) %s; identity tool %s at %s" % (m.get("export_format", 1), rm, i.get("path","tools/migration/wazuh-migrate-identity.py"), i.get("commit","not pinned")))' "$HERE/manifest/builds.json"
 }
 
 # ------------------------------------------------------------------------------------------------ arguments
@@ -1599,6 +1602,12 @@ if sys.argv[2] == "ruleset":
     ans = sorted((k, e.get("action"), e.get("wcs")) for k, e in fl.items() if isinstance(e, dict) and e.get("action"))
     if ans:
         h.update(json.dumps(ans).encode())
+    # a cluster's workers that alerted from a lower level than the master change the rules (ruleset_source)
+    import mig_helper as M
+    b = os.path.dirname(sys.argv[1])
+    lv = M.alert_levels(os.path.join(b, "ruleset-src", "etc", "ossec.conf"), os.path.join(b, "nodes"))
+    if lv["used"] < lv["master"]:
+        h.update(("log_alert_level %d" % lv["used"]).encode())
 print(h.hexdigest())
 PY
 }
@@ -2287,15 +2296,28 @@ rmig_dialect_installed() { [ -n "$RMIG_ENGINE_HELPERS" ] && { echo "$RMIG_ENGINE
   dialect_for_stage "$($V5/bin/wazuh-manager-control info 2>/dev/null | sed -n 's/^WAZUH_REVISION="\(.*\)"/\1/p')"; }
 RWORK() { echo "$IMPORT_HOME/work/ruleset-migration"; }    # what rmig applied and activated (kept: rollback, activate later)
 RBUILD() { echo "$IMPORT_HOME/work/ruleset-build"; }       # this import's build (its report stays readable after the import)
+ruleset_source() { # ruleset_source <ruleset-src> <workdir>: the folder the ruleset tool reads (--source). It takes the
+  # level a rule must reach to give a finding from <alerts><log_alert_level> of that folder's ossec.conf, as Wazuh 4.x
+  # did. A cluster's workers can have another level in their own ossec.conf (the settings part carries it): the rules are
+  # one set for the whole cluster, so they take the lowest (a rule that alerted on any manager keeps its findings), from
+  # a copy whose ossec.conf ends with it. The levels go to alert-levels.json beside the workdir (the reports read them).
+  local s=$1 w=$2 low c
+  c="$(dirname "$w")/ruleset-source"; rm -rf "$c"
+  low=$(python3 "$HELPER" alert-levels "$s/etc/ossec.conf" "$BUNDLE_DIR/nodes" "$(dirname "$w")/alert-levels.json") || low=""
+  [ -n "$low" ] || { echo "$s/etc"; return 0; }
+  cp -a "$s/etc" "$c" && python3 "$HELPER" alert-level-set "$c/ossec.conf" "$low" && echo "$c"; }
 ruleset_build() { # ruleset_build <workdir> <engine helper dialect>: rmig migrate, the person's answers, plan, build.
   # Exit codes as rmig: 0 done, 1 done with questions open, 2 stopped. The step stays open (exit 3) while a question is.
-  local w="$1" s="$BUNDLE_DIR/ruleset-src" rc=0 dl="$2" answered=0 fd
+  local w="$1" s="$BUNDLE_DIR/ruleset-src" rc=0 dl="$2" answered=0 fd src
   fd="--findings ${RMIG_FINDINGS:-all} $(rmig_limits)"
   rm -rf "$w"; mkdir -p "$(dirname "$w")"
+  src=$(ruleset_source "$s" "$w") || { echo "the ruleset tool's source could not be prepared in $(dirname "$w")"; return 1; }
   echo "engine helper names: $dl; findings criterion: ${RMIG_FINDINGS:-all}"
-  rmig migrate --source "$s/etc" --stock-dir "$s/ruleset" --workdir "$w" --engine-helpers "$dl" $fd > "$LOGS/rmig-1-migrate.log" 2>&1 || rc=$?
+  [ "$src" = "$s/etc" ] || echo "the Wazuh 4.x managers alerted from different levels: your rules take the lowest, $(sed -n 's/.*"used": *\([0-9]*\).*/\1/p' "$(dirname "$w")/alert-levels.json" | head -n1) (ossec.conf of $src)"
+  rmig migrate --source "$src" --stock-dir "$s/ruleset" --workdir "$w" --engine-helpers "$dl" $fd > "$LOGS/rmig-1-migrate.log" 2>&1 || rc=$?
   tail -n 4 "$LOGS/rmig-1-migrate.log"; echo "rmig migrate exit $rc (0 done, 1 questions open in decisions.json, 2 stopped: nothing written)"
   [ "$rc" -le 1 ] || return 1
+  [ ! -f "$(dirname "$w")/alert-levels.json" ] || mv -f "$(dirname "$w")/alert-levels.json" "$w/alert-levels.json"
   if [ -n "$RMIG_DECISIONS" ] && [ -f "$RMIG_DECISIONS" ]; then cp -f "$RMIG_DECISIONS" "$w/decisions.json"; answered=1
   elif python3 "$HELPER" decisions-section get "$MIGRATION_DECISIONS" ruleset "$w/decisions.answered.json" && \
        python3 "$HELPER" ruleset-answers-differ "$w/decisions.answered.json" "$w/decisions.json"; then
@@ -2312,7 +2334,7 @@ ruleset_build() { # ruleset_build <workdir> <engine helper dialect>: rmig migrat
     rmig plan --workdir "$w" $fd > "$LOGS/rmig-2-plan.log" 2>&1 || rc=$?; tail -n 2 "$LOGS/rmig-2-plan.log"; [ "$rc" -le 1 ] || return 1
     [ "$rc" = 0 ] || ! ruleset_pending "$w" || { ruleset_still_open "$w"; return 3; }
     rc=0
-    rmig build --workdir "$w" --source "$s/etc" --stock-dir "$s/ruleset" --engine-helpers "$dl" $fd > "$LOGS/rmig-3-build.log" 2>&1 || rc=$?; tail -n 2 "$LOGS/rmig-3-build.log"
+    rmig build --workdir "$w" --source "$src" --stock-dir "$s/ruleset" --engine-helpers "$dl" $fd > "$LOGS/rmig-3-build.log" 2>&1 || rc=$?; tail -n 2 "$LOGS/rmig-3-build.log"
     echo "rmig build exit $rc"; [ "$rc" -le 1 ] || return 1
     [ "$rc" = 0 ] || ! ruleset_pending "$w" || { ruleset_still_open "$w"; return 3; }
   fi
@@ -2377,8 +2399,8 @@ im_ruleset() { # load the rules (not active yet), verify with the 4.x alerts
   tail -n 4 "$LOGS/rmig-6-verify.log"; echo "rmig verify exit $rc (0 = every rule reproduced, 1 = at least one was not)"
   echo "$rc" > "$STATE/ruleset.verify_rc"
   grep -E '^verify: REPRODUCED' "$LOGS/rmig-6-verify.log" | tail -n1 > "$STATE/ruleset.verify_summary" || true
-  # the rules whose old events also gave a finding of another of the person's rules (a parent: Wazuh 5.0.0 gives a finding
-  # for every rule that matches): counted apart, never "the same alerts as on 4.x"
+  # the rules whose old events also gave a finding of another of the person's rules (a parent or a sibling the ruleset tool
+  # could not leave out): counted apart, never "the same alerts as on 4.x"
   python3 -I - "$w/verification.json" "$STATE/ruleset.verify_summary" <<'PY' 2>/dev/null || true
 import json, sys
 try:
@@ -2483,7 +2505,8 @@ ruleset_reports() { # ruleset_reports <work> [pending|on|off]: E17-cluster-deb C
   # the Wazuh 5.0.0 field names a decoder field can be mapped to, where the person finds them (the ruleset tool's copy is
   # inside the one-file tool, unpacked only while it runs)
   [ ! -s "${RMIG_DIR:-}/rmig/data/wcs-fields.csv" ] || cp -f "$RMIG_DIR/rmig/data/wcs-fields.csv" "$IMPORT_HOME/reports/wazuh-5.0.0-fields.csv"
-  # what the rules do differently on Wazuh 5.0.0 (parent rules' own findings, decoder fields not kept): for To do later
+  # what the rules do differently on Wazuh 5.0.0 (two findings for one event, the managers' different alert levels, decoder
+  # fields not kept): for To do later
   python3 "$HELPER" ruleset-notes "$w" "$IMPORT_HOME/ruleset-notes.json" > /dev/null 2>&1 || rm -f "$IMPORT_HOME/ruleset-notes.json"; }
 
 im_ruleset_sync() { # B12 (E24-events): before the agents come in, the manager uses the person's rules (its engine
