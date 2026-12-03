@@ -2118,24 +2118,25 @@ class AMixedPermissionKeepsTheOtherIndicesRules(unittest.TestCase):
 
 
 FLS_LINE = ("The indexer role %s now also reads your old Wazuh 4.x alerts, whose fields are under legacy.alert.* with their "
-            "Wazuh 4.x names, so its field-level security does not hide them there: add those fields (legacy.alert. and the "
-            "Wazuh 4.x name) to its field-level security on Wazuh 5.0.0 (the dashboard's Security > Roles).")
+            "Wazuh 4.x names, and its field-level security does not hide these there: ")
+FLS_END = ". Add them to its field-level security on Wazuh 5.0.0 (the dashboard's Security > Roles)."
 
 
 class RolesWithFieldLevelSecurityAreNamed(_ScreensLab):
     """The role audit before the old alerts are switched on lists the roles with field-level security on the finding
     streams: once the old alerts are on, they read them too, with their fields under legacy.alert.* and the Wazuh 4.x names,
     which their field-level security does not hide. It was only printed in the log. The switch stays; the import's To do
-    list names each such role."""
+    list names each such role, and the fields it leaves visible there."""
 
     def test_the_to_do_names_each_role(self):
         self.lab.set_world(lambda w: w["v5"].__setitem__("fls_roles", ["analyst_masked", "soc_no_ip"]))
         f, _ = self.export()
         rc, out = self.import_(f)
         rep = open(self.home5("report.md")).read()
-        todo = rep.split("## To do later", 1)[1].split("\n## ", 1)[0]
+        todo = re.sub(r"\s+", " ", rep.split("## To do later", 1)[1].split("\n## ", 1)[0])
         for r in ("analyst_masked", "soc_no_ip"):
             self.assertEqual(todo.count(FLS_LINE % r), 1, todo)
+        self.assertIn("~legacy.alert.data.srcip", todo)
 
     def test_without_such_a_role_nothing_is_said(self):
         """guard"""
@@ -2148,10 +2149,134 @@ class RolesWithFieldLevelSecurityAreNamed(_ScreensLab):
         self.addCleanup(shutil.rmtree, home, True)
         os.makedirs(os.path.join(home, "reports"))
         json.dump({"lose_modules": [], "gain_history": ["r1"], "dls": [],
-                   "fls_leak": [{"role": "r1", "fls": ["~data.x"]}, {"role": "r1", "fls": ["~data.y"]}]},
+                   "fls_leak": [{"role": "r1", "fls": ["~source.ip"]}, {"role": "r1", "fls": ["~message"]}]},
                   open(os.path.join(home, "reports", "role-audit.json"), "w"))
-        self.assertEqual(RP_B29.fls_todo(home), [FLS_LINE % "r1"])
+        lines = RP_B29.fls_todo(home)
+        self.assertEqual(len(lines), 1, lines)
+        self.assertTrue(lines[0].startswith(FLS_LINE % "r1") and lines[0].endswith(FLS_END), lines[0])
+        for x in ("~legacy.alert.data.srcip", "~legacy.alert.full_log"):
+            self.assertIn(x, lines[0])
         self.assertEqual(RP_B29.fls_todo(tempfile.gettempdir() + "/no-such-b32-home"), [])
+
+
+RP_B34 = helpers.load(os.path.join(SRC, "report.py"), "b34_report", extra_path=SRC)
+
+
+class OnlyTheFieldsNotHiddenYetAreNamed(unittest.TestCase):
+    """QA: the To do line about legacy.alert.* came for a role the import had already translated: its field-level security
+    held ~legacy.alert.data.srcip and ~legacy.alert.full_log beside ~source.ip, ~event.original and ~message, and the role
+    found no srcip in the old alerts. The line names only the fields not hidden yet, and is not given when none."""
+
+    QA = ["~event.original", "~legacy.alert.data.srcip", "~legacy.alert.full_log", "~message", "~source.ip"]
+
+    def lines(self, *fls):
+        home = tempfile.mkdtemp(prefix="b34-fls-")
+        self.addCleanup(shutil.rmtree, home, True)
+        os.makedirs(os.path.join(home, "reports"))
+        json.dump({"lose_modules": [], "gain_history": ["r"], "dls": [], "fls_leak": [{"role": "r", "fls": f} for f in fls]},
+                  open(os.path.join(home, "reports", "role-audit.json"), "w"))
+        return RP_B34.fls_todo(home)
+
+    def test_a_role_the_import_translated_needs_nothing(self):
+        self.assertEqual(self.lines(self.QA), [])
+
+    def test_a_field_still_visible_is_named_and_only_it(self):
+        got = self.lines(["~legacy.alert.data.srcip", "~source.ip", "~message"])
+        self.assertEqual(len(got), 1, got)
+        self.assertIn("~legacy.alert.full_log", got[0])
+        self.assertNotIn("srcip", got[0])
+
+    def test_a_role_written_on_wazuh_5_is_given_the_4x_names(self):
+        got = self.lines(["~source.ip"])
+        self.assertEqual(len(got), 1, got)
+        self.assertIn("~legacy.alert.data.srcip", got[0])
+
+    def test_an_include_list_hides_what_it_does_not_name(self):
+        self.assertEqual(self.lines(["source.ip", "@timestamp"]), [])
+
+    def test_a_wildcard_under_legacy_alert_hides_them_all(self):
+        self.assertEqual(self.lines(["~legacy.alert.*", "~source.ip", "~message"]), [])
+
+
+class AcceptingTheRoleLossSwitchesTheOldAlertsOn(_ScreensLab):
+    """QA: answering "switch the old alerts on anyway" (or ACCEPT_ROLE_LOSS=1) saved the answer and said "Going on", and the
+    same step refused again on every run: the accept flag went to the audit and not to the switch, which audits the roles
+    again. Accepted, the old alerts are switched on, and "To do later" names the roles that lost access."""
+
+    ROLE_LINE = ("The indexer role migtest_exact_security lost access to the Wazuh 5.0.0 modules when your old alerts were "
+                 "switched on, as you accepted: it names the finding streams by their exact names. To give it access again, "
+                 "add wazuh-findings-v5-legacy-4x and wazuh-findings-v5-cloud-services-legacy-4x to its index patterns")
+
+    def setUp(self):
+        super().setUp()
+        self.f, _ = self.export()
+        self.lab.set_world(lambda w: w["v5"].__setitem__("role_loss", ["migtest_exact_security"]))
+        rc, out = self.import_(self.f, ok=False)
+        self.assertEqual(rc, 3, out)
+        self.assertNotIn("alias", self.v5())
+
+    def todo(self):
+        rep = open(self.home5("report.md")).read()
+        return re.sub(r"\s+", " ", rep.split("## To do later", 1)[1].split("\n## ", 1)[0])
+
+    def test_the_answer_saved_as_accept_switches_them_on_and_names_the_roles(self):
+        dec = self.home5("decisions.json")
+        d = json.load(open(dec))
+        d["history-roles"][0]["action"] = "accept"
+        json.dump(d, open(dec, "w"))
+        rc, out = self.lab.import_(self.f, "--passphrase-file", self.pf)
+        self.assertEqual(rc, 0, out)
+        self.assertTrue(self.v5().get("alias"))
+        self.assertIn(self.ROLE_LINE, self.todo())
+
+    def test_accept_role_loss_1_does_the_same(self):
+        rc, out = self.lab.import_(self.f, "--passphrase-file", self.pf, ACCEPT_ROLE_LOSS="1")
+        self.assertEqual(rc, 0, out)
+        self.assertTrue(self.v5().get("alias"))
+        self.assertIn(self.ROLE_LINE, self.todo())
+
+    def test_not_accepted_it_still_stops(self):
+        """guard"""
+        rc, out = self.lab.import_(self.f, "--passphrase-file", self.pf)
+        self.assertEqual(rc, 3, out)
+        self.assertNotIn("alias", self.v5())
+
+    def test_the_real_switch_takes_the_flag(self):
+        HL = helpers.load(os.path.join(SRC, "history_load.py"), "history_load_b34", extra_path=SRC)
+        roles = {"migtest_exact_security": {"index_permissions": [{"index_patterns": ["wazuh-findings-v5-security"], "allowed_actions": ["read"]}]}}
+        sd = tempfile.mkdtemp(prefix="b34-on-")
+        self.addCleanup(shutil.rmtree, sd, True)
+        a = types.SimpleNamespace(accept_role_loss=True, remove_bundle=False, state_dir=sd, json_out=None)
+        with mock.patch.object(HL, "cmd_prove", lambda *x: 0), mock.patch.object(HL, "alias_actions", lambda *x: []), \
+                mock.patch.object(HL, "count", lambda *x: 0):
+            b = types.SimpleNamespace(total=lambda: 0, man={"indices": {}}, skipped=[])
+            rc, out = quiet(HL.cmd_on, lambda m, p, body=None, timeout=600: (200, roles), a, b)
+        self.assertEqual(rc, 0, out)
+        self.assertIn("migtest_exact_security", out)
+
+    def test_migrate_passes_it_to_the_switch(self):
+        t = open(os.path.join(SRC, "migrate.sh")).read()
+        body = t[t.index("im_alerts_on() {"):t.index("\n  # the dashboards loaded before the old alerts")]
+        self.assertIn("hload on $acc", body)
+
+
+class AdvancedSettingsInTheImportToDo(_ScreensLab):
+    """The dashboard's Advanced settings are not carried: the import's "To do later" names those changed on Wazuh 4.x."""
+
+    def test_named_in_to_do_later(self):
+        self.lab.set_world(lambda w: w["v4"].__setitem__("advanced_settings", {"buildNum": 1, "dateFormat:tz": "Europe/Madrid",
+                                                                                "discover:sampleSize": 1000}))
+        f, _ = self.export()
+        self.import_(f)
+        todo = re.sub(r"\s+", " ", open(self.home5("report.md")).read().split("## To do later", 1)[1].split("\n## ", 1)[0])
+        self.assertIn("Your Wazuh 4.x dashboard's Advanced settings are not carried: dateFormat:tz, discover:sampleSize. Set them "
+                      "again on Wazuh 5.0.0 if you need them (Dashboards Management > Advanced settings).", todo)
+
+    def test_none_changed_nothing_said(self):
+        """guard"""
+        f, _ = self.export()
+        self.import_(f)
+        self.assertNotIn("Advanced settings", open(self.home5("report.md")).read())
 
 
 class AnAgentRemovedOn4xIsNamed(unittest.TestCase):

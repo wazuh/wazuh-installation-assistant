@@ -889,7 +889,7 @@ def cmd_groups(a):
     into the group folder; the post-upgrade pass deletes the files it lists."""
     d = read_decisions(a.decisions)
     versions = json.load(open(a.versions_file)) if a.versions_file else json.loads(a.versions) if a.versions else {}
-    plan, left, open_all = [], [], []
+    plan, left, open_all, ncs = [], [], [], {}
     for g in group_dirs(a.groups):
         if a.phase == "post-upgrade":
             # an agent that never connected runs nothing that could refuse the cleaned file, so it does
@@ -903,6 +903,7 @@ def cmd_groups(a):
                 continue
             if nc:
                 print("group %s: never-connected agent(s) %s do not hold the post-upgrade pass back" % (g, nc))
+                ncs[g] = len(nc)
         _, out, open_ = two_pass(cleaner_args(a.groups, g, a.phase), d, "groups-" + a.phase, a.work, "%s-%s" % (a.phase, g), group=g)
         if open_:
             open_all += ["%s:%s" % (g, i) for i in open_]
@@ -965,8 +966,36 @@ def cmd_groups(a):
                     os.unlink(p)
         if a.phase == "post-upgrade" and not a.dry_run and not any(k == "upload" for k, _ in actions):
             record_upload(a.work, g, None, src, a.phase)      # E18: done for this group, with no agent.conf to send
+    if a.phase == "post-upgrade" and not a.dry_run:
+        record_never_connected(a.work, {g: {"never_connected": ncs[g], "removed": [os.path.basename(v) for k, v in acts if k == "delete"]}
+                                        for g, acts in ((x["group"], x["actions"]) for x in result["applied"])
+                                        if ncs.get(g) and any(k == "delete" for k, _ in acts)},
+                               [x["group"] for x in result["applied"]] + result["left"])
     print(json.dumps(result))
     return 0
+
+
+NEVER_CONNECTED = "never-connected.json"
+
+
+def record_never_connected(work, now, seen):
+    """The groups whose Wazuh 4.x-only files the post-upgrade pass removed while agents that never connected are in them
+    (they do not hold the pass back): WORK/never-connected.json, {group: {"never_connected": count, "removed": [files]}},
+    for the agent upgrade's "To do later". A group this run passed or kept is replaced by what this run found."""
+    p = os.path.join(work, NEVER_CONNECTED)
+    try:
+        d = json.load(open(p))
+        d = d if isinstance(d, dict) else {}
+    except (OSError, ValueError):
+        d = {}
+    for g in seen:
+        d.pop(g, None)
+    d.update(now)
+    os.makedirs(work, exist_ok=True)
+    tmp = p + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump(d, f, indent=1, sort_keys=True)
+    os.replace(tmp, p)
 
 
 UPLOADED = "uploaded.json"

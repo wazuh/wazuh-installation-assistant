@@ -1600,3 +1600,145 @@ class CodeOthersCanChangeIsNotRun(unittest.TestCase):
         self.assertEqual(rc, 0, out)
         self.assertIn("V4_INSTALL_FILES_TAR=" + self.copies, out)
         self.assertIn("uses a copy of it that only root can change", out)
+
+
+class RedIndicesAndAStoppedDashboardAreFoundBeforeTheStop(_ScreensLab):
+    """QA: a red cluster (one index the export does not read, its shard not placed) and a stopped dashboard passed the
+    checks; the export stopped Wazuh 4.x, then failed at the alerts step (after waiting for the whole cluster, with "run
+    the same command in a minute") or at the dashboards step. Both are refused now while Wazuh 4.x still runs, and only the
+    indices the export copies count."""
+
+    def red(self, *names):
+        self.lab.set_world(lambda w: w["v4"].__setitem__("red_indices", list(names)))
+
+    def test_a_red_index_the_export_copies_is_named_and_nothing_is_stopped(self):
+        self.red("wazuh-alerts-4.x-2026.11.26")
+        rc, out = self.lab.export("--passphrase-file", self.pf)
+        self.assertEqual(rc, 2, out)
+        self.assertIn("the Wazuh 4.x indexer answers, but these indices the export copies are red: wazuh-alerts-4.x-2026.11.26", out)
+        self.assertIn("fix them on the Wazuh 4.x indexer first", out)
+        self.assertNotIn("in a minute", out)
+        self.assertIn("Wazuh 4.x still runs", out)
+        self.assertEqual(self.stopped4(), [])
+        self.assertIn("_cluster/health/wazuh-alerts-4.x-*,wazuh-archives-4.x-*", self.calls4())
+
+    def test_a_red_index_the_export_does_not_copy_does_not_stop_it(self):
+        self.red("migtest-red")
+        f, out = self.export()
+        self.assertTrue(os.path.isfile(f))
+        self.assertNotIn("red", " ".join(l for l in out.splitlines() if "indices" in l))
+
+    def test_only_the_parts_asked_for_count(self):
+        """guard: an archive index red does not stop an export without the archives"""
+        self.red("wazuh-archives-4.x-2026.11.26")
+        rc, out = self.lab.export("--passphrase-file", self.pf, "--only", "agents,alerts")
+        self.assertEqual(rc, 0, out)
+
+    def test_a_stopped_dashboard_is_refused_with_its_address_and_the_way_round(self):
+        with open(os.path.join(self.lab.v4root, "fake", "stopped"), "a") as f:
+            f.write("wazuh-dashboard\n")
+        rc, out = self.lab.export("--passphrase-file", self.pf)
+        self.assertEqual(rc, 2, out)
+        self.assertIn("the Wazuh 4.x dashboard at https://127.0.0.1:443 does not answer", out)
+        self.assertIn("sudo systemctl start wazuh-dashboard", out)
+        self.assertIn("run the same command with --only agents,users,settings,ruleset,alerts,archives", out)
+        self.assertEqual(self.stopped4(), ["wazuh-dashboard"])          # the manager and Filebeat still run
+
+    def test_a_stopped_dashboard_does_not_stop_an_export_without_the_dashboards(self):
+        """guard"""
+        with open(os.path.join(self.lab.v4root, "fake", "stopped"), "a") as f:
+            f.write("wazuh-dashboard\n")
+        rc, out = self.lab.export("--passphrase-file", self.pf, "--only", "agents,users,settings,ruleset,alerts,archives")
+        self.assertEqual(rc, 0, out)
+
+
+class TheCopyWaitsOnlyForTheIndicesItReads(unittest.TestCase):
+    """idx_ready: the health of the indices a step reads when it names them, not of the whole cluster; a red end names the
+    red indices and says they must be fixed first (it said "run the same command in a minute")."""
+
+    def run_(self, code):
+        sh = helpers.Shell(os.path.join(SRC, "migrate.sh"), stop_marker="###### main\n")
+        self.addCleanup(sh.close)
+        lib = open(sh.lib).read()
+        open(sh.lib, "w").write("set -- __step\n" + lib)
+        return sh.run('IDX_WAIT_SECS=10; IDX_WAIT_STEP=0\n'
+                      'idx9() { case "$2" in /_cluster/health) echo \'{"status":"red"}\';;\n'
+                      '  "/_cluster/health/wazuh-alerts-4.x-*") echo \'{"status":"green"}\';;\n'
+                      '  "/_cluster/health/wazuh-archives-4.x-*") echo \'{"status":"red"}\';;\n'
+                      '  /_cat/indices/wazuh-archives-4.x-*\\?health=red*) echo wazuh-archives-4.x-2026.11.26;;\n'
+                      '  /_cat/indices\\?health=red*) printf "migtest-red\\nwazuh-archives-4.x-2026.11.26\\n";; esac; }\n' + code)
+
+    def test_the_indices_it_reads_green_is_enough(self):
+        rc, out = self.run_('idx_ready idx9 "wazuh-alerts-4.x-*"; echo "rc=$?"')
+        self.assertIn("rc=0", out)
+
+    def test_a_red_index_it_reads_is_named(self):
+        rc, out = self.run_('idx_ready idx9 "wazuh-archives-4.x-*"; echo "rc=$?"')
+        self.assertIn("rc=1", out)
+        self.assertIn("the indexer answers, but these indices are red: wazuh-archives-4.x-2026.11.26: nothing is lost, but a red "
+                      "index stays red until its shards are placed again: fix them on the indexer first", out)
+        self.assertNotIn("in a minute", out)
+
+    def test_the_whole_cluster_names_every_red_index(self):
+        rc, out = self.run_('idx_ready idx9; echo "rc=$?"')
+        self.assertIn("these indices are red: migtest-red, wazuh-archives-4.x-2026.11.26", out)
+
+    def test_the_copy_names_its_indices(self):
+        t = open(os.path.join(SRC, "migrate.sh")).read()
+        body = t[t.index("dump_indices() {"):t.index("\nsettle() {")]
+        self.assertIn('idx_ready idx4 "$1"', body)
+
+
+class AdvancedSettingsAreNamedNotCarried(_ScreensLab):
+    """QA: the dashboard's Advanced settings (saved-object type config: dateFormat:tz, discover:sampleSize) were lost
+    without a word. They are not carried; the export and the import name the ones changed on Wazuh 4.x."""
+
+    SETTINGS = {"buildNum": 41411, "defaultIndex": "wazuh-alerts-*", "defaultRoute": "/app/wz-home",
+                "dateFormat:tz": "Europe/Madrid", "discover:sampleSize": 1000}
+    LINE = "Your dashboard's Advanced settings are not carried: dateFormat:tz, discover:sampleSize."
+
+    def test_the_export_report_and_its_to_do_name_them(self):
+        self.lab.set_world(lambda w: w["v4"].__setitem__("advanced_settings", self.SETTINGS))
+        f, out = self.export()
+        self.assertIn(self.LINE, out)
+        rep = open(sorted(__import__("glob").glob(os.path.join(self.lab.home(self.lab.v4root), "export-*", "report.md")))[-1]).read()
+        self.assertIn(self.LINE, rep)
+        self.assertIn("not carried: the Advanced settings changed on Wazuh 4.x (dateFormat:tz, discover:sampleSize)", rep)
+
+    def test_none_changed_nothing_said(self):
+        """guard"""
+        self.lab.set_world(lambda w: w["v4"].__setitem__("advanced_settings", {"buildNum": 41411, "defaultIndex": "x"}))
+        f, out = self.export()
+        self.assertNotIn("Advanced settings", out)
+
+    def test_the_helper_names_the_changed_ones(self):
+        H = helpers.load(os.path.join(SRC, "mig_helper.py"), "mig_helper_b34_adv", extra_path=SRC)
+        t = tempfile.mkdtemp(prefix="b34-adv-")
+        self.addCleanup(shutil.rmtree, t, True)
+        calls = []
+
+        def http(method, url, **k):
+            calls.append(url)
+            if url.endswith("/api/saved_objects/_export"):
+                return 200, b'{"type": "dashboard", "id": "d-1", "attributes": {}}\n{"exportedCount": 1}\n'
+            return 200, json.dumps({"saved_objects": [{"type": "config", "id": "2.19.1", "attributes": self.SETTINGS}]}).encode()
+        with mock.patch.object(H, "http", http), mock.patch.dict(os.environ, {"V4_INDEXER_ADMIN_PASSWORD": "x"}):
+            quiet(H.export_saved_objects, os.path.join(t, "saved-objects.ndjson"))
+        self.assertTrue(any("/api/saved_objects/_find?type=config" in c for c in calls), calls)
+        self.assertEqual(json.load(open(os.path.join(t, "advanced-settings-4x.json"))), {"settings": ["dateFormat:tz", "discover:sampleSize"]})
+
+
+class TheGuideSaysWhatTheExportChecksAndLeaves(unittest.TestCase):
+    """The guide says what the export now checks before Wazuh 4.x is stopped, and that the Advanced settings are not
+    carried."""
+
+    def test_the_export_page(self):
+        t = guide("export")
+        self.assertIn("the health of the alert and archive indices it copies, and, when your dashboards are exported, that the "
+                      "dashboard answers", t)
+        self.assertIn("A red index the export does not copy does not stop it.", t)
+        self.assertIn("`sudo systemctl start wazuh-dashboard`", t)
+
+    def test_what_is_not_carried(self):
+        t = guide("before-you-start")
+        self.assertIn("the dashboard's Advanced settings (Dashboards Management > Advanced settings", t)

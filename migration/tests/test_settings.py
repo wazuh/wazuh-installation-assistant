@@ -1895,3 +1895,99 @@ class TemporaryFilesFollowNoLink(unittest.TestCase):
         SS_B29._place(src, dst, {"uid": st.st_uid, "gid": st.st_gid, "mode": 0o640})
         self.check(dst, "<agent_config/>\n")
         self.assertEqual(os.stat(dst).st_mode & 0o777, 0o640)
+
+
+def report_applied_v4(t, report_md, decisions, v4):
+    """report_applied as the import calls it, with the 4.x settings folder."""
+    text = open(os.path.join(SRC, "migrate.sh")).read()
+    fn = text[text.index("report_applied() {"):text.index("\nim_settings() {")]
+    out = os.path.join(t, "copy-v4.md")
+    dec = os.path.join(t, "decisions-applied.json")
+    with open(dec, "w") as f:
+        json.dump(decisions, f)
+    p = subprocess.run(["bash", "-c", fn + "\nreport_applied \"$1\" \"$2\" \"$3\"", "x", report_md, out, v4], stdout=subprocess.PIPE,
+                       stderr=subprocess.STDOUT, env=dict(os.environ, BUNDLE_DIR=t, MIGRATION_DECISIONS=dec))
+    if not os.path.exists(out):
+        raise AssertionError(p.stdout.decode())
+    with open(out) as f:
+        return f.read()
+
+
+class AnotherApiPortIsSaidForTheScripts(unittest.TestCase):
+    """QA: the settings report said "nothing" to do for a Wazuh 4.x Server API on port 55001, while every script or
+    integration that called it there has to use 55000 now. The row's last column says so, and so does "To do later"."""
+
+    setUp = TheApiPortStaysAsInstalled.setUp
+    run_stage = TheApiPortStaysAsInstalled.run_stage
+
+    ROW = ("| api.yaml: port | not carried: Wazuh 5.0.0 keeps the value its install wrote | scripts or integrations that called the "
+           "Wazuh 4.x Server API on port 55001 now use port 55000: change them |")
+
+    def test_the_row_says_what_changes_for_the_scripts(self):
+        cand, d = self.run_stage(55001)
+        text = report_applied_v4(self.t, os.path.join(cand, "report.md"), d, self.v4)
+        self.assertEqual([l for l in text.splitlines() if l.startswith("| api.yaml: port ")], [self.ROW])
+
+    def test_the_same_port_stays_nothing(self):
+        """guard"""
+        cand, d = self.run_stage(55000)
+        text = report_applied_v4(self.t, os.path.join(cand, "report.md"), d, self.v4)
+        for l in text.splitlines():
+            if l.startswith("| api.yaml: port "):
+                self.assertTrue(l.endswith("| nothing |"), l)
+
+    def test_to_do_later_says_it_once(self):
+        RP = helpers.load(os.path.join(SRC, "report.py"), "b34_report_port", extra_path=SRC)
+        home = os.path.join(self.t, "home")
+        os.makedirs(os.path.join(home, "reports"))
+        for n in ("settings-report-master.md", "settings-report-worker.md"):
+            with open(os.path.join(home, "reports", n), "w") as f:
+                f.write("| 4.x setting | What happened | What to do |\n|---|---|---|\n" + self.ROW + "\n")
+        self.assertEqual(RP.port_todo(home), ["Scripts or integrations that called the Wazuh 4.x Server API on port 55001 now "
+                                              "use port 55000: change them."])
+
+
+class NeverConnectedAgentsInACleanedGroupAreSaid(unittest.TestCase):
+    """QA: agents that never connected do not hold back a group's post-upgrade pass, so the pass removed the Wazuh 4.x-only
+    files of default (the rootcheck files) although 6,000 such agents are in it. That stays, and is said: the agent
+    upgrade's "To do later" names each such group with the count, and says to install such an agent as Wazuh 5.0.0."""
+
+    AGENTS = [{"id": "000", "group": []}, {"id": "001", "status": "never_connected", "group": ["default"]},
+              {"id": "003", "status": "never_connected", "group": ["default"]},
+              {"id": "002", "version": "Wazuh v5.0.0", "status": "active", "group": ["default", "acme-web"]}]
+
+    def run_pass(self, mod_ss, agents=None):
+        t = tempfile.mkdtemp(prefix="b34-groups-")
+        self.addCleanup(shutil.rmtree, t, True)
+        g = os.path.join(t, "groups4")
+        shutil.copytree(os.path.join(FX, "groups"), g)
+        shared = os.path.join(t, "shared")
+        shutil.copytree(os.path.join(FX, "groups"), shared)
+        v = json.dumps(H.group_versions_of(agents or self.AGENTS))
+        with mock.patch.object(mod_ss, "upload_group_conf", lambda *x: (200, {"error": 0})):
+            rc, out = quiet(mod_ss.main, ["groups", "--phase", "post-upgrade", "--groups", g, "--decisions", os.path.join(t, "d.json"),
+                                          "--work", os.path.join(t, "w"), "--shared", shared, "--versions", v])
+        self.assertEqual(rc, 0, out)
+        return t, shared
+
+    def test_the_group_and_its_count_are_recorded_and_said(self):
+        t, shared = self.run_pass(SS)
+        self.assertFalse(os.path.exists(os.path.join(shared, "default", "rootkit_files.txt")))    # the pass still runs
+        rec = json.load(open(os.path.join(t, "w", "never-connected.json")))
+        self.assertEqual(list(rec), ["default"])
+        self.assertEqual(rec["default"]["never_connected"], 2)
+        self.assertIn("rootkit_files.txt", rec["default"]["removed"])
+        RP = helpers.load(os.path.join(SRC, "report.py"), "b34_report_nc", extra_path=SRC)
+        home = os.path.join(t, "home")
+        os.makedirs(home)
+        os.rename(os.path.join(t, "w"), os.path.join(home, "groups-post"))
+        lines = RP.never_connected_todo(home)
+        self.assertEqual(len(lines), 1, lines)
+        self.assertIn("The Wazuh 4.x-only files of the group default were removed for the Wazuh 5.0.0 agents, although agents "
+                      "that never connected are in it (default: 2 agents that never connected, %d files removed)" % len(rec["default"]["removed"]), lines[0])
+        self.assertIn("connects later as a Wazuh 4.x agent gets its group without those files: install it as a Wazuh 5.0.0 agent", lines[0])
+
+    def test_a_group_without_never_connected_agents_is_not_said(self):
+        """guard"""
+        t, _ = self.run_pass(SS, [{"id": "002", "version": "Wazuh v5.0.0", "status": "active", "group": ["default"]}])
+        self.assertEqual(json.load(open(os.path.join(t, "w", "never-connected.json"))), {})

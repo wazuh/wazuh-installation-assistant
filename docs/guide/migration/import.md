@@ -277,7 +277,8 @@ question: someone who knows Wazuh 5.0.0 then names that integration in the decis
 how), and runs the same command again.
 
 A recommended answer can be "stop here", for example when indexer roles would lose access to your old alerts. Then
-the run stops with one line that says what to fix.
+the run stops with one line that says what to fix. To switch the old alerts on anyway, run it with `--ask` and choose
+that answer: "To do later" then names the roles that lost access, and how to give it back.
 
 ## Stop and go on
 

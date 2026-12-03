@@ -63,8 +63,23 @@ url=""; quiet=""; prev=""; for a in "$@"; do case "$a" in http*) url="$a";; esac
 # a Wazuh 5.0.0 password changed since the install: its login (the HTTP code only) answers 401
 if [ -n "${FAKE_V5_PW_REFUSED:-}" ] && [[ " $* " == *" -w "* ]] && [[ "$url" == *"$FAKE_V5_PW_REFUSED"* ]]; then printf 401; exit 0; fi
 [ -z "$quiet" ] || exit 0
+# a red index ("red_indices" of the world's side; Wazuh 5.0.0's indexer is called with --cacert, 4.x's with -k): the
+# health of the whole cluster, or of the indices named in the path, is red when one of them is; health=red lists them
+side=v4; [[ " $* " != *" --cacert "* ]] || side=v5
 case "$url" in
-  *_cluster/health*) echo '{"status":"green"}';;
+  *_cluster/health*|*"health=red"*) python3 -I - "$WM_WORLD" "$side" "$url" <<'PY'
+import fnmatch, json, re, sys, urllib.parse
+w = json.load(open(sys.argv[1])); red = (w.get(sys.argv[2]) or {}).get("red_indices") or []
+u = urllib.parse.urlsplit(sys.argv[3]).path
+m = re.match(r"^/(?:_cluster/health|_cat/indices)/(.+)$", u)
+pats = urllib.parse.unquote(m.group(1)).split(",") if m else ["*"]
+hit = sorted(i for i in red if any(fnmatch.fnmatchcase(i, p) for p in pats))
+if "health=red" in sys.argv[3]:
+    print("\n".join(hit))
+else:
+    print(json.dumps({"status": "red" if hit else "green"}))
+PY
+  ;;
   *"_cat/indices/wazuh-alerts-4.x-*,wazuh-archives-4.x-*"*) echo 1048576;;
   *"_cat/indices/wazuh-archives-4.x-*"*) python3 -I -c 'import json,sys; w=json.load(open(sys.argv[1])); [print(i) for i in sorted(w["v4"]["indices"]) if i.startswith("wazuh-archives-")]' "$WM_WORLD";;
   *security/user/authenticate*) echo eyFAKETOKEN;;
@@ -226,11 +241,17 @@ elif cmd == "prove":
 elif cmd == "audit-roles":
     if v5.get("role_loss") and not flag("--accept-role-loss"):
         json.dump({"roles": v5["role_loss"]}, open(arg("--json"), "w")); print("ROLE LOSS: %s" % v5["role_loss"]); sys.exit(3)
-    if arg("--json"):      # as the real audit: what it found, written whole (v5 "fls_roles": roles with field-level security)
-        json.dump({"lose_modules": [], "gain_history": [], "dls": [],
-                   "fls_leak": [{"role": r, "fls": ["~data.secret"]} for r in v5.get("fls_roles", [])]}, open(arg("--json"), "w"))
-    print("role audit: no role loses access")
+    if arg("--json"):      # as the real audit: what it found, written whole (v5 "fls_roles": roles with field-level security,
+        # a list of names (their field-level security hides source.ip) or {name: field-level security})
+        fr = v5.get("fls_roles", [])
+        fr = fr if isinstance(fr, dict) else {r: ["~source.ip"] for r in fr}
+        json.dump({"lose_modules": list(v5.get("role_loss") or []), "gain_history": [], "dls": [],
+                   "fls_leak": [{"role": r, "fls": f} for r, f in sorted(fr.items())]}, open(arg("--json"), "w"))
+    print("role audit: %s" % ("roles that lose access, accepted: %s" % v5["role_loss"] if v5.get("role_loss") else "no role loses access"))
 elif cmd == "on":
+    if v5.get("role_loss") and not flag("--accept-role-loss"):     # as the real one: the switch audits the roles again
+        print("REFUSE: fix or accept the exact-name roles (--accept-role-loss) before switching the history on")
+        sys.exit("a role would lose every module: not switching the history on (fix it, or --accept-role-loss)")
     v5["alias"] = True; save(w); print("aliases on")
 ''',
     "load_unchanged.py": COMMON + r'''
@@ -412,6 +433,17 @@ import subprocess
 if sys.argv[1] == "groups":
     w = world(); w["v5"].setdefault("group_passes", []).append(arg("--phase")); save(w)
     print("groups %s: %d group folder(s) checked; nothing a 4.x agent or the 5.x API refuses" % (arg("--phase"), len(os.listdir(arg("--groups")))))
+    if arg("--phase") == "post-upgrade" and arg("--versions-file"):
+        # as the real pass: a group whose agents below 5.0 all never connected is passed, its Wazuh 4.x-only files (here:
+        # every file but agent.conf) removed, and recorded in never-connected.json for the agent upgrade's To do
+        vs, rec = json.load(open(arg("--versions-file"))), {}
+        for g in sorted(os.listdir(arg("--groups"))):
+            a = vs.get(g) or {}
+            nc = [i for i, v in a.items() if v == "never_connected"]
+            if nc and len(nc) == len(a):
+                rec[g] = {"never_connected": len(nc), "removed": sorted(f for f in os.listdir(os.path.join(arg("--groups"), g)) if f != "agent.conf")}
+        os.makedirs(arg("--work"), exist_ok=True)
+        json.dump(rec, open(os.path.join(arg("--work"), "never-connected.json"), "w"))
     sys.exit(0)
 sys.exit(subprocess.run([sys.executable, os.path.join(os.environ["WM_REAL_SRC"], "settings_stage.py")] + sys.argv[1:]).returncode)
 '''
@@ -422,7 +454,14 @@ REAL = os.environ["WM_REAL_HELPER"]
 cmd, rest = sys.argv[1], sys.argv[2:]
 w = world()
 if cmd == "export-saved-objects":
+    stp = os.path.join(os.environ.get("WM_ROOT", ""), "fake", "stopped")
+    if os.path.exists(stp) and "wazuh-dashboard" in open(stp).read().split():     # as the real helper on a stopped dashboard
+        sys.exit("saved objects export failed: HTTP 0 b'<urlopen error [Errno 111] Connection refused>'")
     objs = w["v4"]["saved_objects"]
+    # as the real helper: the names of the Advanced settings changed on Wazuh 4.x (those the product writes left out)
+    adv = w["v4"].get("advanced_settings") or {}
+    json.dump({"settings": sorted(k for k in adv if k not in ("buildNum", "defaultRoute", "defaultIndex"))},
+              open(os.path.join(os.path.dirname(rest[0]), "advanced-settings-4x.json"), "w"))
     open(rest[0], "w").write("".join(json.dumps(o) + "\n" for o in objs) + json.dumps({"exportedCount": len(objs)}) + "\n")
     print("export-saved-objects: %d object(s)" % len(objs))
 elif cmd == "import-saved-objects":
@@ -517,6 +556,10 @@ elif cmd == "login-check":           # a 4.x password checked before the stop: t
     want =w["v4"].get("api_password" if api else "admin_password") or ("fake-v4-api-password" if api else "fake-v4-admin-password")
     got = os.environ.get("V4_API_PASSWORD" if api else "V4_INDEXER_ADMIN_PASSWORD")
     print("login-check %s: HTTP %s" % (rest[0], 200 if got == want else 401)); sys.exit(0 if got == want else 1)
+elif cmd == "dash4-probe":           # the Wazuh 4.x dashboard answers unless it was stopped on this host
+    stp = os.path.join(os.environ.get("WM_ROOT", ""), "fake", "stopped")
+    up = not (os.path.exists(stp) and "wazuh-dashboard" in open(stp).read().split())
+    print("dash4-probe: %s answers HTTP %s" % (rest[0], 401 if up else "nothing")); sys.exit(0 if up else 1)
 elif cmd == "dash-probe":            # B2: a dashboard answers only at the 5.x dashboard's address
     a = w["v5"].get("dashboard_addr")
     print("dash-probe: %s answers HTTP %s" % (rest[0], 401 if a and "//%s:" % a in rest[0] else "nothing"))

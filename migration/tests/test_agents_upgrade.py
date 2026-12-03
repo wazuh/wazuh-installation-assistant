@@ -1910,6 +1910,10 @@ class ALargeFleetEndsWithItsVerdicts(_ScreensLab):
         self.assertEqual(lines[i + 1], "To do later:")
         self.assertTrue(lines[i + 2].startswith("  1. 001 (web-01) uses the name mgr2.acme.lab: "), lines[i + 2])
         self.assertNotIn("STEP STOPPED", open(os.path.join(self.home5(), "results", "agents.groups_post.log")).read())
+        # the pass removed default's Wazuh 4.x-only files although 6,000 agents that never connected are in it: said once
+        said = [l for l in lines if "The Wazuh 4.x-only files of the group default were removed" in l]
+        self.assertEqual(len(said), 1, out)
+        self.assertIn("(default: 6,000 agents that never connected,", said[0])
 
     def test_the_long_output_has_each_agents_verdict(self):
         rc, out = self.lab.import_("--upgrade-agents", FAKE_UPGRADE_FAIL="002", FAKE_NEVER="003", **self.big())

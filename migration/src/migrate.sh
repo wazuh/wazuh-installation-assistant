@@ -316,17 +316,24 @@ idx4() { local m=$1 p=$2; shift 2
 idx5pw() { v5env "$IDXETC/export/credentials.env" WAZUH_INDEXER_ADMIN_PASSWORD; }
 idx5() { local m=$1 p=$2; shift 2; curl -sS --cacert "$IDXETC/certs/root-ca.pem" -K <(curl_user "admin:$(idx5pw)") -X "$m" "https://$(idxhost):9200$p" -H 'Content-Type: application/json' "$@"; }
 api5pw() { v5env $V5ETC/export/credentials.env WAZUH_MANAGER_API_PASSWORD; }
-idx_status() { "$1" GET /_cluster/health 2>/dev/null | python3 -I -c 'import json,sys
+idx_status() { # idx_status <idx4|idx5> [INDICES[?QUERY]]: the health of the whole cluster, or of these indices only
+  "$1" GET "/_cluster/health${2:+/$2}" 2>/dev/null | python3 -I -c 'import json,sys
 try: print(json.load(sys.stdin).get("status") or "")
 except Exception: print("")' || true; }
-idx_ready() { # idx_ready <idx4|idx5>: 0 once the indexer answers green or yellow (waits up to IDX_WAIT_SECS); 1, in plain words, when not
-  local i st="" n=$(( (${IDX_WAIT_SECS:-300} + 4) / 5 )) said=""
+red_indices() { # red_indices <idx4|idx5> [INDICES]: the red ones among them (all of the cluster's without), comma separated
+  "$1" GET "/_cat/indices${2:+/$2}?health=red&h=index&expand_wildcards=all" 2>/dev/null | awk 'NF {print $1}' | grep -v '^[{[]' | sort | paste -sd, - | sed 's/,/, /g' || true; }
+idx_ready() { # idx_ready <idx4|idx5> [INDICES]: 0 once the indexer answers green or yellow, for these indices only when given
+  # (an index the step does not read, red, does not hold it back); waits up to IDX_WAIT_SECS; 1, in plain words, when not
+  local i st="" n=$(( (${IDX_WAIT_SECS:-300} + 4) / 5 )) said="" red
   for i in $(seq 1 "$n"); do
-    st=$(idx_status "$1")
+    st=$(idx_status "$1" "${2:-}")
     case "$st" in green|yellow) [ -z "$said" ] || echo "the indexer answers (cluster $st): going on"; return 0;; esac
     if [ -z "$said" ]; then said=1; echo "the indexer is not answering yet${st:+ (cluster $st)}: waiting for it, up to ${IDX_WAIT_SECS:-300} s"; fi
     [ "$i" = "$n" ] || sleep "${IDX_WAIT_STEP:-5}"
   done
+  if [ "$st" = red ]; then   # a red index does not turn green by waiting: named, to be fixed first
+    red=$(red_indices "$1" "${2:-}"); if [ -n "$red" ]; then red="these indices are red: $red"; else red="some indices are red"; fi
+    echo "the indexer answers, but $red: nothing is lost, but a red index stays red until its shards are placed again: fix them on the indexer first (GET _cluster/allocation/explain says why), then run the same command again"; return 1; fi
   echo "the indexer is not answering${st:+ (cluster $st)}: nothing is lost; run the same command in a minute"; return 1; }
 wait_api5() { local i; for i in $(seq 1 "${1:-60}"); do curl -sk -o /dev/null -m 5 https://localhost:55000/ && return 0; sleep "${API5_WAIT_STEP:-3}"; done; return 1; }
 wait_clusterd() { # after a manager restart "ready" also means the cluster daemon answers
@@ -766,7 +773,7 @@ cl_settings_done() { # what the settings part loaded, per manager
   local t from words="" rep m5 left; m5=$(m5_name); mkdir -p "$IMPORT_HOME/reports"
   for t in $(managers5); do
     from=$(pair_of "$t"); rep="$BUNDLE_DIR/settings/candidate/report.md"; [ "$t" = "$m5" ] || rep="$BUNDLE_DIR/settings/nodes/$t/candidate/report.md"
-    [ ! -s "$rep" ] || report_applied "$rep" "$IMPORT_HOME/reports/settings-report-$t.md"
+    [ ! -s "$rep" ] || report_applied "$rep" "$IMPORT_HOME/reports/settings-report-$t.md" "$([ "$MATCH" != 1 ] || echo "$BUNDLE_DIR/settings/src/$t")"
     words+="${words:+; }$t $(if [ -e "$STATE/settings.same.$t" ]; then echo "unchanged, not applied again"; elif [ -n "$from" ]; then echo "from $from"; else echo "kept as installed"; fi)"
   done
   left=$(python3 -I -c 'import json,sys; print("; ".join(l.replace("decided by the tool: ", "") for l in json.load(open(sys.argv[1])).get("said", []) if "not loaded" in l))' "$STATE/match.json")
@@ -1143,11 +1150,14 @@ ex_dashboards() {
     part_note dashboards 0 "the dashboard's address is not known (no config.yml of the installation assistant names it): export again with DASHBOARD4_URL=https://ADDRESS"; return 0; fi
   mkdir -p "$BUNDLE_DIR/dashboard"
   python3 "$HELPER" export-saved-objects "$BUNDLE_DIR/dashboard/saved-objects.ndjson"
-  local n; n=$(python3 -I -c 'import json,sys; print(sum(1 for l in open(sys.argv[1]) if l.strip() and "type" in json.loads(l) and json.loads(l)["type"] in ("dashboard","visualization","search")))' "$BUNDLE_DIR/dashboard/saved-objects.ndjson")
-  part_note dashboards 1 "$n dashboard(s), visualization(s) and saved search(es)"
+  local n adv; n=$(python3 -I -c 'import json,sys; print(sum(1 for l in open(sys.argv[1]) if l.strip() and "type" in json.loads(l) and json.loads(l)["type"] in ("dashboard","visualization","search")))' "$BUNDLE_DIR/dashboard/saved-objects.ndjson")
+  # the dashboard's Advanced settings are not carried: those changed on Wazuh 4.x named (export-saved-objects wrote them)
+  adv=$(python3 -I -c 'import json,sys; print(", ".join(json.load(open(sys.argv[1])).get("settings") or []))' "$BUNDLE_DIR/dashboard/advanced-settings-4x.json" 2>/dev/null || true)
+  [ -z "$adv" ] || ex_todo "Your dashboard's Advanced settings are not carried: $adv. Set them again on Wazuh 5.0.0 if you need them (Dashboards Management > Advanced settings)."
+  part_note dashboards 1 "$n dashboard(s), visualization(s) and saved search(es)${adv:+; not carried: the Advanced settings changed on Wazuh 4.x ($adv)}"
 }
 dump_indices() { # dump_indices <pattern> <out>: the indexed documents while 4.x runs (dump.py resumes a cut run)
-  idx_ready idx4 || return 1
+  idx_ready idx4 "$1" || return 1   # the health of the indices it copies, not of the whole cluster
   local tls=(--insecure)   # this host's indexer; a cluster's indexer node is checked with its CA when the CA is here
   [ -z "${IDX_HOST:-}" ] || [ ! -s "${MIG_REMOTE_CA:-}" ] || tls=(--cafile "$MIG_REMOTE_CA")
   python3 "$(stagep dump.py)" --url "https://$(idxhost):9200" --user admin --password-env V4_INDEXER_ADMIN_PASSWORD ${tls[@]+"${tls[@]}"} --indices "$1" \
@@ -1420,6 +1430,24 @@ cmd_export() {
       say "Not started: the CA certificate $(sed -n 's/^login-check indexer: the CA \(.*\) did not sign the certificate of .*/\1/p' "$RUNLOG" | tail -n1) did not sign the certificate of the Wazuh 4.x indexer at https://$(idxhost):9200, so the export cannot check the indexer it copies from. Check that it is this deployment's CA (the root-ca.pem in /etc/wazuh-indexer/certs/ on the indexer node), then run the same command again. $NOTHING Wazuh 4.x still runs."; exit 2; fi
     if [ "$lrc" = 1 ] && [ "$tar4" = 1 ]; then
       say "Not started: the Wazuh 4.x indexer refuses the admin password $([ -n "$pwgiven" ] && echo "given in V4_INDEXER_ADMIN_PASSWORD" || echo "in $V4_INSTALL_FILES_TAR (it keeps the one of the install: was it changed since?)"). Give the current one: sudo $([ -z "${NX_GIVEN[V4_INSTALL_FILES_TAR]:-}" ] || printf 'V4_INSTALL_FILES_TAR=%q ' "$V4_INSTALL_FILES_TAR")V4_INDEXER_ADMIN_PASSWORD='PASSWORD' $ME export. $NOTHING Wazuh 4.x still runs."; exit 2; fi
+  fi
+  # the indices the copy reads, healthy, and the dashboard, answering: both were found only after Wazuh 4.x was stopped
+  # (the copy waited for the whole cluster, which an index it does not read kept red; the dashboards step met a stopped
+  # dashboard). Only these indices count: a red index the export does not read does not hold it back
+  if [ -n "$V4_INDEXER_ADMIN_PASSWORD" ] && { part_on alerts || part_on archives; }; then
+    local hp="" red=""
+    ! part_on alerts || hp="wazuh-alerts-4.x-*"
+    ! part_on archives || hp="${hp:+$hp,}wazuh-archives-4.x-*"
+    if [ "$(idx_status idx4 "$hp?wait_for_status=yellow&timeout=30s")" = red ]; then
+      red=$(red_indices idx4 "$hp")
+      log "health of $hp: red${red:+ ($red)}" >> "$RUNLOG"
+      say "Not started: the Wazuh 4.x indexer answers, but ${red:+these indices the export copies are red: $red}$([ -n "$red" ] || echo "some of the indices the export copies ($hp) are red"). A red index stays red until its shards are placed again: fix them on the Wazuh 4.x indexer first (GET _cluster/allocation/explain says why), then run the same command again. $NOTHING Wazuh 4.x still runs."; exit 2; fi
+  fi
+  if part_on dashboards && { [ "$CLUSTER" != 1 ] || [ -n "${MIG_DASH4_URL:-}" ]; }; then
+    local d4="${MIG_DASH4_URL:-https://127.0.0.1:443}" rest
+    if ! python3 "$HELPER" dash4-probe "$d4" >> "$RUNLOG" 2>&1; then
+      rest=$(sed 's/\bdashboards\b//; s/  */ /g; s/^ //; s/ $//; s/ /,/g' <<<"$PARTS_SEL")
+      say "Not started: the Wazuh 4.x dashboard at $d4 does not answer, and the dashboards part reads it. Start it$([ "$CLUSTER" != 1 ] || echo " on its node") (sudo systemctl start wazuh-dashboard) and wait until it answers, then run the same command again.${rest:+ To export without your dashboards, run the same command with --only $rest.} $NOTHING Wazuh 4.x still runs."; exit 2; fi
   fi
   ( ex_out_space ) >> "$RUNLOG" 2>&1 || { local rc=$?; say_refusal "$RUNLOG"; exit "$rc"; }   # B11 (A1): before the passphrase
   # B10 (J-C mock-up): the short screen's first line; it says Wazuh 4.x is stopped before the copy (J-B). B12 (E25-aio-same
@@ -1995,13 +2023,23 @@ archives_dropped() { # archives_dropped <4.x settings dir>: one plain sentence w
   python3 -I -c 'import json,sys; sys.exit(0 if (json.load(open(sys.argv[1]))["parts"].get("archives") or {}).get("carried") else 1)' "$BUNDLE_DIR/FORMAT.json" 2>/dev/null \
     || old="the old archives were written to files on Wazuh 4.x but not indexed, so they are not in the file"
   echo "; Wazuh 4.x kept a copy of every event (archives); Wazuh 5.0.0 has no setting for that, so new events are not archived ($old)"; }
-report_applied() { # report_applied <converter report.md> <copy>: the copy a person reads once the settings are applied
+report_applied() { # report_applied <converter report.md> <copy> [<4.x settings folder>]: the copy a person reads once the settings are applied
   # (E15-cluster: it began "Status: candidate_requires_lab_validation ... No runtime validation was run" over settings
   # Wazuh 5.0.0 had checked and was running)
   local dep; dep=$(python3 -I -c 'import json,sys; print((json.load(open(sys.argv[1])).get("source") or {}).get("deployment", ""))' "$BUNDLE_DIR/FORMAT.json" 2>/dev/null || true)
-  python3 -I - "$1" "$2" "$dep" "${MIGRATION_DECISIONS:-}" <<'PY'
-import json, re, sys
+  python3 -I - "$1" "$2" "$dep" "${MIGRATION_DECISIONS:-}" "${3:-${BUNDLE_DIR:-}/v4/config}" <<'PY'
+import json, os, re, sys
 dep = sys.argv[3] if len(sys.argv) > 3 else ""
+def api_port(p):
+    try:
+        m = re.search(r"(?m)^port:\s*[\"']?(\d+)", open(p, errors="replace").read())
+    except OSError:
+        return None
+    return m.group(1) if m else None
+# the Server API port: Wazuh 5.0.0 keeps the one its install wrote (55000 unless its api.yaml says another); a Wazuh 4.x
+# port that differs is what the scripts and integrations that call the Server API must change
+PORT4 = api_port(os.path.join(sys.argv[5], "api.yaml")) if len(sys.argv) > 5 and sys.argv[5] else None
+PORT5 = api_port(os.path.join(os.path.dirname(sys.argv[1]), "api.yaml")) or "55000"
 try:    # E18-aio-same A3: whose decision each row is (the person's, or the tool's when only one answer was possible)
     _D = json.load(open(sys.argv[4]))
     DEC = _D.get("settings") or {}
@@ -2049,6 +2087,9 @@ LAST = re.compile(r"Set in more than one <([\w-]+)> section: this is the last va
 def todo(a, c, i=""):
     """(what happened, what to do) in plain words, never contradicting each other; the converter's own notes stay in the
     run's files"""
+    if i == "api.yaml:/port" and PORT4 and PORT4 != PORT5:
+        return ("not carried: Wazuh 5.0.0 keeps the value its install wrote",
+                "scripts or integrations that called the Wazuh 4.x Server API on port %s now use port %s: change them" % (PORT4, PORT5))
     h, w = _todo(a, c, i)
     last = LAST.search(a)
     if last and h.startswith(("carried", "set to the")):
@@ -2213,7 +2254,7 @@ im_settings() { # convert against the installed base, validate, save the install
   im_restart || return 1
   part_digest settings > "$IMPORT_HOME/settings.digest"
   local rep=""
-  [ ! -s "$c/report.md" ] || { mkdir -p "$IMPORT_HOME/reports"; report_applied "$c/report.md" "$IMPORT_HOME/reports/settings-report.md"; rep="$IMPORT_HOME/reports/settings-report.md"; echo "settings report: $rep"; }
+  [ ! -s "$c/report.md" ] || { mkdir -p "$IMPORT_HOME/reports"; report_applied "$c/report.md" "$IMPORT_HOME/reports/settings-report.md" "$v4"; rep="$IMPORT_HOME/reports/settings-report.md"; echo "settings report: $rep"; }
   local left=""; [ "$MATCH" != 1 ] || left=$(python3 -I -c 'import json,sys; print("; ".join(l.replace("decided by the tool: ", "") for l in json.load(open(sys.argv[1])).get("said", []) if "not loaded" in l))' "$STATE/match.json")
   loaded settings "the manager configuration, converted${rep:+ (what Wazuh 5.0.0 has no place for is in $rep)}$(archives_dropped "$BUNDLE_DIR/v4/config")${left:+. ${left^}}"
 }
@@ -2536,7 +2577,7 @@ im_alerts_on() { # only after the proof, and only after the roles that would los
   mkdir -p "$IMPORT_HOME/reports"
   hload audit-roles --json "$IMPORT_HOME/reports/role-audit.json" $acc || { local rc=$?
     [ "$rc" != 3 ] || { python3 "$HERE/next_flow.py" role-loss "$MIGRATION_DECISIONS" "$IMPORT_HOME/reports/role-audit.json"; echo "a question is open: indexer roles that would lose access"; }; return "$rc"; }
-  hload on
+  hload on $acc   # the switch audits the roles again itself: the loss accepted above is accepted there too
   # the dashboards loaded before the old alerts (E14 gap 4) read them from now on
   [ ! -f "$PARTNOTES/dashboards.json" ] || sed -i 's/; they show your old alerts once those are loaded (import the alerts part)/; reading your old alerts/' "$PARTNOTES/dashboards.json"
   local n x="" e; n=$(python3 -I -c 'import json,sys; m=json.load(open(sys.argv[1])); print(sum(e["docs_expected"] for e in m["indices"].values()))' "$BUNDLE_DIR/history/manifest.json")

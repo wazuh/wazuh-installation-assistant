@@ -88,7 +88,9 @@ each one you used in its "To do later" list, and says what to do:
   Wazuh 5.0.0;
 - what the manager watched on its own machine (see [The manager's own machine (agent 000)](agent-000.md));
 - a copy of every new event: Wazuh 5.0.0 does not archive new events (the old archives are carried);
-- each agent's own state (inventory, file integrity baselines, SCA results): the agents send it again.
+- each agent's own state (inventory, file integrity baselines, SCA results): the agents send it again;
+- the dashboard's Advanced settings (Dashboards Management > Advanced settings, such as the time zone `dateFormat:tz`
+  or `discover:sampleSize`): the export and the import name the ones you changed, to set them again.
 
 A rule of yours built on a rule Wazuh 4.x ships (with `<if_sid>`, for example) is left out by default; see
 [Answer the questions yourself](import.md#answer-the-questions-yourself).

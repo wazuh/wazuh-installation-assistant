@@ -16,6 +16,7 @@ Wazuh 5.0.0 side (import)
 Clusters (B2)
   cluster-nodes 4|5 <out>       the managers of the cluster this master runs, from its Server API
   dash-probe <url>              exit 0 when a dashboard answers there
+  dash4-probe <url>             the same for the Wazuh 4.x dashboard, checked by the export before Wazuh 4.x is stopped
 Both
   bundle-settle <dump dir>      a dump of a running 4.x made consistent: the files' own documents counted, the cut said
   hash-check                    every hash the run uses works here (a FIPS host refuses some): before anything is stopped
@@ -269,6 +270,29 @@ def export_saved_objects(out):
     lines = [json.loads(l) for l in raw.decode().splitlines() if l.strip()]
     objs = [l for l in lines if "type" in l]
     print(f"export-saved-objects: {len(objs)} object(s): " + ", ".join(sorted(f"{o['type']}:{o['id']}" for o in objs)))
+    advanced_settings(os.environ.get("MIG_DASH4_URL", "https://127.0.0.1:443"), pw, os.path.join(os.path.dirname(out), "advanced-settings-4x.json"))
+
+
+# written by the product itself, never by a person: buildNum and defaultRoute by the dashboard, defaultIndex by the Wazuh
+# 4.x app (its alerts pattern)
+PRODUCT_SETTINGS = {"buildNum", "defaultRoute", "defaultIndex"}
+
+
+def advanced_settings(url, pw, out):
+    """The dashboard's Advanced settings (saved-object type config) are not carried: the names of those changed on the
+    Wazuh 4.x dashboard (a config object holds only the settings that differ from the default) go into OUT, so the
+    export's and the import's reports can name them. Values are not kept. A failed read is said and is not an error."""
+    code, raw = http("GET", url + "/api/saved_objects/_find?type=config&per_page=100", user="admin", password=pw)
+    try:
+        objs = (json.loads(raw.decode()).get("saved_objects") or []) if code == 200 else None
+    except (ValueError, AttributeError):
+        objs = None
+    if objs is None:
+        print(f"export-saved-objects: the Advanced settings could not be read (HTTP {code}): not named in the reports")
+        return
+    names = sorted({k for o in objs for k in (o.get("attributes") or {}) if k not in PRODUCT_SETTINGS})
+    durable_json(out, {"settings": names})
+    print("export-saved-objects: Advanced settings changed on Wazuh 4.x (not carried): %s" % (", ".join(names) or "none"))
 
 
 def build_manifest():
@@ -2105,6 +2129,15 @@ def dash_probe(url):
     return 0 if code else 1
 
 
+def dash4_probe(url):
+    """dash4-probe URL: the Wazuh 4.x dashboard the export reads the saved objects from (export-saved-objects) answers on
+    URL; checked before Wazuh 4.x is stopped. Any HTTP answer counts; nothing is sent but the request, so the certificate
+    is not checked here (the saved objects export checks it). Exit 0 when it does, else 1."""
+    code, _ = http("GET", url.rstrip("/") + "/api/status", timeout=15, ctx=CTX)
+    print("dash4-probe: %s answers HTTP %s" % (url, code or "nothing"))
+    return 0 if code else 1
+
+
 def bundle_settle(bundle):
     """bundle-settle DIR: a dump bundle (alerts or archives) made from a RUNNING 4.x, made consistent (E14 gaps 1, 2).
     Each index's expected count becomes the number of distinct documents its files hold (a document read twice while
@@ -2196,7 +2229,7 @@ if __name__ == "__main__":
     cmd, args = (sys.argv[1] if len(sys.argv) > 1 else ""), sys.argv[2:]
     fn = {"export-saved-objects": export_saved_objects,
           "import-saved-objects": import_saved_objects, "feed-status": feed_status, "feed-wait": feed_wait, "sync-seen": sync_seen, "group-versions": group_versions, "retention-4x": retention_4x, "source-version": source_version,
-          "decisions-section": decisions_section, "wpk-repo": wpk_repo, "wpk-guess": wpk_guess, "repo-norm": repo_norm_cmd, "task-manager-repo": task_manager_repo, "rmig-check": rmig_check, "ruleset-review": ruleset_review, "ruleset-answers-differ": ruleset_answers_differ, "ruleset-open": ruleset_open, "ruleset-merge": ruleset_merge, "ruleset-hints": ruleset_hints, "rmig-outcome": rmig_outcome, "ruleset-set-aside": ruleset_set_aside, "cluster-nodes": cluster_nodes, "dash-probe": dash_probe, "login-check": login_check, "idx4-get": idx4_get, "agent-delete5": agent_delete5, "bundle-settle": bundle_settle, "hash-check": hash_check, "merged-sums": merged_sums, "index-pattern": index_pattern, "strip-stock-examples": stock_examples, "agents-state": agents_state, "ruleset-notes": cmd_ruleset_notes, }.get(cmd)
+          "decisions-section": decisions_section, "wpk-repo": wpk_repo, "wpk-guess": wpk_guess, "repo-norm": repo_norm_cmd, "task-manager-repo": task_manager_repo, "rmig-check": rmig_check, "ruleset-review": ruleset_review, "ruleset-answers-differ": ruleset_answers_differ, "ruleset-open": ruleset_open, "ruleset-merge": ruleset_merge, "ruleset-hints": ruleset_hints, "rmig-outcome": rmig_outcome, "ruleset-set-aside": ruleset_set_aside, "cluster-nodes": cluster_nodes, "dash-probe": dash_probe, "dash4-probe": dash4_probe, "login-check": login_check, "idx4-get": idx4_get, "agent-delete5": agent_delete5, "bundle-settle": bundle_settle, "hash-check": hash_check, "merged-sums": merged_sums, "index-pattern": index_pattern, "strip-stock-examples": stock_examples, "agents-state": agents_state, "ruleset-notes": cmd_ruleset_notes, }.get(cmd)
     if not fn:
         sys.exit(__doc__)
     sys.exit(fn(*args) or 0)

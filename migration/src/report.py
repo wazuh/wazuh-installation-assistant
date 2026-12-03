@@ -523,6 +523,23 @@ def settings_redo(home, bundle):
     return out
 
 
+def port_todo(home):
+    """The Server API port row of the settings report(s) (migrate.sh report_applied): when the Wazuh 4.x port was not the
+    one Wazuh 5.0.0 keeps, what its last column says, once."""
+    out = []
+    d = os.path.join(home, "reports")
+    for x in sorted(os.listdir(d)) if os.path.isdir(d) else []:
+        if not (x.startswith("settings-report") and x.endswith(".md")):
+            continue
+        for l in read(os.path.join(d, x)).splitlines():
+            m = re.match(r"^\| api\.yaml: port \| .*? \| (scripts or integrations that called .*) \|$", l)
+            if m:
+                t = m.group(1)[:1].upper() + m.group(1)[1:] + "."
+                if t not in out:
+                    out.append(t)
+    return out
+
+
 def redo_line(names):
     first = names[0][:1].upper() + names[0][1:]
     if len(names) == 1:
@@ -970,16 +987,87 @@ def roles_todo(home):
             "(the dashboard's Security > Roles)." % named]
 
 
+def _value_carriers():
+    """5.0 field -> the Wazuh 4.x fields whose value the history loader puts in it (loader_map.field_hiding_map, the
+    loader's own rules, read backwards); None when the map cannot be read."""
+    try:
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+        import loader_map
+        back = {}
+        for src, tgs in loader_map.field_hiding_map().items():
+            for t in tgs:
+                back.setdefault(t, set()).add(src)
+        return back
+    except Exception:        # noqa: BLE001 -- the line is then said without the field names, as before
+        return None
+
+
+def fls_unhidden(fls, back):
+    """The fields under legacy.alert.* that a role's field-level security leaves visible on the old alerts: for each
+    5.0 field it hides, the Wazuh 4.x fields that fill it, as legacy.alert.<4.x name>, unless the role already hides one
+    of them there (the import writes legacy.alert.<4.x name> beside each field it translates, so such a role needs
+    nothing). An include list shows only the fields it names: nothing to add."""
+    fls = [f for f in fls if isinstance(f, str)]
+    excl = [f[1:] for f in fls if f.startswith("~")]
+    if not excl or len(excl) != len(fls):
+        return []
+    import fnmatch
+    hid = [p for p in excl if p.startswith("legacy.")]
+    out = []
+    for f in excl:
+        if f.startswith("legacy."):
+            continue
+        srcs = sorted(k for t, ks in back.items() if fnmatch.fnmatchcase(t, f) for k in ks)
+        if not srcs or any(fnmatch.fnmatchcase("legacy.alert." + k, p) for k in srcs for p in hid):
+            continue
+        out += ["legacy.alert." + k for k in srcs if "legacy.alert." + k not in out]
+    return out
+
+
 def fls_todo(home):
     """Indexer roles with field-level security on the finding streams (history_load.py audit-roles, "fls_leak", in
     reports/role-audit.json): once the old alerts are on, they read them too, with every field under legacy.alert.* and
-    its Wazuh 4.x name, which the role's field-level security does not name. One line per role."""
+    its Wazuh 4.x name. One line per role that leaves such fields visible, naming them; none for a role whose
+    field-level security already hides them there (as the import writes a translated role)."""
     r = jload(os.path.join(home, "reports", "role-audit.json")) if home else None
-    roles = sorted({x.get("role") for x in (r or {}).get("fls_leak") or [] if isinstance(x, dict) and x.get("role")}) \
-        if isinstance(r, dict) else []
-    return ["The indexer role %s now also reads your old Wazuh 4.x alerts, whose fields are under legacy.alert.* with their "
-            "Wazuh 4.x names, so its field-level security does not hide them there: add those fields (legacy.alert. and the "
-            "Wazuh 4.x name) to its field-level security on Wazuh 5.0.0 (the dashboard's Security > Roles)." % n for n in roles]
+    fls = {}
+    for x in ((r or {}).get("fls_leak") or [] if isinstance(r, dict) else []):
+        if isinstance(x, dict) and x.get("role"):
+            fls.setdefault(x["role"], []).append(x.get("fls") or [])
+    back = _value_carriers() if fls else None
+    out = []
+    for n in sorted(fls):
+        if back is None:
+            out.append("The indexer role %s now also reads your old Wazuh 4.x alerts, whose fields are under legacy.alert.* with "
+                       "their Wazuh 4.x names, so its field-level security does not hide them there: add those fields "
+                       "(legacy.alert. and the Wazuh 4.x name) to its field-level security on Wazuh 5.0.0 (the dashboard's "
+                       "Security > Roles)." % n)
+            continue
+        miss = []
+        for f in fls[n]:
+            miss += [m for m in fls_unhidden(f, back) if m not in miss]
+        if miss:
+            shown = ", ".join("~" + m for m in miss[:20]) + (" and %d more" % (len(miss) - 20) if len(miss) > 20 else "")
+            out.append("The indexer role %s now also reads your old Wazuh 4.x alerts, whose fields are under legacy.alert.* "
+                       "with their Wazuh 4.x names, and its field-level security does not hide these there: %s. Add them to "
+                       "its field-level security on Wazuh 5.0.0 (the dashboard's Security > Roles)." % (n, shown))
+    return out
+
+
+def role_loss_todo(home):
+    """Indexer roles that name finding streams exactly lose access to them once the old alerts are switched on; the
+    import switches them on over such roles only when that was accepted (--ask answer, or ACCEPT_ROLE_LOSS=1). The
+    roles by name ("lose_modules" in reports/role-audit.json), with how to give them access again."""
+    r = jload(os.path.join(home, "reports", "role-audit.json")) if home else None
+    roles = sorted({str(x) for x in ((r or {}).get("lose_modules") or [] if isinstance(r, dict) else []) if x})
+    if not roles:
+        return []
+    return ["The indexer role%s %s lost access to the Wazuh 5.0.0 modules when your old alerts were switched on, as you "
+            "accepted: %s the finding streams by their exact names. To give %s access again, add "
+            "wazuh-findings-v5-legacy-4x and wazuh-findings-v5-cloud-services-legacy-4x to %s index patterns (%s "
+            "your old alerts too) on Wazuh 5.0.0 (the dashboard's Security > Roles)." % (
+                "s" if len(roles) > 1 else "", ", ".join(roles), "they name" if len(roles) > 1 else "it names",
+                "them" if len(roles) > 1 else "it", "their" if len(roles) > 1 else "its", "they then read" if len(roles) > 1 else "it then reads")]
 
 
 def password_todo(home):
@@ -1090,6 +1178,7 @@ def cmd_import_end(summary_path, *kept):
         todo += modules_todo(bundle)
         todo += left
         todo += listeners_left(dec)
+        todo += port_todo(home)
         todo += enrollment_todo(bundle, home, cluster, env("NODES_FILE"), jload(os.path.join(state, "match.json"), {}) or {})
         groups["settings"], todo = todo, []
         # B11 (E23-cluster-deb D5): "New events are not archived" asks nothing of the person: the report's "What was
@@ -1124,6 +1213,12 @@ def cmd_import_end(summary_path, *kept):
             "they are there: %s. To load the Wazuh 4.x copy of one, delete it on Wazuh 5.0.0 (Dashboards Management > Saved "
             "objects), then run the same import again with --only dashboards." % (len(kept5), "; ".join(kept5[:10]) + (
                 "; and %d more (the log names them)" % (len(kept5) - 10) if len(kept5) > 10 else "")))
+    adv = ((jload(os.path.join(bundle, "dashboard", "advanced-settings-4x.json"), {}) or {}).get("settings") or []) \
+        if "dashboards" in loaded else []
+    if adv:     # never carried (saved-object type config): named, to be set again by hand
+        groups.setdefault("dashboards.left", []).append(
+            "Your Wazuh 4.x dashboard's Advanced settings are not carried: %s. Set them again on Wazuh 5.0.0 if you need them "
+            "(Dashboards Management > Advanced settings)." % ", ".join(map(str, adv)))
     for p in ("dashboards", "users", "alerts", "archives"):
         n, _ = note_of(p)
         if n and n.get("carried") is False and "unchanged since" not in (n.get("summary") or "") and p in sel:
@@ -1145,7 +1240,7 @@ def cmd_import_end(summary_path, *kept):
     if "users" in loaded:
         groups["users"] = users_todo(home) + roles_todo(home)
     if "alerts" in loaded:
-        groups["alerts.roles"] = fls_todo(home)
+        groups["alerts.roles"] = role_loss_todo(home) + fls_todo(home)
     groups["oldhosts"] = old_machines_todo(fmt, env("WM_HOST_ADDRS").split())
     todo = todo_union(home, groups, sel)
     # the report: one file, the import's section (and the agent upgrade's, when one ran)
@@ -1306,6 +1401,30 @@ def where_after_upgrade(home):
         write(p, n)
 
 
+def never_connected_todo(home):
+    """Agents that never connected do not hold a group's post-upgrade pass back (settings_stage.py groups, which records in
+    groups-post/never-connected.json the groups whose Wazuh 4.x-only files it removed while such agents are in them). One
+    line naming each group with its count of those agents: one that later connects as a Wazuh 4.x agent gets the group
+    without those files."""
+    d = jload(os.path.join(home, "groups-post", "never-connected.json"), {}) if home else {}
+    gs = sorted((g, e) for g, e in (d.items() if isinstance(d, dict) else []) if isinstance(e, dict) and e.get("never_connected"))
+    if not gs:
+        return []
+    def n(x):
+        try:
+            return "{:,}".format(int(x))
+        except (TypeError, ValueError):
+            return str(x)
+    named = "; ".join("%s: %s agent%s that never connected, %s file%s removed" % (
+        g, n(e["never_connected"]), "" if str(e["never_connected"]) == "1" else "s", n(len(e.get("removed") or [])),
+        "" if len(e.get("removed") or []) == 1 else "s") for g, e in gs)
+    return ["The Wazuh 4.x-only files of %s %s were removed for the Wazuh 5.0.0 agents, although agents that never connected "
+            "are in %s (%s). An agent that never connected and connects later as a Wazuh 4.x agent gets its group without "
+            "those files: install it as a Wazuh 5.0.0 agent." % (
+                "the group" if len(gs) == 1 else "the groups", and_list([g for g, _ in gs]), "it" if len(gs) == 1 else "them",
+                named)]
+
+
 def cmd_upgrade_end(gate_log):
     home = env("IMPORT_HOME")
     cmd = env("WM_SELF_CMD", "./wazuh-migrate.sh")
@@ -1322,6 +1441,7 @@ def cmd_upgrade_end(gate_log):
         todo.append(todo_agent(i, name, words, cmd))
         if words.startswith("change its manager address"):
             hand.append(i)
+    todo += never_connected_todo(home)
     r = ["## Agent upgrade", "", "The last run of --upgrade-agents, %s. Its whole output: %s" % (
         time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime()), env("RUNLOG")), ""]
     for i, name, words in agents:

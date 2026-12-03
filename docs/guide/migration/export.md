@@ -19,7 +19,8 @@ By default the file goes to `/root`, named after the machine and the time, for e
 ## What happens
 
 1. It asks for a passphrase, twice. See [Before you start](before-you-start.md#choose-a-passphrase).
-2. It checks that the copy can be made: the Wazuh version, and the free disk space.
+2. It checks that the copy can be made: the Wazuh version, the free disk space, the health of the alert and archive
+   indices it copies, and, when your dashboards are exported, that the dashboard answers.
 3. It **stops the Wazuh 4.x manager and Filebeat**, so that nothing arrives after the copy. On a cluster it stops
    every manager, over the same SSH access. The indexer and the dashboard keep running: the copy needs them.
 4. It copies each part, one line each.
@@ -29,7 +30,11 @@ Wazuh 4.x **stays stopped** at the end, and disabled: a restart of the machine d
 would go back to it).
 
 A run the tool refuses stops nothing. It refuses when the version is not supported, when there is not enough disk for
-the copy or in the file's folder, or when no passphrase is given. If the file still cannot be written after the stop
+the copy or in the file's folder, or when no passphrase is given. It also refuses when an alert or archive index it
+copies is red: it names those indices, and they must be fixed first, because a red index does not turn green by waiting.
+A red index the export does not copy does not stop it. And it refuses when your dashboards are exported and the
+dashboard does not answer: start it (`sudo systemctl start wazuh-dashboard`), or leave the dashboards out with `--only`
+and the other parts. If the file still cannot be written after the stop
 (for example, the folder is full), one line says why in plain words and the next line gives the command to start
 Wazuh 4.x again.
 
