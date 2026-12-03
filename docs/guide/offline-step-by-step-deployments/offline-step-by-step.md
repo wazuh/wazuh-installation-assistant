@@ -193,7 +193,9 @@ Follow these steps on every Wazuh indexer node.
     sed -i -e "s/^-Xms.*/-Xms${HEAP_MB}m/" -e "s/^-Xmx.*/-Xmx${HEAP_MB}m/" /etc/wazuh-indexer/jvm.options
     ```
 
-7. Enable and start the Wazuh indexer service.
+7. Optionally, change the index settings or the retention policies of the Wazuh indexer, in `/etc/wazuh-indexer/wazuh-indexer-setup/`. Every Wazuh indexer node must have the same files. Edit them on the first node, and copy them to the other nodes before you start the Wazuh indexer there, keeping their owner and mode. A change made after the first start applies only to the indices created afterwards. The rules and the commands are in [Custom index settings and retention policies](../installation-assistant-deployments/clusterized.md#custom-index-settings-and-retention-policies). Skip its step 1 and step 5: the package does not start the Wazuh indexer, and you start it in the next step.
+
+8. Enable and start the Wazuh indexer service.
 
     ```bash
     systemctl daemon-reload
@@ -201,13 +203,13 @@ Follow these steps on every Wazuh indexer node.
     systemctl start wazuh-indexer
     ```
 
-8. When every Wazuh indexer node is running, run the Wazuh indexer `indexer-security-init.sh` script on one of them. It loads the security configuration, including the users and their passwords, and starts the cluster. Run it only once.
+9. When every Wazuh indexer node is running, run the Wazuh indexer `indexer-security-init.sh` script on one of them. It loads the security configuration, including the users and their passwords, and starts the cluster. Run it only once.
 
     ```bash
     /usr/share/wazuh-indexer/bin/indexer-security-init.sh
     ```
 
-9. Check that every Wazuh indexer node joined the cluster and that its status is `green`. Run the commands on a Wazuh indexer node, and replace `<WAZUH_INDEXER_IP_ADDRESS>` with the IP address or DNS name of that node in `config.yml`. `curl` verifies the certificate with the CA published in `/etc/wazuh-indexer/export/ca.pem`, which only `root` and the `wazuh-indexer` group can read, so run it with `sudo`. When `curl` asks for the password, enter the `WAZUH_INDEXER_ADMIN_PASSWORD` value of `/etc/wazuh-indexer/export/credentials.env` (`sudo grep '^WAZUH_INDEXER_ADMIN_PASSWORD=' /etc/wazuh-indexer/export/credentials.env | cut -d= -f2-`).
+10. Check that every Wazuh indexer node joined the cluster and that its status is `green`. Run the commands on a Wazuh indexer node, and replace `<WAZUH_INDEXER_IP_ADDRESS>` with the IP address or DNS name of that node in `config.yml`. `curl` verifies the certificate with the CA published in `/etc/wazuh-indexer/export/ca.pem`, which only `root` and the `wazuh-indexer` group can read, so run it with `sudo`. When `curl` asks for the password, enter the `WAZUH_INDEXER_ADMIN_PASSWORD` value of `/etc/wazuh-indexer/export/credentials.env` (`sudo grep '^WAZUH_INDEXER_ADMIN_PASSWORD=' /etc/wazuh-indexer/export/credentials.env | cut -d= -f2-`).
 
     ```bash
     sudo curl --cacert /etc/wazuh-indexer/export/ca.pem -u admin https://<WAZUH_INDEXER_IP_ADDRESS>:9200/_cat/nodes?v
@@ -270,7 +272,9 @@ Follow these steps on the master node and on every worker node.
       </hosts>
     ```
 
-5. Edit the `<cluster>` block of `/etc/wazuh-manager/wazuh-manager.conf`. Use the key in `wazuh-install-files/clusterkey` on every node (`cat wazuh-install-files/clusterkey`), `master` as `node_type` on the master node and `worker` on the rest, and a unique `node_name` for each node, such as its name in `config.yml`. Replace `<MASTER_NODE_IP>` with the IP address of the master node. The package writes a `<cluster>` block with a random key of its own, `node_type` `master` and `bind_addr` `127.0.0.1` on every node, so replace the whole block on each of them.
+5. Edit the `<cluster>` block of `/etc/wazuh-manager/wazuh-manager.conf`. Use the key in `wazuh-install-files/clusterkey` on every node (`cat wazuh-install-files/clusterkey`), `master` as `node_type` on the master node and `worker` on the rest, and a unique `node_name` for each node, such as its name in `config.yml`. Replace `<MASTER_NODE_IP>` with the IP address of the master node on the network between the Wazuh manager nodes. The package writes a `<cluster>` block with a random key of its own, `node_type` `master` and `bind_addr` `127.0.0.1` on every node, so replace the whole block on each of them. The block below is the one of the master node.
+
+    Only the master node listens on the cluster port, on `<bind_addr>`. Its own address there, instead of `0.0.0.0`, keeps the port closed on the other interfaces of the host, such as the ones that face agents or users. It must be an address of the host, not a NAT address: if it is not, the master logs `Could not start master` and the cluster does not start. On worker nodes, use `0.0.0.0` in `<bind_addr>`.
 
     ```xml
     <cluster>
@@ -279,7 +283,7 @@ Follow these steps on the master node and on every worker node.
       <node_type>master</node_type>
       <key><CLUSTER_KEY></key>
       <port>1516</port>
-      <bind_addr>0.0.0.0</bind_addr>
+      <bind_addr><MASTER_NODE_IP></bind_addr>
       <nodes>
           <node><MASTER_NODE_IP></node>
       </nodes>
