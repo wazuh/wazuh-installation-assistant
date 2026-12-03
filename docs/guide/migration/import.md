@@ -210,8 +210,8 @@ upgrade them.
 
 ## What your rules do differently on Wazuh 5.0.0
 
-The ruleset migration tool converts your rules, decoders and lists. Two differences of Wazuh 5.0.0 show in what they
-give. The import names both in the ruleset report (`reports/ruleset-report.md`) and in the "To do later" list.
+The ruleset migration tool converts your rules, decoders and lists. Three differences of Wazuh 5.0.0 show in what they
+give. The import names the first two in the ruleset report (`reports/ruleset-report.md`) and in the "To do later" list.
 
 ### Parent rules give findings of their own
 
@@ -247,6 +247,12 @@ To keep one, map it to a Wazuh 5.0.0 field in the decisions file, `/root/wazuh-m
 Change only `"action"` and `"wcs"` of the entry that is already there. Then run the same import again with
 `--only ruleset`: the import sees the changed answer, converts your rules again and loads them. Events stored before
 keep the field empty.
+
+### Rules below the Wazuh 4.x alert level give findings
+
+On Wazuh 4.x, a rule whose level is below the manager's `<log_alert_level>` (3 in the settings a Wazuh 4.x install
+writes, so levels 0 to 2) never gave an alert. On Wazuh 5.0.0 these rules give findings: if you do not want them, raise
+their level or disable them.
 
 ## Answer the questions yourself
 

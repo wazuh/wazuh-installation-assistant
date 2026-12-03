@@ -60,7 +60,7 @@ Keep this passphrase safe: the file cannot be opened without it.
   Old alerts    done (5)
   Archives      done (4)
 Export finished. The file: /root/wazuh-export-wazuh-aio-20261130-102355.tar.gz.gpg (36K).
-Wazuh 4.x is stopped, so nothing arrives after the copy. Your agents keep only their last few minutes of events while it is stopped: install Wazuh 5.0.0 and import soon. To start it again meanwhile, sudo systemctl enable --now wazuh-manager filebeat (then export again just before you switch).
+Wazuh 4.x is stopped, so nothing arrives after the copy. The events your agents produce while it is stopped are lost: install Wazuh 5.0.0 and import soon. To start it again meanwhile, sudo systemctl enable --now wazuh-manager filebeat (then export again just before you switch).
 Next: copy the file to the Wazuh 5.0.0 machine, or off this one if Wazuh 5.0.0 goes here (keep it safe: it holds your agents' keys). Then run on Wazuh 5.0.0, with the place you copied it to: sudo ./wazuh-migrate.sh import /root/wazuh-export-wazuh-aio-20261130-102355.tar.gz.gpg
 Details: /root/wazuh-migrate/export-20261130-102355/report.md
 ```

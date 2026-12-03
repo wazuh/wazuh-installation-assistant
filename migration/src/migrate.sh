@@ -902,9 +902,9 @@ stop_cmd4() { # the one command that starts Wazuh 4.x again (a cluster: on each 
     # host name, the node list by its node name)
     echo "on each Wazuh 4.x manager ($(nodes_of master worker | awk '{ if ($2 == "master") printf "%s%s (this machine, %s)", (NR > 1 ? ", " : ""), $1, $3; else printf "%s%s (%s)", (NR > 1 ? ", " : ""), $1, $3 }')): sudo systemctl enable --now wazuh-manager filebeat"
   else echo "sudo systemctl enable --now wazuh-manager filebeat"; fi; }
-stop_line4() { # stop_line4 [end]: at the export's end, B12 (E24-events) the short stop in one sentence: a 4.x agent keeps only
-  # about its last 1,000 events (a few minutes) while its manager is down
-  local k=""; [ "${1:-}" != end ] || k=" Your agents keep only their last few minutes of events while it is stopped: install Wazuh 5.0.0 and import soon."
+stop_line4() { # stop_line4 [end]: at the export's end, the short stop in one sentence, as the guide says it: the events the
+  # agents produce while the 4.x manager is stopped are lost (a 4.x agent loses what it kept when it first connects to 5.0.0)
+  local k=""; [ "${1:-}" != end ] || k=" The events your agents produce while it is stopped are lost: install Wazuh 5.0.0 and import soon."
   echo "Wazuh 4.x is stopped, so nothing arrives after the copy.$k To start it again meanwhile, $(stop_cmd4) (then export again just before you switch)."; }
 ex_stop4() { # B10 (J-B, user test of 2026-11-30): the 4.x manager and Filebeat stopped before the copy, so nothing arrives after it,
   # and left stopped (the indexer and the dashboard keep running for the copy); on a cluster every manager, over the same SSH

@@ -531,8 +531,8 @@ class ExportAndImportInATerminal(_Lab_2):
         self.assertRegex(ex_lines[0], r"^Exporting Wazuh 4\.14\.11 from \S+ \(Wazuh 4\.x is stopped before the copy\)$")
         self.assertIn("  Archives      done (4)", ex_lines)
         self.assertIn("Wazuh 4.x is stopped, so nothing arrives after the copy. %sTo start it again meanwhile, sudo systemctl enable --now "
-                      "wazuh-manager filebeat (then export again just before you switch)." % ("Your agents keep only their last few minutes of events while "
-                      "it is stopped: install Wazuh 5.0.0 and import soon. "), ex_lines)   # The short stop
+                      "wazuh-manager filebeat (then export again just before you switch)." % ("The events your agents produce while it is stopped are lost: "
+                      "install Wazuh 5.0.0 and import soon. "), ex_lines)   # The short stop
         self.assertRegex(ex_lines[-1], r"^Details: \S+/root/wazuh-migrate/export-\d{8}-\d{6}/report\.md$")
         self.assertLessEqual(len(ex_lines), 16)
         # A second export and import of the same 4.x (new alerts, a rule's text changed), as the person runs them;
@@ -641,20 +641,22 @@ class TheSpaceCheckCountsThePrimariesOnce(_ScreensLab):
 
 
 class KeepTheStopShort(_ScreensLab):
-    """A 4.x Linux agent keeps only about 1,000 events (about 10 min) while its manager is down."""
+    """The events the agents produce while the 4.x manager is stopped are lost, as the guide says."""
 
     def test_the_export_end_says_it_in_one_sentence(self):
         rc, out = self.lab.export("--passphrase-file", self.pf, **SHORT)
         self.assertEqual(rc, 0, out)
         stop = [l for l in out.splitlines() if l.startswith("Wazuh 4.x is stopped")]
         self.assertEqual(len(stop), 1, out)
-        self.assertIn("Your agents keep only their last few minutes of events while it is stopped: install Wazuh 5.0.0 and "
-                      "import soon.", stop[0])
-        rep = open(os.path.join(re.search(r"Details: (\S+)", out).group(1))).read()
-        self.assertIn("a Linux agent keeps only about its last 1,000 events", rep)
-        self.assertIn("Windows event logs wait in the Windows event log. Even so, each Wazuh 4.x agent reloads its settings "
-                      "once when it first connects to Wazuh 5.0.0, and the events it kept can be lost then.", rep)
-        self.assertNotIn("and are kept", rep)
+        self.assertIn("The events your agents produce while it is stopped are lost: install Wazuh 5.0.0 and import soon.", stop[0])
+        self.assertNotIn("keep only their last few minutes", stop[0])
+        rep = re.sub(r"\s+", " ", open(os.path.join(re.search(r"Details: (\S+)", out).group(1))).read())
+        self.assertIn("The events your agents produce while the manager is stopped are lost. A Wazuh 4.x agent keeps some of "
+                      "them while it waits, but it reloads its settings when it first connects to Wazuh 5.0.0 and loses them "
+                      "then: all of them on a Linux agent, part of them on a Windows agent. So install Wazuh 5.0.0 and import "
+                      "soon after the export.", rep)
+        for old in ("1,000 events", "can be lost then", "send them when they reach a manager again"):
+            self.assertNotIn(old, rep)
 
     def test_a_failed_export_keeps_its_stop_line(self):   # guard: the restart command, without the advice to import soon
         rc, out = self.lab.export("--passphrase-file", self.pf, FAKE_DUMP_FAIL="1")

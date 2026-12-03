@@ -304,7 +304,7 @@ class GuideImportOrderAndWindows(unittest.TestCase):
                   "Waiting until Wazuh 5.0.0 uses your rules, before\nyour agents come in", "your rules may start a few minutes late",
                   "Windows event logs from your\nWindows agents are not analysed until those agents are upgraded",
                   "An upgraded agent cannot go back to Wazuh 4.x: upgrade them once you no longer need the rollback.",
-                  "in waves, the Windows agents first", "Your agents keep only their last few minutes of events while it is stopped"):
+                  "in waves, the Windows agents first", "The events your agents produce while it is stopped are lost: install Wazuh 5.0.0 and import soon."):
             self.assertIn(w, t)
         self.assertNotIn("how many events an agent keeps over a long stop is not\nmeasured yet", t)
 
@@ -1867,3 +1867,16 @@ class TheGuideSaysWhatTheExperienceReportFound(unittest.TestCase):
         self.assertIn("are updated when they changed on Wazuh 4.x", guide("export-again"))
         self.assertIn("such as `/home/<user>/wazuh-install/`", guide("export"))
         self.assertIn("sudo find / -name wazuh-install-files.tar", guide("export"))
+
+
+class TheGuideSaysRulesBelowTheAlertLevelGiveFindings(unittest.TestCase):
+    """A rule below the 4.x <log_alert_level> (3 in the settings a 4.x install writes) never alerted on Wazuh 4.x, and
+    gives findings on Wazuh 5.0.0: the import page says so, with what to do if they are not wanted."""
+
+    def test_the_import_page(self):
+        im = guide("import")
+        self.assertIn("Three differences of Wazuh 5.0.0 show in what they give. The import names the first two", im)
+        self.assertIn("### Rules below the Wazuh 4.x alert level give findings", im)
+        self.assertIn("On Wazuh 4.x, a rule whose level is below the manager's `<log_alert_level>` (3 in the settings a Wazuh "
+                      "4.x install writes, so levels 0 to 2) never gave an alert.", im)
+        self.assertIn("On Wazuh 5.0.0 these rules give findings: if you do not want them, raise their level or disable them.", im)

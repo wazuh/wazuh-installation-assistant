@@ -868,17 +868,39 @@ def todo_union(home, groups, sel):
     return [l for g in TODO_GROUPS for l in (saved.get(g) or [])]
 
 
-def enrollment_todo(bundle, home=""):
+def enrollment_todo(bundle, home="", cluster=False, nodes_file="", match=None):
     """Wazuh 4.x let agents enroll without a password, and Wazuh 5.0.0 kept its own rule (settings_stage.py
     keep_5x_enrollment): one line saying what that means and how a new agent enrolls. Read from the import's own state
-    (home/enrollment-kept, written by the settings step), which a stopped run's cleanup leaves in place, and from the
-    candidate folders when this run still has them."""
-    kept = [jload(p, {}) or {} for p in glob.glob(os.path.join(home, "enrollment-kept", "*.json")) if home] + \
-        [jload(p, {}) or {} for p in glob.glob(os.path.join(bundle, "settings", "candidate", "auth-kept-5x.json"))
-         + glob.glob(os.path.join(bundle, "settings", "nodes", "*", "candidate", "auth-kept-5x.json"))]
-    if not any(k.get("use_password") or k.get("disabled") for k in kept):
+    (home/enrollment-kept/<Wazuh 5.0.0 manager>.json, written by the settings step), which a stopped run's cleanup leaves
+    in place, and from the candidate folders when this run still has them. On a cluster each manager has its own file:
+    the line names the Wazuh 4.x managers it applies to (match.json "pairs": whose settings each one took), since another
+    manager may have had a password, which the import carried."""
+    nodes = [n for n in (jload(nodes_file, {}) or {}).get("nodes") or [] if isinstance(n, dict)] if nodes_file else []
+    master5 = next((n.get("name") for n in nodes if n.get("role") == "master"), "")
+    kept = {}
+    for p in (glob.glob(os.path.join(home, "enrollment-kept", "*.json")) if home else []):
+        kept[os.path.basename(p)[:-len(".json")]] = jload(p, {}) or {}
+    for p in glob.glob(os.path.join(bundle, "settings", "candidate", "auth-kept-5x.json")):
+        kept.setdefault(master5, jload(p, {}) or {})
+    for p in glob.glob(os.path.join(bundle, "settings", "nodes", "*", "candidate", "auth-kept-5x.json")):
+        kept.setdefault(os.path.basename(os.path.dirname(os.path.dirname(p))), jload(p, {}) or {})
+    opened = [n for n, k in sorted(kept.items()) if isinstance(k, dict) and (k.get("use_password") or k.get("disabled"))]
+    if not opened:
         return []
-    return ["Wazuh 4.x let new agents enroll without a password; Wazuh 5.0.0 keeps asking for one. Your agents already "
+    who = "Wazuh 4.x"
+    if cluster:
+        pairs = (match or {}).get("pairs") or {}
+        role5 = {n.get("name"): n.get("role") for n in nodes}
+        m4 = pairs.get(master5)
+        named = {}
+        for n5 in opened:
+            if n5:
+                n4 = pairs.get(n5) or n5
+                named.setdefault(n4, "master" if (n4 == m4 if m4 else role5.get(n5) == "master") else "worker")
+        if named:
+            by = [(r, [n for n in sorted(named) if named[n] == r]) for r in ("master", "worker")]
+            who = "Your Wazuh 4.x " + " and ".join("%s%s %s" % (r, "s" if len(ns) > 1 else "", ", ".join(ns)) for r, ns in by if ns)
+    return [who + " let new agents enroll without a password; Wazuh 5.0.0 keeps asking for one. Your agents already "
             "registered are not affected. A new agent enrolls with the password in /etc/wazuh-manager/authd.pass, or with a "
             "one-time token: sudo /var/wazuh-manager/bin/wazuh-manager-authd --create-enrollment-token --address <the "
             "manager's address your agents use> --max-uses 1"]
@@ -1047,7 +1069,7 @@ def cmd_import_end(summary_path, *kept):
         todo += modules_todo(bundle)
         todo += left
         todo += listeners_left(dec)
-        todo += enrollment_todo(bundle, home)
+        todo += enrollment_todo(bundle, home, cluster, env("NODES_FILE"), jload(os.path.join(state, "match.json"), {}) or {})
         groups["settings"], todo = todo, []
         # B11 (E23-cluster-deb D5): "New events are not archived" asks nothing of the person: the report's "What was
         # loaded" says it (the settings line), not the To do list
@@ -1362,11 +1384,10 @@ def cmd_export_end(summary_path, out_file, size, stopped):
     if stopped:
         r += ["## Wazuh 4.x is stopped", "", stopped, "",
               "The export stopped the Wazuh 4.x manager and Filebeat before it copied, so nothing arrives after the copy, and "
-              "left them stopped (the indexer and the dashboard keep running). While their manager is down, Wazuh 4.x agents keep "
-              "their events and send them when they reach a manager again, but a Linux agent keeps only about its last 1,000 "
-              "events (a few minutes at a normal rate) and drops the older ones; Windows event logs wait in the Windows event "
-              "log. Even so, each Wazuh 4.x agent reloads its settings once when it first connects to Wazuh 5.0.0, and the "
-              "events it kept can be lost then. So install Wazuh 5.0.0 and import soon after the export.", ""]
+              "left them stopped (the indexer and the dashboard keep running). The events your agents produce while the "
+              "manager is stopped are lost. A Wazuh 4.x agent keeps some of them while it waits, but it reloads its settings "
+              "when it first connects to Wazuh 5.0.0 and loses them then: all of them on a Linux agent, part of them on a "
+              "Windows agent. So install Wazuh 5.0.0 and import soon after the export.", ""]
     body = read(summary_path).splitlines()
     r += ["## What the file carries", ""] + bullets(body) + [""]
     notes = log_lines(env("RUNLOG"), WARN)

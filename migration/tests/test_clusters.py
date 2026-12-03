@@ -1171,3 +1171,25 @@ class SameHostsClusterHasNothingToPoint(_C):
     def test_an_agent_on_another_address_still_is(self):   # guard: a load balancer or the old hosts
         out = self.run_with_dials({"001": ["198.51.100.10"], "002": ["lb.example.com"], "003": ["198.51.100.11"]})
         self.assertIn("you can point them to Wazuh 5.0.0 now", out)
+
+
+class TheEnrollmentLineNamesItsManagers(_C):
+    """On a cluster each manager keeps its own 4.x enrollment setting. When only the 4.x worker let agents enroll without
+    a password, the To do line said "Wazuh 4.x let new agents enroll without a password" while the same run said the
+    master's password was carried: the line names the managers it applies to."""
+
+    def test_only_the_worker_without_a_password_names_the_worker(self):
+        conf = os.path.join(self.lab.node_root("4", "worker-4"), "var", "ossec", "etc", "ossec.conf")
+        t = open(conf).read()
+        open(conf, "w").write(re.sub(r"<use_password>[^<]*</use_password>", "<use_password>no</use_password>", t))
+        m = open(os.path.join(self.lab.v4root, "var", "ossec", "etc", "ossec.conf")).read()
+        self.assertIn("<use_password>yes</use_password>", m)            # the master has a password
+        f, _ = self.export()
+        out = re.sub(r"\s+", " ", self.import_ok(f))
+        report = re.sub(r"\s+", " ", open(os.path.join(self.lab.home(self.lab.v5root), "import", "report.md")).read())
+        line = "Your Wazuh 4.x worker worker-4 let new agents enroll without a password; Wazuh 5.0.0 keeps asking for one."
+        for text in (out, report):
+            self.assertIn(line, text)
+            self.assertNotIn("master-4 let new agents", text)
+            self.assertNotIn("Wazuh 4.x let new agents enroll", text)
+        self.assertEqual(report.count(line), 1)

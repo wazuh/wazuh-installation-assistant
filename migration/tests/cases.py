@@ -133,7 +133,7 @@ DEFAULT = {"NX_PROMPT": ""}                       # the default run, as a person
 SHORT = {"NX_PROMPT": "", "NX_QUIET": "1"}        # ... with the short screen a terminal gets
 
 
-KEEP_LINE = "Your agents keep only their last few minutes of events while it is stopped: install Wazuh 5.0.0 and import soon. "     # At the export's end only
+KEEP_LINE = "The events your agents produce while it is stopped are lost: install Wazuh 5.0.0 and import soon. "     # At the export's end only
 
 
 REDO_LINE = ("Email alerts, the integration (custom-acme-webhook), syslog output and active response were not migrated: set "
