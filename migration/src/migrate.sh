@@ -484,13 +484,16 @@ cl_env4() { # where this run reaches the 4.x indexer and dashboard, and the priv
   local d; d=$(first_of dashboard)
   if [ -n "$DASHBOARD4_URL" ]; then MIG_DASH4_URL="$DASHBOARD4_URL"; elif [ -n "$d" ]; then MIG_DASH4_URL="https://$d:443"; else MIG_DASH4_URL=""; fi
   export IDX_HOST MIG_IDX_URL IDXETC MIG_REMOTE_CA MIG_DASH4_URL; }
-ex_idx_certs() { # the indexer's admin certificate: from the 4.x install files, else from the indexer node (read only)
+idx_certs_tar() { # the indexer's admin certificate and its CA from the 4.x install files into IDXETC/certs; 1 when one lacks
   local c="${IDXETC:?}/certs" m
   rm -rf "${IDXETC:?}"; mkdir -p "$c"; chmod 700 "$IDXETC" "$c"
   for m in root-ca.pem admin.pem admin-key.pem; do
     tar -axf "$V4_INSTALL_FILES_TAR" "wazuh-install-files/$m" -O > "$c/$m" 2>/dev/null || rm -f "${c:?}/${m:?}"; done
   chmod 600 "$c"/* 2>/dev/null || true
-  if [ -s "$c/admin.pem" ] && [ -s "$c/admin-key.pem" ] && [ -s "$c/root-ca.pem" ]; then echo "the indexer's admin certificate: from the 4.x install files"; return 0; fi
+  [ -s "$c/admin.pem" ] && [ -s "$c/admin-key.pem" ] && [ -s "$c/root-ca.pem" ]; }
+ex_idx_certs() { # the indexer's admin certificate: from the 4.x install files, else from the indexer node (read only)
+  local c="${IDXETC:?}/certs"
+  if idx_certs_tar; then echo "the indexer's admin certificate: from the 4.x install files (its CA: $V4_INSTALL_FILES_TAR, wazuh-install-files/root-ca.pem)"; return 0; fi
   remote "$IDX_HOST" idx-creds < /dev/null | tar -xf - -C "$IDXETC" certs/root-ca.pem certs/admin.pem certs/admin-key.pem \
     || { echo "the indexer's admin certificate is neither in the install files nor readable on $IDX_HOST"; return 1; }
   chmod 600 "$c"/*; echo "the indexer's admin certificate: from the indexer node $IDX_HOST"; }
@@ -960,17 +963,20 @@ ex_agents() {
       echo "WARN your enrollment password (/var/ossec/etc/authd.pass) is $pn characters; Wazuh 5.0.0 needs at least 16, so the import keeps the Wazuh 5.0.0 password and agents that still enroll need that one. To carry yours, lengthen it on Wazuh 4.x (and on the agents that enroll with it), then export again"
       echo "screen: Your enrollment password is $pn characters; Wazuh 5.0.0 needs at least 16, so the import keeps the Wazuh 5.0.0 one (your agents are registered with their keys and do not need it)."; fi; fi
   # a group file 4.x keeps although it is not well-formed (edited by hand): said now; the import carries the group without it
-  python3 -I - "$BUNDLE_DIR/groups4" <<'PY' || true
+  python3 -I - "$BUNDLE_DIR/groups4" "$HERE/converter" <<'PY' || true
 import os, sys
 from xml.parsers import expat
 d = sys.argv[1]
+sys.path.insert(0, sys.argv[2])
+sys.dont_write_bytecode = True
+from migration_common import as_4x_reads   # "--" in a comment and a bare & are read by 4.x and carried by the import
 for g in sorted(os.listdir(d)):
     f = os.path.join(d, g, "agent.conf")
     if not os.path.isfile(f):
         continue
     p = expat.ParserCreate()
     try:
-        p.Parse(b"<r>" + open(f, "rb").read() + b"</r>", True)
+        p.Parse(b"<r>" + as_4x_reads(open(f, "rb").read())[0] + b"</r>", True)
     except expat.ExpatError as e:
         w = ("group %s: its agent.conf is not well-formed XML (line %d): the import carries the group and its agents without it. "
              "To carry it, correct /var/ossec/etc/shared/%s/agent.conf and export again" % (g, e.lineno, g))
@@ -1389,9 +1395,21 @@ cmd_export() {
   # 401 at the dashboards). Tried here. An indexer that does not answer is refused here too, while Wazuh 4.x still runs:
   # the export stopped Wazuh 4.x, then failed at its first indexer step
   if [ -n "$V4_INDEXER_ADMIN_PASSWORD" ] && { part_on users || part_on dashboards || part_on alerts || part_on archives; }; then
+    # a cluster's copy checks the indexer node with the CA of the install files (ex_idx_certs): this check uses that same
+    # CA, taken now, not another one of this host (Filebeat's), so a CA that did not sign the indexer's certificate is
+    # found while Wazuh 4.x still runs
+    local tarca=""
+    if [ "$CLUSTER" = 1 ] && part_on users && [ -n "$V4_INSTALL_FILES_TAR" ]; then
+      if idx_certs_tar; then tarca="the CA certificate in $V4_INSTALL_FILES_TAR (wazuh-install-files/root-ca.pem)"; log "the 4.x indexer's certificate is checked with $tarca, the one the copy uses" >> "$RUNLOG"
+      else rm -rf "${IDXETC:?}"; fi
+    fi
     local lrc=0; python3 "$HELPER" login-check indexer "https://$(idxhost):9200" >> "$RUNLOG" 2>&1 || lrc=$?
     if [ "$lrc" = 4 ]; then
       say "Not started: the Wazuh 4.x indexer at https://$(idxhost):9200 does not answer, and the parts to export read it. Start it (sudo systemctl start wazuh-indexer) and wait until it answers, then run the same command again. $NOTHING Wazuh 4.x still runs."; exit 2; fi
+    if [ "$lrc" = 3 ]; then
+      if [ -n "$tarca" ]; then
+        say "Not started: ${tarca} did not sign the certificate of the Wazuh 4.x indexer at https://$(idxhost):9200, so the export cannot check the indexer it copies from: the file is from another deployment or from before a certificate change. Give the wazuh-install-files.tar of this deployment, whose root-ca.pem is the one in /etc/wazuh-indexer/certs/ on the indexer node: sudo V4_INSTALL_FILES_TAR=/path/to/wazuh-install-files.tar $ME export. $NOTHING Wazuh 4.x still runs."; exit 2; fi
+      say "Not started: the CA certificate $(sed -n 's/^login-check indexer: the CA \(.*\) did not sign the certificate of .*/\1/p' "$RUNLOG" | tail -n1) did not sign the certificate of the Wazuh 4.x indexer at https://$(idxhost):9200, so the export cannot check the indexer it copies from. Check that it is this deployment's CA (the root-ca.pem in /etc/wazuh-indexer/certs/ on the indexer node), then run the same command again. $NOTHING Wazuh 4.x still runs."; exit 2; fi
     if [ "$lrc" = 1 ] && [ "$tar4" = 1 ]; then
       say "Not started: the Wazuh 4.x indexer refuses the admin password $([ -n "$pwgiven" ] && echo "given in V4_INDEXER_ADMIN_PASSWORD" || echo "in $V4_INSTALL_FILES_TAR (it keeps the one of the install: was it changed since?)"). Give the current one: sudo $([ -z "${NX_GIVEN[V4_INSTALL_FILES_TAR]:-}" ] || printf 'V4_INSTALL_FILES_TAR=%q ' "$V4_INSTALL_FILES_TAR")V4_INDEXER_ADMIN_PASSWORD='PASSWORD' $ME export. $NOTHING Wazuh 4.x still runs."; exit 2; fi
   fi
@@ -2025,7 +2043,7 @@ def todo(a, c, i=""):
 def _todo(a, c, i):
     d = re.search(r"Decision applied: (\w+)", a)
     q = decision_of(i).get("question") or {}
-    if d and q.get("rule") in LISTENER and q.get("todo"):
+    if d and (q.get("rule") in LISTENER or q.get("rule") == "remote.local-ip-elsewhere") and q.get("todo"):
         first, _, rest = q["todo"].partition(". ")
         return "not carried: " + first, (rest[:1].lower() + rest[1:]) if rest else "nothing"
     if d and decision_of(i).get("decided_by") == "tool" and q.get("rule") == "xml.duplicate":

@@ -1348,3 +1348,168 @@ class TheGuideSaysWhatIsNotCarried(unittest.TestCase):
     def test_the_retention_is_in_days(self):
         self.assertIn("A time is a whole number of days followed by `d`, at least `1d`", guide("old-alerts"))
         self.assertNotIn("`12h`", guide("old-alerts"))
+
+
+class TheGroupCheckReadsAs4xReads(_Lab_2):
+    """Every export said "Group G: its agent.conf is not well-formed XML ... the import carries the group and its agents
+    without it" for a group file with "--" in a comment or a bare "&" (in a command's "&&"), which Wazuh 4.x reads and
+    the import carries whole. The export's check reads the file as Wazuh 4.x reads it; a truly broken file still warns."""
+
+    GOOD = ("<!-- a -- b & c -->\n<agent_config>\n  <localfile>\n    <log_format>full_command</log_format>\n"
+            "    <command>df -P / && uptime</command>\n    <frequency>120</frequency>\n  </localfile>\n</agent_config>\n")
+    BAD = "<agent_config>\n  <localfile>\n    <location>/var/log/broken.log\n  </localfile>\n</agent_config>\n"
+
+    def test_only_the_broken_file_is_named(self):
+        import sqlite3
+        o = os.path.join(self.lab.v4root, "var", "ossec")
+        write(os.path.join(o, "etc", "shared", "good4x", "agent.conf"), self.GOOD)
+        write(os.path.join(o, "etc", "shared", "bad-xml", "agent.conf"), self.BAD)
+        c = sqlite3.connect(os.path.join(o, "queue", "db", "global.db"))
+        c.execute("INSERT INTO `group` VALUES (8, 'good4x')")
+        c.execute("INSERT INTO `group` VALUES (9, 'bad-xml')")
+        c.execute("INSERT INTO belongs VALUES (2, 8, 1)")
+        c.execute("INSERT INTO belongs VALUES (2, 9, 2)")
+        c.commit()
+        c.close()
+        f, out = self.export()
+        self.assertNotIn("Group good4x", out)
+        self.assertIn("Group bad-xml: its agent.conf is not well-formed XML (line 4): the import carries the group and its agents "
+                      "without it.", out)
+        home = self.lab.home(self.lab.v4root)
+        logs = "".join(open(os.path.join(r, x), errors="replace").read() for r, _, fs in os.walk(home) for x in fs if x.endswith(".log"))
+        self.assertNotIn("WARN group good4x", logs)
+        self.assertIn("WARN group bad-xml", logs)
+
+
+MH_B30E = helpers.load(os.path.join(SRC, "mig_helper.py"), "b30_mig_helper_export", extra_path=SRC)
+
+
+class _TwoCas:
+    """Two CAs and an HTTPS server on this host whose certificate the first one signed: the real TLS check."""
+
+    def make_cas(self):
+        t = tempfile.mkdtemp(prefix="b30-ca-")
+        self.addCleanup(shutil.rmtree, t, True)
+        def ssl_(*a):
+            p = subprocess.run(["openssl"] + list(a), cwd=t, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+            if p.returncode:
+                self.skipTest("openssl could not make the test certificates: %s" % p.stdout.decode()[-200:])
+        if not shutil.which("openssl"):
+            self.skipTest("needs openssl to make the test certificates")
+        for ca in ("signer", "other"):
+            ssl_("req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", ca + ".key", "-out", ca + ".pem", "-subj", "/CN=" + ca, "-days", "2")
+        open(os.path.join(t, "ext"), "w").write("basicConstraints=CA:FALSE\nsubjectKeyIdentifier=hash\nauthorityKeyIdentifier=keyid\n"
+                                                "subjectAltName=IP:127.0.0.1\n")
+        ssl_("req", "-newkey", "rsa:2048", "-nodes", "-keyout", "idx.key", "-out", "idx.csr", "-subj", "/CN=indexer")
+        ssl_("x509", "-req", "-in", "idx.csr", "-CA", "signer.pem", "-CAkey", "signer.key", "-CAcreateserial", "-out", "idx.pem",
+             "-days", "2", "-extfile", "ext")
+        return t
+
+    def serve(self, t):
+        import http.server, threading
+        seen = []
+        class H(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                seen.append(self.headers.get("Authorization"))
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(b"{}")
+            def log_message(self, *a):
+                pass
+        class S(http.server.HTTPServer):
+            def handle_error(self, *a):
+                pass
+        srv = S(("127.0.0.1", 0), H)
+        c = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        c.load_cert_chain(os.path.join(t, "idx.pem"), os.path.join(t, "idx.key"))
+        srv.socket = c.wrap_socket(srv.socket, server_side=True)
+        th = threading.Thread(target=srv.serve_forever, daemon=True)
+        th.start()
+        self.addCleanup(srv.server_close)
+        self.addCleanup(srv.shutdown)
+        return "https://127.0.0.1:%d" % srv.server_address[1], seen
+
+
+class TheLoginCheckUsesTheCopysCa(_TwoCas, unittest.TestCase):
+    """mig_helper login-check indexer on another host: a CA that did not sign the indexer's certificate is said as such
+    (exit 3, its file named, no password sent), not as an indexer that does not answer; the CA it checked with is said."""
+
+    def check(self, ca):
+        t = self.make_cas()
+        url, seen = self.serve(t)
+        env = {k: v for k, v in os.environ.items() if k not in ("MIG_IDX_CAFILE", "IDX5_CA")}
+        env.update(MIG_REMOTE_CA=os.path.join(t, ca), V4_INDEXER_ADMIN_PASSWORD="x")
+        out = io.StringIO()
+        with mock.patch.object(MH_B30E, "is_local", lambda h: False), mock.patch.dict(MH_B30E._CTX_CACHE, clear=True), \
+                mock.patch.dict(MH_B30E._CA_OF, clear=True), mock.patch.dict(os.environ, env, clear=True), contextlib.redirect_stdout(out):
+            rc = MH_B30E.login_check("indexer", url)
+        return rc, out.getvalue(), seen, os.path.join(t, ca)
+
+    def test_a_ca_that_did_not_sign_is_named_and_nothing_is_sent(self):
+        rc, out, seen, ca = self.check("other.pem")
+        self.assertEqual(rc, 3, out)
+        self.assertIn("login-check indexer: the CA %s did not sign the certificate of https://127.0.0.1:" % ca, out)
+        self.assertEqual(seen, [])
+
+    def test_the_signing_ca_passes_and_is_said(self):
+        """guard"""
+        rc, out, seen, ca = self.check("signer.pem")
+        self.assertEqual(rc, 0, out)
+        self.assertIn("is checked with the CA %s" % ca, out)
+        self.assertEqual(len(seen), 1)
+
+
+from cases import _C as _CLUSTER   # noqa: E402  (the cluster lab, as test_clusters uses it)
+
+
+class AWrongCaIsFoundBeforeTheStop(_CLUSTER):
+    """A cluster export checked the indexer before the stop with Filebeat's CA, then copied with the CA of
+    wazuh-install-files.tar: with a tar of another deployment, Wazuh 4.x was stopped, then the copy failed with an SSL
+    traceback, on every run. The check uses the copy's CA now: a CA that did not sign the indexer's certificate is refused
+    before the stop, in one line naming it; the run log names the CA used."""
+
+    def setUp(self):
+        super().setUp()
+        fb = os.path.join(self.lab.v4root, "etc", "filebeat", "certs", "root-ca.pem")
+        write(fb, "-----BEGIN CERTIFICATE-----\nfake-4x-root-ca.pem\n-----END CERTIFICATE-----\n")
+        self.tar = os.path.join(self.lab.v4root, "root", "wazuh-install-files.tar")
+
+    def tar_ca(self, text):
+        d = tempfile.mkdtemp(prefix="b30-tar-")
+        self.addCleanup(shutil.rmtree, d, True)
+        subprocess.run(["tar", "-xf", self.tar, "-C", d], check=True)
+        write(os.path.join(d, "wazuh-install-files", "root-ca.pem"), "-----BEGIN CERTIFICATE-----\n%s\n-----END CERTIFICATE-----\n" % text)
+        os.unlink(self.tar)
+        subprocess.run(["tar", "-cf", self.tar, "-C", d, "wazuh-install-files"], check=True)
+        os.chmod(self.tar, 0o600)
+
+    def logs(self):
+        home = self.lab.home(self.lab.v4root)
+        return "".join(open(os.path.join(r, x), errors="replace").read() for r, _, fs in os.walk(home) for x in fs if x.endswith(".log"))
+
+    def test_a_ca_of_another_deployment_is_refused_before_the_stop(self):
+        self.tar_ca("another-deployment-ca")
+        rc, out = self.lab.export("--passphrase-file", self.pf, FAKE_IDX4_SIGNED_BY="fake-4x-root-ca.pem")
+        if rc == 3 and "ssh-access" in out:
+            self.lab.ssh_answer(self.lab.v4root)
+            rc, out = self.lab.export("--passphrase-file", self.pf, FAKE_IDX4_SIGNED_BY="fake-4x-root-ca.pem")
+        self.assertEqual(rc, 2, out)
+        self.assertIn("Not started: the CA certificate in %s (wazuh-install-files/root-ca.pem) did not sign the certificate of the "
+                      "Wazuh 4.x indexer at https://192.0.2.21:9200" % self.tar, out)
+        self.assertIn("Wazuh 4.x still runs.", out)
+        self.assertNotIn("Traceback", out)
+        calls = open(os.path.join(self.lab.v4root, "fake", "calls.log")).read()
+        self.assertNotIn("systemctl stop", calls)
+        self.assertNotIn("stop4", self.lab.ssh_calls())
+        self.assertIn("did not sign the certificate of https://192.0.2.21:9200", self.logs())
+        home = self.lab.home(self.lab.v4root)
+        self.assertEqual([x for r, _, fs in os.walk(home) for x in fs if x == "admin-key.pem"], [])
+
+    def test_the_ca_of_this_deployment_passes_and_the_log_names_it(self):
+        """guard: the tar's own CA signed the indexer's certificate"""
+        f, out = self.export(FAKE_IDX4_SIGNED_BY="fake-4x-root-ca.pem")
+        logs = self.logs()
+        self.assertIn("the 4.x indexer's certificate is checked with the CA certificate in %s (wazuh-install-files/root-ca.pem), "
+                      "the one the copy uses" % self.tar, logs)
+        self.assertRegex(logs, r"login-check indexer: the certificate of https://192\.0\.2\.21:9200/? is checked with the CA \S+/idx4/certs/root-ca\.pem")
+        self.assertIn("login-check indexer: HTTP 200", logs)

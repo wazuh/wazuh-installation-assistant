@@ -1721,3 +1721,74 @@ class AnAddressNotOnThisMachineIsLeftOut(unittest.TestCase):
         conf, d, _ = self.run_stage("10.0.0.5 192.0.2.77")
         self.assertIn("192.0.2.77", conf)
         self.assertNotIn("ossec.conf:/ossec_config[1]/remote[1]/local_ip[1]", d["settings"])
+
+
+class TheApiPortStaysAsInstalled(unittest.TestCase):
+    """A 4.x api.yaml `port` other than 55000 was carried to Wazuh 5.0.0 (its schema accepts it), while the import, the
+    agents step and --upgrade-agents call the Server API on the port the 5.0.0 install set: every import stopped at the
+    settings, and the run again failed the same way. The port is left as the install set it, as `host` is, and the
+    settings report row says so."""
+
+    def setUp(self):
+        self.t = tempfile.mkdtemp(prefix="b30-apiport-")
+        self.addCleanup(shutil.rmtree, self.t, True)
+        self.v4 = os.path.join(self.t, "v4")
+        shutil.copytree(os.path.join(FX, "e1x-aio"), self.v4)
+        os.unlink(os.path.join(self.v4, "decisions.json"))
+        self.dec = os.path.join(self.t, "decisions.json")
+        SS_B29.REFUSED[:] = []
+        SS_B29.DECIDED[:] = []
+
+    def run_stage(self, port):
+        if port:
+            with open(os.path.join(self.v4, "api.yaml"), "a") as f:
+                f.write("port: %s\n" % port)
+        rc, out = quiet(SS_B29.main, ["plan", "--v4", self.v4, "--stock", STOCK, "--base", BASE, "--decisions", self.dec,
+                                      "--work", os.path.join(self.t, "work")])
+        self.assertEqual(rc, 3, out)
+        d = json.load(open(self.dec))
+        d["settings"][DAY_WAIT].update(action="replace", value=10, reason="r")
+        json.dump(d, open(self.dec, "w"))
+        cand = os.path.join(self.t, "cand")
+        rc, out2 = quiet(SS_B29.main, ["convert", "--v4", self.v4, "--stock", STOCK, "--base", BASE, "--decisions", self.dec, "--out", cand])
+        self.assertEqual(rc, 0, out + out2)
+        return cand, json.load(open(self.dec))
+
+    def test_the_installed_port_is_kept(self):
+        cand, d = self.run_stage(55001)
+        api = open(os.path.join(cand, "api.yaml")).read()
+        self.assertNotIn("55001", api)
+        self.assertNotRegex(api, r"(?m)^port:")
+        self.assertEqual([k for k in d["settings"] if "port" in k.split(":", 1)[-1] and k.startswith("api.yaml")], [])   # nothing asked
+        rows = [l for l in open(os.path.join(cand, "report.md")).read().splitlines() if l.startswith("| api.yaml:/port |")]
+        self.assertEqual(len(rows), 1, rows)
+        self.assertIn("| dropped_with_replacement |", rows[0])
+
+    def test_the_settings_report_row_says_the_installed_value_is_kept(self):
+        cand, d = self.run_stage(55001)
+        text = report_applied(self.t, os.path.join(cand, "report.md"), d)
+        rows = [l for l in text.splitlines() if l.startswith("| api.yaml: port ")]
+        self.assertEqual(rows, ["| api.yaml: port | not carried: Wazuh 5.0.0 keeps the value its install wrote | nothing |"])
+
+    def test_an_api_yaml_without_a_port_has_no_port_row(self):
+        """guard"""
+        cand, d = self.run_stage(None)
+        self.assertNotIn("api.yaml:/port", open(os.path.join(cand, "report.md")).read())
+
+
+class TheLocalIpRowSaysWhatTheToDoSays(unittest.TestCase):
+    """The settings report said "remote > local_ip | not carried: Wazuh 5.0.0 has no such setting" while the To do list
+    (rightly) said to set remote > legacy > local_ip. The row says what the To do list says."""
+
+    setUp = AnAddressNotOnThisMachineIsLeftOut.setUp
+    run_stage = AnAddressNotOnThisMachineIsLeftOut.run_stage
+
+    def test_the_row_says_where_to_set_it(self):
+        conf, d, out = self.run_stage("10.0.0.5 fe80::1")
+        text = report_applied(self.t, os.path.join(self.t, "cand", "report.md"), d)
+        rows = [l for l in text.splitlines() if "local_ip" in l]
+        self.assertEqual(rows, ["| ossec.conf: remote > local_ip | not carried: Wazuh 5.0.0 listens for agents on every address of "
+                                "this machine | to bind it to one, set remote > legacy > local_ip in /etc/wazuh-manager/wazuh-manager.conf, "
+                                "then restart the manager |"])
+        todo = " ".join(RP_B29.listeners_left(d))
+        self.assertIn("set remote > legacy > local_ip in /etc/wazuh-manager/wazuh-manager.conf, then restart the manager", todo)

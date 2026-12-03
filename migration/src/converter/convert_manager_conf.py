@@ -738,6 +738,10 @@ def convert_api(data, report, source='api.yaml'):
         elif key == 'host' and CTX['base'] is not None:
             cls, rule, s = DROP, 'api.host-installed', GUIDE + '#apiyaml'
             action = 'The 5.0 install decides where the API listens (loopback on a single node); the installed value is kept.'
+        elif key == 'port' and CTX['base'] is not None:
+            # the import, the agents step and --upgrade-agents call the Server API on the port the 5.0 install set
+            cls, rule, s = DROP, 'api.port-installed', GUIDE + '#apiyaml'
+            action = 'The 5.0 install decides the Server API port, which the migration tool and the dashboard call; kept as installed.'
         elif key in default_names:
             cls, rule, s = DECIDE, 'api.cert', section('ssl-certificate-names')
             action = 'Choose installed certificate filename only; guide default changes %s to %s. Copy custom files as root:wazuh-manager 0640; verify pair.' % default_names[key]

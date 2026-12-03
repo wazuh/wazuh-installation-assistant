@@ -34,6 +34,7 @@ CTX.verify_mode = ssl.CERT_NONE  # this host only (see ctx_for): the 4.x certifi
 REMOTE_CAS = ("/etc/wazuh-manager/certs/indexer-ca.pem", "/etc/wazuh-indexer/certs/root-ca.pem",
               "/etc/filebeat/certs/root-ca.pem", "/etc/wazuh-dashboard/certs/root-ca.pem")
 _CTX_CACHE = {}
+_CA_OF = {}          # host: the CA file its certificate is checked with (ctx_for), for the run log
 
 
 def is_local(host):
@@ -70,6 +71,7 @@ def ctx_for(url):
                              "sent to another host unchecked" % (host, ", ".join(REMOTE_CAS)))
         c = ssl.create_default_context(cafile=ca)
         c.check_hostname = False     # the chain is checked; the deployment's certificates name addresses, not always this one
+        _CA_OF[host] = ca
     _CTX_CACHE[host] = c
     return c
 
@@ -2072,18 +2074,25 @@ def idx4_get(path):
 def login_check(what, url=""):
     """login-check api|indexer [URL]: whether a Wazuh 4.x password is taken, before anything is stopped. api: the
     Server API user wazuh on this host (V4_API_PASSWORD); indexer: the indexer's admin user at URL (default this host,
-    V4_INDEXER_ADMIN_PASSWORD). Exit 0 taken, 1 refused (HTTP 401 or 403), 4 no answer, 2 not known (another answer,
-    no CA to check another host with). The password is never printed."""
+    V4_INDEXER_ADMIN_PASSWORD). Exit 0 taken, 1 refused (HTTP 401 or 403), 4 no answer, 3 the CA it is checked with did
+    not sign the indexer's certificate (nothing sent), 2 not known (another answer, no CA to check another host with).
+    The CA a remote indexer is checked with is printed; the password never is."""
     if what == "api":
         code, _ = http("POST", (os.environ.get("API4_URL") or "https://localhost:55000") + "/security/user/authenticate?raw=true", user="wazuh",
                        password=os.environ.get("V4_API_PASSWORD", ""), timeout=30)
     else:
         url = (url or "https://127.0.0.1:9200").rstrip("/") + "/"
         try:
-            code, _ = http("GET", url, user="admin", password=os.environ.get("V4_INDEXER_ADMIN_PASSWORD", ""), timeout=30)
+            code, raw = http("GET", url, user="admin", password=os.environ.get("V4_INDEXER_ADMIN_PASSWORD", ""), timeout=30)
         except SystemExit as e:
             print("login-check %s: %s" % (what, e))
             return 2
+        ca = _CA_OF.get(urllib.parse.urlsplit(url).hostname or "")
+        if ca:
+            print("login-check %s: the certificate of %s is checked with the CA %s" % (what, url, ca))
+        if not code and b"CERTIFICATE_VERIFY_FAILED" in raw:
+            print("login-check %s: the CA %s did not sign the certificate of %s" % (what, ca or "of this host", url))
+            return 3
     print("login-check %s: HTTP %s" % (what, code or "no answer"))
     return 0 if code == 200 else 1 if code in (401, 403) else 4 if not code else 2
 

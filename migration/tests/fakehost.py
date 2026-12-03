@@ -497,7 +497,18 @@ elif cmd == "login-check":           # a 4.x password checked before the stop: t
     api = rest[0] == "api"
     if os.environ.get("FAKE_IDX4_DOWN") and not api:      # the 4.x indexer does not answer
         print("login-check indexer: HTTP no answer"); sys.exit(4)
-    want = w["v4"].get("api_password" if api else "admin_password") or ("fake-v4-api-password" if api else "fake-v4-admin-password")
+    signed = os.environ.get("FAKE_IDX4_SIGNED_BY")       # what the CA that signed a cluster's indexer node certificate holds
+    url = rest[1] if len(rest) > 1 else ""
+    if signed and not api and not re.search(r"//(127\.|localhost|\[::1\])", url):
+        # the CA a remote indexer is checked with, as the real ctx_for takes it: the run's, then this host's
+        ca = next((x for x in [os.environ.get(k) for k in ("MIG_REMOTE_CA", "MIG_IDX_CAFILE", "IDX5_CA")]
+                   + [os.environ.get("WM_ROOT", "") + p for p in ("/etc/wazuh-manager/certs/indexer-ca.pem", "/etc/wazuh-indexer/certs/root-ca.pem",
+                                                                 "/etc/filebeat/certs/root-ca.pem", "/etc/wazuh-dashboard/certs/root-ca.pem")]
+                   if x and os.path.isfile(x)), None)
+        print("login-check indexer: the certificate of %s is checked with the CA %s" % (url, ca))
+        if not ca or signed not in open(ca).read():
+            print("login-check indexer: the CA %s did not sign the certificate of %s" % (ca, url)); sys.exit(3)
+    want =w["v4"].get("api_password" if api else "admin_password") or ("fake-v4-api-password" if api else "fake-v4-admin-password")
     got = os.environ.get("V4_API_PASSWORD" if api else "V4_INDEXER_ADMIN_PASSWORD")
     print("login-check %s: HTTP %s" % (rest[0], 200 if got == want else 401)); sys.exit(0 if got == want else 1)
 elif cmd == "dash-probe":            # B2: a dashboard answers only at the 5.x dashboard's address
