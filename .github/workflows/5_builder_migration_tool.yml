@@ -1,0 +1,45 @@
+run-name: Build Migration Tool ${{ inputs.id }} - Branch ${{ github.ref_name }} - Launched by @${{ github.actor }}
+name: (5.x) Build Migration Tool
+
+# The migration tool (Wazuh 4.14.x to Wazuh 5.0.0) lives only on the 5.0.0 branch, which holds the real build. GitHub
+# dispatches a workflow only when a file with its path is on the default branch, and then runs the file of the reference
+# it is dispatched on. This file keeps the dispatch working for package generation; dispatched on any branch without
+# the migration tool, it stops and says where the tool is built.
+
+on:
+  workflow_dispatch:
+    inputs:
+      wazuh_installation_assistant_reference:
+        description: "Branch or tag of the wazuh-installation-assistant repository."
+        required: true
+        default: '5.0.0'
+      ruleset_tool_reference:
+        description: "Branch, tag or commit of the ruleset migration tool (tools/ruleset-migration) to embed."
+        required: false
+        default: 'main'
+      is_stage:
+        description: "Is stage?"
+        type: boolean
+        default: false
+      file_revision:
+        description: "Version revision (only when is stage, else it will use the commit SHA)."
+        type: string
+        required: false
+        default: "1"
+      checksum:
+        description: "Add checksum"
+        type: boolean
+        default: false
+      id:
+        description: "ID used to identify the workflow uniquely."
+        type: string
+        required: false
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: The migration tool is not on this branch
+        run: |
+          echo "::error::The migration tool is built from the 5.0.0 branch: dispatch this workflow on 5.0.0."
+          exit 1
