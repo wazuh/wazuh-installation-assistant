@@ -37,7 +37,7 @@ To create a backup of the Wazuh indexer, follow these steps. Repeat them on ever
 1. Backup the existing Wazuh indexer security configuration files.
 
     ```bash
-    /usr/share/wazuh-indexer/bin/indexer-security-init.sh --options "-backup /etc/wazuh-indexer/opensearch-security -icl -nhnv"
+    /usr/share/wazuh-indexer/bin/indexer-security-init.sh --options "-backup /etc/wazuh-indexer/wazuh-indexer-security -icl -nhnv"
     ```
 
 2. Create the destination folder to store the files. For version control, add the date and time of the backup to the name of the folder.
@@ -69,7 +69,7 @@ rsync -aREz \
 /etc/wazuh-indexer/log4j2.properties \
 /etc/wazuh-indexer/opensearch.yml \
 /etc/wazuh-indexer/opensearch.keystore \
-/etc/wazuh-indexer/opensearch-security/ \
+/etc/wazuh-indexer/wazuh-indexer-security/ \
 /etc/wazuh-indexer/wazuh-indexer-reports-scheduler/ \
 /etc/wazuh-indexer/wazuh-indexer-notifications/ \
 /etc/wazuh-indexer/wazuh-indexer-notifications-core/ \
@@ -130,7 +130,7 @@ Perform the following steps to restore the Wazuh indexer files on the new server
     cp etc/wazuh-indexer/log4j2.properties /etc/wazuh-indexer/log4j2.properties
     cp etc/wazuh-indexer/opensearch.yml /etc/wazuh-indexer/opensearch.yml
     cp etc/wazuh-indexer/opensearch.keystore /etc/wazuh-indexer/opensearch.keystore
-    cp -r etc/wazuh-indexer/opensearch-security/. /etc/wazuh-indexer/opensearch-security/
+    cp -r etc/wazuh-indexer/wazuh-indexer-security/. /etc/wazuh-indexer/wazuh-indexer-security/
     cp -r etc/wazuh-indexer/wazuh-indexer-reports-scheduler/. /etc/wazuh-indexer/wazuh-indexer-reports-scheduler/
     cp -r etc/wazuh-indexer/wazuh-indexer-notifications/. /etc/wazuh-indexer/wazuh-indexer-notifications/
     cp -r etc/wazuh-indexer/wazuh-indexer-notifications-core/. /etc/wazuh-indexer/wazuh-indexer-notifications-core/
@@ -145,7 +145,7 @@ Perform the following steps to restore the Wazuh indexer files on the new server
     chown root:wazuh-indexer /etc/wazuh-indexer/log4j2.properties
     chown root:wazuh-indexer /etc/wazuh-indexer/opensearch.yml
     chown root:wazuh-indexer /etc/wazuh-indexer/opensearch.keystore
-    chown -R root:wazuh-indexer /etc/wazuh-indexer/opensearch-security/
+    chown -R root:wazuh-indexer /etc/wazuh-indexer/wazuh-indexer-security/
     chown -R root:wazuh-indexer /etc/wazuh-indexer/wazuh-indexer-reports-scheduler/
     chown -R root:wazuh-indexer /etc/wazuh-indexer/wazuh-indexer-notifications/
     chown -R root:wazuh-indexer /etc/wazuh-indexer/wazuh-indexer-notifications-core/
