@@ -2029,6 +2029,131 @@ class ARoleNeverReadsMoreThanOn4x(unittest.TestCase):
         self.assertEqual(RP_B29.roles_todo(home), [])
 
 
+class ARoleNeverReadsMoreArchivesThanOn4x(unittest.TestCase):
+    """The same for the archives: a role with an archives pattern for some days only (wazuh-archives-4.x-2026.01.*) was
+    given the whole archive history on 5.0 (wazuh-legacy-4x-archives-*) when it matched the sample day, and was dropped
+    without a word when it did not. Such a pattern is not granted, and "To do later" names the role and the pattern."""
+
+    role = ARoleNeverReadsMoreThanOn4x.role
+    granted = ARoleNeverReadsMoreThanOn4x.granted
+
+    def test_an_archives_pattern_of_some_days_is_never_the_whole_archive(self):
+        for p in ("wazuh-archives-4.x-2026.01.*", "wazuh-archives-4.x-2025.*", "wazuh-archives-4.x-2026.12.*"):
+            new, _, problems = IS_B29.translate_role("one_month_archives", self.role([p]), {}, {}, False)
+            self.assertEqual(self.granted(new), [], (p, new))
+            self.assertTrue([x for x in problems if p in x and "NOT granted" in x and "archives" in x], problems)
+
+    def test_the_whole_archives_family_is_still_the_archive_history(self):
+        """guard"""
+        for p in ("wazuh-archives-*", "wazuh-archives-4.x-*"):
+            new, _, problems = IS_B29.translate_role("all_archives", self.role([p]), {}, {}, False)
+            self.assertEqual(self.granted(new), sorted([p, "wazuh-legacy-4x-archives-*"]))    # as before
+            self.assertEqual(problems, [])
+
+    def test_the_rest_of_an_archives_permission_is_kept(self):
+        new, _, _ = IS_B29.translate_role("mixed", self.role(["wazuh-archives-4.x-2026.01.*", "wazuh-alerts-*"]), {}, {}, False)
+        self.assertEqual(self.granted(new), ["wazuh-findings-v5*"])
+
+    def test_the_to_do_names_the_role_and_the_pattern(self):
+        home = tempfile.mkdtemp(prefix="b32-roles-")
+        self.addCleanup(shutil.rmtree, home, True)
+        _, _, p1 = IS_B29.translate_role("one_month_archives", self.role(["wazuh-archives-4.x-2026.01.*"]), {}, {}, False)
+        json.dump({"one_month_archives": p1}, open(os.path.join(home, "indexer-roles-not-granted.json"), "w"))
+        lines = RP_B29.roles_todo(home)
+        self.assertEqual(len(lines), 1, lines)
+        self.assertIn("one_month_archives (its index pattern wazuh-archives-4.x-2026.01.* names only some days of the old "
+                      "archives)", lines[0])
+        self.assertIn("never more", lines[0])
+
+
+class AFamilyPatternMatchesEveryDay(unittest.TestCase):
+    """Whether a 4.x alerts pattern was the whole family was decided on two sample days, so wazuh-alerts-4.x-*1* (both
+    have a 1) became every old alert and every new finding. A pattern is the whole family only when it matches every day
+    of a spread (several years, every month, days 01 to 31); the same for the archives."""
+
+    role = ARoleNeverReadsMoreThanOn4x.role
+    granted = ARoleNeverReadsMoreThanOn4x.granted
+
+    def test_patterns_of_some_days_are_not_granted(self):
+        for fam, wide in (("wazuh-alerts-4.x-", "wazuh-findings-v5*"), ("wazuh-archives-4.x-", "wazuh-legacy-4x-archives-*")):
+            for d in ("*1*", "2026.0*", "20?6.*"):
+                p = fam + d
+                new, _, problems = IS_B29.translate_role("some_days", self.role([p]), {}, {}, False)
+                self.assertNotIn(wide, self.granted(new), p)
+                self.assertEqual(self.granted(new), [], (p, new))
+                self.assertTrue([x for x in problems if p in x and "NOT granted" in x], (p, problems))
+
+    def test_whole_family_patterns_are_still_granted(self):
+        """guard"""
+        for p, wide in (("wazuh-alerts-4.x-*", "wazuh-findings-v5*"), ("wazuh-alerts-*", "wazuh-findings-v5*"),
+                        ("wazuh-archives-4.x-*", "wazuh-legacy-4x-archives-*"), ("wazuh-archives-*", "wazuh-legacy-4x-archives-*")):
+            new, _, problems = IS_B29.translate_role("all", self.role([p]), {}, {}, False)
+            self.assertIn(wide, self.granted(new), p)
+            self.assertEqual(problems, [], p)
+
+
+class AMixedPermissionKeepsTheOtherIndicesRules(unittest.TestCase):
+    """A permission on the 4.x alerts and other indices (wazuh-alerts-* and customer-*) gave the other indices the filter
+    translated for the alerts: an exclusion on rule.groups became one on wazuh.rule.tags, which customer documents do
+    not have, so it excluded nothing there. The other indices keep the permission as on 4.x."""
+
+    role = ARoleNeverReadsMoreThanOn4x.role
+
+    def test_customer_indices_keep_the_original_filter(self):
+        dls = json.dumps({"bool": {"must_not": [{"term": {"rule.groups": "secret"}}]}})
+        new, _, problems = IS_B29.translate_role("mixed", self.role(["wazuh-alerts-*", "customer-*"], dls=dls, fls=["~data.secret"]),
+                                                 {"rule.groups": "wazuh.rule.tags"}, {}, False)
+        by = {tuple(ip["index_patterns"]): ip for ip in new["index_permissions"]}
+        self.assertEqual(sorted(by), [("customer-*",), ("wazuh-findings-v5*",)], new)
+        self.assertEqual(by[("customer-*",)]["dls"], dls)
+        self.assertEqual(by[("customer-*",)]["fls"], ["~data.secret"])
+        self.assertIn("legacy.alert.rule.groups", by[("wazuh-findings-v5*",)]["dls"])
+        self.assertNotIn("customer-*", by[("wazuh-findings-v5*",)]["index_patterns"])
+
+    def test_an_alerts_only_permission_is_as_before(self):
+        """guard"""
+        dls = json.dumps({"bool": {"must_not": [{"term": {"rule.groups": "secret"}}]}})
+        new, _, _ = IS_B29.translate_role("alerts", self.role(["wazuh-alerts-*"], dls=dls), {"rule.groups": "wazuh.rule.tags"}, {}, False)
+        self.assertEqual([ip["index_patterns"] for ip in new["index_permissions"]], [["wazuh-findings-v5*"]])
+
+
+FLS_LINE = ("The indexer role %s now also reads your old Wazuh 4.x alerts, whose fields are under legacy.alert.* with their "
+            "Wazuh 4.x names, so its field-level security does not hide them there: add those fields (legacy.alert. and the "
+            "Wazuh 4.x name) to its field-level security on Wazuh 5.0.0 (the dashboard's Security > Roles).")
+
+
+class RolesWithFieldLevelSecurityAreNamed(_ScreensLab):
+    """The role audit before the old alerts are switched on lists the roles with field-level security on the finding
+    streams: once the old alerts are on, they read them too, with their fields under legacy.alert.* and the Wazuh 4.x names,
+    which their field-level security does not hide. It was only printed in the log. The switch stays; the import's To do
+    list names each such role."""
+
+    def test_the_to_do_names_each_role(self):
+        self.lab.set_world(lambda w: w["v5"].__setitem__("fls_roles", ["analyst_masked", "soc_no_ip"]))
+        f, _ = self.export()
+        rc, out = self.import_(f)
+        rep = open(self.home5("report.md")).read()
+        todo = rep.split("## To do later", 1)[1].split("\n## ", 1)[0]
+        for r in ("analyst_masked", "soc_no_ip"):
+            self.assertEqual(todo.count(FLS_LINE % r), 1, todo)
+
+    def test_without_such_a_role_nothing_is_said(self):
+        """guard"""
+        f, _ = self.export()
+        rc, out = self.import_(f)
+        self.assertNotIn("field-level security", open(self.home5("report.md")).read())
+
+    def test_the_line_from_the_audit_file(self):
+        home = tempfile.mkdtemp(prefix="b32-fls-")
+        self.addCleanup(shutil.rmtree, home, True)
+        os.makedirs(os.path.join(home, "reports"))
+        json.dump({"lose_modules": [], "gain_history": ["r1"], "dls": [],
+                   "fls_leak": [{"role": "r1", "fls": ["~data.x"]}, {"role": "r1", "fls": ["~data.y"]}]},
+                  open(os.path.join(home, "reports", "role-audit.json"), "w"))
+        self.assertEqual(RP_B29.fls_todo(home), [FLS_LINE % "r1"])
+        self.assertEqual(RP_B29.fls_todo(tempfile.gettempdir() + "/no-such-b32-home"), [])
+
+
 class AnAgentRemovedOn4xIsNamed(unittest.TestCase):
     """An agent removed on 4.x between two exports keeps its key on 5.0 and can still connect; only the agents log said
     so. "To do later" names the agents Wazuh 5.0.0 has and the newer file does not, with how to remove them."""
@@ -2155,3 +2280,36 @@ class AnScaPolicyIsABareFileName(unittest.TestCase):
         self.assertEqual(r.findall(b"<policy>etc/shared/../../../etc/shadow</policy>"), [])
         self.assertEqual(r.findall(b"<policy>etc/shared/sub/x.yml</policy>"), [])
         self.assertEqual(r.findall(b"<policy> etc/shared/cis_win.yml </policy>"), [b"cis_win.yml"])
+
+
+class NoPasswordOnACommandLine(unittest.TestCase):
+    """The groups step of a Wazuh 4.x with no agent gave the Wazuh 5.0.0 Server API password to python3 as an argument:
+    any user of the machine can read a command line (ps, /proc/PID/cmdline). It goes in the environment now."""
+
+    def test_the_groups_step_without_agents_puts_no_password_on_the_command_line(self):
+        t = tempfile.mkdtemp(prefix="b32-argv-")
+        self.addCleanup(shutil.rmtree, t, True)
+        stub = os.path.join(t, "bin")
+        os.makedirs(stub)
+        with open(os.path.join(stub, "python3"), "w") as f:     # records what the step runs it with, and reads the script
+            f.write('#!/bin/sh\nprintf "%%s\\n" "$@" > "%s/argv"\nprintf "%%s" "${WM_API5_PW:-}" > "%s/env"\ncat > /dev/null\n' % (t, t))
+        os.chmod(os.path.join(stub, "python3"), 0o755)
+        text = open(os.path.join(SRC, "migrate.sh")).read()
+        fn = text[text.index("im_groups_noagents() {"):text.index("\nim_groups_pre() {")]     # the function alone
+        secret = "S3cr3t-api-password.x"
+        code = ('noagents() { return 0; }\nmanager5_up() { return 0; }\napi5pw() { echo "%s"; }\n' % secret) + fn + "\nim_groups_noagents"
+        p = subprocess.run(["bash", "-c", code], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                           env=dict(os.environ, PATH=stub + ":" + os.environ["PATH"], BUNDLE_DIR=t, V5ETC=t))
+        self.assertTrue(os.path.exists(os.path.join(t, "argv")), p.stdout.decode())
+        self.assertNotIn(secret, open(os.path.join(t, "argv")).read())
+        self.assertEqual(open(os.path.join(t, "env")).read(), secret)       # it gets it in its environment
+
+    def test_no_password_expansion_is_an_argument_in_migrate_sh(self):
+        """The whole script: a password helper's output is passed in the environment or a -K file only"""
+        bad = []
+        for i, l in enumerate(open(os.path.join(SRC, "migrate.sh")).read().splitlines(), 1):
+            for m in re.finditer(r'\$\((api5pw|idx5pw)\)', l):
+                before = l[:m.start()]
+                if not (re.search(r'[A-Z0-9_]+="?$', before) or before.endswith('curl_user "admin:') or before.endswith('curl_user "wazuh:')):
+                    bad.append((i, l.strip()[:120]))
+        self.assertEqual(bad, [])

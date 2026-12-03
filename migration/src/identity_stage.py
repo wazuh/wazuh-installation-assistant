@@ -82,19 +82,39 @@ def log(msg):
 
 
 # --------------------------------------------------------------------------- durable files
+def excl_tmp(path, suffix=".tmp"):
+    """A new temporary file beside path whose name nobody can guess (path.<random><suffix>), created by this call
+    alone: O_EXCL, and a symbolic link placed there is never followed (O_NOFOLLOW). The mode is what open() gives a new
+    file. Returns (fd open for writing, its path)."""
+    for _ in range(100):
+        tmp = "%s.%s%s" % (path, os.urandom(8).hex(), suffix)
+        try:
+            return os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o666), tmp
+        except FileExistsError:
+            continue
+    raise FileExistsError("no free temporary name beside %s" % path)
+
+
 def durable_write(path, data, ref_stat=None, tmp_suffix=".tmp"):
     """E2 fold (the identity stage's part): write beside the file, fsync, rename, fsync the directory.
     A power cut 0.25 s after the stage ended left its state.json, its saved original api.yaml, the live api.yaml and
     authd.pass 0 bytes (XFS keeps renamed files' data in memory up to 30 s); a rerun would then have restored an empty
     api.yaml. Nothing this stage writes may be renamed into place before its data is on disk."""
-    tmp = path + tmp_suffix
-    with open(tmp, "wb") as h:
-        h.write(data if isinstance(data, bytes) else data.encode())
-        h.flush()
-        os.fsync(h.fileno())
-    if ref_stat is not None:
-        chown_like(tmp, ref_stat)
-    os.replace(tmp, path)
+    fd, tmp = excl_tmp(path, tmp_suffix)     # never a fixed name: a link placed there is not followed
+    try:
+        with os.fdopen(fd, "wb") as h:
+            h.write(data if isinstance(data, bytes) else data.encode())
+            h.flush()
+            os.fsync(h.fileno())
+        if ref_stat is not None:
+            chown_like(tmp, ref_stat)
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
     try:
         fd = os.open(os.path.dirname(os.path.abspath(path)), os.O_RDONLY)
         try:

@@ -368,6 +368,9 @@ def unsafe(p):
 
 PLAIN = {"V4_INSTALL_FILES_TAR": "The 4.x installation files", "IDENTITY_TOOL": "The identity tool",
          "RMIG_DIR": "The ruleset tool folder"}
+# the inputs that are code the tool runs as root: never copied from a place another user can change (they could change
+# it before the copy is made); refused, with the way past. A data file (the installation files) is copied.
+RUN_AS_ROOT = ("IDENTITY_TOOL", "RMIG_DIR")
 
 
 def private_copy(name, kind, src, copies):
@@ -512,7 +515,8 @@ def cmd_inputs(path, *pairs):
     used as it is. Search order: the given path, the answer in the decisions file, the usual places (the current
     directory, /root, the directory the one-file tool was started from). A copy another user could change (unsafe) is
     replaced by a private copy (private_copy, in WM_INPUT_COPIES) that the run uses, and one plain line (NOTE<tab>...)
-    says so; only when no safe copy can be made is it passed over, and the question says why."""
+    says so; only when no safe copy can be made is it passed over, and the question says why. Code the tool runs as
+    root (RUN_AS_ROOT) is never copied that way: it is passed over, and the question says why and the way past."""
     d = load(path)
     copies = os.environ.get("WM_INPUT_COPIES", "")
     notes = []
@@ -538,6 +542,9 @@ def cmd_inputs(path, *pairs):
                 continue
             src_found = c
             w = unsafe(c)
+            if w and name in RUN_AS_ROOT:
+                refused = refused or (c, w, True)
+                continue
             if w:
                 cp, made = private_copy(name, kind, c, copies)
                 if not cp:
@@ -557,7 +564,15 @@ def cmd_inputs(path, *pairs):
             if e is not None and flow_open(e):
                 drop_open(path, "inputs", name)     # an earlier run's question (left open by Ctrl-C) is not asked again
             continue
-        if refused:
+        if refused and len(refused) > 2:
+            reask(path, "inputs", {"id": name, "fill": ["path"], "path": None,
+                                   "question": "Where is %s? The tool runs it as root, and the one at %s can be changed by "
+                                               "another user (%s), so the tool does not use it. Make it, and the folders "
+                                               "above it, owned by root and writable only by root (for example: sudo chown "
+                                               "-R root:root %s; sudo chmod -R go-w %s), or give a copy kept by root, for "
+                                               "example in /root." % (what, refused[0], refused[1], refused[0], refused[0]),
+                                   "answer": "write the absolute path in \"path\""})
+        elif refused:
             reask(path, "inputs", {"id": name, "fill": ["path"], "path": None,
                                    "question": "Where is %s? The copy at %s can be changed by another user and the tool "
                                                "could not make a safe copy of it. Give a copy kept by root, for example "

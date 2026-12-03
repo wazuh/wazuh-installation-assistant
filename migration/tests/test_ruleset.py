@@ -159,18 +159,19 @@ class TheReviewQuestionNamesThePlainReport(unittest.TestCase):
         self.assertNotIn("decisions", text)
 
 
-class TheRulesetFolderNoteIsInTheLog(_ScreensLab):
-    """"The ruleset tool folder at ... could be changed by users other than root, so the tool uses a copy" on the
-    import's short screen: nothing a person can act on."""
+class TheRulesetFolderOthersCanChangeIsNotRun(_ScreensLab):
+    """A ruleset tool folder other users could change was copied and the copy run as root (a note in the log said so):
+    another user could change it before the copy. The import does not run it: it stops before loading anything, with the
+    reason and the way past."""
 
-    def test_the_note_goes_to_the_log_and_the_report(self):
+    def test_the_import_stops_with_the_way_past(self):
         f, _ = self.export()
         os.chmod(self.lab.rmig, os.stat(self.lab.rmig).st_mode | 0o002)
         rc, out = self.lab.import_(f, "--passphrase-file", self.pf, **SHORT)
-        self.assertEqual(rc, 0, out)
-        self.assertNotIn("could be changed by users other than root", out)
-        rep = open(self.home5("report.md")).read()
-        self.assertIn("could be changed by users other than root, so the tool uses a copy of it that only root can change", rep)
+        self.assertEqual(rc, 3, out)
+        self.assertIn("The tool runs it as root, and the one at %s can be changed by another user" % self.lab.rmig, out)
+        self.assertNotIn("uses a copy of it", out)
+        self.assertFalse(os.path.exists(os.path.join(self.lab.home(self.lab.v5root), "inputs", "RMIG_DIR")))
 
 
 class ARuleTheToolLeftOutIsTheTools(unittest.TestCase):

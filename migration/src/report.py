@@ -169,12 +169,13 @@ def export_status(part):
 
 def cmd_point_now(facts_path, rest):
     """Right after the agents are registered, when the old alerts or archives load next: the agents can be pointed to
-    Wazuh 5.0.0 now; nothing to say when they already use this machine's address (Wazuh 5.0.0 on the same machine)."""
+    Wazuh 5.0.0 now; nothing to say when they already use this machine's address (Wazuh 5.0.0 on the same machine) or
+    when the file carries no agents."""
     facts = (jload(facts_path, {}) or {}).get("agents") or {}
     here = env("WM_HOST_ADDRS").split()
     if env("CLUSTER") == "1":      # a cluster on the same hosts: the agents dial the managers' own names and addresses
         here += managers_here(env("NODES_FILE"))
-    if same_address(sorted(facts), facts, here):
+    if not facts or same_address(sorted(facts), facts, here):     # no agents in the file: none to point
         return 0
     parts = rest.split(",")
     what = " and ".join(w for p, w in (("alerts", "old alerts"), ("archives", "archives")) if p in parts)
@@ -567,6 +568,11 @@ def listeners_left(d):
                 continue
             w = q.get("what_left") or "a listener of the 4.x ossec.conf"
             t = "%s was not migrated. %s." % (w[:1].upper() + w[1:], (q.get("todo") or "").rstrip("."))
+            if q.get("rule") == "remote.local-ip-elsewhere" and q.get("todo"):
+                # one sentence, in the settings report row's words (migrate.sh report_applied): what, then what to do
+                first, _, rest = q["todo"].rstrip(".").partition(". ")
+                t = ("The agent listener address in the 4.x %s (<remote><local_ip>) is not an address of this machine, so it was "
+                     "not carried: %s%s." % (q.get("file") or "ossec.conf", first, ("; " + rest[:1].lower() + rest[1:]) if rest else ""))
             if t not in out:
                 out.append(t)
     return out
@@ -844,7 +850,7 @@ def agents_known5(state):
     return len({str(i) for v in k.values() if isinstance(v, list) for i in v} - {"000"})
 
 
-TODO_GROUPS = ("agents.notloaded", "parts.notloaded", "users", "settings", "ruleset", "alerts.retention", "archives.retention", "dashboards.left", "users.left",
+TODO_GROUPS = ("agents.notloaded", "parts.notloaded", "users", "alerts.roles", "settings", "ruleset", "alerts.retention", "archives.retention", "dashboards.left", "users.left",
                "alerts.left", "archives.left", "settings.agent000", "agents", "oldhosts")
 
 
@@ -937,7 +943,7 @@ def rules_refused(home):
 
 def roles_todo(home):
     """Indexer role permissions the import did not give on Wazuh 5.0.0 because it cannot carry them exactly
-    (indexer_stage.py: a pattern naming only some days of the old alerts, a document filter it cannot translate): the
+    (indexer_stage.py: a pattern naming only some days of the old alerts or archives, a document filter it cannot translate): the
     roles by name, why, and that they read less than on 4.x until set by hand. Never wider: such a permission is not
     granted at all."""
     r = jload(os.path.join(home, "indexer-roles-not-granted.json")) if home else None
@@ -946,7 +952,10 @@ def roles_todo(home):
     def why(ps):
         w = []
         for p in ps:
-            if "names only some days" in p:
+            m = re.match(r"pattern (\S+) names only some days of the 4\.x archives", p)
+            if m:
+                t = "its index pattern %s names only some days of the old archives" % m.group(1)
+            elif "names only some days" in p:
                 t = "its index pattern names only some days of the old alerts"
             elif p.startswith("DLS not translated"):
                 t = "its document filter cannot be translated"
@@ -959,6 +968,18 @@ def roles_todo(home):
     return ["Some permissions of your Wazuh 4.x indexer roles were not given on Wazuh 5.0.0, because the tool cannot carry "
             "them exactly: %s. Those roles read less than on Wazuh 4.x, never more: give them what they need on Wazuh 5.0.0 "
             "(the dashboard's Security > Roles)." % named]
+
+
+def fls_todo(home):
+    """Indexer roles with field-level security on the finding streams (history_load.py audit-roles, "fls_leak", in
+    reports/role-audit.json): once the old alerts are on, they read them too, with every field under legacy.alert.* and
+    its Wazuh 4.x name, which the role's field-level security does not name. One line per role."""
+    r = jload(os.path.join(home, "reports", "role-audit.json")) if home else None
+    roles = sorted({x.get("role") for x in (r or {}).get("fls_leak") or [] if isinstance(x, dict) and x.get("role")}) \
+        if isinstance(r, dict) else []
+    return ["The indexer role %s now also reads your old Wazuh 4.x alerts, whose fields are under legacy.alert.* with their "
+            "Wazuh 4.x names, so its field-level security does not hide them there: add those fields (legacy.alert. and the "
+            "Wazuh 4.x name) to its field-level security on Wazuh 5.0.0 (the dashboard's Security > Roles)." % n for n in roles]
 
 
 def password_todo(home):
@@ -1123,6 +1144,8 @@ def cmd_import_end(summary_path, *kept):
         groups["agents"] = (groups.get("agents") or []) + password_todo(home) + group_files_left(dec, home) + limit_todo(home) + others_todo(home)
     if "users" in loaded:
         groups["users"] = users_todo(home) + roles_todo(home)
+    if "alerts" in loaded:
+        groups["alerts.roles"] = fls_todo(home)
     groups["oldhosts"] = old_machines_todo(fmt, env("WM_HOST_ADDRS").split())
     todo = todo_union(home, groups, sel)
     # the report: one file, the import's section (and the agent upgrade's, when one ran)

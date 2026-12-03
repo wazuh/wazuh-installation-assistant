@@ -225,6 +225,9 @@ elif cmd == "prove":
 elif cmd == "audit-roles":
     if v5.get("role_loss") and not flag("--accept-role-loss"):
         json.dump({"roles": v5["role_loss"]}, open(arg("--json"), "w")); print("ROLE LOSS: %s" % v5["role_loss"]); sys.exit(3)
+    if arg("--json"):      # as the real audit: what it found, written whole (v5 "fls_roles": roles with field-level security)
+        json.dump({"lose_modules": [], "gain_history": [], "dls": [],
+                   "fls_leak": [{"role": r, "fls": ["~data.secret"]} for r in v5.get("fls_roles", [])]}, open(arg("--json"), "w"))
     print("role audit: no role loses access")
 elif cmd == "on":
     v5["alias"] = True; save(w); print("aliases on")
@@ -477,7 +480,9 @@ elif cmd == "retention-4x":
     json.dump({"policies": [], "attached": {}}, open(os.path.join(os.path.dirname(rest[0]), "ism-4x.json"), "w"))
     print("4.x retention of the %s indices: %s days" % (kind, w["v4"]["retention"][kind]))
 elif cmd == "group-versions":
-    print(json.dumps({}))
+    # FAKE_GROUP_VERSIONS_AGENTS=N: N more agents, never connected, in the group default (a large fleet: one line of JSON)
+    n = int(os.environ.get("FAKE_GROUP_VERSIONS_AGENTS") or 0)
+    print(json.dumps({"default": {"%06d" % (10000 + i): "never_connected" for i in range(n)}} if n else {}))
 elif cmd == "cluster-nodes":         # B2: the managers of the cluster, as the master's Server API lists them
     side = "v4" if rest[0] == "4" else "v5"
     rows = w[side].get("cluster_nodes")

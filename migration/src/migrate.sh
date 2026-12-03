@@ -1461,6 +1461,7 @@ export_cleanup() { # on any exit: nothing unencrypted with secrets stays (the bu
   # B10 (J-B): an export that stopped Wazuh 4.x and then failed (or was stopped) says so, with the command to start it again
   if [ "$rc" != 0 ] && [ -z "${STOP_SAID:-}" ] && [ -e "${STATE:-/nonexistent}/stopped4" ]; then say "$(stop_line4 2>/dev/null || true)"; fi
   swept || true
+  wipe_inputs
   [ -z "${WORK_DIR:-}" ] || rm -rf "$WORK_DIR"
   exit "$rc"
 }
@@ -1468,6 +1469,7 @@ swept() { # swept: sweep_bundle into the run's log, with a line at least every m
   # of an export and of a cut import were silent for 1.5 to 4 min)
   # E15: it says each thing it does as it starts it (sweep's WM_SWEEP_STATUS), and searches only what this run wrote
   local pid t0 every=${WM_PROGRESS_S:-20} next rc=0 st cur="" now n=0 l   # E16: no silence over about 20 s
+  wipe_inputs
   [ -n "${BUNDLE_DIR:-}" ] && [ -d "$BUNDLE_DIR" ] || return 0
   # E15-cluster: a run refused before anything was copied has nothing to delete: no line about it
   if [ -z "$(find "$BUNDLE_DIR" -type f -print -quit 2>/dev/null)" ]; then rm -rf "$BUNDLE_DIR"; return 0; fi
@@ -1485,12 +1487,18 @@ swept() { # swept: sweep_bundle into the run's log, with a line at least every m
   while IFS= read -r l; do n=$((n + 1)); detail "   $l"; done < <(tail -n +$((n + 1)) "$st" 2>/dev/null)
   rm -f "$st" "$st.tmp"
   return $rc; }
+wipe_inputs() { # the private copies of the inputs (next_flow.py private_copy: the 4.x installation files hold the
+  # passwords) are overwritten and deleted at the end of every run, done or stopped, as the other secret copies
+  local d="$WAZUH_MIGRATE_HOME/inputs"
+  [ -d "$d" ] || return 0
+  python3 "$HERE/export_file.py" wipe "$d" 2>/dev/null || rm -rf "${d:?}"/* "${d:?}"/.[!.]* 2>/dev/null || true; }
 sweep_bundle() { # the bundle's secret parts overwritten and deleted, the rest (and the work folder, the logs) searched for
   # the secrets' values; then the whole bundle goes
   [ -d "$BUNDLE_DIR" ] || return 0
-  local rc=0
+  local rc=0 inp=()
+  [ ! -d "$WAZUH_MIGRATE_HOME/inputs" ] || inp=(--search "$WAZUH_MIGRATE_HOME/inputs")    # wiped by swept: checked empty
   WM_TOOL_COPIES="${WORK_DIR:-}:$IMPORT_HOME/work/idx5" python3 "$HERE/bundle_secrets.py" sweep --bundle "$BUNDLE_DIR" --search "$(dirname "$BUNDLE_DIR")" --roots "$BUNDLE_DIR" \
-    ${RUN_T0:+--since $((RUN_T0 - 2))} || rc=$?
+    ${inp[@]+"${inp[@]}"} ${RUN_T0:+--since $((RUN_T0 - 2))} || rc=$?
   python3 "$HERE/export_file.py" wipe "$BUNDLE_DIR" && rmdir "$BUNDLE_DIR" 2>/dev/null || rm -rf "$BUNDLE_DIR"
   return $rc
 }
@@ -1719,9 +1727,10 @@ PY
 im_groups_noagents() { # groups of a source with no agent, through the API (the identity tool refuses such a source)
   noagents || { echo "the identity stage carried the groups"; return 0; }
   manager5_up || return 1
-  python3 -I - "$BUNDLE_DIR/groups4" "$(api5pw)" "$V5ETC/shared" <<'PY'
+  # the password in the environment, never on the command line (any user can read a command line)
+  WM_API5_PW="$(api5pw)" python3 -I - "$BUNDLE_DIR/groups4" "$V5ETC/shared" <<'PY'
 import base64, grp, json, os, pwd, re, shutil, ssl, sys, urllib.error, urllib.request
-src, pw, dst = sys.argv[1:4]; ctx = ssl._create_unverified_context(); B = "https://localhost:55000"
+src, dst = sys.argv[1:3]; pw = os.environ.pop("WM_API5_PW", ""); ctx = ssl._create_unverified_context(); B = "https://localhost:55000"
 def call(m, path, body=None, ct="application/json", tok=None):
     r = urllib.request.Request(B + path, method=m, data=body)
     r.add_header("Authorization", ("Bearer " + tok) if tok else "Basic " + base64.b64encode(("wazuh:" + pw).encode()).decode())
@@ -2206,7 +2215,10 @@ im_restart() { # the restart of the converted settings; the saved installed file
     if [ -e "$STATE/T_settings_staged" ] && [ -s "$BUNDLE_DIR/settings/saved/saved.json" ]; then
       echo "the manager did not come up on the converted settings: putting the installed files back"
       python3 "$HERE/settings_stage.py" restore --saved "$BUNDLE_DIR/settings/saved" --targets "$(cat "$BUNDLE_DIR/settings/targets.json")"
-      rm -f "$STATE/T_settings_staged"; systemctl restart wazuh-manager; manager5_up || true
+      rm -f "$STATE/T_settings_staged"; systemctl restart wazuh-manager
+      if manager5_up; then echo "the installed files are back and the Server API answers again"
+      else echo "the installed files are back, but the Server API does not answer on them either"; fi
+      return 1
     fi
     echo "the Server API did not come back"; return 1
   fi
@@ -3044,7 +3056,7 @@ import_cleanup() { # on any exit: the decrypted content of the file does not sta
   if [ -n "${BUNDLE_DIR:-}" ] && [ -d "$BUNDLE_DIR" ]; then
     swept || { echo "Problem: a copy of a secret was found after the import; see ${RUNLOG:-the log}" >&2; [ "$rc" != 0 ] || rc=1; }
   fi
-  cl_clean_nodes 2>/dev/null || true; cl_wipe_creds
+  cl_clean_nodes 2>/dev/null || true; cl_wipe_creds; wipe_inputs
   rm -f "$IMPORT_HOME/state/run.pid" 2>/dev/null || true
   exit "$rc"
 }
@@ -3242,9 +3254,11 @@ EOF
 }
 ag_groups_post() { # per group, once every agent of the group runs Wazuh 5.0.0: the post-upgrade group files
   [ -d "$IMPORT_HOME/groups4" ] || { echo "no group pass to run"; return 0; }
-  wait_api5; local v; v=$(python3 "$HELPER" group-versions) || return 1
+  # the agents' versions go through a file: with thousands of agents they are more than one argument may hold (128 KiB)
+  wait_api5; local v="$IMPORT_HOME/fleet/group-versions.json"; mkdir -p "$IMPORT_HOME/fleet"
+  python3 "$HELPER" group-versions > "$v" || return 1
   python3 "$(stagep settings_stage.py)" groups --phase post-upgrade --groups "$IMPORT_HOME/groups4" --decisions "$MIGRATION_DECISIONS" \
-    --work "$IMPORT_HOME/groups-post" --shared "$V5ETC/shared" --versions "$v"
+    --work "$IMPORT_HOME/groups-post" --shared "$V5ETC/shared" --versions-file "$v"
 }
 ag_feed() { if [ "$FEED_WAIT_MAX" = 0 ]; then python3 "$HELPER" feed-status "$V5/logs/wazuh-manager.log" || true; return 0; fi
   python3 "$HELPER" feed-wait "$V5/logs/wazuh-manager.log" "$FEED_WAIT_MAX" "$V5ETC/wazuh-manager.conf"; }

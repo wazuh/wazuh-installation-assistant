@@ -1848,6 +1848,35 @@ class TheAgentsDoNotWaitForTheOldAlerts(_ScreensLab):
                       "old alerts and archives", guide("import"))
 
 
+class NoAgentsNothingToPoint(_ScreensLab):
+    """With no agents in the file, the import still said "Your agents are registered: you can point them to Wazuh 5.0.0
+    now". Not said when the file carries no agents."""
+
+    def point_now(self, agents):
+        t = tempfile.mkdtemp(prefix="b32-point-")
+        self.addCleanup(_shutil.rmtree, t, True)
+        f = os.path.join(t, "fleet-facts.json")
+        json.dump({"agents": agents}, open(f, "w"))
+        with mock.patch.dict(os.environ, {"WM_HOST_ADDRS": "192.0.2.51", "CLUSTER": ""}):
+            o = io.StringIO()
+            with __import__("contextlib").redirect_stdout(o):
+                REPORT.cmd_point_now(f, "alerts,archives")
+        return o.getvalue()
+
+    def test_no_agents_no_line(self):
+        self.assertEqual(self.point_now({}), "")
+
+    def test_an_agent_elsewhere_still_gets_it(self):     # guard
+        self.assertEqual(self.point_now({"001": {"dialed": ["198.51.100.9"]}}).rstrip("\n"), POINT_NOW % "old alerts and archives")
+
+    def test_an_import_of_a_file_without_agents_does_not_say_it(self):
+        self.lab.set_world(lambda w: (w["v4"]["agents"].clear(), w["v4"].pop("dials", None)))
+        f, _ = self.export()
+        rc, out = self.lab.import_(f, "--passphrase-file", self.pf, **SHORT)
+        self.assertEqual(rc, 0, out)
+        self.assertNotIn("you can point them", out)
+
+
 class TheGuideSaysWhatTheExperienceReportFound(unittest.TestCase):
     """Experience report 2: the guide gave plain --upgrade-agents to agents whose address was changed on them (cluster
     and import pages), never said what migrated rules do differently nor how to keep a decoder's fields, nor what a

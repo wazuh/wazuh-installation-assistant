@@ -10,8 +10,9 @@ What it records per agent (output: one JSON file, see --out):
               certificate must carry every one of them in its subjectAltName.
   protocol    tcp/udp of the legacy session
   upgrade_module  the agent's own <agent-upgrade> block (enabled, ca_verification)
-  openssl / curl  whether the inventory lists the package (Linux); without the openssl command
-              a remote upgrade ends "upgraded but verifying nothing"
+  openssl / curl  whether the inventory lists the package (Linux; curl-minimal counts as curl); without the
+              openssl command a remote upgrade ends "upgraded but verifying nothing"; "unknown" when the
+              agent's inventory is empty (never connected, not sent yet, or kept by another 4.x node)
   version, os, arch, groups, status, lastKeepAlive  as the 4.x manager knew them
   client, buffer, labels  (arm ag1) the agent's whole live <client>, <client_buffer> and <labels>
               blocks: the input of the ossec.conf conversion to 5.0. A 5.0 manager cannot read them
@@ -143,11 +144,23 @@ def main():
                     f["upgrade_module"] = m["agent-upgrade"]
         else:
             f["notes"].append("agent not active: live configuration not readable")
-        if (ag.get("os") or {}).get("platform") not in ("windows", "darwin"):
-            for pkg in ("openssl", "curl"):
+        if ag.get("status") == "never_connected":
+            f["openssl"] = f["curl"] = "unknown"     # it never sent an inventory: nothing is known of its packages
+        elif (ag.get("os") or {}).get("platform") not in ("windows", "darwin"):
+            for pkg in ("openssl", "curl", "curl-minimal"):
+                if pkg == "curl-minimal" and f["curl"] is not None:
+                    continue
+                # curl-minimal: the package of /usr/bin/curl on Amazon Linux 2023, Fedora and RHEL 9 and later
                 p = call(f"/syscollector/{ag['id']}/packages?name={urllib.parse.quote(pkg)}&select=name,version", token)
                 items = (p.get("data") or {}).get("affected_items")
-                f[pkg] = (items[0]["version"] if items else None) if items is not None else "unknown"
+                f["curl" if pkg == "curl-minimal" else pkg] = (items[0]["version"] if items else None) if items is not None else "unknown"
+            if f["openssl"] is None or f["curl"] is None:
+                # an empty inventory (not sent yet, or kept by another 4.x node) says nothing of a package: not known
+                p = call(f"/syscollector/{ag['id']}/packages?limit=1&select=name", token)
+                if not (p.get("data") or {}).get("total_affected_items"):
+                    for pkg in ("openssl", "curl"):
+                        if f[pkg] is None:
+                            f[pkg] = "unknown"
         facts["agents"][ag["id"]] = f
 
     facts["capture"] = {"api_calls": STATS["calls"], "throttled_retries": STATS["throttled"]}

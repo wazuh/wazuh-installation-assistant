@@ -1515,3 +1515,88 @@ class AWrongCaIsFoundBeforeTheStop(_CLUSTER):
                       "the one the copy uses" % self.tar, logs)
         self.assertRegex(logs, r"login-check indexer: the certificate of https://192\.0\.2\.21:9200/? is checked with the CA \S+/idx4/certs/root-ca\.pem")
         self.assertIn("login-check indexer: HTTP 200", logs)
+
+
+class NoInputCopyIsLeft(_ScreensLab):
+    """The private copy the tool makes of an input another user could change (wazuh-install-files.tar, which holds the
+    Wazuh 4.x passwords) stayed in the tool's folder (inputs/) after the export. It is overwritten and deleted at the end
+    of every run, done or stopped, and the final secret check looks there too."""
+
+    def setUp(self):
+        super().setUp()
+        tar = os.path.join(self.lab.v4root, "root", "wazuh-install-files.tar")
+        os.chmod(tar, 0o606)          # others can change it: the tool uses a copy only it can change
+        self.inputs = os.path.join(self.lab.home(self.lab.v4root), "inputs")
+
+    def left(self):
+        return [os.path.join(r, f) for r, _, fs in os.walk(self.inputs) for f in fs]
+
+    def test_a_finished_export_leaves_no_copy(self):
+        rc, out = self.lab.export("--passphrase-file", self.pf)
+        self.assertEqual(rc, 0, out)
+        log = "".join(open(os.path.join(r, x)).read() for r, _, fs in os.walk(self.lab.home(self.lab.v4root)) for x in fs if x.startswith("run-"))
+        self.assertIn("so the tool uses a copy of it that only root can change", log)      # a copy was made and used
+        self.assertEqual(self.left(), [])
+        text = open(os.path.join(SRC, "migrate.sh")).read()
+        fn = text[text.index("sweep_bundle() {"):text.index("\n}", text.index("sweep_bundle() {"))]
+        self.assertIn('inp=(--search "$WAZUH_MIGRATE_HOME/inputs")', fn)     # the final secret check searches there
+
+    def test_a_stopped_export_leaves_no_copy(self):
+        rc, out = self.lab.export("--passphrase-file", self.pf, FAKE_DUMP_FAIL="1")
+        self.assertNotEqual(rc, 0, out)
+        self.assertEqual(self.left(), [])
+
+
+class CodeOthersCanChangeIsNotRun(unittest.TestCase):
+    """An input another user could change was copied, and the copy used. For a data file (wazuh-install-files.tar) that
+    stays. For code the tool runs as root (the ruleset tool's folder, an identity tool not in the file) the other user
+    could change it before the copy: it is refused, with the reason and the way past."""
+
+    def setUp(self):
+        self.nf = helpers.load(os.path.join(helpers.SRC, "next_flow.py"), "next_flow_b32_inputs")
+        self.d = tempfile.mkdtemp(prefix="b32-inputs-")
+        self.addCleanup(shutil.rmtree, self.d, True)
+        self.copies = os.path.join(self.d, "copies")
+
+    def run_inputs(self, pair):
+        dec = os.path.join(self.d, "decisions.json")
+        out = io.StringIO()
+        with mock.patch.dict(os.environ, {"WM_ROOT": self.d, "WM_INPUT_COPIES": self.copies}), contextlib.redirect_stdout(out):
+            rc = self.nf.cmd_inputs(dec, pair)
+        name = pair.split("=")[0].rstrip("!")
+        e = self.nf.flow_entry(self.nf.load(dec), "inputs", name) if os.path.exists(dec) else None
+        return rc, out.getvalue(), (e or {}).get("question", "")
+
+    def copied(self):
+        return [os.path.join(r, f) for r, _, fs in os.walk(self.copies) for f in fs]
+
+    def test_a_ruleset_folder_others_can_change_is_refused(self):
+        rm = os.path.join(self.d, "ruleset-migration")
+        os.makedirs(os.path.join(rm, "rmig"))
+        open(os.path.join(rm, "rmig", "__init__.py"), "w").write("")
+        os.chmod(rm, 0o777)
+        rc, out, q = self.run_inputs("RMIG_DIR!=" + rm)
+        self.assertEqual(rc, 3, out)
+        self.assertNotIn("RMIG_DIR=", out)
+        self.assertEqual(self.copied(), [])
+        self.assertIn("The tool runs it as root, and the one at %s can be changed by another user" % rm, q)
+        self.assertIn("owned by root and writable only by root (for example: sudo chown -R root:root %s; sudo chmod -R go-w %s)" % (rm, rm), q)
+
+    def test_an_identity_tool_others_can_change_is_refused(self):
+        it = os.path.join(self.d, "wazuh-migrate-identity.py")
+        open(it, "w").write("print('x')\n")
+        os.chmod(it, 0o666)
+        rc, out, q = self.run_inputs("IDENTITY_TOOL!=" + it)
+        self.assertEqual(rc, 3, out)
+        self.assertEqual(self.copied(), [])
+        self.assertIn("The tool runs it as root", q)
+
+    def test_the_installation_files_are_still_copied(self):
+        """guard: a data file"""
+        tar = os.path.join(self.d, "wazuh-install-files.tar")
+        open(tar, "w").write("x")
+        os.chmod(tar, 0o666)
+        rc, out, _ = self.run_inputs("V4_INSTALL_FILES_TAR!=" + tar)
+        self.assertEqual(rc, 0, out)
+        self.assertIn("V4_INSTALL_FILES_TAR=" + self.copies, out)
+        self.assertIn("uses a copy of it that only root can change", out)

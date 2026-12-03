@@ -1792,3 +1792,106 @@ class TheLocalIpRowSaysWhatTheToDoSays(unittest.TestCase):
                                 "then restart the manager |"])
         todo = " ".join(RP_B29.listeners_left(d))
         self.assertIn("set remote > legacy > local_ip in /etc/wazuh-manager/wazuh-manager.conf, then restart the manager", todo)
+
+
+class TheLocalIpToDoIsOneSentence(unittest.TestCase):
+    """The To do line for a <remote><local_ip> that is not an address of this machine read "The address the agent listener
+    of the 4.x ossec.conf was bound to (<remote><local_ip>), which is not an address of this machine was not migrated.":
+    not a whole sentence. It is one plain sentence now, with the settings report row's words."""
+
+    setUp = AnAddressNotOnThisMachineIsLeftOut.setUp
+    run_stage = AnAddressNotOnThisMachineIsLeftOut.run_stage
+
+    def test_the_to_do_line_is_one_sentence_with_the_rows_words(self):
+        conf, d, out = self.run_stage("10.0.0.5 fe80::1")
+        row = [l for l in report_applied(self.t, os.path.join(self.t, "cand", "report.md"), d).splitlines() if "local_ip" in l][0]
+        what, todo = [c.strip() for c in row.strip("|").split("|")][1:3]
+        lines = [l for l in RP_B29.listeners_left(d) if "local_ip" in l]
+        self.assertEqual(lines, ["The agent listener address in the 4.x ossec.conf (<remote><local_ip>) is not an address of this "
+                                 "machine, so it was %s; %s." % (what, todo)])
+        self.assertEqual(lines[0].count(". "), 0, lines[0])
+        self.assertNotIn("was not migrated", lines[0])
+
+
+class TheLineAfterTheRestoreSaysWhetherTheApiAnswered(unittest.TestCase):
+    """After the manager did not come up on the converted settings and the installed files were put back, the screen said
+    "the Server API did not come back" whatever the check after the restore found (the API answered on the installed
+    port). The line says whether it answered."""
+
+    def run_restart(self, after_restore_up):
+        t = tempfile.mkdtemp(prefix="b32-restart-")
+        self.addCleanup(shutil.rmtree, t, True)
+        for d in ("state", "bundle/settings/saved"):
+            os.makedirs(os.path.join(t, d))
+        open(os.path.join(t, "state", "T_settings_staged"), "w").write("x\n")
+        open(os.path.join(t, "bundle", "settings", "saved", "saved.json"), "w").write("{}\n")
+        open(os.path.join(t, "bundle", "settings", "targets.json"), "w").write("{}\n")
+        text = open(os.path.join(SRC, "migrate.sh")).read()
+        fn = text[text.index("im_restart() {"):text.index("\n# --- ruleset")]      # the function alone, as migrate.sh has it
+        # the first check fails (the converted settings), the one after the restore as the case says
+        stubs = ('systemctl() { :; }\npython3() { echo "restore $*" >> "$STATE/calls"; }\n'
+                 'manager5_up() { n=$(cat "$STATE/up" 2>/dev/null || echo 0); echo $((n + 1)) > "$STATE/up"; '
+                 '[ "$n" = 1 ] && [ "$AFTER" = up ]; }\n')
+        p = subprocess.run(["bash", "-c", stubs + fn + "\nim_restart; echo \"rc=$?\""], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                           env=dict(os.environ, STATE=os.path.join(t, "state"), BUNDLE_DIR=os.path.join(t, "bundle"), HERE=SRC,
+                                    AFTER="up" if after_restore_up else "down"))
+        out = p.stdout.decode()
+        self.assertIn("restore", open(os.path.join(t, "state", "calls")).read())
+        self.assertIn("putting the installed files back", out)
+        self.assertIn("rc=1", out)
+        return out
+
+    def test_it_answers_after_the_restore(self):
+        out = self.run_restart(True)
+        self.assertIn("the installed files are back and the Server API answers again", out)
+        self.assertNotIn("did not come back", out)
+
+    def test_it_does_not_answer_after_the_restore(self):
+        out = self.run_restart(False)
+        self.assertIn("the installed files are back, but the Server API does not answer on them either", out)
+        self.assertNotIn("answers again", out)
+
+
+class TemporaryFilesFollowNoLink(unittest.TestCase):
+    """The identity stage (durable_write) and the settings stage (_place) wrote a temporary file of a fixed name beside
+    the file they replace (api.yaml.g5tmp, agent.conf.migtmp), in folders such as the shared group folders: a symbolic
+    link placed at that name was followed, and the file it pointed to written as root. The temporary file now has a name
+    nobody can guess and is created by the write alone; a link is never followed."""
+
+    def setUp(self):
+        self.t = tempfile.mkdtemp(prefix="b32-tmp-")
+        self.addCleanup(shutil.rmtree, self.t, True)
+        self.victim = os.path.join(self.t, "victim")
+        open(self.victim, "w").write("untouched\n")
+
+    def plant(self, name):
+        os.symlink(self.victim, name)
+
+    def check(self, dst, want):
+        self.assertEqual(open(self.victim).read(), "untouched\n")
+        self.assertFalse(os.path.islink(dst))
+        self.assertEqual(open(dst).read(), want)
+        self.assertEqual(sorted(os.listdir(self.t)), sorted(["victim", os.path.basename(dst)] + self.planted))
+
+    def test_the_identity_stage_write(self):
+        IS = helpers.load(os.path.join(SRC, "identity_stage.py"), "b32_identity_stage", extra_path=SRC)
+        dst = os.path.join(self.t, "api.yaml")
+        open(dst, "w").write("old\n")
+        self.planted = ["api.yaml.tmp", "api.yaml.g5tmp"]
+        for n in self.planted:
+            self.plant(os.path.join(self.t, n))
+        IS.durable_write(dst, "new\n")
+        IS.durable_write(dst, "newer\n", os.stat(dst), ".g5tmp")
+        self.check(dst, "newer\n")
+
+    def test_the_settings_stage_place(self):
+        src = os.path.join(self.t, "..", os.path.basename(self.t) + "-src")
+        open(src, "w").write("<agent_config/>\n")
+        self.addCleanup(os.unlink, src)
+        dst = os.path.join(self.t, "agent.conf")
+        self.planted = ["agent.conf.migtmp"]
+        self.plant(os.path.join(self.t, "agent.conf.migtmp"))
+        st = os.stat(self.victim)
+        SS_B29._place(src, dst, {"uid": st.st_uid, "gid": st.st_gid, "mode": 0o640})
+        self.check(dst, "<agent_config/>\n")
+        self.assertEqual(os.stat(dst).st_mode & 0o777, 0o640)

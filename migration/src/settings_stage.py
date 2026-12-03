@@ -9,7 +9,7 @@ Python 3.8+, standard library only.
     settings_stage.py apply   --candidate DIR --saved DIR --targets JSON --check-cmd CMD [--validate-cmd CMD]
     settings_stage.py restore --saved DIR --targets JSON
     settings_stage.py groups  --phase pre-upgrade|post-upgrade --groups DIR --decisions FILE --work DIR
-                              --shared DIR [--versions JSON] [--dry-run]
+                              --shared DIR [--versions JSON | --versions-file FILE] [--dry-run]
 
 The flow's decisions file (migrate.sh MIGRATION_DECISIONS) holds every question the flow asks a person. This stage
 uses three sections of it: "settings" (the converter's option ids), "groups-pre-upgrade" and "groups-post-upgrade"
@@ -784,15 +784,36 @@ def _fsync_path(p):
         pass
 
 
+def excl_tmp(path, suffix=".tmp"):
+    """A new temporary file beside path whose name nobody can guess (path.<random><suffix>), created by this call
+    alone: O_EXCL, and a symbolic link placed there is never followed (O_NOFOLLOW). The mode is what open() gives a new
+    file. Returns (fd open for writing, its path)."""
+    for _ in range(100):
+        tmp = "%s.%s%s" % (path, os.urandom(8).hex(), suffix)
+        try:
+            return os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o666), tmp
+        except FileExistsError:
+            continue
+    raise FileExistsError("no free temporary name beside %s" % path)
+
+
 def _place(src, dst, st):
-    tmp = dst + ".migtmp"
-    shutil.copyfile(src, tmp)
+    fd, tmp = excl_tmp(dst, ".migtmp")     # never a fixed name: a link placed there is not followed
     try:
-        os.chown(tmp, st["uid"], st["gid"])
-    except PermissionError:
-        pass                        # tests run unprivileged; on the manager this runs as root
-    os.chmod(tmp, st["mode"])
-    os.replace(tmp, dst)
+        with os.fdopen(fd, "wb") as h, open(src, "rb") as f:
+            shutil.copyfileobj(f, h)
+        try:
+            os.chown(tmp, st["uid"], st["gid"])
+        except PermissionError:
+            pass                        # tests run unprivileged; on the manager this runs as root
+        os.chmod(tmp, st["mode"])
+        os.replace(tmp, dst)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
 
 
 def stage(candidate, targets, saved):
@@ -867,7 +888,7 @@ def cmd_groups(a):
     all run 5.0. The agent.conf of a group other than default goes through the API; carried files are installed
     into the group folder; the post-upgrade pass deletes the files it lists."""
     d = read_decisions(a.decisions)
-    versions = json.loads(a.versions) if a.versions else {}
+    versions = json.load(open(a.versions_file)) if a.versions_file else json.loads(a.versions) if a.versions else {}
     plan, left, open_all = [], [], []
     for g in group_dirs(a.groups):
         if a.phase == "post-upgrade":
@@ -1050,6 +1071,7 @@ def main(argv=None):
     for x in ("--groups", "--decisions", "--work", "--shared"):
         p.add_argument(x, required=True)
     p.add_argument("--versions", help='JSON {group: {agent id: version}} (post-upgrade)')
+    p.add_argument("--versions-file", help="a file holding that JSON (a large fleet's does not fit in one argument)")
     p.add_argument("--post-record", help="E18: the post-upgrade pass's uploaded.json (pre-upgrade): a group it set from the "
                    "same 4.x file is left as it is")
     p.add_argument("--dry-run", action="store_true")

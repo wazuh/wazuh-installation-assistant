@@ -46,8 +46,10 @@ MARK = "[migrated from Wazuh 4.x]"
 LEGACY_TAG = "v4-legacy"
 FINDINGS = "wazuh-findings-v5*"                     # what the 5.0 modules read; holds the history through two aliases
 SAMPLE_4X_ALERT = "wazuh-alerts-4.x-2026.01.01"
-# a second day, far from the first: a pattern that matches one and not the other names only some days of the alerts
-OTHER_4X_ALERT = "wazuh-alerts-4.x-1999.12.31"
+# 4.x day names (YYYY.MM.DD) over several years, every month and days 01 to 31: a pattern of the 4.x alerts or archives
+# is the whole family only when it matches every one of them; one that matches some names only some days
+DAY_SPREAD = ["%d.%02d.%02d" % (y, m, d) for y in (2016, 2019, 2020, 2021, 2022, 2023, 2024, 2025, 2026, 2027, 2028, 2030,
+                                                   2033, 2039) for m in range(1, 13) for d in range(1, 32)]
 SAMPLE_5X_NAMES = ["wazuh-findings-v5-system-activity", "wazuh-findings-v5-legacy-4x", "wazuh-legacy-4x-alerts-2026.01"]
 SAMPLE_4X_ARCHIVE = "wazuh-archives-4.x-2026.01.01"
 # the import loads the 4.x archives unchanged (4.x field names) into these monthly indices
@@ -419,14 +421,25 @@ def matches_any(patterns, names):
     return any(fnmatch.fnmatch(n, p) for p in patterns for n in names)
 
 
-def narrow_alerts(p):
-    """A 4.x alerts pattern that does not cover the whole family: it matches one sample day and not the other, or it
-    names some 4.x alert days (wazuh-alerts-4.x-2025.*) and matches neither."""
-    a, b = fnmatch.fnmatch(SAMPLE_4X_ALERT, p), fnmatch.fnmatch(OTHER_4X_ALERT, p)
-    if a and b:
+def narrow_days(p, family):
+    """A pattern that names some days of a 4.x family (family "wazuh-alerts-4.x-" or "wazuh-archives-4.x-") and not all:
+    it matches some of the DAY_SPREAD names and not every one (wazuh-alerts-4.x-*1*, wazuh-alerts-4.x-2026.0*), or none
+    while its fixed start names days (wazuh-alerts-4.x-1999.*)."""
+    hits = len(fnmatch.filter([family + d for d in DAY_SPREAD], p))
+    if hits == len(DAY_SPREAD):
         return False
     lit = re.split(r"[*?\[]", p, 1)[0]
-    return a or b or (lit.startswith("wazuh-alerts-4.x-") and len(lit) > len("wazuh-alerts-4.x-"))
+    return hits > 0 or (lit.startswith(family) and len(lit) > len(family))
+
+
+def narrow_alerts(p):
+    """A 4.x alerts pattern that does not cover the whole family (narrow_days)."""
+    return narrow_days(p, "wazuh-alerts-4.x-")
+
+
+def narrow_archives(p):
+    """As narrow_alerts, for the 4.x archives (wazuh-archives-4.x-2026.01.*)."""
+    return narrow_days(p, "wazuh-archives-4.x-")
 
 
 def translate_role(name, role, filt, hide, grant_states):
@@ -442,6 +455,13 @@ def translate_role(name, role, filt, hide, grant_states):
         for p in narrow:
             problems.append(f"pattern {p} names only some days of the 4.x alerts: NOT granted on 5.0, where the old alerts and "
                             f"the new findings are read in {FINDINGS}; give this role the days it needs by hand")
+        # the same for the archives: they are loaded into LEGACY_ARCHIVES, every day together, so a pattern for some days
+        # would read them all
+        narrow_a = [p for p in pats if p not in narrow and narrow_archives(p)]
+        for p in narrow_a:
+            problems.append(f"pattern {p} names only some days of the 4.x archives: NOT granted on 5.0, where the old archives "
+                            f"are read in {LEGACY_ARCHIVES}; give this role the days it needs by hand")
+        narrow += narrow_a
         if narrow:
             pats = [p for p in pats if p not in narrow]
             if not pats:
@@ -466,9 +486,14 @@ def translate_role(name, role, filt, hide, grant_states):
             continue
         e = {k: v for k, v in ip.items() if k not in ("dls", "fls", "masked_fields")}
         kept = [p for p in pats if matches_any([p], SAMPLE_5X_NAMES) or not matches_any([p], [SAMPLE_4X_ALERT])]
+        other = []
         if alerts and not five:
-            e["index_patterns"] = sorted(set(kept + [FINDINGS]))
-            changes.append(f"index patterns {pats} -> {e['index_patterns']} (the history and the native findings)")
+            # the other indices of the permission (customer-*) keep it as on 4.x, their own filters untouched: the
+            # filters translated for the alerts would not filter them (rule.groups becomes wazuh.rule.tags)
+            other = kept
+            e["index_patterns"] = [FINDINGS]
+            changes.append(f"index patterns {pats} -> {e['index_patterns']} (the history and the native findings)"
+                           + (f"; {other} kept as on 4.x, with the same rules" if other else ""))
         if ip.get("dls"):
             nd, err, missing = translate_dls(ip["dls"], filt)
             if err:
@@ -488,6 +513,8 @@ def translate_role(name, role, filt, hide, grant_states):
             changes.append(f"masked {ip['masked_fields']} -> {e['masked_fields']}")
             problems += notes
         perms.append(e)
+        if other:
+            perms.append(dict(ip, index_patterns=other))
         if grant_states and alerts:
             s = {"index_patterns": ["wazuh-states-*"], "allowed_actions": ip.get("allowed_actions", ["read"])}
             if ip.get("dls"):

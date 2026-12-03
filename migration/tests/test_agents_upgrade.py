@@ -1878,3 +1878,153 @@ class NoFalsePackagesNotFound(_Upgrade):
         self.assertIn("No agent was upgraded", scr)
         self.assertIn("agent is below 4.14", scr)
         self.assertNotIn("were not found", scr)
+
+
+class ALargeFleetEndsWithItsVerdicts(_ScreensLab):
+    """With about 5,000 agents the last step of --upgrade-agents (the post-upgrade group files) stopped with "Argument list
+    too long": the agents' versions went to settings_stage.py as one argument, more than Linux lets one argument hold
+    (128 KiB). Every rerun stopped the same, and the screen never showed each agent's result or the To do list. They go
+    through a file now."""
+
+    def setUp(self):
+        super().setUp()
+        f, _ = self.export()
+        self.import_(f)
+        self.lab.set_world(lambda w: w["v5"].__setitem__("connected", ["001", "002"]))
+
+    def big(self):
+        env = dict(FAKE_GROUP_VERSIONS_AGENTS="6000")
+        n = len(subprocess.run([sys.executable, "-c", "import json; print(json.dumps({'default': {'%06d' % (10000 + i): "
+                                "'never_connected' for i in range(6000)}}))"], stdout=subprocess.PIPE).stdout)
+        self.assertGreater(n, 128 * 1024)          # the fake fleet's versions are more than one argument may hold
+        return env
+
+    def test_the_last_step_finishes_and_the_short_screen_ends_with_the_to_do(self):
+        rc, out = self.lab.import_("--upgrade-agents", "--quiet", FAKE_NEVER="003", FAKE_NAME_AGENTS="001:mgr2.acme.lab", **self.big())
+        self.assertEqual(rc, 4, out)     # some agents stay on Wazuh 4.x: a partial upgrade exits 4
+        for x in ("Argument list too long", "Stopped: something went wrong", "group files for the groups"):
+            self.assertNotIn(x, out)
+        lines = screen_lines(out)
+        i = next(k for k, l in enumerate(lines) if l.startswith("Agent upgrade finished:"))
+        self.assertEqual(lines[i], "Agent upgrade finished: 1 of 2 agent(s) upgraded.")
+        self.assertEqual(lines[i + 1], "To do later:")
+        self.assertTrue(lines[i + 2].startswith("  1. 001 (web-01) uses the name mgr2.acme.lab: "), lines[i + 2])
+        self.assertNotIn("STEP STOPPED", open(os.path.join(self.home5(), "results", "agents.groups_post.log")).read())
+
+    def test_the_long_output_has_each_agents_verdict(self):
+        rc, out = self.lab.import_("--upgrade-agents", FAKE_UPGRADE_FAIL="002", FAKE_NEVER="003", **self.big())
+        self.assertEqual(rc, 1, out)
+        self.assertNotIn("Argument list too long", out)
+        self.assertNotIn("Stopped: something went wrong", out)
+        self.assertIn("001 (web-01): upgraded to Wazuh 5.0.0", out)
+        self.assertIn("002 (db-01): not upgraded, still on Wazuh 4.x: its installer stopped;", out)
+        self.assertIn("003 (never-01): never connected, so there is nothing to upgrade", out)
+        self.assertIn("Agent upgrade finished: 1 of 2 agent(s) upgraded, 1 failed", out)
+        log = open(os.path.join(self.home5(), "results", "agents.groups_post.log")).read()
+        self.assertNotIn("STEP STOPPED", log)
+
+
+class AnEmptyInventoryIsNotAMissingPackage(unittest.TestCase):
+    """The preflight warned "no openssl package in the 4.x inventory ... verifying nothing" and "no curl package" for an
+    Amazon Linux 2023 agent with openssl and curl-minimal: the 4.x package inventory of the node it reported to was empty,
+    and an empty inventory was read as "not installed"; curl-minimal was not looked for. An empty inventory is "not
+    known" now (no warning), and curl-minimal counts as curl. The fleet facts are read from a fake 4.x Server API."""
+
+    INVENTORY = {"001": [],                                                         # Amazon Linux 2023, inventory empty
+                 "002": [{"name": "openssl", "version": "3.5.5"}, {"name": "curl-minimal", "version": "8.11.1"}],
+                 "003": [{"name": "openssl", "version": "3.0.13"}, {"name": "bash", "version": "5.2"}]}   # no curl at all
+
+    def facts(self):
+        import http.server
+        import threading
+        import urllib.parse as up
+        agents = [{"id": i, "name": "ag%s" % i, "version": "Wazuh v4.14.5", "status": "active",
+                   "os": {"platform": "amzn" if i != "003" else "ubuntu"}} for i in ("001", "002", "003")]
+        agents.append({"id": "004", "name": "never-04", "status": "never_connected"})
+        inv = self.INVENTORY
+        calls = []
+
+        class H(http.server.BaseHTTPRequestHandler):
+            def answer(self):
+                u = up.urlparse(self.path)
+                q = dict(up.parse_qsl(u.query))
+                calls.append(self.path)
+                if u.path.endswith("/authenticate"):
+                    d = {"data": {"token": "t"}}
+                elif u.path == "/agents":
+                    d = {"data": {"affected_items": agents, "total_affected_items": len(agents)}}
+                elif u.path.startswith("/syscollector/"):
+                    pk = inv.get(u.path.split("/")[2], [])
+                    rows = [p for p in pk if p["name"] == q["name"]] if "name" in q else pk[:int(q.get("limit", 500))]
+                    d = {"data": {"affected_items": rows, "total_affected_items": len(rows) if "name" in q else len(pk)}}
+                else:
+                    d = {"data": {}}
+                b = json.dumps(d).encode()
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(b)))
+                self.end_headers()
+                self.wfile.write(b)
+            do_GET = do_POST = answer
+
+            def log_message(self, *a):
+                pass
+        srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        self.addCleanup(srv.shutdown)
+        t = tempfile.mkdtemp(prefix="b32-facts-")
+        self.addCleanup(shutil.rmtree, t, True)
+        out = os.path.join(t, "facts.json")
+        p = subprocess.run([sys.executable, os.path.join(SRC, "fleet-facts-4x.py"), "--api", "http://127.0.0.1:%d" % srv.server_port,
+                            "--out", out], env=dict(os.environ, WAZUH_API_PASSWORD="x"), stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        self.assertEqual(p.returncode, 0, p.stdout.decode())
+        self.calls = calls
+        return json.load(open(out))["agents"]
+
+    def warnings(self, facts, aid):
+        mf = {"version": "v5.0.0", "nodes": {"node01": {
+            "type": "master", "ip": "198.51.100.7", "poll_interval": 900, "task_manager": {},
+            "remote": {"legacy": {"enabled": True}, "https": {"bind_addr": "0.0.0.0", "port": 1517, "verification_mode": "none"}},
+            "tls": {"available": True, "listener": {"sans": ["new5", "198.51.100.7"], "seconds_until_expiry": 10 ** 9},
+                    "ca_bundle": {"chain_valid": True, "matches_active_leaf": True}}}}}
+        ka = time.strftime("%Y-%m-%dT%H:%M:%S+00:00", time.gmtime())
+        agents = [{"id": aid, "name": "ag" + aid, "version": "Wazuh v4.14.5", "status": "active", "lastKeepAlive": ka,
+                   "os": {"platform": "amzn" if aid != "003" else "ubuntu", "arch": "x86_64", "major": "2023", "name": "Amazon Linux",
+                          "version": "2023"}}]
+        fx = dict(facts[aid], dialed=["198.51.100.7"])
+        a = types.SimpleNamespace(target="v5.0.0", poll_interval=None, wpk_repo="repo", step_wpk_repo=None, agents=None, groups=None,
+                                  package_type=None, step_version=None, include_stale=False, include_disconnected=False,
+                                  allow_cert_mismatch=False, listener_host="h", api="https://localhost:55000", canary_key="platform",
+                                  batch_size=50, macos_anchor_placed=False, node_address=None, moved=None)
+        with mock.patch.dict(os.environ, {"FLEET_LOCAL_ADDRESSES": "198.51.100.7"}), \
+                mock.patch.object(FU_4, "manager_facts", lambda api: mf), mock.patch.object(FU_4, "fleet", lambda api, *x: agents), \
+                mock.patch.object(FU_4, "repo_has", lambda *x, **k: (True, "")), mock.patch.object(FU_4, "probe_listener", lambda *x: (True, "ok", "TLSv1.3")), \
+                mock.patch.object(FU_4, "socket", types.SimpleNamespace(getaddrinfo=lambda *x: [], create_connection=None, gethostname=lambda: "new5")):
+            e = FU_4.preflight(None, a, {aid: fx})["plan"][aid]
+        return " ".join(e["warn"]), e
+
+    def test_an_empty_inventory_gives_no_package_warning(self):
+        f = self.facts()
+        self.assertEqual((f["001"]["openssl"], f["001"]["curl"]), ("unknown", "unknown"))
+        w, e = self.warnings(f, "001")
+        self.assertNotIn("no openssl package", w)
+        self.assertNotIn("no curl package", w)
+        self.assertFalse(e.get("no_openssl"))
+
+    def test_curl_minimal_counts_as_curl(self):
+        f = self.facts()
+        self.assertEqual((f["002"]["openssl"], f["002"]["curl"]), ("3.5.5", "8.11.1"))
+        w, _ = self.warnings(f, "002")
+        self.assertNotIn("no curl package", w)
+        self.assertNotIn("no openssl package", w)
+
+    def test_a_package_missing_from_a_full_inventory_still_warns(self):      # guard
+        f = self.facts()
+        self.assertEqual((f["003"]["openssl"], f["003"]["curl"]), ("3.0.13", None))
+        w, _ = self.warnings(f, "003")
+        self.assertIn("no curl package in the 4.x inventory", w)
+        self.assertNotIn("no openssl package", w)
+
+    def test_a_never_connected_agent_costs_no_package_call(self):
+        f = self.facts()
+        self.assertEqual((f["004"]["openssl"], f["004"]["curl"]), ("unknown", "unknown"))
+        self.assertFalse([c for c in self.calls if c.startswith("/syscollector/004/")], self.calls)
