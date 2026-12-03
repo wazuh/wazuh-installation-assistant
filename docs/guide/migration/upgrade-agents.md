@@ -18,13 +18,26 @@ For a Wazuh 5.0.0 that is not a published release, say where its agent upgrade p
 sudo ./wazuh-migrate.sh import --upgrade-agents --packages https://ADDRESS/wpk/
 ```
 
-Agents that connect to Wazuh 5.0.0 need nothing more when the address they use is in the Wazuh 5.0.0 certificate. An
-agent whose manager address you changed by hand (from a name, or from an IP address the certificate does not carry) is
-upgraded only when you name it with `--agents-moved` (see
+Agents that reach Wazuh 5.0.0 at the same address as on 4.x need nothing more, when the Wazuh 5.0.0 certificate
+carries that address. An agent whose manager address you changed (by name or IP address) needs `--agents-moved` with
+its ID: the tool cannot see the change, so only the agents you name are asked (see
 [Agents that reach the manager by a name](#agents-that-reach-the-manager-by-a-name) and
 [The address your agents dial is not in the certificate](#the-address-your-agents-dial-is-not-in-the-certificate)).
 
 On a cluster, run it on the Wazuh 5.0.0 master. It upgrades the agents of every manager.
+
+## Which agents it upgrades
+
+It upgrades Linux agents installed from `.deb` or `.rpm` packages (x86_64 and ARM64), Windows agents, and macOS agents
+(Intel and Apple silicon). There is no Wazuh 5.0.0 upgrade package for the other systems (Solaris, AIX, HP-UX, BSD):
+the run names such agents and leaves them on Wazuh 4.x.
+
+The Wazuh 5.0.0 agent package installs only over a Wazuh 4.14.x agent. The tool takes an older agent (4.10 or 4.12,
+for example) to 4.14 first, then to Wazuh 5.0.0, when it finds the 4.14 package: on packages.wazuh.com, or in your
+own location (`--packages`). When it does not, the agent's line says so: upgrade that agent to 4.14 first, on Wazuh 4.x
+before the export or by hand (see
+[Before you start: the agent must run 4.14](upgrade-agents-by-hand.md#before-you-start-the-agent-must-run-414)), then
+run the command again.
 
 ## What happens
 
@@ -301,5 +314,25 @@ A nightly list sometimes comes out without them. The tool then stops before it c
 words ("the list you gave", for a list given with `--packages`). It gives that folder as the likely place, with the
 command to use it. The folder is the one of the build, `nightly/5.0.0/`, also when the list has other files there,
 such as the OVA under `vm/`.
+
+### Your own copy of the packages
+
+`--packages` also takes your own copy (a mirror) of the published packages, for agents that cannot reach
+packages.wazuh.com. The location must have the same folders as packages.wazuh.com/5.x/wpk/, with a `versions` file
+in each folder, whose lines start with the versions it holds (for example `v5.0.0`):
+
+```
+LOCATION/windows/wazuh_agent_v5.0.0_windows.wpk
+LOCATION/macos/pkg/intel64/wazuh_agent_v5.0.0_macos_intel64.pkg.wpk
+LOCATION/macos/pkg/arm64/wazuh_agent_v5.0.0_macos_arm64.pkg.wpk
+LOCATION/linux/deb/amd64/wazuh_agent_v5.0.0_linux_amd64.deb.wpk
+LOCATION/linux/deb/arm64/wazuh_agent_v5.0.0_linux_arm64.deb.wpk
+LOCATION/linux/rpm/x86_64/wazuh_agent_v5.0.0_linux_x86_64.rpm.wpk
+LOCATION/linux/rpm/aarch64/wazuh_agent_v5.0.0_linux_aarch64.rpm.wpk
+```
+
+Copy only the folders of the systems your agents run. The managers take every agent package from that location, the
+4.14 step of an older agent included: for those agents, put the 4.14 packages of packages.wazuh.com/4.x/wpk/ in the
+same folders, and their versions in the same `versions` files.
 
 A run with no agent on Wazuh 4.x restarts no manager.

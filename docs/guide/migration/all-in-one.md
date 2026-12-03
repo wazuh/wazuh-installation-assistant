@@ -37,8 +37,18 @@ Wazuh 4.x stays on its host. The export stops only its Wazuh manager and Filebea
     the events your agents produce are lost until they reach Wazuh 5.0.0: they lose what they kept when they first
     connect to it (all of it on Linux, part of it on Windows). See [Export from Wazuh 4.x](./export.md).
 
-4. **Copy the file to the new host**, next to `wazuh-migrate.sh`. It holds your agents' keys: handle it like a
-   password.
+4. **Copy the file to the new host**. It holds your agents' keys: handle it like a password. The export writes it in
+   `/root`, and only root can read it, so first give your user a copy on the 4.x host. Write the file's whole name, as
+   the export printed it, and replace `<your user>` and `NEW-HOST`:
+
+    ```bash
+    sudo install -m 600 -o <your user> /root/wazuh-export-<machine>-<time>.tar.gz.gpg ~<your user>/
+    scp ~<your user>/wazuh-export-<machine>-<time>.tar.gz.gpg <your user>@NEW-HOST:
+    rm ~<your user>/wazuh-export-<machine>-<time>.tar.gz.gpg
+    ```
+
+   On the new host the file is then in your user's home; the import takes it from there. Delete that copy once the
+   migration is checked. See also [Install Wazuh 5.0.0](./install-5x.md#on-the-same-machine).
 
 5. **Import, on the new host.**
 
@@ -63,8 +73,9 @@ Wazuh 4.x stays on its host. The export stops only its Wazuh manager and Filebea
     sudo ./wazuh-migrate.sh import --upgrade-agents
     ```
 
-    If you changed the manager address on the agents in step 6, name them with `--agents-moved` and their IDs (the
-    tool cannot see the change); the "To do later" list gives the command with them, for example:
+    Agents that reach Wazuh 5.0.0 at the same address as on 4.x need nothing more. An agent whose manager address you
+    changed (by name or IP address) needs `--agents-moved` with its ID: the tool cannot see the change. The "To do
+    later" list gives the command with them, for example:
 
     ```bash
     sudo ./wazuh-migrate.sh import --upgrade-agents --agents-moved 002,003

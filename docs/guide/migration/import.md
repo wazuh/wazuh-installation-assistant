@@ -97,7 +97,12 @@ These never stop the import. Each one is one line on the screen and one in "To d
   visualization or saved search that reads other data the migration does not carry (monitoring or statistics, for
   example) is left out; the log names each one.
 
-Indexer roles keep what they gave on Wazuh 4.x. A role that read the archives (`wazuh-archives-*`) reads the old
+Indexer roles keep what they gave on Wazuh 4.x. A role that read the alerts (`wazuh-alerts-*`) reads, on Wazuh 5.0.0,
+the old alerts and the new findings (`wazuh-findings-v5*`). Its document-level rule (a filter, such as one agent group)
+is translated: on the old alerts it reads the same alerts as on Wazuh 4.x, and on the new findings the same filter on
+the Wazuh 5.0.0 field names. When a field of that filter has no Wazuh 5.0.0 name, the role reads no new finding until
+the filter is rewritten; "To do later" names the role. Hidden and masked fields are translated the same way. A role
+that read the archives (`wazuh-archives-*`) reads the old
 archives on Wazuh 5.0.0 (`wazuh-legacy-4x-archives-*`) with the same document-level and field-level rules: the
 archives keep their Wazuh 4.x fields. A permission the tool cannot carry exactly is not given at all, never wider: an
 index pattern that names only some days of the old alerts (`wazuh-alerts-4.x-2026.01.*`), or a document filter it
@@ -196,9 +201,9 @@ How you point them matters for the events they kept while Wazuh 4.x was stopped:
   address itself). Nothing changes on the agents: they reconnect by themselves, without a restart. They still reload
   their settings once on that first connection (see [The agents come in last](#the-agents-come-in-last)).
 - **Change the manager address in each agent's `ossec.conf`.** The agent must then be restarted, and a restart drops
-  the events it kept. (This follows from how a Wazuh 4.x agent keeps them; it was not measured.) To upgrade these
-  agents, name them with `--agents-moved` and their IDs: the tool cannot see the change, and the address they used on
-  Wazuh 4.x is not in the Wazuh 5.0.0 certificate. The "To do later" list gives the command with them, for example
+  the events it kept. (This follows from how a Wazuh 4.x agent keeps them; it was not measured.) An agent whose
+  manager address you changed (by name or IP address) needs `--agents-moved` with its ID to be upgraded: the tool
+  cannot see the change. The "To do later" list gives the command with them, for example
   `sudo ./wazuh-migrate.sh import --upgrade-agents --agents-moved 002,003`.
 
 So, when you can, move the name or address. On the same machine there is nothing to point: the address stays, and
@@ -279,6 +284,13 @@ the run stops with one line that says what to fix.
 Ctrl-C at a question changes nothing. Once parts are loaded, what is loaded stays. One line says which parts are
 loaded (rules that are loaded and checked but not switched on are said as such) and gives the command to go on. Run
 that command: what is loaded is not loaded again.
+
+## Log in to the dashboard
+
+Log in to the Wazuh 5.0.0 dashboard as `admin` with its Wazuh 5.0.0 password, the one Wazuh 5.0.0 was installed with
+(the installation assistant prints it and keeps it in its own `wazuh-install-files.tar`). The import does not carry
+the users Wazuh 4.x ships (`admin`, `kibanaserver` and the others), so they keep their Wazuh 5.0.0 passwords. Indexer
+users you made on Wazuh 4.x keep their Wazuh 4.x passwords.
 
 ## Next steps
 

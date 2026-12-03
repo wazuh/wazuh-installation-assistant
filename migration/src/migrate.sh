@@ -24,31 +24,35 @@
 #   sudo ./migrate.sh import --upgrade-agents [--packages LOCATION] [--agents-moved ID,ID] [--node-address NODE=ADDR]
 #        A separate run, once your agents reconnected to Wazuh 5.0.0: upgrades them in waves (the agents of every
 #        manager) and reports each one. 4.x agents keep working against Wazuh 5.0.0 meanwhile. --packages: where the
-#        Wazuh 5.0.0 agent upgrade packages are, for a Wazuh 5.0.0 that is not a published release (a URL, or the
-#        artifact_urls.yaml it was installed with; found by itself in this folder or in /root; set by the import
-#        already, else setting it restarts each manager once; kept for later runs; a development build has them in the
-#        wpk/ folder next to its other packages). Agents connected to Wazuh 5.0.0 from another IP address than on 4.x
-#        need no option. An agent that reaches the manager by a name: change the agent's manager address to this
-#        manager's IP address (migration guide, "Agents that reach the manager by a name"), then run again with
-#        --agents-moved ID,ID (the agents you changed; Wazuh 5.0.0 cannot see which address an agent uses, so no other
-#        agent on a name is asked), or upgrade it by hand later (migration guide, "Upgrade an agent by hand"). The same
-#        option names an agent whose IP address you changed to one the Wazuh 5.0.0 certificate carries.
+#        Wazuh 5.0.0 agent upgrade packages are, for a Wazuh 5.0.0 that is not a published release, or your own copy of
+#        the published ones (a URL, or the artifact_urls.yaml it was installed with; found by itself in this folder or
+#        in /root; set by the import already, else setting it restarts each manager once; kept for later runs; a
+#        development build has them in the wpk/ folder next to its other packages). --agents-moved ID,ID: the agents
+#        whose manager address you changed (by name or IP address: <client><server><address> in the agent's
+#        ossec.conf) need it, with their IDs: Wazuh 5.0.0 cannot see that change, so only the agents you name are
+#        asked. Agents that reach Wazuh 5.0.0 at the same address as on 4.x need nothing, when the Wazuh 5.0.0
+#        certificate carries that address (migration guide,
+#        "The address your agents dial is not in the certificate"). An agent on a name the certificate does not
+#        carry: change its manager address and name it here, add the name to the certificate, or upgrade it by hand
+#        (migration guide, "Agents that reach the manager by a name", "Upgrade an agent by hand").
 #        --node-address NODE=ADDR (repeat it): ADDR, a name or address this master cannot resolve, reaches only the Wazuh
 #        5.0.0 manager node NODE (a name per node, a NAT address): an agent that dials it is checked against that node's
 #        certificate only. Exit code 1 when no agent was upgraded or one failed, 4 when some agents stay on Wazuh 4.x
 #        (the "To do later" list says why for each).
 #
 #   Import options: --alerts-retention TIME, --archives-retention TIME (how long the old alerts or archives are kept,
-#            from the newest day of each month, in days: 400d, at least 1d; default: what you set on an earlier import, else what Wazuh
-#            4.x had). It applies to every old month already loaded too (the indexer applies it to those within a few
-#            minutes). A longer time on a later run loads the months an earlier run left out as too old.
+#            from the newest day of each month, in days: 400d, at least 1d; default: what you set on an earlier import,
+#            else what Wazuh 4.x had; when Wazuh 4.x deleted none, every month is loaded and kept, as there). It applies
+#            to every old month already loaded too (the indexer applies it to those within a few minutes). A longer time
+#            on a later run loads the months an earlier run left out as too old.
 #
 #   Parts (all by default; --only agents,alerts): agents users settings ruleset dashboards alerts archives
 #   Options: --verbose (everything on the console), --ask (every question asked at the terminal, with the recommended
 #            answer on Enter; by default the tool takes that answer itself and asks only what it cannot guess),
 #            --no-prompt (no question at the terminal: open questions go into the decisions file and the run stops with
 #            exit 3; run the same command again after answering), --decisions FILE (that file; default
-#            /root/wazuh-migrate/import/decisions.json), --version, --help
+#            /root/wazuh-migrate/import/decisions.json), --version, --self-test (wazuh-migrate.sh checks its own file:
+#            checksum, fingerprints, every script; changes nothing), --help
 #   Disk: the export copies the old alerts and archives into /root/wazuh-migrate first; it needs about their size in
 #            the indexer (primaries, without replicas) plus 200 MB free there. On a fuller disk, put that folder and the
 #            file elsewhere: sudo WAZUH_MIGRATE_HOME=/bigger/disk/wazuh-migrate ./migrate.sh export -o /bigger/disk/FILE
@@ -79,7 +83,8 @@ RMIG_DECISIONS="${RMIG_DECISIONS:-}"             # rmig's own decisions.json, in
 RMIG_ENGINE_HELPERS="${RMIG_ENGINE_HELPERS:-}"   # empty: from the installed Wazuh 5.0.0 build
 RMIG_SAMPLES="${RMIG_SAMPLES:-}"
 # Import of the alerts and archives: how long they are kept, counted from the newest day each monthly index holds
-# (30d: days only, at least 1). Empty: the retention 4.x had (its ISM policies' delete age), 365d when none deleted them.
+# (30d: days only, at least 1). Empty: the retention 4.x had (its ISM policies' delete age); when none deleted them,
+# "none": every month loaded and kept, as on 4.x.
 HISTORY_RETENTION="${HISTORY_RETENTION:-}"
 ARCHIVES_RETENTION="${ARCHIVES_RETENTION:-}"
 ACCEPT_ROLE_LOSS="${ACCEPT_ROLE_LOSS:-0}"        # 1: switch the old alerts on although some indexer roles lose access
@@ -100,6 +105,8 @@ MIG_SSH="${MIG_SSH:-ssh}"
 
 SELF="$(readlink -f "$0")"
 ME="${WM_SELF:-$0}"   # how the person runs this tool (the one-file tool passes its own name)
+# "bash wazuh-migrate.sh" from its folder: every command the tool says starts with ./, so that it works as printed
+case "$ME" in */*) ;; *) [ ! -f "$ME" ] || ME="./$ME";; esac
 RUN_T0="${RUN_T0:-$(date +%s)}"; export RUN_T0   # E15: the secret sweep searches only what this run wrote
 HERE="$(dirname "$SELF")"
 V4=$R/var/ossec; V5=$R/var/wazuh-manager; V5ETC=$R/etc/wazuh-manager
@@ -1335,11 +1342,12 @@ py_check() { # the first Python step needs 3.8 (a 3.6 one stopped with a traceba
   echo "Not started: the tool needs Python 3.8 or later, and $([ -n "$v" ] && echo "the python3 of this machine is $v" || echo "this machine has no python3") (wazuh-migrate.sh also looks for python3.8 to python3.13 and for the Wazuh manager's own Python, and found none it can use). Install a Python 3.8 or later package of this system (migration guide, \"Before you start\"), then run the same command again. Nothing was changed."
   exit 2; }
 cmd_export() {
+  # as root first, before any other check (a run without sudo was told "not installed" on a 4.x machine's twin), and
+  # before the tool's folder is made under /root ("mkdir: cannot create directory '/root'" for another user)
+  [ "$(id -u)" = 0 ] || [ -n "$R" ] || { echo "Not started: run the export as root (sudo $ME export). Nothing was changed."; exit 2; }
   container_check
   installed_check export
   py_check
-  # as root first: the tool's folder is made next, under /root ("mkdir: cannot create directory '/root'" for another user)
-  [ "$(id -u)" = 0 ] || [ -n "$R" ] || { echo "Not started: run the export as root (sudo $ME export). Nothing was changed."; exit 2; }
   [ -z "$IN_FILE" ] || refuse "export takes no file name; use -o FILE for where to write it"
   [ "$UPGRADE" = 0 ] || refuse "--upgrade-agents belongs to import"
   PARTS_SEL=$(python3 "$HERE/export_file.py" parse-only "$ONLY" 2>&1) || refuse "${PARTS_SEL#REFUSED: }"
@@ -2475,7 +2483,7 @@ retention_of() { # retention_of <retention-4x.json> <explicit> [alerts|archives]
   elif [ -s "$IMPORT_HOME/$k-retention" ]; then cat "$IMPORT_HOME/$k-retention"; echo "set explicitly on an earlier import"
   elif n=$(python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); n=d.get("retention_days"); print(n) if n is not None else sys.exit(1)' "$f" 2>/dev/null); then
     echo "${n}d"; echo "the retention Wazuh 4.x had ($n days)"
-  else echo 365d; echo "Wazuh 4.x deleted none (365 days)"; fi; }
+  else echo none; echo "Wazuh 4.x deleted none (every month kept)"; fi; }   # as on 4.x: every month loaded, none deleted
 history_retention() { retention_of "$BUNDLE_DIR/retention-4x.json" "$HISTORY_RETENTION" | sed -n 1p; }
 hload() { local c ids=carried reg=(); c=$(cluster_name5)
           if noagents || ! [ -s "$BUNDLE_DIR/history-registry.json" ]; then ids=not-carried; fi
@@ -2543,18 +2551,19 @@ im_alerts_on() { # only after the proof, and only after the roles that would los
     sn=$(sed -E 's/^NOT LOADED ([^:]*): ([0-9]+) alert\(s\): (.*)$/\1 (\2, \3)/' "$STATE/alerts.skipped" | paste -sd ';' | sed 's/;/; /g')
     n=$(( n - ${sk:-0} ))
     x="$x; also not loaded: $sn"; fi
-  local kept="as on Wazuh 4.x"
+  local kept="as on Wazuh 4.x" span
   case "$(retention_of "$BUNDLE_DIR/retention-4x.json" "$HISTORY_RETENTION" | tail -n1)" in
-    # B11 (E23-cluster-deb D9): "each month, (Wazuh 4.x deleted none" read as a typo
-    *"deleted none"*) kept="as Wazuh 5.0.0 does by default (Wazuh 4.x deleted none; Wazuh 5.0.0 deletes them after that: to keep them longer, run the same command again with --alerts-retention and a longer time)";;
     "set explicitly"*) kept="as you set it";; esac
+  if [ "$(history_retention)" = none ]; then   # Wazuh 4.x deleted none: every month loaded and kept, as there
+    span="every month kept, as on Wazuh 4.x, which deleted none (to delete them after a time, run the same command again with --alerts-retention, for example --alerts-retention 365d)"
+  else span="kept $(history_retention | sed 's/d$/ days/; s/h$/ hours/; s/m$/ minutes/') from the newest day of each month, $kept"; fi
   # E15: the pattern a person opens in Discover, named on screen as the dashboard shows it (made when no 4.x one was rewritten)
   # E16-cluster-deb: the indexer password goes with the call, as the dashboards part passes it (a Wazuh 5.0.0 master with no
   # indexer of its own has no local password file: HTTP 401, and no pattern was ever made on a cluster); a pattern the
   # dashboards part already loaded with that title is never said to be missing
   if MIG_IDX5_PASSWORD="$(idx5pw)" python3 "$HELPER" index-pattern 'wazuh-findings-v5*-legacy-4x' @timestamp wazuh-legacy-4x-alerts \
      || [ -e "$IMPORT_HOME/alerts-pattern-by-dashboards" ]; then echo made > "$STATE/alerts.pattern"; else echo none > "$STATE/alerts.pattern"; fi
-  loaded alerts "$n alert(s), kept $(history_retention | sed 's/d$/ days/; s/h$/ hours/; s/m$/ minutes/') from the newest day of each month, $kept$(oldest_words "$STATE/alerts.oldest")$(later_words "$STATE/alerts.later")$(foreign_words "$STATE/alerts.foreign")$x$(soon_words "$STATE/alerts.oldest" --alerts-retention)"
+  loaded alerts "$n alert(s), $span$(oldest_words "$STATE/alerts.oldest")$(later_words "$STATE/alerts.later")$(foreign_words "$STATE/alerts.foreign")$x$(soon_words "$STATE/alerts.oldest" --alerts-retention)"
 }
 im_archives() { # the 4.x archives, unchanged, in monthly indices wazuh-legacy-4x-archives-YYYY.MM, with the 4.x retention
   idx_ready idx5 || return 1
@@ -2576,9 +2585,11 @@ im_archives() { # the 4.x archives, unchanged, in monthly indices wazuh-legacy-4
   echo "$ret" > "$STATE/archives.retention"
   # E15: the archives' index pattern, as the alerts' (the 4.x archives keep the 4.x time field "timestamp")
   MIG_IDX5_PASSWORD="$(idx5pw)" python3 "$HELPER" index-pattern 'wazuh-legacy-4x-archives-*' timestamp wazuh-legacy-4x-archives && echo made > "$STATE/archives.pattern" || echo none > "$STATE/archives.pattern"
-  local more=""; case "$why" in *"deleted none"*) more=" (Wazuh 4.x deleted none; Wazuh 5.0.0 deletes them after that: to keep them longer, run the same command again with --archives-retention and a longer time, for example --archives-retention 3650d)";;
-    "set explicitly"*) more=", as you set it";; esac
-  loaded archives "$n archived event(s), kept $(sed 's/d$/ days/; s/h$/ hours/; s/m$/ minutes/' <<<"$ret")$more$(oldest_words "$STATE/archives.oldest")$(later_words "$STATE/archives.later")$(foreign_words "$STATE/archives.foreign")$(soon_words "$STATE/archives.oldest" --archives-retention)"
+  local span; span="kept $(sed 's/d$/ days/; s/h$/ hours/; s/m$/ minutes/' <<<"$ret")"
+  case "$why" in "set explicitly"*) span+=", as you set it";; esac
+  # Wazuh 4.x deleted none: every month loaded and kept, as there
+  [ "$ret" != none ] || span="every month kept, as on Wazuh 4.x, which deleted none (to delete them after a time, run the same command again with --archives-retention, for example --archives-retention 365d)"
+  loaded archives "$n archived event(s), $span$(oldest_words "$STATE/archives.oldest")$(later_words "$STATE/archives.later")$(foreign_words "$STATE/archives.foreign")$(soon_words "$STATE/archives.oldest" --archives-retention)"
 }
 im_dashboards() {
   local code
@@ -2906,6 +2917,8 @@ if any(k == "ruleset" for k, _ in done + earlier):
 PY
 }
 cmd_import() {
+  # as root first, before any other check, as the export
+  [ "$(id -u)" = 0 ] || [ -n "$R" ] || { echo "Not started: run the import as root (sudo $ME import $([ "$UPGRADE" = 1 ] && echo --upgrade-agents || echo FILE)). Nothing was changed."; exit 2; }
   container_check
   installed_check import
   py_check

@@ -209,12 +209,12 @@ class RetentionSaidWithARealOption(_Lab):
 
 
 class ArchivesRetentionSaid(_Lab):
-    def test_archives_4x_never_deleted_are_said_with_how_to_keep_them_longer(self):
+    def test_archives_4x_never_deleted_are_kept_and_said_with_how_to_delete_them(self):
         self.lab.set_world(lambda w: w["v4"]["retention"].__setitem__("archives", None))
         f, _ = self.export()
         rc, out = self.import_(f)
-        self.assertIn("Archives: 4 archived event(s), kept 365 days (Wazuh 4.x deleted none; Wazuh 5.0.0 deletes them after that: to "
-                      "keep them longer, run the same command again with --archives-retention", out)
+        self.assertIn("Archives: 4 archived event(s), every month kept, as on Wazuh 4.x, which deleted none (to delete them after a "
+                      "time, run the same command again with --archives-retention, for example --archives-retention 365d)", out)
 
 
 class HistoryLoadAdd(unittest.TestCase):
@@ -766,7 +766,7 @@ class RetentionWords(unittest.TestCase):
     def test_no_comma_before_the_parenthesis(self):
         src = open(os.path.join(SRC, "migrate.sh")).read()
         self.assertNotIn('kept="(Wazuh 4.x deleted none', src)
-        self.assertIn('kept="as Wazuh 5.0.0 does by default (Wazuh 4.x deleted none', src)
+        self.assertIn('span="every month kept, as on Wazuh 4.x, which deleted none (to delete them', src)
 
 
 class LoaderBacksOffBeforeTheBreakerDecision(_LoaderBundle):
@@ -1664,3 +1664,124 @@ class TheArchivesPolicyIsSaidForTheArchives(unittest.TestCase):
         self.assertEqual(rc, 0, out.getvalue())
         self.assertIn("4.x ISM policy ux-archives-retention covers the archive indices", out.getvalue())
         self.assertNotIn("alert indices", out.getvalue())
+
+
+class NothingDeletedOn4xIsKeptWhole(_Lab):
+    """A Wazuh 4.x with no retention policy (the all-in-one default) kept every month. The import loaded 365 days only:
+    older months were left out, and the rest was deleted after a year. Now every month is loaded and kept, as on 4.x;
+    a retention given on the command line still wins, and a 4.x policy is still carried."""
+
+    def no_policy(self):
+        self.lab.set_world(lambda w: w["v4"]["retention"].update({"alerts": None, "archives": None}))
+
+    @staticmethod
+    def given(args, opt="--retention"):
+        return args[args.index(opt) + 1]
+
+    def test_every_month_is_loaded_and_kept(self):
+        self.no_policy()
+        f, _ = self.export()
+        rc, out = self.import_(f)
+        self.assertEqual(self.given(self.v5()["history_args"]), "none")
+        self.assertEqual(self.given(self.v5()["archives_args"]), "none")
+        self.assertIn("Old alerts: 5 alert(s), every month kept, as on Wazuh 4.x, which deleted none (to delete them after a time, "
+                      "run the same command again with --alerts-retention, for example --alerts-retention 365d)", out)
+        self.assertIn("Archives: 4 archived event(s), every month kept, as on Wazuh 4.x, which deleted none", out)
+        self.assertNotIn("365 days", out)
+        self.assertNotIn("is deleted on", out)
+        self.assertEqual(sum(len(t["docs"]) for t in self.v5()["history"].values()), 5)
+
+    def test_a_retention_given_still_wins(self):
+        self.no_policy()
+        f, _ = self.export()
+        rc, out = self.import_(f, "--alerts-retention", "400d", "--archives-retention", "500d")
+        self.assertEqual(self.given(self.v5()["history_args"]), "400d")
+        self.assertEqual(self.given(self.v5()["archives_args"]), "500d")
+        self.assertIn("Old alerts: 5 alert(s), kept 400 days from the newest day of each month, as you set it", out)
+        self.assertIn("Archives: 4 archived event(s), kept 500 days, as you set it", out)
+
+    def test_a_4x_policy_is_still_carried(self):
+        """guard"""
+        f, _ = self.export()
+        rc, out = self.import_(f)
+        self.assertEqual(self.given(self.v5()["history_args"]), "90d")
+        self.assertEqual(self.given(self.v5()["archives_args"]), "30d")
+        self.assertIn("Old alerts: 5 alert(s), kept 90 days from the newest day of each month, as on Wazuh 4.x", out)
+
+    def test_the_help_says_so(self):
+        h = subprocess.run(["bash", os.path.join(SRC, "migrate.sh"), "--help"], stdout=subprocess.PIPE, timeout=60).stdout.decode()
+        self.assertIn("when Wazuh 4.x deleted none, every month is loaded and kept", re.sub(r"\s+", " ", h))
+        self.assertNotIn("365", h)
+
+
+class NoRetentionLoadsAndKeepsEveryMonth(_Retention):
+    """The real loaders with --retention none: a month two years old is loaded with the others, nothing loaded is
+    deleted (the policy has no delete), and the shard and disk checks count every month."""
+
+    def old_and_new(self, prefix="wazuh-alerts-4.x-", name="b1"):
+        now = datetime.date.today()
+        old = (now - datetime.timedelta(days=800)).strftime("%Y.%m.%d")
+        new = (now - datetime.timedelta(days=20)).strftime("%Y.%m.%d")
+        return history_bundle(os.path.join(self.t, name), {prefix + old: ["o1", "o2"], prefix + new: ["n1"]}, "bundle-" + name)
+
+    def test_the_alerts_of_every_month_are_loaded_and_never_deleted(self):
+        b = self.old_and_new()
+        rc, out = self.run_hl("apply", b, os.path.join(self.t, "s1"), "none")
+        self.assertEqual(rc, 0, out)
+        self.assertNotIn("NOT LOADED", out)
+        self.assertNotIn("OLDEST", out)
+        self.assertIn("the history adds at most 4", out)                 # 2 months, 2 indices each: every month counted
+        self.assertEqual(sum(len(i["docs"]) for n, i in self.mem.idx.items() if n.startswith(self.HL.MAIN_PREFIX)), 3)
+        pol = self.mem.policies[self.HL.POLICY]
+        self.assertEqual([st["transitions"] for st in pol["states"]], [[]])
+        self.assertNotIn({"delete": {}}, [x for st in pol["states"] for x in st["actions"]])
+        self.mem.ism_run()
+        self.assertEqual(set(self.ages().values()), {None})
+        rc, out = self.run_hl("prove", b, os.path.join(self.t, "s1"), "none")
+        self.assertEqual(rc, 0, out)
+
+    def test_after_an_earlier_365_days_the_left_out_month_is_loaded_and_every_month_moves(self):
+        b = self.old_and_new()
+        rc, out = self.run_hl("apply", b, os.path.join(self.t, "s1"), "365d")
+        self.assertEqual(rc, 0, out)
+        self.assertIn("NOT LOADED (retention 365d)", out)                # guard: what an import of an earlier tool did
+        self.mem.ism_run()
+        rc, out = self.run_hl("apply", b, os.path.join(self.t, "s1"), "none")
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(sum(len(i["docs"]) for n, i in self.mem.idx.items() if n.startswith(self.HL.MAIN_PREFIX)), 3)
+        self.mem.ism_run()
+        self.assertEqual(set(self.ages().values()), {None})
+
+    def test_the_archives_are_kept_with_no_delete(self):
+        b = self.old_and_new("wazuh-archives-4.x-", "a1")
+        rc, err = self.run_lu(b, os.path.join(self.t, "s1"), "none")
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(sum(len(i["docs"]) for i in self.mem.idx.values()), 3)
+        pol = self.mem.policies["wazuh-legacy-4x-archives-retention"]
+        self.assertEqual([st["transitions"] for st in pol["states"]], [[]])
+        self.assertIn("deletes no target (Wazuh 4.x deleted none)", err)
+
+    def run_lu(self, bundle, state, retention):
+        mem = self.mem
+
+        class Client:
+            def __init__(self, **k):
+                pass
+
+            def request(self, method, path, body=None, ok=(200,), retries=10, raw_body=None, ctype="application/json"):
+                s, o = mem(method, path, raw_body if raw_body is not None else body)
+                if s not in ok:
+                    raise RuntimeError("%s %s -> HTTP %s: %s" % (method, path, s, o))
+                return s, o
+        argv = ["load_unchanged.py", "--bundle", bundle, "--url", "https://x:9200", "--user", "admin", "--password-env", "LOADER_PW",
+                "--state-dir", state, "--rollup", "month", "--rename", "wazuh-archives-4.x-=wazuh-legacy-4x-archives-",
+                "--retention", retention, "--retention-policy", "wazuh-legacy-4x-archives-retention", "--add"]
+        err = io.StringIO()
+        with mock.patch.object(sys, "argv", argv), mock.patch.dict(os.environ, {"LOADER_PW": "x"}), mock.patch.object(self.LU, "Client", Client), \
+                mock.patch.object(self.LU, "ISM_POLL_S", 0.01, create=True), contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()):
+            try:
+                self.LU.main()
+                rc = 0
+            except SystemExit as e:
+                rc = e.code if isinstance(e.code, int) else 1
+        return rc, err.getvalue()

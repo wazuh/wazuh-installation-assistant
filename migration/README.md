@@ -4,7 +4,7 @@ This folder holds the migration tool that carries a Wazuh 4.14.x deployment (an 
 with packages) to Wazuh 5.0.0, in two steps: `export` on any Wazuh 4.14.x (tested on 4.14.0 to 4.14.11), `import` on
 Wazuh 5.0.0. It migrates to Wazuh 5.0.0 only: the import refuses any other version.
 
-The tool is a work in progress and is **not ready for production use**.
+Rehearse the migration on a copy first: see "Rehearse first" in the migration guide.
 
 ## Documentation
 

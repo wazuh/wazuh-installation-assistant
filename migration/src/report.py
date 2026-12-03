@@ -133,7 +133,7 @@ def import_status(part):
         # retention were said only in the report
         old = num(r"not loaded: (\d+) alert\(s\) of [^;]*?, older than the retention", s)
         if k is not None and old:
-            # the retention kept: Wazuh 4.x's, the one given, or 365 days when Wazuh 4.x deleted none (not "your 4.x retention")
+            # the retention kept: Wazuh 4.x's or the one given (not "your 4.x retention"); none deleted on 4.x: none here
             kept = re.search(r"\bkept (\d+ (?:days|hours|minutes))\b", s)
             return "done (%s; %s older than the retention%s were not loaded)" % (big(k), big(old), " (%s)" % kept.group(1) if kept else "")
     elif part == "archives":

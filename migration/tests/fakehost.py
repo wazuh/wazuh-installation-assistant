@@ -212,7 +212,8 @@ if cmd == "apply":
     import calendar
     m0 = min(tg)[-7:]; y, mo = int(m0[:4]), int(m0[5:])
     last = calendar.timegm((y, mo, calendar.monthrange(y, mo)[1], 0, 0, 0))
-    print("OLDEST %s %s" % (time.strftime("%Y-%m-%d", time.gmtime(last + int(arg("--retention")[:-1]) * 86400)), m0))
+    if arg("--retention") != "none":            # as the real loader: no age deletes a month, so none goes first
+        print("OLDEST %s %s" % (time.strftime("%Y-%m-%d", time.gmtime(last + int(arg("--retention")[:-1]) * 86400)), m0))
 elif cmd == "prove":
     exp = os.environ.get("FAKE_EXPIRED_MONTH")
     if exp and arg("--retention") in ("90d", None):

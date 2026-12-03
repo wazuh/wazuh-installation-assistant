@@ -720,7 +720,7 @@ def ism_record_of(policies, explain):
     """E3 fold: what going back needs to give 4.x its ISM policies back: every policy's body as PUT takes it
     (read-only fields dropped) and, per alert index, the policy attached to it. Going back reinstalls the 4.x indexer
     empty and reloads the alerts as new indices, so without this record the site lost its retention, and the next
-    bundle read "no policy" and loaded 365 days."""
+    bundle read "no policy" and kept every month for ever."""
     pols = []
     for item in (policies or {}).get("policies") or []:
         pol = dict(item.get("policy") or {})

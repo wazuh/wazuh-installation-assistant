@@ -48,9 +48,9 @@ are the ones of [All in one](./all-in-one.md), with these differences:
    [The agents come in last](./import.md#the-agents-come-in-last)).
 
 6. **Upgrade the agents** on the Wazuh 5.0.0 master, once they show as connected: `sudo ./wazuh-migrate.sh import --upgrade-agents`.
-   It upgrades the agents of every manager. If you changed the manager address on the agents in step 5, name them with
-   `--agents-moved` and their IDs (the tool cannot see the change, and the address they used on Wazuh 4.x is not in the
-   Wazuh 5.0.0 certificate), for example: `sudo ./wazuh-migrate.sh import --upgrade-agents --agents-moved 002,003`.
+   It upgrades the agents of every manager. Agents that reach Wazuh 5.0.0 at the same address as on 4.x need nothing
+   more. An agent whose manager address you changed (by name or IP address) needs `--agents-moved` with its ID: the
+   tool cannot see the change. For example: `sudo ./wazuh-migrate.sh import --upgrade-agents --agents-moved 002,003`.
 
 7. **Do what the "To do later" list says.** See [After the migration](./all-in-one.md#after-the-migration).
 

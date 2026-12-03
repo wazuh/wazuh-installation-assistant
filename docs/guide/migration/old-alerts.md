@@ -21,7 +21,7 @@ alerts in one index a month, so the estimates differ. An exact count of one valu
 ## How long they are kept
 
 The import keeps the old alerts as long as Wazuh 4.x kept them, counted from the newest day of each month. Its last
-lines say when the oldest month is deleted.
+lines say when the oldest month is deleted. When Wazuh 4.x deleted none, the import keeps every month.
 
 A month already older than that is not loaded. The import says so, with how many alerts it left out, on the old
 alerts' own line:
@@ -43,8 +43,9 @@ For the archives, use `--archives-retention` the same way. A time is a whole num
 - Later imports keep it without the option.
 - To go back to the Wazuh 4.x time, give it again, for example `--alerts-retention 90d`.
 - Alerts already loaded are not loaded twice.
-- When Wazuh 4.x deleted none (no retention policy, which is common for archives), Wazuh 5.0.0 keeps them 365 days and
-  the import says so. Give a longer time to keep them longer.
+- When Wazuh 4.x deleted none (no retention policy, which is common), the import loads every month and keeps it, as
+  Wazuh 4.x did, and says so. Nothing loaded is deleted. To delete them after a time, give one, for example
+  `--alerts-retention 365d`. The import checks the disk and the shards for every month it loads.
 - A month that someone put under a retention rule of their own on Wazuh 5.0.0 keeps it. The import says so in one line
   and does not change it.
 

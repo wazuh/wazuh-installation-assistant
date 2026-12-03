@@ -8,7 +8,7 @@ which kinds of deployment that covers, and what to do for each one.
 | - | - | - |
 | Installation assistant, all in one | Yes. Tested. | [All in one](./all-in-one.md) |
 | Installation assistant, cluster | Yes. Tested. | [Clusterized](./clusterized.md) |
-| AMI and OVA | Yes. Tested with the AMI, on a new machine and on the same machine. | [AMI and OVA](#ami-and-ova) |
+| AMI and OVA | Yes. Tested with the AMI, on a new machine and on the same machine. The OVA in place and on a new VM: the same steps, with the differences below. | [AMI and OVA](#ami-and-ova) |
 | Ansible (`wazuh-ansible`) | Yes. Tested on a cluster, on new hosts. | [Ansible](#ansible) |
 | Docker | No | [Docker and Kubernetes](#docker-and-kubernetes) |
 | Kubernetes | No | [Docker and Kubernetes](#docker-and-kubernetes) |
@@ -83,7 +83,20 @@ with steps 2 and 3 above for the export and the copy, and:
 - Import with the file's place in `/root`: `sudo ./wazuh-migrate.sh import /root/wazuh-export-<machine>-<time>.tar.gz.gpg`.
 - If your agents use the Elastic IP or a public name, add it to the certificate before `--upgrade-agents` (step 6).
 
-Not tested: the AWS Marketplace AMI itself (the test used an AMI built with the same 4.14.11 build), and the OVA.
+**The OVA.** The steps are the same as for the AMI, with these differences:
+
+- **Passwords.** The 4.14 OVA has no `wazuh-install-files.tar` either. The export asks for the passwords of the
+  indexer user `admin` and of the Server API user `wazuh`: unless you changed them, they are the OVA's documented
+  defaults, `admin` and `wazuh`.
+- **The address.** Instead of the Elastic IP, give the new VM the address your agents use: stop the 4.x VM (the export
+  leaves its manager stopped, also after a restart) and give its IP address to the new VM, or move the DNS name. Then
+  add that address to the Wazuh 5.0.0 certificate before you upgrade the agents (step 6).
+- **The Wazuh 5.0.0 OVA asks for a new password** for `wazuh-user` at the first login. Log in once at the VM's console,
+  or over SSH from a terminal, and change it before you copy the tool.
+- Like the AMI, the Wazuh 5.0.0 OVA enrolls its own agent as `001` (step 4), and both OVAs run in FIPS mode (see
+  above). On the same machine, the notes above for the AMI apply too.
+
+Not tested: the AWS Marketplace AMI itself (the test used an AMI built with the same 4.14.11 build).
 
 ## Ansible
 

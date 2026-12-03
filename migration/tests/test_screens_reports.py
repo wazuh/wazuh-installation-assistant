@@ -4,6 +4,7 @@ from unittest import mock
 import argparse
 import fakehost
 import helpers
+import importlib.util
 import io
 import json
 import os
@@ -1254,8 +1255,7 @@ class AnAgentWhoseAddressIsChangedIsNamedInTheCommand(unittest.TestCase):
     def test_the_guide_says_it_in_the_last_step(self):
         page = guide("all-in-one")
         step = page[page.index("**Upgrade the agents**"):page.index("**Do what the \"To do later\" list says.**")]
-        self.assertIn("If you changed the manager address on the agents in step 6, name them with `--agents-moved` and "
-                      "their IDs", step)
+        self.assertIn("An agent whose manager address you changed (by name or IP address) needs `--agents-moved` with its ID", step)
         self.assertIn("sudo ./wazuh-migrate.sh import --upgrade-agents --agents-moved 002,003", step)
 
 
@@ -1788,9 +1788,9 @@ class TheGuideCoversTheExperienceFindings(unittest.TestCase):
 
     def test_agents_moved_is_also_for_a_changed_ip_address(self):
         t = self.page("guide", "migration", "upgrade-agents.md")
-        self.assertIn("An agent whose manager address you changed by hand (from a name, or from an IP address the certificate "
-                      "does not carry) is upgraded only when you name it with `--agents-moved`", t)
-        self.assertIn("from a name, or from an IP address the certificate does not carry",
+        w = re.sub(r"\s+", " ", t)
+        self.assertIn("An agent whose manager address you changed (by name or IP address) needs `--agents-moved` with its ID", w)
+        self.assertIn("An agent whose manager address you changed (by name or IP address) needs `--agents-moved` with its ID",
                       self.page("ref", "migration", "command-line-options.md"))
 
     def test_the_by_hand_page_says_the_414_minimum_and_how_to_get_there(self):
@@ -1885,9 +1885,10 @@ class TheGuideSaysWhatTheExperienceReportFound(unittest.TestCase):
 
     def test_the_pages(self):
         cl, im = guide("clusterized"), guide("import")
-        self.assertIn("If you changed the manager address on the agents in step 5, name them with `--agents-moved`", cl)
+        self.assertIn("An agent whose manager address you changed (by name or IP address) needs `--agents-moved` with its ID", cl)
         self.assertIn("sudo ./wazuh-migrate.sh import --upgrade-agents --agents-moved 002,003", cl)
-        self.assertIn("To upgrade these agents, name them with `--agents-moved` and their IDs", im)
+        self.assertIn("An agent whose manager address you changed (by name or IP address) needs `--agents-moved` with its ID "
+                      "to be upgraded", im)
         self.assertIn("### Parent rules give findings of their own", im)
         self.assertIn("### Fields of your decoders that are not kept", im)
         self.assertIn('"uxaction": {"action": "map", "wcs": "event.action"', im)
@@ -1909,3 +1910,125 @@ class TheGuideSaysRulesBelowTheAlertLevelGiveFindings(unittest.TestCase):
         self.assertIn("On Wazuh 4.x, a rule whose level is below the manager's `<log_alert_level>` (3 in the settings a Wazuh "
                       "4.x install writes, so levels 0 to 2) never gave an alert.", im)
         self.assertIn("On Wazuh 5.0.0 these rules give findings: if you do not want them, raise their level or disable them.", im)
+
+
+class TheHelpGivesOneRuleAndCommandsThatWork(unittest.TestCase):
+    """The walk-through readers ran `bash wazuh-migrate.sh --help`: the usage lines said `sudo wazuh-migrate.sh`, which is
+    not found from its folder; --self-test was not listed; --agents-moved read "agents connected from another IP address
+    need no option", then "the same option names an agent whose IP address you changed", against the guide; and a run
+    without sudo said "Wazuh 4.x is not installed on this machine" before it said root was needed."""
+
+    def run_tool(self, *args, cwd):
+        env = {k: v for k, v in os.environ.items() if k not in ("WM_ROOT", "WAZUH_MIGRATE_HOME")}
+        stubs = os.path.join(cwd, "stubs")
+        os.makedirs(stubs, exist_ok=True)
+        # no Wazuh package on this machine, whatever its package manager
+        fakehost.write(os.path.join(stubs, "dpkg-query"), "#!/bin/sh\nexit 1\n", 0o755)
+        fakehost.write(os.path.join(stubs, "rpm"), "#!/bin/sh\necho 'package wazuh-manager is not installed'\nexit 1\n", 0o755)
+        env.update(PATH=stubs + ":" + os.environ["PATH"], WM_SELF="wazuh-migrate.sh")
+        p = subprocess.run(["bash", os.path.join(SRC, "migrate.sh")] + list(args), env=env, stdin=subprocess.DEVNULL,
+                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=60, cwd=cwd)
+        return p.returncode, p.stdout.decode()
+
+    def setUp(self):
+        self.d = tempfile.mkdtemp(prefix="b33-help-")
+        self.addCleanup(shutil.rmtree, self.d, True)
+        open(os.path.join(self.d, "wazuh-migrate.sh"), "w").close()      # the file in the folder the person runs it from
+
+    def test_the_usage_lines_work_as_printed(self):
+        rc, h = self.run_tool("--help", cwd=self.d)
+        self.assertEqual(rc, 0, h)
+        self.assertIn("sudo ./wazuh-migrate.sh export [--only PARTS]", h)
+        self.assertIn("sudo ./wazuh-migrate.sh import --upgrade-agents", h)
+        self.assertNotIn("sudo wazuh-migrate.sh", h)
+        self.assertIn("--self-test", h)
+
+    def test_one_rule_for_agents_moved(self):
+        rc, h = self.run_tool("--help", cwd=self.d)
+        w = re.sub(r"\s+", " ", h)
+        self.assertIn("--agents-moved ID,ID: the agents whose manager address you changed (by name or IP address: "
+                      "<client><server><address> in the agent's ossec.conf) need it, with their IDs", w)
+        self.assertIn("Agents that reach Wazuh 5.0.0 at the same address as on 4.x need nothing, when the Wazuh 5.0.0 "
+                      "certificate carries that address", w)
+        self.assertNotIn("from another IP address than on 4.x need no option", w)
+        self.assertNotIn("The same option names an agent whose IP address you changed", w)
+        # the guide says the same
+        for page in ("upgrade-agents", "all-in-one", "clusterized", "import"):
+            self.assertIn("An agent whose manager address you changed (by name or IP address) needs `--agents-moved` with "
+                          "its ID", guide(page), page)
+
+    @unittest.skipIf(os.geteuid() == 0, "run as root: the check passes")
+    def test_without_root_it_says_so_first(self):
+        rc, out = self.run_tool("export", cwd=self.d)
+        self.assertEqual((rc, out.strip()), (2, "Not started: run the export as root (sudo ./wazuh-migrate.sh export). "
+                                                "Nothing was changed."))
+        rc, out = self.run_tool("import", "x", cwd=self.d)
+        self.assertEqual((rc, out.strip()), (2, "Not started: run the import as root (sudo ./wazuh-migrate.sh import FILE). "
+                                                "Nothing was changed."))
+        rc, out = self.run_tool("import", "--upgrade-agents", cwd=self.d)
+        self.assertEqual((rc, out.strip()), (2, "Not started: run the import as root (sudo ./wazuh-migrate.sh import "
+                                                "--upgrade-agents). Nothing was changed."))
+
+
+class TheGuideSaysWhatIsTrue(unittest.TestCase):
+    """The walk-through readers found the guide behind the tool: a status box that said "not ready for production use"
+    for a tool tested on every 4.14 release and deployment kind; no copy command that works for a root-only file; nothing
+    on agents older than 4.14, the systems the upgrade covers, what is not carried, the OVA, a lost installation file,
+    a mirror of the packages, a rehearsal, the dashboard password, the roles on the new findings or the new host's
+    disk."""
+
+    def test_the_status_box_says_what_was_tested_and_to_rehearse(self):
+        g = guide("migration")
+        self.assertNotIn("work in progress", g)
+        self.assertNotIn("not ready for production use", g)
+        self.assertIn("tested from Wazuh 4.14.0 to 4.14.11 to Wazuh 5.0.0, on all-in-one and cluster deployments", g)
+        self.assertIn("[Rehearse first](#rehearse-first)", g)
+        self.assertIn("## Rehearse first", g)
+        self.assertIn("192,787", g)
+        self.assertIn("each export copies every old alert again", g)
+
+    def test_the_copy_to_the_new_host_works_for_a_root_only_file(self):
+        g = guide("all-in-one")
+        self.assertIn("sudo install -m 600 -o <your user> /root/wazuh-export-<machine>-<time>.tar.gz.gpg ~<your user>/", g)
+        self.assertIn("scp ~<your user>/wazuh-export-<machine>-<time>.tar.gz.gpg <your user>@NEW-HOST:", g)
+
+    def test_older_agents_the_systems_covered_and_what_is_not_carried(self):
+        for page in ("before-you-start", "upgrade-agents"):
+            g = guide(page)
+            self.assertIn("installs only over a Wazuh 4.14.x agent", g, page)
+            self.assertIn("upgrade-agents-by-hand.md#before-you-start-the-agent-must-run-414", g, page)
+            self.assertIn("macOS agents (Intel and Apple silicon)", g, page)
+        b = guide("before-you-start")
+        for w in ("## What is not carried", "email alerts and email reports", "integrations", "active response",
+                  "syslog output", "the syslog listener", "import.md#answer-the-questions-yourself",
+                  "three times their uncompressed size"):
+            self.assertIn(w, b)
+        self.assertIn("before-you-start.md#what-is-not-carried", guide("migration"))
+
+    def test_the_ova_the_lost_installation_file_and_a_mirror(self):
+        d = guide("deployments")
+        self.assertIn("**The OVA.**", d)
+        self.assertIn("defaults, `admin` and `wazuh`", d)
+        self.assertNotIn("and the OVA.", d)
+        e = guide("export")
+        self.assertIn("**The file is lost**", e)
+        self.assertIn("curl -sO https://packages.wazuh.com/4.14/wazuh-passwords-tool.sh", e)
+        self.assertIn("bash wazuh-passwords-tool.sh -u admin -p 'NEW-PASSWORD'", e)
+        self.assertIn("bash wazuh-passwords-tool.sh -A -au wazuh-wui -ap 'WAZUH-WUI-PASSWORD' -u wazuh -p 'NEW-PASSWORD'", e)
+        u = guide("upgrade-agents")
+        self.assertIn("### Your own copy of the packages", u)
+        spec = importlib.util.spec_from_file_location("fleet_upgrade_b33", os.path.join(SRC, "fleet-upgrade.py"))
+        fu = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(fu)
+        for plat, arch, fam in (("windows", "x86_64", None), ("darwin", "x86_64", None), ("darwin", "aarch64", None),
+                                ("ubuntu", "x86_64", "deb"), ("ubuntu", "aarch64", "deb"), ("centos", "x86_64", "rpm"),
+                                ("centos", "aarch64", "rpm")):
+            path, name = fu.wpk_location("https://LOCATION/", plat, arch, fam, "v5.0.0")
+            self.assertIn(path.replace("https://", "") + name, u, (plat, arch))
+
+    def test_the_dashboard_password_and_the_roles_on_new_findings(self):
+        i = guide("import")
+        self.assertIn("## Log in to the dashboard", i)
+        self.assertIn("as `admin` with its Wazuh 5.0.0 password", i)
+        self.assertIn("the old alerts and the new findings (`wazuh-findings-v5*`)", i)
+        self.assertIn("the role reads no new finding until the filter is rewritten", i)

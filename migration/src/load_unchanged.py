@@ -353,13 +353,20 @@ def retention(c, a, targets):
     """B1: the ISM policy that deletes a target --retention after its creation date (the newest day it holds), attached
     to every target that has none yet."""
     import re
+    keep_all = a.retention == "none"     # Wazuh 4.x deleted none: every month is kept, no age deletes it
     mm = re.match(r"^([1-9][0-9]*)d$", a.retention)
-    if not mm:
-        sys.exit("--retention must be a whole number of days, at least 1 (400d): %r" % a.retention)
-    body = {"policy": {"description": "migrated 4.x archives are deleted %s after the newest day they hold" % a.retention,
-                       "default_state": "hot",
-                       "states": [{"name": "hot", "actions": [], "transitions": [{"state_name": "delete", "conditions": {"min_index_age": a.retention}}]},
-                                  {"name": "delete", "actions": [{"delete": {}}], "transitions": []}]}}
+    if not mm and not keep_all:
+        sys.exit("--retention must be a whole number of days, at least 1 (400d), or none: %r" % a.retention)
+    want_age = None if keep_all else a.retention
+    if keep_all:
+        # the policy stays (a later --archives-retention moves every month to its age as before), with no delete
+        body = {"policy": {"description": "migrated 4.x archives are kept: Wazuh 4.x deleted none, so no age deletes them",
+                           "default_state": "hot", "states": [{"name": "hot", "actions": [], "transitions": []}]}}
+    else:
+        body = {"policy": {"description": "migrated 4.x archives are deleted %s after the newest day they hold" % a.retention,
+                           "default_state": "hot",
+                           "states": [{"name": "hot", "actions": [], "transitions": [{"state_name": "delete", "conditions": {"min_index_age": a.retention}}]},
+                                      {"name": "delete", "actions": [{"delete": {}}], "transitions": []}]}}
     st, cur = c.request("GET", "/_plugins/_ism/policies/%s" % q(a.retention_policy), ok=(200, 404))
     qs = "?if_seq_no=%s&if_primary_term=%s" % (cur["_seq_no"], cur["_primary_term"]) if st == 200 else ""
     # E20-aio-same: the same retention is not written again (see history_load.py same_policy, settled)
@@ -417,11 +424,13 @@ def retention(c, a, targets):
             # was attached with (an earlier retention), not on this run's
             moved += change_to(c, a, t, pending=True)
         elif seq is not None and int(have) != int(seq) and (e.get("state") or {}).get("name") != "delete" \
-                and held_age(c, t) != a.retention:
+                and held_age(c, t) != want_age:
             moved += change_to(c, a, t)
-    log("retention: policy %s deletes each target %s after the newest day it holds; attached to %d target(s), moved %d "
-        "to this retention, %d under another rule, %d had it already" % (a.retention_policy, a.retention, n, moved, len(other),
-                                                                         len(targets) - n - moved - len(other)))
+    log("retention: policy %s %s; attached to %d target(s), moved %d "
+        "to this retention, %d under another rule, %d had it already" % (
+            a.retention_policy, "deletes no target (Wazuh 4.x deleted none)" if keep_all else
+            "deletes each target %s after the newest day it holds" % a.retention, n, moved, len(other),
+            len(targets) - n - moved - len(other)))
     if getattr(a, "retention_record", None):      # the record a later import reads: every target handled at this version
         if a.unchecked or seq is None:
             try:
@@ -431,7 +440,7 @@ def retention(c, a, targets):
         else:
             write_json(a.retention_record, {"retention": a.retention, "seq": seq, "term": term})
     # E16: the month the retention deletes first, and when (migrate.sh says it on screen)
-    if m:
+    if m and not keep_all:
         st_, cd = c.request("GET", "/%s*/_settings/index.creation_date?expand_wildcards=all" % q(m.group(1)), ok=(200, 404))
         cds = {}
         for k, v in (cd.items() if st_ == 200 and isinstance(cd, dict) else []):

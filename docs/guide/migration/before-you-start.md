@@ -46,6 +46,9 @@ The tool carries what else it needs inside its one file:
 - **Operating system and hardware.** The recommended operating systems for Wazuh 5.0.0 are Amazon Linux 2023, Ubuntu 24.04
   and 26.04, and Red Hat Enterprise Linux 9 and 10. An all-in-one host needs 8 GB of RAM, 4 CPU cores and 20 GB of
   free disk space. See [Requirements](../../ref/getting-started/requirements.md).
+- **Disk for the old alerts and archives.** The import loads them into the Wazuh 5.0.0 indexer, every month of them
+  when Wazuh 4.x deleted none. Add that room to the disk of the indexer nodes: the import starts loading the alerts
+  only when three times their uncompressed size is free there, and the archives come on top.
 - **Ports.** The 4.x agents connect on `1514/tcp`, and enroll on `1515/tcp`. The agents upgraded to Wazuh 5.0.0 connect and
   enroll on `1517/tcp`. Open the three ports to the agents on the Wazuh manager 5.0.0 nodes, once the import is done
   (see [Install Wazuh 5.0.0](./install-5x.md)). A load balancer, proxy or firewall in front of the Wazuh manager 5.0.0
@@ -60,6 +63,35 @@ The tool carries what else it needs inside its one file:
 - **Backup.** Back up the 4.x deployment as described in the 4.x
   [Backup guide](https://documentation.wazuh.com/4.14/migration-guide/creating/wazuh-central-components.html). If the
   hosts are virtual machines, a snapshot of each one is the simplest rollback.
+
+## The agents
+
+The Wazuh 5.0.0 agent installs only over a Wazuh 4.14.x agent. `--upgrade-agents` takes an older agent (4.10 or 4.12,
+for example) to 4.14 first when it finds the 4.14 package; otherwise upgrade it to 4.14 first (see
+[Upgrade an agent by hand](upgrade-agents-by-hand.md#before-you-start-the-agent-must-run-414)). `--upgrade-agents`
+upgrades Linux agents installed from `.deb` or `.rpm` packages, Windows agents, and macOS agents (Intel and Apple
+silicon). Agents on other systems are upgraded by hand. See
+[Which agents it upgrades](upgrade-agents.md#which-agents-it-upgrades).
+
+## What is not carried
+
+Some Wazuh 4.x features have no place in Wazuh 5.0.0, or work another way there. The import does not carry them, names
+each one you used in its "To do later" list, and says what to do:
+
+- email alerts and email reports;
+- integrations (`<integration>`, such as Slack, PagerDuty or a custom webhook);
+- active response (`<active-response>` and `<command>`);
+- syslog output (`<syslog_output>`) and database output;
+- the syslog listener (a `<remote>` that receives syslog) and a second agent listener (see
+  [What the import cannot carry](import.md#what-the-import-cannot-carry));
+- modules that ran on the manager, such as `aws-s3`, `docker-listener`, `osquery` or `command`: an agent runs them on
+  Wazuh 5.0.0;
+- what the manager watched on its own machine (see [The manager's own machine (agent 000)](agent-000.md));
+- a copy of every new event: Wazuh 5.0.0 does not archive new events (the old archives are carried);
+- each agent's own state (inventory, file integrity baselines, SCA results): the agents send it again.
+
+A rule of yours built on a rule Wazuh 4.x ships (with `<if_sid>`, for example) is left out by default; see
+[Answer the questions yourself](import.md#answer-the-questions-yourself).
 
 ## Get the tool
 

@@ -130,6 +130,27 @@ terminal, it stops in one line that names them. Give them then in `V4_INDEXER_AD
 On a cluster without the file, the indexer nodes are the ones the master's Filebeat sends to, and the indexer's admin
 certificate is read on an indexer node. The dashboard's address comes from `DASHBOARD4_URL=https://ADDRESS`.
 
+**The file is lost** (Wazuh 4.x installed with the installation assistant). The export asks for the passwords, as
+above. If you do not know them either, set new ones with the Wazuh 4.x passwords tool before the export. On the
+indexer node (the all-in-one machine), as root:
+
+```
+curl -sO https://packages.wazuh.com/4.14/wazuh-passwords-tool.sh
+bash wazuh-passwords-tool.sh -u admin -p 'NEW-PASSWORD'
+```
+
+The password needs 8 to 64 characters, with upper and lower case letters, a number and one of `.*+?-`. Without `-p`,
+the tool makes one and prints it. It also sets the new password in Filebeat on that machine; on a cluster, it says
+what to update on the other nodes. For the Server API user `wazuh`, run it on the master manager (the all-in-one
+machine) with an API admin user, for example `wazuh-wui`, whose password is in
+`/usr/share/wazuh-dashboard/data/wazuh/config/wazuh.yml` on the dashboard machine:
+
+```
+bash wazuh-passwords-tool.sh -A -au wazuh-wui -ap 'WAZUH-WUI-PASSWORD' -u wazuh -p 'NEW-PASSWORD'
+```
+
+Then run the export and give these passwords when it asks.
+
 ## Next step
 
 Copy the file to the Wazuh 5.0.0 machine and keep it safe: it holds your agents' keys. Then

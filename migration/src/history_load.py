@@ -131,6 +131,11 @@ def put_path(props, dotted, leaf):
 
 def policy_body(a):
     # No ism_template: the indices carry the data date as creation date, and ISM only auto-attaches newer indices.
+    if keeps_all(a.retention):
+        # Wazuh 4.x deleted none: every month is kept, with no age that deletes it (the policy stays, so that a later
+        # --alerts-retention moves every month as before)
+        return {"policy": {"description": "migrated 4.x alerts are kept: Wazuh 4.x deleted none, so no age deletes them.",
+                           "default_state": "keep", "states": [{"name": "keep", "actions": [], "transitions": []}]}}
     return {"policy": {"description": f"migrated 4.x alerts are deleted {a.retention} after the newest day they hold "
                                       "(index.creation_date is the data date).",
                        "default_state": "keep",
@@ -274,12 +279,26 @@ class Bundle:
 
 
 # ------------------------------------------------------------------------------- retention journal
+KEEP_ALL = "none"          # --retention none: Wazuh 4.x deleted none; every month is loaded and kept
+
+
+def keeps_all(r):
+    return r == KEEP_ALL
+
+
+def expiry(cd, ret):
+    """The time a month goes (its newest day + the retention), or None when no age deletes it."""
+    return None if ret is None else cd + ret
+
+
 def retention_ms(r):
     # a whole number of days, at least 1: "1m" read as one minute, and "0d", deleted every month already loaded within
-    # minutes (the policy applies to them too)
+    # minutes (the policy applies to them too). "none": no age deletes a month (None)
+    if keeps_all(r):
+        return None
     m = re.match(r"^([1-9][0-9]*)d$", r or "")
     if not m:
-        raise SystemExit("ERROR --retention must be a whole number of days, at least 1 (400d): %r" % r)
+        raise SystemExit("ERROR --retention must be a whole number of days, at least 1 (400d), or none: %r" % r)
     return int(m.group(1)) * 86400000
 
 
@@ -328,23 +347,22 @@ def classify_months(api, a, b, j, now_ms, quiet=False):
     load, expired, loaded, fails = [], [], [], []
     for k, x in sorted(b.months.items()):
         e = j.month(k)
-        exp = x["cd"] + ret
+        exp = expiry(x["cd"], ret)
         if e.get("status") == "loaded":
             loaded.append(k)
             for t in sorted(e.get("targets", {})):
-                if t in present:
-                    continue
-                if now_ms >= e["expires_ms"]:
-                    if t not in e.setdefault("deleted_by_retention", {}):
-                        e["deleted_by_retention"][t] = iso(now_ms)
-                        if not quiet:
-                            out("  %s: %s deleted by the retention (expired %s): expected, not re-created" % (k, t, iso(e["expires_ms"])))
+                if t in present or t in e.get("deleted_by_retention", {}):
+                    continue        # there, or deleted by an earlier retention (never re-created, whatever this one is)
+                if e.get("expires_ms") is not None and now_ms >= e["expires_ms"]:
+                    e.setdefault("deleted_by_retention", {})[t] = iso(now_ms)
+                    if not quiet:
+                        out("  %s: %s deleted by the retention (expired %s): expected, not re-created" % (k, t, iso(e["expires_ms"])))
                 else:
-                    fails.append("%s: %s is missing but its retention date is %s: something other than the retention deleted it" % (
-                        k, t, iso(e["expires_ms"])))
-        elif e.get("status") == "expired-before-load" and not a.load_expired and now_ms >= exp:
+                    fails.append("%s: %s is missing but %s: something other than the retention deleted it" % (
+                        k, t, "its retention date is %s" % iso(e["expires_ms"]) if e.get("expires_ms") is not None else "no retention deletes it"))
+        elif e.get("status") == "expired-before-load" and not a.load_expired and exp is not None and now_ms >= exp:
             expired.append(k)
-        elif now_ms >= exp and not a.load_expired:
+        elif exp is not None and now_ms >= exp and not a.load_expired:
             expired.append(k)
             e.update({"status": "expired-before-load", "expires_ms": exp, "docs": x["docs"], "decided": iso(now_ms)})
         else:
@@ -964,11 +982,13 @@ def cmd_plan(api, a, b, write_journal=False):
         # E14 (gap 6): one line migrate.sh reads and says on screen in its own words (its option --alerts-retention)
         out("NOT LOADED (retention %s): %d alert(s) of %s, older than the retention" % (
             a.retention, sum(b.months[k]["docs"] for k in expired), ", ".join(expired)))
-    soon = [k for k in load if b.months[k]["cd"] + ret < now + 86400000]
+    soon = [k for k in load if ret is not None and b.months[k]["cd"] + ret < now + 86400000]
     if soon:
         out("retention %s: %s expire(s) within a day: loaded, then deleted by the retention at its first runs after that" % (
             a.retention, ", ".join("%s on %s" % (k, iso(b.months[k]["cd"] + ret)) for k in soon)))
-    if load:
+    if load and ret is None:
+        out("retention none: every month is loaded and kept, no age deletes it (Wazuh 4.x deleted none)")
+    elif load:
         out("retention %s: the oldest month to load goes on %s" % (a.retention, iso(min(b.months[k]["cd"] for k in load) + ret)))
     if loaded:
         out("already loaded by an earlier run (never reloaded): %s" % ", ".join(loaded))
@@ -1012,7 +1032,8 @@ def cmd_apply(api, a, b):
         raise SystemExit("ERROR read the retention policy: HTTP %s %s" % (s, json.dumps(o)[:600]))
     q = "?if_seq_no=%s&if_primary_term=%s" % (o["_seq_no"], o["_primary_term"]) if s == 200 else ""
     pol = policy_body(a)
-    pol["policy"]["description"] = "migrated 4.x alerts are deleted %s after the newest day they hold." % a.retention
+    if not keeps_all(a.retention):
+        pol["policy"]["description"] = "migrated 4.x alerts are deleted %s after the newest day they hold." % a.retention
     before = policy_age(o) if s == 200 else None
     # E20-aio-same: the same retention is not written again (a new version made every month ISM had not started yet
     # look changed, and the screen said they get it within a few minutes)
@@ -1037,7 +1058,7 @@ def cmd_apply(api, a, b):
                     month, dst, present[dst], s))
     for month in load:        # only months to load are created or reopened; loaded and expired ones are never touched
         x = b.months[month]
-        j.month(month).update({"status": "loading", "expires_ms": x["cd"] + ret, "retention": a.retention, "docs": x["docs"]})
+        j.month(month).update({"status": "loading", "expires_ms": expiry(x["cd"], ret), "retention": a.retention, "docs": x["docs"]})
         for dst in (MAIN_PREFIX + month, CLOUD_PREFIX + month):
             if dst not in present:
                 must(api("PUT", "/%s" % dst, {"settings": {"index.creation_date": x["cd"], "index.refresh_interval": "-1",
@@ -1171,7 +1192,7 @@ def retention_everywhere(api, a, b, j, loaded, ret):
     present = target_present(api)
     done_ = set()
     for month in loaded:
-        j.month(month)["expires_ms"] = b.months[month]["cd"] + ret      # E16: the retention of this run, for every month
+        j.month(month)["expires_ms"] = expiry(b.months[month]["cd"], ret)      # E16: the retention of this run, for every month
         j.month(month)["retention"] = a.retention
         for dst in j.month(month).get("targets", {}):
             if dst in present:
@@ -1402,7 +1423,7 @@ def _on_policy(api, a, dst, ex_):
     if (e.get("state") or {}).get("name") == "delete" or (seq is not None and int(have) == int(seq)):
         return "current"
     age = held_age(api, dst)
-    if age == a.retention or (age is None and seq is None):
+    if age == (None if keeps_all(a.retention) else a.retention) or (age is None and seq is None):
         return "current"           # the same retention at another version (or nothing to compare with)
     return change_to_ours(api, a, dst, have)
 
@@ -1418,7 +1439,7 @@ def oldest(api, a):
             cds[k] = int(((v.get("settings") or {}).get("index") or {}).get("creation_date"))
         except (TypeError, ValueError, AttributeError):
             continue
-    if not cds:
+    if not cds or keeps_all(a.retention):     # no age deletes a month: none goes first
         return
     k = min(cds, key=lambda x: (cds[x], x))
     month = k.rsplit("-", 1)[-1]
@@ -1752,7 +1773,7 @@ def main():
     ap.add_argument("--agent-ids", choices=["carried", "not-carried"], default="carried",
                     help="whether the 4.x agent registry was imported into 5.0; if not, wazuh.agent.id is not filled")
     ap.add_argument("--agent-registry", help="H1: JSON {agents: {id: {name, groups}}} of the 4.x registry, for the group stamp")
-    ap.add_argument("--retention", default="365d")
+    ap.add_argument("--retention", default=KEEP_ALL, help="how long each month is kept (30d), or none: no age deletes it (the default)")
     ap.add_argument("--retention-record", help="E20: where apply records the policy version every index was handled at "
                     "(kept across imports, so an unchanged retention moves nothing)")
     ap.add_argument("--priority", type=int, default=500)
