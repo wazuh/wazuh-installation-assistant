@@ -475,7 +475,7 @@ def sweep(bundle, search=(), outside=(), keep_parts=False, roots=None, keep_samp
             cleaned.append(d)
             continue
         named.append("%s (another migration bundle on this host: an earlier or abandoned run, with its own secrets; "
-                     "BUNDLE_DIR=%s migrate.sh discard deletes them)" % (d, d))
+                     "once that run is over, delete the folder: sudo rm -rf %s)" % (d, d))
     if left:
         print("still holding secrets:\n  " + "\n  ".join(sorted(set(left))))
         return 1

@@ -482,8 +482,8 @@ class Export(_Lab_2):
         rc, out = self.lab.export("--passphrase-file", self.pf, V4_INSTALL_FILES_TAR="")
         self.assertEqual(rc, 2, out)
         self.assertNotIn("QUESTION: Where is wazuh-install-files.tar", out)
-        self.assertIn("(or the file's place: V4_INSTALL_FILES_TAR=/path; the 4.x installation assistant writes it in the folder "
-                      "where you ran it", out)
+        self.assertRegex(out, r"\(or the file's place: sudo V4_INSTALL_FILES_TAR=/path \S+ export; the 4\.x installation assistant "
+                              r"writes it in the folder where you ran it")
         rc, out = self.lab.export("--passphrase-file", self.pf, V4_INSTALL_FILES_TAR=os.path.join(self.lab.tmp, "elsewhere.tar"))
         self.assertEqual(rc, 0, out)
         self.assertIn("Export finished.", out)
@@ -1008,9 +1008,11 @@ class ExportWithoutInstallFiles(_Lab_2):
         self.assertEqual(rc, 2, out)
         self.assertIn("Not started: this machine has no wazuh-install-files.tar, so the tool cannot read the Wazuh 4.x password of "
                       "the indexer's admin user (V4_INDEXER_ADMIN_PASSWORD) and the Server API user wazuh (V4_API_PASSWORD): run "
-                      "the export in a terminal, where it asks for it, or give it in the variable named (or the file's place: "
-                      "V4_INSTALL_FILES_TAR=/path; the 4.x installation assistant writes it in the folder where you ran it, "
-                      "such as /home/<user>/wazuh-install/; to find it: sudo find / -name wazuh-install-files.tar)", out)
+                      "the export in a terminal, where it asks for it, or give it in the variable named, after sudo: sudo "
+                      "V4_INDEXER_ADMIN_PASSWORD='PASSWORD' V4_API_PASSWORD='PASSWORD' ", out)
+        self.assertRegex(out, r" export \(or the file's place: sudo V4_INSTALL_FILES_TAR=/path \S+ export; the 4\.x installation "
+                              r"assistant writes it in the folder where you ran it, such as /home/<user>/wazuh-install/; to find it: "
+                              r"sudo find / -name wazuh-install-files\.tar\)")
         self.assertNotIn("systemctl stop", open(os.path.join(self.lab.v4root, "fake", "calls.log")).read())
         rc, out = self.lab.export("--passphrase-file", self.pf, V4_INDEXER_ADMIN_PASSWORD="fake-v4-admin-password",
                                   V4_API_PASSWORD="fake-v4-api-password", **self.NO_TAR)

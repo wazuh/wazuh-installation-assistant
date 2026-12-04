@@ -56,6 +56,8 @@
 #   Disk: the export copies the old alerts and archives into /root/wazuh-migrate first; it needs about their size in
 #            the indexer (primaries, without replicas) plus 200 MB free there. On a fuller disk, put that folder and the
 #            file elsewhere: sudo WAZUH_MIGRATE_HOME=/bigger/disk/wazuh-migrate ./migrate.sh export -o /bigger/disk/FILE
+#   Variables (DASHBOARD4_URL, DASHBOARD5_URL, V4_INSTALL_FILES_TAR, WAZUH_MIGRATE_HOME, ...) go after sudo, as above:
+#            sudo DASHBOARD5_URL=https://ADDRESS ./migrate.sh import FILE. One set before sudo does not reach the tool.
 #   Exit codes: 0 done, 2 refused (nothing was changed), 3 a question is open, 4 the import stopped part-way (the parts
 #               it names are loaded; the same command goes on from the part that failed), or --upgrade-agents left some
 #               agents on Wazuh 4.x, 130 stopped with Ctrl-C (the same command goes on), 1 any other failure (the log says
@@ -210,6 +212,7 @@ host_ips() { local a=""   # every address of this machine, space separated (empt
   [ -n "${a//[[:space:]]/}" ] || a=$(ip -o addr show scope global 2>/dev/null | awk '{sub(/\/.*/, "", $4); print $4}') || a=""
   echo $a; }
 host_ip() { local a; a=$(host_ips); printf '%s\n' "${a%% *}"; }
+host_nets() { ip -o addr show scope global 2>/dev/null | awk '{print $4}' | paste -sd ' ' || true; }   # "198.51.100.27/24 ..."
 # A Docker, Podman or Kubernetes container that systemd does not run: Wazuh there runs from images, not from packages
 # and system services, so the tool does not migrate it (the Docker and Kubernetes guides do). A container that boots
 # systemd, as a machine does, is not refused.
@@ -382,7 +385,10 @@ v4_passwords_asked() {
   [ -n "${V4_INDEXER_ADMIN_PASSWORD:-}" ] || missing+=("the indexer's admin user (V4_INDEXER_ADMIN_PASSWORD)")
   [ -n "${V4_API_PASSWORD:-}" ] || missing+=("the Server API user wazuh (V4_API_PASSWORD)")
   [ ${#missing[@]} -gt 0 ] || return 0
-  local no_tty="this machine has no wazuh-install-files.tar, so the tool cannot read the Wazuh 4.x password of $(printf '%s and ' ${missing[@]+"${missing[@]}"} | sed 's/ and $//'): run the export in a terminal, where it asks for it, or give it in the variable named (or the file's place: V4_INSTALL_FILES_TAR=/path; the 4.x installation assistant writes it in the folder where you ran it, such as /home/<user>/wazuh-install/; to find it: sudo find / -name wazuh-install-files.tar)"
+  local give=""     # the variables go after sudo: one set before sudo does not reach the tool
+  [ -n "${V4_INDEXER_ADMIN_PASSWORD:-}" ] || give+="V4_INDEXER_ADMIN_PASSWORD='PASSWORD' "
+  [ -n "${V4_API_PASSWORD:-}" ] || give+="V4_API_PASSWORD='PASSWORD' "
+  local no_tty="this machine has no wazuh-install-files.tar, so the tool cannot read the Wazuh 4.x password of $(printf '%s and ' ${missing[@]+"${missing[@]}"} | sed 's/ and $//'): run the export in a terminal, where it asks for it, or give it in the variable named, after sudo: sudo ${give}$ME export (or the file's place: sudo V4_INSTALL_FILES_TAR=/path $ME export; the 4.x installation assistant writes it in the folder where you ran it, such as /home/<user>/wazuh-install/; to find it: sudo find / -name wazuh-install-files.tar)"
   [ "$NX_PROMPT" != 0 ] || { say "Not started: $no_tty. Nothing was changed."; exit 2; }
   say "This machine has no wazuh-install-files.tar in the current folder, /root or the users' homes (the file the Wazuh 4.x installation assistant writes, in the folder where it ran), so the tool asks for the Wazuh 4.x passwords it cannot read. They are used by this run only and written nowhere. If you have the file, stop here (Ctrl-C) and give its place: sudo V4_INSTALL_FILES_TAR=/path/to/wazuh-install-files.tar $ME export"
   for u in admin wazuh; do
@@ -501,6 +507,23 @@ cl_env4() { # where this run reaches the 4.x indexer and dashboard, and the priv
   local d; d=$(first_of dashboard)
   if [ -n "$DASHBOARD4_URL" ]; then MIG_DASH4_URL="$DASHBOARD4_URL"; elif [ -n "$d" ]; then MIG_DASH4_URL="https://$d:443"; else MIG_DASH4_URL=""; fi
   export IDX_HOST MIG_IDX_URL IDXETC MIG_REMOTE_CA MIG_DASH4_URL; }
+dash4_ask() { # a cluster whose installation files do not name the 4.x dashboard (Ansible, for example): its address is
+  # asked before Wazuh 4.x is stopped, never after, when the dashboards are exported; an address that does not answer as
+  # a dashboard is asked again; "skip" exports without them. Then the dashboard check before the stop runs as anywhere
+  part_on dashboards || return 0
+  [ -z "${MIG_DASH4_URL:-}" ] || return 0
+  local rc out why=() again=()
+  [ -z "$ONLY" ] || again=(--again-if-later)     # a run that names the dashboards with --only asks again after "skip"
+  while :; do
+    rc=0; out=$(python3 "$HERE/next_flow.py" dashboard4 "$MIGRATION_DECISIONS" "${again[@]+"${again[@]}"}" "${why[@]+"${why[@]}"}" 2>> "$RUNLOG") || rc=$?
+    why=()
+    if [ "$rc" = 3 ]; then again=(); questions_or_stop; continue; fi
+    [ "$rc" = 0 ] || return 0
+    if [ "$out" = skip ]; then log "the Wazuh 4.x dashboard: not exported, as answered" >> "$RUNLOG"; return 0; fi
+    if python3 "$HELPER" dash4-probe "$out" >> "$RUNLOG" 2>&1; then MIG_DASH4_URL="$out"; export MIG_DASH4_URL; return 0; fi
+    say "   $out does not answer as a Wazuh dashboard: its address is asked again."
+    why=("does not answer as a Wazuh dashboard: check the address, or start it on its node (sudo systemctl start wazuh-dashboard)")
+  done; }
 idx_certs_tar() { # the indexer's admin certificate and its CA from the 4.x install files into IDXETC/certs; 1 when one lacks
   local c="${IDXETC:?}/certs" m
   rm -rf "${IDXETC:?}"; mkdir -p "$c"; chmod 700 "$IDXETC" "$c"
@@ -535,7 +558,11 @@ cl_dash5() { # the Wazuh 5.0.0 dashboard: DASHBOARD5_URL, else the first address
   # E15-cluster-deb: the address given once is kept for the next runs
   [ -z "$DASHBOARD5_URL" ] || { echo "$DASHBOARD5_URL" > "$kept"; echo "$DASHBOARD5_URL"; return; }
   [ ! -s "$kept" ] || c+=("$(cat "$kept")")
-  # E15-cluster-deb: a dashboard on its own node is named in the Wazuh 5.0.0 install files' config.yml on this master
+  # the dashboard this import's own node list names (an earlier run's node list, and the Wazuh 5.0.0 install files'
+  # config.yml on this master, which names a dashboard on its own node): tried first, and used before any question
+  local named=()
+  a=$(python3 -I -c 'import json,sys; print(next((n["address"] for n in json.load(open(sys.argv[1])).get("nodes") or [] if n.get("role") == "dashboard" and n.get("address")), ""))' "$IMPORT_HOME/nodes5.json" 2>/dev/null || true)
+  [ -z "$a" ] || named+=("https://$a:443")
   local t5="${V5_INSTALL_FILES_TAR:-$R/root/wazuh-install-files.tar}"
   if [ -r "$t5" ]; then
     for a in $(python3 -I - "$t5" "$HERE" <<'PY'
@@ -551,7 +578,8 @@ for n in (N.parse_config_yml(conf).get("dashboard") or []) if conf else []:
         if x:
             print(x)
 PY
-); do c+=("https://$a:443"); done; fi
+); do named+=("https://$a:443"); done; fi
+  c+=("${named[@]+"${named[@]}"}")
   a=$(python3 -I -c 'import json,sys; print(next((n["address"] for n in (json.load(open(sys.argv[1])).get("source") or {}).get("nodes") or [] if n.get("role") == "dashboard"), ""))' "$BUNDLE_DIR/FORMAT.json" 2>/dev/null || true)
   [ -z "$a" ] || c+=("https://$a:443")
   [ -z "$(pkgver wazuh-dashboard)" ] || c+=("https://127.0.0.1:443")
@@ -573,6 +601,11 @@ PY
   for u in "${c[@]+"${c[@]}"}"; do
     case "$seen" in *" $u "*) continue;; esac; seen+="$u "
     if python3 "$HELPER" dash-probe "$u" >> "$RUNLOG" 2>&1; then echo "$u" > "$kept"; echo "$u"; return 0; fi; done
+  # none answers: the dashboard the node list names is used, not asked for (a dashboard still starting answers by the
+  # time the dashboards load; one that does not is said then, with what to do)
+  if [ ${#named[@]} -gt 0 ]; then
+    printf '[%s] the Wazuh 5.0.0 dashboard: %s, named by this import'"'"'s node list (it did not answer yet)\n' "$(ts)" "${named[0]}" >> "$RUNLOG"
+    echo "${named[0]}" > "$kept"; echo "${named[0]}"; return 0; fi
   return 0; }
 dash5_ask() { # the Wazuh 5.0.0 dashboard's address, asked once when the tool cannot find it and this run loads the
   # dashboards (a dashboard on its own host, with no installation files on this master to name it: Ansible). An address
@@ -1150,7 +1183,7 @@ PY
 ex_dashboards() {
   if [ "$CLUSTER" = 1 ] && [ -z "${MIG_DASH4_URL:-}" ]; then
     echo "the dashboard's address is not known (no config.yml of the installation assistant names it)"
-    part_note dashboards 0 "the dashboard's address is not known (no config.yml of the installation assistant names it): export again with DASHBOARD4_URL=https://ADDRESS"; return 0; fi
+    part_note dashboards 0 "not exported, as you answered: the dashboard's address is not known (no config.yml of the installation assistant names it); to export them, run: sudo DASHBOARD4_URL=https://ADDRESS $ME export --only dashboards"; return 0; fi
   mkdir -p "$BUNDLE_DIR/dashboard"
   python3 "$HELPER" export-saved-objects "$BUNDLE_DIR/dashboard/saved-objects.ndjson"
   local n adv; n=$(python3 -I -c 'import json,sys; print(sum(1 for l in open(sys.argv[1]) if l.strip() and "type" in json.loads(l) and json.loads(l)["type"] in ("dashboard","visualization","search")))' "$BUNDLE_DIR/dashboard/saved-objects.ndjson")
@@ -1399,7 +1432,7 @@ cmd_export() {
   if part_on agents; then need+=(IDENTITY_TOOL); fi
   inputs_or_ask ${need[@]+"${need[@]}"}
   if [ "$tar4" = 1 ] && [ ! -r "$V4_INSTALL_FILES_TAR" ]; then
-    refuse "the Wazuh 4.x installation files are not at $V4_INSTALL_FILES_TAR: give the place of wazuh-install-files.tar (V4_INSTALL_FILES_TAR=/path), or run the export in the folder that holds it"; fi
+    refuse "the Wazuh 4.x installation files are not at $V4_INSTALL_FILES_TAR: give the place of wazuh-install-files.tar (sudo V4_INSTALL_FILES_TAR=/path $ME export), or run the export in the folder that holds it"; fi
   [ "$tar4" = 1 ] || V4_INSTALL_FILES_TAR=""
   local pwgiven=${V4_INDEXER_ADMIN_PASSWORD:+1}
   load_v4_passwords
@@ -1411,6 +1444,7 @@ cmd_export() {
     cl_reach "$(nodes_of worker indexer dashboard)"
     cl_versions4
     cl_env4
+    dash4_ask
   fi
   # the admin password of the install files is the install's: one changed since then was found only after the stop (a
   # 401 at the dashboards). Tried here. An indexer that does not answer is refused here too, while Wazuh 4.x still runs:
@@ -2659,7 +2693,7 @@ im_dashboards() {
   local code
   if [ "$CLUSTER" = 1 ] && [ -z "${MIG_DASH5_URL:-}" ]; then
     echo "the Wazuh 5.0.0 dashboard's address is not known: none answered (DASHBOARD5_URL, the 4.x dashboard's address, this host)"
-    part_note dashboards 0 "the Wazuh 5.0.0 dashboard's address is not known: run the same import again with --only dashboards and give its address when asked (or DASHBOARD5_URL=https://ADDRESS)"
+    part_note dashboards 0 "the Wazuh 5.0.0 dashboard's address is not known: run the same import again with --only dashboards and give its address when asked (or sudo DASHBOARD5_URL=https://ADDRESS $ME import FILE --only dashboards)"
     : > "$STATE/dashboards.failed"; return 0; fi
   # never a stop: the dashboards come before the old alerts (a failed alerts part must not lose them), so a dashboards
   # part that the Wazuh 5.0.0 dashboard does not take is said, with what to do, and the alerts and archives are loaded
@@ -2837,7 +2871,7 @@ run_import() { # the parts, in the order they depend on each other (a child of t
 }
 import_summary() { # the last lines: what was loaded, what was not and why, where to look in the dashboard
   python3 -I - "$BUNDLE_DIR/FORMAT.json" "$PARTNOTES" "${PARTS_ASKED:-$PARTS_SEL}" "$CLUSTER" "${NODES_FILE:-}" "$IMPORT_HOME/imported.json" "$STATE" \
-    "$IMPORT_HOME/preflight/fleet-facts.json" "$(host_ip)" <<'PY'
+    "$IMPORT_HOME/preflight/fleet-facts.json" "$(python3 "$HERE/report.py" agent-address "$IMPORT_HOME/preflight/fleet-facts.json" "$V5ETC/certs/remoted.pem" 2>/dev/null || host_ip)" <<'PY'
 import json, os, re, sys
 f = json.load(open(sys.argv[1])); notes = sys.argv[2]; sel = sys.argv[3].split(); cluster = sys.argv[4] == "1"
 def pattern(part):
@@ -3011,6 +3045,8 @@ cmd_import() {
   NOTHING="Nothing was loaded."; export CLUSTER NOTHING
   # this machine's addresses and names: agents that used one of them on Wazuh 4.x need nothing pointed (the same machine)
   WM_HOST_ADDRS="$(host_ips) $(host_short) $(host_fqdn)"; export WM_HOST_ADDRS
+  # with their networks: the address to offer the agents is one on the network their connections came from
+  WM_HOST_NETS="$(host_nets)"; export WM_HOST_NETS
   # a copy of an earlier file's content left by a cut run is deleted first
   [ ! -d "$BUNDLE_DIR" ] || swept || true
   mkdir -p "$BUNDLE_DIR"; chmod 700 "$BUNDLE_DIR"
@@ -3158,6 +3194,7 @@ fu() { # fleet-upgrade.py with the connection filled in
   local a=(--api https://localhost:55000 --ca $V5ETC/certs/root-ca.pem --fleet-facts "$IMPORT_HOME/preflight/fleet-facts.json" --state "$IMPORT_HOME/fleet/upgrade-state.json"
            --indexer https://$(idxhost):9200 --indexer-ca "${IDX5_CA:-$IDXETC/certs/root-ca.pem}" --manager-log $V5/logs/wazuh-manager.log --tasks-db $V5/queue/tasks/tasks.db)
   [ -z "$WPK_REPO" ] || a+=(--wpk-repo "$WPK_REPO")
+  [ -z "${RESULTS:-}" ] || a+=(--never-log "$RESULTS/agents.never-connected.log")   # their lines: the log and report.md
   local na; for na in $NODE_ADDRESSES; do a+=(--node-address "$na"); done
   WAZUH_API_PASSWORD="$(api5pw)" WAZUH_INDEXER_PASSWORD="$(idx5pw)" python3 "$(stagep fleet-upgrade.py)" "$@" ${a[@]+"${a[@]}"}
 }
@@ -3247,7 +3284,7 @@ ag_trust() { local i
   [ ! -s "$IMPORT_HOME/fleet/report.json" ] || python3 "$HERE/report.py" fleet-refresh "$IMPORT_HOME/fleet/report.json" "$IMPORT_HOME/fleet/trust-audit.txt" || true
   cat "$IMPORT_HOME/fleet/trust-audit.txt"; }
 ag_gate() { # a verdict for every agent: upgraded, left on 4.x (and why), or failed
-  python3 -I - "$IMPORT_HOME/fleet/upgrade-state.json" "$IMPORT_HOME/fleet/trust-audit.txt" "$IMPORT_HOME/preflight/fleet-facts.json" "$ME" "$RESULTS/agents.preflight.log" <<'EOF'
+  python3 -I - "$IMPORT_HOME/fleet/upgrade-state.json" "$IMPORT_HOME/fleet/trust-audit.txt" "$IMPORT_HOME/preflight/fleet-facts.json" "$ME" "$RESULTS/agents.preflight.log" "$RESULTS/agents.never-connected.log" <<'EOF'
 import json, re, sys
 st = json.load(open(sys.argv[1])); ags = st.get("agents", {})
 # E19-cluster-rpm R1: the upgrade's state keeps "upgraded" from an earlier run, so a run that upgraded nothing said
@@ -3274,7 +3311,7 @@ trust = {}
 for l in open(sys.argv[2]):
     m = re.match(r"^(\d{3,})\s", l)
     if m: trust[m.group(1)] = l.rstrip()
-upgraded, left, bad = {}, {}, {}
+upgraded, left, bad, never = {}, {}, {}, {}
 # E18-cluster-rpm R2: the reason an upgrade failed is in the agent's upgrade log, not in ossec.log
 UPGRADE_LOG = "its upgrade log on the agent says why (/var/ossec/logs/upgrade.log; on Windows, upgrade\\upgrade.log in the agent's folder)"
 for i, a in sorted(ags.items()):
@@ -3307,7 +3344,7 @@ for i, a in sorted(ags.items()):
     elif s == "expired":
         bad[i] = "not upgraded, still on Wazuh 4.x: it did not check in before the request ran out; run the upgrade again once it is connected"
     elif s in ("skipped", "held", "planned") and "never reported to this manager" in a.get("reason", ""):
-        left[i] = "never connected, so there is nothing to upgrade (it stays as it is)"   # E15: no "skipped, still on 4.x"
+        never[i] = "never connected, so there is nothing to upgrade (it stays as it is)"   # not "skipped, still on 4.x"
     elif s == "skipped" and a.get("reason", "").startswith("change its manager address"):
         left[i] = "%s; it stays on 4.x until then" % a["reason"]     # E18-cluster-rpm R3: the action first (E20 J1: shorter)
     elif s in ("skipped", "held", "planned") and re.match(r"agent is (disconnected|never_connected)\b", a.get("reason", "")):
@@ -3316,13 +3353,24 @@ for i, a in sorted(ags.items()):
     elif s in ("skipped", "held", "planned"): left[i] = "%s, still on Wazuh 4.x: %s" % ("not upgraded" if s == "skipped" else "not upgraded yet", a.get("reason", "not requested"))
     elif s == "waiting-for-agent": left[i] = "not connected, still on 4.x: its upgrade waits for it to connect (run again once it is back)"
     else: bad[i] = "not upgraded: %s" % (a.get("reason") or s)
+# the agents that never connected (thousands, on some fleets): their lines go to the run's log and report.md, and one
+# line here says how many; every other agent keeps its own line
+nv = []
 for i in sorted(ags):
-    print("agent %s %-12s %s" % (i, ags[i].get("name", ""), upgraded.get(i) or left.get(i) or bad.get(i)))
+    line = "agent %s %-12s %s" % (i, ags[i].get("name", ""), upgraded.get(i) or left.get(i) or bad.get(i) or never.get(i))
+    if i in never:
+        nv.append(line)
+    else:
+        print(line)
+if nv:
+    with open(sys.argv[6], "a") as fh:
+        fh.write("".join(x + "\n" for x in ["== verdicts: the agents that never connected (%d line(s))" % len(nv)] + nv))
+    print("%d never connected: nothing to upgrade; the list is in report.md" % len(nv))
 late = [i for i, a in sorted(ags.items()) if i in left and (a.get("state") == "waiting-for-agent" or re.search(r"agent is (pending|disconnected)", a.get("reason", "")))]
 if late:
     print("not active, still on 4.x: %s: once they are connected, run: sudo %s import --upgrade-agents" % (" ".join(late), sys.argv[4]))
-print("gate: %d agent(s): %d upgraded with trust proven, %d left on 4.x, %d failed or unproven %s"
-      % (len(ags), len(upgraded), len(left), len(bad), sorted(bad)))
+print("gate: %d agent(s): %d upgraded with trust proven, %d left on 4.x, %d never connected, %d failed or unproven %s"
+      % (len(ags), len(upgraded), len(left), len(never), len(bad), sorted(bad)))
 print("gate earlier: %d already on Wazuh 5.0.0 before this run %s" % (len(earlier), sorted(earlier)))
 # E15-cluster: a failed agent is a verdict, not a failure of this step: the run ends with one line per agent and the
 # count (cmd_upgrade_agents exits 1 when any failed or none was upgraded); never the step's source on screen
@@ -3342,6 +3390,7 @@ ag_feed() { if [ "$FEED_WAIT_MAX" = 0 ]; then python3 "$HELPER" feed-status "$V5
 run_upgrade() {
   log "=== PHASE 4 agents BEGIN"
   rm -f "$STATE"/agents.*   # every run asks again for the agents still on 4.x (the upgrade's own state keeps the finished ones)
+  rm -f "$RESULTS/agents.never-connected.log"
   step agents.repo      "agents: the manager uses the agent package repository the upgrade names" ag_wpk_repo
   step agents.preflight "agents: preflight (read-only)" ag_preflight
   step agents.run       "agents: upgrade in waves" ag_run
@@ -3389,19 +3438,24 @@ cmd_upgrade_agents() {
   fi
   # B10 (J-C): each agent's line is in the long output and the report; the short screen ends with the counts, then one
   # "To do later" list for the agents left on Wazuh 4.x (with what to do) and one line on upgrading by hand
+  # the lines of the agents that never connected, set aside by each step (one line for them on the screen), into the log
+  if [ -s "$RESULTS/agents.never-connected.log" ]; then
+    { printf '[%s] the agents that never connected, as each step listed them (one line for them on the screen):\n' "$(ts)"
+      cat "$RESULTS/agents.never-connected.log"; } >> "$RUNLOG"; fi
   detail "Agents:"
   grep -h '^agent [0-9]' "$RESULTS/agents.gate.log" 2>/dev/null | sed -E 's/^agent ([0-9]+) +([^ ]+) +/   \1 (\2): /' | detail_lines || true
+  grep -h '^[0-9]* never connected: ' "$RESULTS/agents.gate.log" 2>/dev/null | sed 's/^/   /' | detail_lines || true
   grep -h '^not active, still on 4.x' "$RESULTS/agents.gate.log" 2>/dev/null | sed 's/^/   /' | detail_lines || true
   # E20 (decision of 2026-11-29): the agents that use a name may also be upgraded by hand later, without this tool: one line
   local byhand; byhand=$(sed -nE 's/^agent ([0-9]+) +[^ ]* +change its manager address .*/\1/p' "$RESULTS/agents.gate.log" 2>/dev/null | paste -sd ',' | sed 's/,/, /g') || byhand=""
   [ -z "$byhand" ] || detail "   You can also upgrade $byhand by hand later, without this tool (migration guide, \"Upgrade an agent by hand\")."
-  WM_SELF_CMD="$ME" python3 "$HERE/report.py" upgrade-end "$RESULTS/agents.gate.log" > "$STATE/todo.raw" 2>> "$RUNLOG" || true
+  WM_SELF_CMD="$ME" python3 "$HERE/report.py" upgrade-end "$RESULTS/agents.gate.log" "$RESULTS/agents.never-connected.log" > "$STATE/todo.raw" 2>> "$RUNLOG" || true
   sed -n 's/^TODO\t//p' "$STATE/todo.raw" > "$STATE/todo.txt"
   # E14 gap 5: the count is the gate's, and a run that upgraded no agent says so and exits 1
   local g up tot nv; g=$({ grep -h '^gate: ' "$RESULTS/agents.gate.log" 2>/dev/null || true; } | tail -n1)
   tot=$(sed -nE 's/^gate: ([0-9]+) agent.*/\1/p' <<<"$g"); up=$(sed -nE 's/^gate: [0-9]+ agent\(s\): ([0-9]+) upgraded.*/\1/p' <<<"$g")
   # E16 (D10, A7): one count rule: an agent that never connected has nothing to upgrade and is not counted
-  nv=$(grep -c '^agent [0-9]* .*never connected, so there is nothing to upgrade' "$RESULTS/agents.gate.log" 2>/dev/null || true)
+  nv=$(sed -nE 's/^gate: .* ([0-9]+) never connected, .*/\1/p' <<<"$g")
   [ -z "$tot" ] || tot=$(( tot - ${nv:-0} ))
   rm -f "$IMPORT_HOME/state/run.pid"
   local bad; bad=$(sed -nE 's/^gate: .* ([0-9]+) failed or unproven.*/\1/p' <<<"$g")

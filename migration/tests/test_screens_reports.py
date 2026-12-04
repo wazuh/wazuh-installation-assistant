@@ -874,7 +874,7 @@ class TheReportIsThisRuns(unittest.TestCase):
     reason "change its manager address ... --agents-moved 004" for agents upgraded by hand since: the state kept the
     reason of the run before."""
 
-    STALE = "change its manager address to 198.51.100.23 and run again with --agents-moved 004 (mgr2.acme.lab is not in the certificate)"
+    STALE = "change its manager address to 198.51.100.24 and run again with --agents-moved 004 (mgr2.acme.lab is not in the certificate)"
 
     def plan(self):
         return {"target": "v5.0.0", "poll_interval": 900, "task_ttl": 3600,
@@ -882,7 +882,7 @@ class TheReportIsThisRuns(unittest.TestCase):
                                  "warn": [], "skip": "already-target", "version": "v5.0.0", "steps": []}}}
 
     def state(self, state):
-        return {"agents": {"004": {"name": "acme-w-02", "state": state, "reason": self.STALE, "give": "198.51.100.23",
+        return {"agents": {"004": {"name": "acme-w-02", "state": state, "reason": self.STALE, "give": "198.51.100.24",
                                    "step": 0, "requests": [], "evidence": {}}}, "events": []}
 
     def check(self, st):
@@ -2043,3 +2043,214 @@ class TheGuideSaysWhatIsTrue(unittest.TestCase):
         self.assertIn("as `admin` with its Wazuh 5.0.0 password", i)
         self.assertIn("the old alerts and the new findings (`wazuh-findings-v5*`)", i)
         self.assertIn("the role reads no new finding until the filter is rewritten", i)
+
+
+class TheAgentsAreNotSentToANatAddress(unittest.TestCase):
+    """QA, on the OVA: "To do later" offered the VirtualBox NAT address 10.0.2.15 for the agents ("change their manager
+    address to 10.0.2.15 before you upgrade them"), which the agents cannot reach; the certificate carries 198.51.100.27,
+    the address they do reach. The address offered is one the Wazuh 5.0.0 certificate carries or one on the agents'
+    network; never the NAT one when another is known; several are listed, to pick the one the agents reach."""
+    HERE = ["10.0.2.15", "198.51.100.27", "wazuh-ova"]
+
+    def setUp(self):
+        self.d = tempfile.mkdtemp(prefix="nat-")
+        self.addCleanup(shutil.rmtree, self.d, True)
+
+    def todo(self, sans, dialed=("manager.example.com",), ip4x=None, nets="", here=None):
+        facts = os.path.join(self.d, "facts.json")
+        json.dump({"agents": {"001": dict({"status": "active", "dialed": list(dialed)}, **({"ip": ip4x} if ip4x else {}))}},
+                  open(facts, "w"))
+        st = os.path.join(self.d, "state")
+        os.makedirs(st, exist_ok=True)
+        json.dump({"on5": [], "on4": [], "disconnected": ["001"], "never": [], "off5": [], "back": []},
+                  open(os.path.join(st, "agents.now"), "w"))
+        with mock.patch.object(REPORT, "cert_names", lambda p: sans), mock.patch.dict(os.environ, {"WM_HOST_NETS": nets}):
+            return REPORT.agents_todo("./wazuh-migrate.sh", False, "", (here or self.HERE)[0], st, facts, here or self.HERE,
+                                      cert="remoted.pem")
+
+    def test_qa_case_the_certificate_address_not_the_nat_one(self):
+        for sans in (["198.51.100.27", "wazuh-ova"], ["10.0.2.15", "198.51.100.27"]):
+            out = self.todo(sans)
+            text = "\n".join(out)
+            self.assertNotIn("10.0.2.15", text)
+            self.assertIn("or change their manager address to 198.51.100.27 before you upgrade them.", text)
+            self.assertIn("or change it on each agent to 198.51.100.27, then run: sudo ./wazuh-migrate.sh import "
+                          "--upgrade-agents --agents-moved 001", text)
+
+    def test_the_agents_network_when_the_certificate_says_nothing(self):
+        out = self.todo(None, dialed=("192.0.2.99",), ip4x="198.51.100.28", nets="10.0.2.15/24 198.51.100.27/24")
+        self.assertIn("or change it on each agent to 198.51.100.27, then run", out[0])
+        self.assertNotIn("10.0.2.15", out[0])
+        out = self.todo(None, dialed=("192.0.2.99",))          # nothing tells: the first address that is not the NAT one
+        self.assertIn("or change it on each agent to 198.51.100.27, then run", out[0])
+
+    def test_several_are_listed_to_pick_the_one_the_agents_reach(self):
+        out = self.todo(["198.51.100.27", "198.51.100.10", "10.0.2.15"], dialed=("192.0.2.99",),
+                        here=["10.0.2.15", "198.51.100.27", "198.51.100.10"])
+        self.assertIn("or change it on each agent to 198.51.100.27 or 198.51.100.10 (pick the one your agents reach), then "
+                      "run", out[0])
+
+    def test_a_machine_with_only_the_nat_address_keeps_it(self):
+        """guard: the only address known is offered"""
+        out = self.todo(None, dialed=("192.0.2.99",), here=["10.0.2.15"])
+        self.assertIn("or change it on each agent to 10.0.2.15, then run", out[0])
+
+
+class TheImportOffersTheAddressTheAgentsReach(_ScreensLab):
+    """The same on the import's screen and report: a machine with the VirtualBox NAT address first (hostname -I) and the
+    certificate carrying the other one."""
+
+    def test_the_todo_and_the_report_name_the_certificate_address(self):
+        self.lab.set_world(lambda w: w["v4"].__setitem__("dials", {i: ["192.0.2.99"] for i in w["v4"]["agents"]}))
+        f, _ = self.export()
+        fakehost.write(os.path.join(self.lab.bin, "hostname"), "#!/bin/sh\ncase \"$1\" in -I) echo '10.0.2.15 198.51.100.27 ';; "
+                       "*) echo wazuh-ova;; esac\n", 0o755)
+        fakehost.write(os.path.join(self.lab.bin, "ip"), "#!/bin/sh\necho '2: enp0s3    inet 10.0.2.15/24 brd 10.0.2.255 scope "
+                       "global dynamic enp0s3'\necho '3: enp0s8    inet 198.51.100.27/24 brd 198.51.100.29 scope global enp0s8'\n", 0o755)
+        certs = os.path.join(self.lab.v5root, "etc", "wazuh-manager", "certs")
+        os.makedirs(certs, exist_ok=True)
+        pem = os.path.join(certs, "remoted.pem")
+        if os.path.exists(pem):
+            shutil.copy(pem, pem + ".kept")
+            self.addCleanup(shutil.move, pem + ".kept", pem)
+        r = subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-subj", "/CN=wazuh-ova", "-days", "1",
+                            "-addext", "subjectAltName=IP:198.51.100.27,DNS:wazuh-ova", "-keyout", os.path.join(self.lab.tmp, "k.pem"),
+                            "-out", pem], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.assertEqual(r.returncode, 0)
+        rc, out = self.lab.import_(f, "--passphrase-file", self.pf, **SHORT)
+        self.assertEqual(rc, 0, out)
+        todo = out[out.index("To do later:"):]
+        self.assertIn("or change it on each agent to 198.51.100.27, then run", todo)
+        self.assertNotIn("10.0.2.15", todo)
+        rep = open(self.home5("report.md")).read()
+        self.assertIn("this machine (198.51.100.27)", rep)
+        self.assertNotIn("this machine (10.0.2.15)", rep)
+
+
+class VariablesAreSetAfterSudo(unittest.TestCase):
+    """Experience Quality: a variable set before sudo (DASHBOARD5_URL=... sudo ./wazuh-migrate.sh) does not reach the tool,
+    which then asked for the dashboard again. The guide and --help show every variable after sudo, in the form that works."""
+    VAR = re.compile(r"\b(DASHBOARD[45]_URL|WAZUH_MIGRATE_HOME|V[45]_INSTALL_FILES_TAR|IDENTITY_TOOL|RMIG_DIR|HISTORY_RETENTION|"
+                     r"ARCHIVES_RETENTION|ACCEPT_ROLE_LOSS|FEED_WAIT_MAX|WPK_REPO|FORCE_BUILDS|IDENTITY_LIMIT_MODE|HISTORY_PROCS)=")
+
+    def pages(self):
+        for s in ("guide", "ref"):
+            d = os.path.join(_DOCS, s, "migration")
+            for n in sorted(os.listdir(d)):
+                if n.endswith(".md"):
+                    yield os.path.join(s, "migration", n), open(os.path.join(d, n)).read()
+
+    def test_the_guide_shows_each_variable_after_sudo(self):
+        bad = []
+        for name, text in self.pages():
+            for line in text.splitlines():
+                if line.lstrip().startswith("| `") or "does not reach the tool" in line:
+                    continue          # the table of variables, and the line that says why they go after sudo
+                for m in self.VAR.finditer(line):
+                    if not line[:m.start()].endswith("sudo "):
+                        bad.append("%s: %s" % (name, line.strip()))
+        self.assertEqual(bad, [])
+        opts = " ".join(open(os.path.join(_DOCS, "ref", "migration", "command-line-options.md")).read().split())
+        self.assertIn("does not reach the tool", opts)
+
+    def test_help_shows_them_after_sudo(self):
+        h = subprocess.run(["bash", os.path.join(SRC, "migrate.sh"), "--help"], capture_output=True, text=True).stdout
+        self.assertIn("sudo DASHBOARD5_URL=https://ADDRESS ", h)
+        for line in h.splitlines():
+            for m in self.VAR.finditer(line):
+                self.assertTrue(line[:m.start()].endswith("sudo "), line)
+
+
+class TheEnrollmentPasswordStaysPrivateDuringTheImport(unittest.TestCase):
+    """An agent that enrolls with the name of an existing agent while the import runs keeps that agent's ID (so agents that
+    enroll again during a same-host import keep theirs): the guide says to keep the enrollment password private until
+    the migration is done."""
+
+    def test_the_import_page_says_so(self):
+        w = " ".join(open(os.path.join(_DOCS, "guide", "migration", "import.md")).read().split())
+        self.assertIn("While the import runs, an agent that enrolls with the name of an existing agent keeps that agent's ID", w)
+        self.assertIn("keep the enrollment password private until the migration is done", w)
+
+
+class EveryMessageSetsVariablesAfterSudo(unittest.TestCase):
+    """The guide and --help showed each variable after sudo, but some screen messages still said "rerun with
+    FEED_WAIT_MAX=0" or "(V4_INSTALL_FILES_TAR=/path)": typed before sudo, the variable does not reach the tool. Every
+    message that tells the person to run the tool with a variable shows `sudo NAME=VALUE ./wazuh-migrate.sh ...`."""
+    VARS = ("ACCEPT_ROLE_LOSS ARCHIVES_RETENTION DASHBOARD4_URL DASHBOARD5_URL FEED_WAIT_MAX FORCE_BUILDS HISTORY_PROCS "
+            "HISTORY_RETENTION IDENTITY_LIMIT_MODE IDENTITY_TOOL RMIG_DECISIONS RMIG_DIR RMIG_ENGINE_HELPERS RMIG_ENGINE_LIMITS "
+            "RMIG_FINDINGS RMIG_SAMPLES V4_INSTALL_FILES_TAR V5_INSTALL_FILES_TAR WAZUH_MIGRATE_HOME WAZUH_MIGRATE_TMP WPK_REPO "
+            "V4_API_PASSWORD V4_INDEXER_ADMIN_PASSWORD BUNDLE_DIR").split()
+    # not a command: the name of a mode in a review row and its note, a docstring, and the words the message puts after sudo
+    NOT_A_COMMAND = ('"RMIG_FINDINGS=mitre: no MITRE technique', "or with RMIG_FINDINGS=mitre, no MITRE technique",
+                     "accepted (--ask answer, or ACCEPT_ROLE_LOSS=1)", "give+=\"V4_INDEXER_ADMIN_PASSWORD='PASSWORD' \"",
+                     "give+=\"V4_API_PASSWORD='PASSWORD' \"", 'echo "given in V4_INDEXER_ADMIN_PASSWORD"')
+
+    def test_no_message_sets_a_variable_before_sudo(self):
+        rx = re.compile(r"\b(%s)=" % "|".join(self.VARS))
+        bad = []
+        for f in sorted(os.listdir(SRC)):
+            if not f.endswith((".py", ".sh")) or f == "build-wazuh-migrate.sh":
+                continue
+            for n, line in enumerate(open(os.path.join(SRC, f)), 1):
+                if line.lstrip().startswith("#") or any(x in line for x in self.NOT_A_COMMAND):
+                    continue
+                for m in rx.finditer(line):
+                    before, after = line[:m.start()], line[m.end():]
+                    if re.search(r"(^|[\s;(|&{])$", before) and re.match(r"""("?\$|""|\(|[01];|'?\$)""", after):
+                        continue                    # code: an assignment, or the environment of a command it runs
+                    if re.search(r"sudo (\$\([^)]*\))?([A-Z0-9_]+=\S+ )*$", before) or "printf 'V4_INSTALL_FILES_TAR=%q '" in line:
+                        continue
+                    bad.append("%s:%d: %s" % (f, n, line.strip()[:160]))
+        self.assertEqual(bad, [])
+
+    def test_the_feed_wait_says_how_to_run_again_without_it(self):
+        t = tempfile.mkdtemp(prefix="feed-")
+        self.addCleanup(shutil.rmtree, t, True)
+        log = os.path.join(t, "wazuh-manager.log")
+        open(log, "w").write("")
+        H = helpers.load(os.path.join(SRC, "mig_helper.py"), "mig_helper_sudo", extra_path=SRC)
+        clock = [1000.0]
+        buf = io.StringIO()
+        with unittest.mock.patch.dict(os.environ, {"WM_SELF": "./wazuh-migrate.sh"}), contextlib_redirect(buf):
+            r = H.feed_wait(log, "60", "", "30", lambda: clock[0], lambda s: clock.__setitem__(0, clock[0] + s))
+        self.assertEqual(r, 1, buf.getvalue())
+        self.assertIn("run the same command again with the wait off, after sudo: sudo FEED_WAIT_MAX=0 ./wazuh-migrate.sh "
+                      "import --upgrade-agents", buf.getvalue())
+
+    def test_the_detector_cap_says_how_to_run_again_with_the_limit(self):
+        t = tempfile.mkdtemp(prefix="cap-")
+        self.addCleanup(shutil.rmtree, t, True)
+        log = os.path.join(t, "rmig-7-activate.log")
+        open(log, "w").write("activate: stopped: RM-P-ENGINE-LIMIT max_detectors 10 reached\n")
+        H = helpers.load(os.path.join(SRC, "mig_helper.py"), "mig_helper_sudo2", extra_path=SRC)
+        buf = io.StringIO()
+        with unittest.mock.patch.dict(os.environ, {"WM_SELF": "./wazuh-migrate.sh", "IN_FILE": "wazuh-4x.wmig"}), \
+                contextlib_redirect(buf):
+            r = H.rmig_outcome("activate", log, "1")
+        self.assertEqual(r, 3, buf.getvalue())
+        self.assertIn('then run the same import again with the limit after sudo: sudo RMIG_ENGINE_LIMITS="max_detectors=N" '
+                      "./wazuh-migrate.sh import wazuh-4x.wmig (the tool passes it to rmig as --engine-limit max_detectors=N)",
+                      buf.getvalue())
+
+    def test_another_bundle_is_named_with_a_command_that_exists(self):
+        """It said "BUNDLE_DIR=... migrate.sh discard deletes them": a variable before the command, and a command the tool
+        does not have."""
+        t = tempfile.mkdtemp(prefix="bundles-")
+        self.addCleanup(shutil.rmtree, t, True)
+        b, other = os.path.join(t, "bundle"), os.path.join(t, "old-run")
+        for d in (b, other):
+            os.makedirs(os.path.join(d, "state"))
+            os.makedirs(os.path.join(d, "settings"))
+            open(os.path.join(d, "journal.ndjson"), "w").write("{}\n")
+        BS = helpers.load(os.path.join(SRC, "bundle_secrets.py"), "bundle_secrets_sudo")
+        buf = io.StringIO()
+        with contextlib_redirect(buf):
+            BS.sweep(b, [], (), False, [t])
+        self.assertIn("%s (another migration bundle on this host" % os.path.realpath(other), buf.getvalue())
+        self.assertIn("once that run is over, delete the folder: sudo rm -rf %s)" % os.path.realpath(other), buf.getvalue())
+        self.assertNotIn(" discard", buf.getvalue())
+
+
+def contextlib_redirect(buf):
+    import contextlib
+    return contextlib.redirect_stdout(buf)

@@ -370,8 +370,24 @@ json.dump({"agents": agents}, open(out, "w"), indent=1); print("fleet facts: %d 
 cmd = sys.argv[1]; w = world(); reg = w["v5"].get("agents", {})
 st_p = arg("--state")
 st = json.load(open(st_p)) if os.path.exists(st_p) else {"agents": {}}
+# FAKE_NEVER_MANY=N: N more agents registered on Wazuh 5.0.0 that never connected (a large fleet, as QA inserted 6,000);
+# as the real one, each gets its own lines (preflight table, skipped event, report detail, trust audit), or, with
+# --never-log FILE, those go to FILE and the screen gets one line for them
+many = ["%06d" % (20000 + k) for k in range(int(os.environ.get("FAKE_NEVER_MANY") or 0))]
+never_log = arg("--never-log")
+def never_lines(title, lines):
+    if never_log:
+        with open(never_log, "a") as fh:
+            fh.write("".join(x + "\n" for x in ["== %s (%d line(s))" % (title, len(lines))] + lines))
+        print("%d never connected: nothing to upgrade; the list is in report.md" % len(many))
+    else:
+        for x in lines:
+            print(x)
+WHY_NEVER = "no version on record (the agent never reported to this manager); nothing to upgrade from"
 if cmd == "preflight":
-    print("preflight: %d agent(s), %d connected" % (len(reg), sum(1 for a in w["v5"].get("connected", []))))
+    print("preflight: %d agent(s), %d connected" % (len(reg) + len(many), sum(1 for a in w["v5"].get("connected", []))))
+    if many:
+        never_lines("preflight: the agents that never connected", ["  %s never-%s ubuntu x86_64 never_connected None SKIP: %s" % (i, i, WHY_NEVER) for i in many])
     if "--node-address" in sys.argv:     # what the tool passed on (wazuh-migrate.sh --node-address)
         print("node addresses: %s" % " ".join(sys.argv[i + 1] for i, x in enumerate(sys.argv) if x == "--node-address"))
     # E19-cluster-rpm R1: as the real one, the plan names the agents Wazuh 5.0.0 already lists on 5.x (read before any request)
@@ -383,9 +399,13 @@ elif cmd == "run":
     todo = [i for i in sorted(reg) if st["agents"].get(i, {}).get("state") != "upgraded"]
     up = [i for i in todo if i in conn and not str(reg[i][2]).startswith("5")
           and i not in [x.split(":", 1)[0] for x in os.environ.get("FAKE_NAME_AGENTS", "").split()]]
-    nv = [i for i in reg if i in os.environ.get("FAKE_NEVER", "").split()]
+    nv = [i for i in reg if i in os.environ.get("FAKE_NEVER", "").split()] + many
     print("upgrade plan: %d agent(s) to upgrade in this run; %d in all, %d already on Wazuh 5.0.0, %d never connected" % (   # as the real one (E17)
-        len(up), len(reg) - len(nv), sum(1 for i in reg if st["agents"].get(i, {}).get("state") == "upgraded"), len(nv)))
+        len(up), len(reg) + len(many) - len(nv), sum(1 for i in reg if st["agents"].get(i, {}).get("state") == "upgraded"), len(nv)))
+    for i in many:
+        st["agents"][i] = {"name": "never-" + i, "state": "skipped", "reason": WHY_NEVER}
+    if many:
+        never_lines("upgrade: the agents that never connected, skipped", ["2026-12-03T00:00:00Z [%s] skipped: %s" % (i, WHY_NEVER) for i in many])
     print("wave 1 (canary): %s" % ", ".join(up or ["none"]))
     if os.environ.get("FAKE_NO_PACKAGES") and not arg("--wpk-repo"):   # a 5.x that is no published release: no package
         for i in todo:
@@ -401,7 +421,7 @@ elif cmd == "run":
         if str(reg[i][2]).startswith("5"):       # E20: on 5.x already (upgraded by hand): as the real preflight, never asked
             st["agents"][i] = {"name": reg[i][0], "state": "already-target"}
         elif i in names:                          # E20: an agent that uses a name the 5.x certificate lacks (the real words)
-            st["agents"][i] = {"name": reg[i][0], "state": "skipped", "reason": "change its manager address to 198.51.100.24 and "
+            st["agents"][i] = {"name": reg[i][0], "state": "skipped", "reason": "change its manager address to 198.51.100.25 and "
                                "run again with --agents-moved %s (%s is not in the certificate)" % (i, names[i])}
         elif i in os.environ.get("FAKE_NEVER", "").split():     # E15: registered on 4.x, never connected
             st["agents"][i] = {"name": reg[i][0], "state": "skipped", "reason": "no version on record (the agent never reported to this manager); nothing to upgrade from"}
@@ -419,11 +439,16 @@ elif cmd == "run":
             print("[%s] upgraded: 4.14.11 -> 5.0.0" % i)
         else:
             st["agents"][i] = {"name": reg[i][0], "state": "waiting-for-agent", "reason": "agent is disconnected"}
+    if many:      # the report's detail at the end of the run, as the real one: three lines each
+        never_lines("report: the agents that never connected", [x for i in many for x in (
+            "%s never-%s ubuntu skipped" % (i, i), "     reason:   " + WHY_NEVER, "     action:   ?")])
     json.dump(st, open(st_p, "w")); save(w)
 elif cmd == "trust-audit":       # as the real one: every agent Wazuh 5.0.0 lists on 5.x (E20: one upgraded by hand too)
     for i in sorted(reg):
         if str(reg[i][2]).startswith("5") and i in w["v5"].get("connected", []):
             print("%s %s 5.0.0 trust verification_mode=full" % (i, reg[i][0]))
+    if many:
+        never_lines("trust audit: the agents that never connected", ["%s never-%s None never_connected 4.x agent: verifies nothing by design" % (i, i) for i in many])
 ''',
 }
 

@@ -1008,3 +1008,51 @@ class EveryManagersAlertLevelIsKept(_Ruleset):
         self.assertIn("rule:200110", tele)                            # below 4 on every manager: events, no finding
         self.assertFalse(os.path.exists(os.path.join(sh.bundle, "ruleset-source")))
         self.assertNotIn("alerted from different levels", out)
+
+
+class TheRulesToSetUpByHandAreCountedAsListed(unittest.TestCase):
+    """Experience Quality: one "To do later" item said 25 rules but listed 28 names, and 4 of them also had items of
+    their own. The count is now the number of names the item lists, and a rule with its own item is not listed again."""
+
+    def case(self, extra=()):
+        items = ["rule %d" % (100300 + k) for k in range(28)] + list(extra)
+        rv = {"recipe": 25, "recipe_items": items}
+        dec = {"ruleset": {"stock": {"rule:%d" % (5700 + k): {"leave_out": True, "used_by": ["rule:%d" % (100300 + k)]}
+                                     for k in range(4)}}}
+        return rv, dec
+
+    def test_experiences_case(self):
+        rv, dec = self.case()
+        own = cases.REPORT.rules_left(dec)
+        self.assertEqual(len(own), 4)
+        line = cases.REPORT.recipe_todo(rv, cases.REPORT.own_rule_items(dec, ""), "/root/wazuh-migrate/import")
+        self.assertEqual(len(line), 1)
+        m = re.match(r"^(\d+) of your rules cannot be written as Wazuh 5\.0\.0 rules \(rules ([0-9, ]+)\): set them up by hand", line[0])
+        self.assertTrue(m, line[0])
+        listed = m.group(2).split(", ")
+        self.assertEqual(int(m.group(1)), len(listed))
+        self.assertEqual(len(listed), 24)
+        for k in range(4):
+            self.assertNotIn(str(100300 + k), listed)
+
+    def test_decoders_are_counted_and_named_too(self):
+        """a decoder the ruleset tool names counts like a rule"""
+        rv, dec = self.case(extra=["decoder mig-json"])
+        line = cases.REPORT.recipe_todo(rv, cases.REPORT.own_rule_items(dec, ""), "/root/wazuh-migrate/import")[0]
+        self.assertTrue(line.startswith("25 of your rules cannot be written as Wazuh 5.0.0 rules ("), line)
+        self.assertIn("decoder mig-json", line)
+
+    def test_a_refused_rule_has_its_own_item_too(self):
+        d = tempfile.mkdtemp(prefix="recipe-")
+        self.addCleanup(shutil.rmtree, d, True)
+        json.dump({"local_rules.xml": {"rules": ["100310", "100311"], "message": "too big"}}, open(os.path.join(d, "ruleset-set-aside.json"), "w"))
+        rv, dec = self.case()
+        line = cases.REPORT.recipe_todo(rv, cases.REPORT.own_rule_items(dec, d), d)[0]
+        self.assertTrue(line.startswith("22 of your rules"), line)
+        self.assertNotIn("100310", line)
+
+    def test_nothing_left_to_name_gives_no_item(self):
+        """a grouped item whose names all have items of their own is not given"""
+        rv = {"recipe": 1, "recipe_items": ["rule 100300"]}
+        dec = {"ruleset": {"stock": {"rule:5700": {"leave_out": True, "used_by": ["rule:100300"]}}}}
+        self.assertEqual(cases.REPORT.recipe_todo(rv, cases.REPORT.own_rule_items(dec, ""), ""), [])

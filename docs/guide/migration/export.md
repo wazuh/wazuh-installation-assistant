@@ -118,7 +118,7 @@ The export reads the Wazuh 4.x admin passwords in the `wazuh-install-files.tar` 
 assistant wrote. The assistant writes it in the folder where you ran it, such as `/home/<user>/wazuh-install/`. The
 export looks in the current folder, in `/root`, in the folder of `wazuh-migrate.sh`, then in the users' homes
 (`/home/*/` and `/home/*/wazuh-install*/`, and says which one it took), or takes the place you give with
-`V4_INSTALL_FILES_TAR=/path`. To find it: `sudo find / -name wazuh-install-files.tar`. The file keeps the passwords of the install: when the indexer's admin password
+`sudo V4_INSTALL_FILES_TAR=/path ./wazuh-migrate.sh export`. To find it: `sudo find / -name wazuh-install-files.tar`. The file keeps the passwords of the install: when the indexer's admin password
 was changed since, the export stops before it changes anything and says so. Give the current one then, for example
 `sudo V4_INDEXER_ADMIN_PASSWORD='PASSWORD' ./wazuh-migrate.sh export`.
 
@@ -130,10 +130,12 @@ Wazuh 4.x installed another way (with Ansible, for example) has no such file. Th
 
 It asks for the others at the terminal, once, before it stops anything, and asks again when the Wazuh 4.x indexer or
 Server API refuses the answer. It writes the passwords nowhere: not in a file, a log or the decisions file. Without a
-terminal, it stops in one line that names them. Give them then in `V4_INDEXER_ADMIN_PASSWORD` and `V4_API_PASSWORD`.
+terminal, it stops in one line that names them. Give them then after `sudo`:
+`sudo V4_INDEXER_ADMIN_PASSWORD='PASSWORD' V4_API_PASSWORD='PASSWORD' ./wazuh-migrate.sh export`.
 
 On a cluster without the file, the indexer nodes are the ones the master's Filebeat sends to, and the indexer's admin
-certificate is read on an indexer node. The dashboard's address comes from `DASHBOARD4_URL=https://ADDRESS`.
+certificate is read on an indexer node. The export asks for the dashboard's address before it stops anything, or
+takes it from `sudo DASHBOARD4_URL=https://ADDRESS ./wazuh-migrate.sh export`.
 
 **The file is lost** (Wazuh 4.x installed with the installation assistant). The export asks for the passwords, as
 above. If you do not know them either, set new ones with the Wazuh 4.x passwords tool before the export. On the

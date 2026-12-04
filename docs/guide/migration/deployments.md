@@ -131,8 +131,10 @@ Wazuh 4.x deployed with the `wazuh-ansible` 4.x playbooks, and Wazuh 5.0.0 deplo
    it reads the cluster's nodes from the 4.x Server API and the indexer nodes from Filebeat's settings, and the
    indexer's admin password from Filebeat's settings, where the 4.x playbooks write it. The Server API user `wazuh`
    keeps the password the 4.x package gives it, unless your variables changed it. Then the export asks for it, once,
-   at the terminal. It writes the passwords nowhere. The dashboard's address is not in any file of the master: give it
-   with `DASHBOARD4_URL=https://ADDRESS`, or your dashboards are not exported (the export says so).
+   at the terminal. It writes the passwords nowhere. The dashboard's address is not in any file of the master: the
+   export asks for it before it stops anything, or give it after `sudo`:
+   `sudo DASHBOARD4_URL=https://ADDRESS ./wazuh-migrate.sh export`. Answered "export without them", your dashboards
+   are not exported (the export says so).
 
 4. **Import, on the Wazuh 5.0.0 master.** When Wazuh 5.0.0 was deployed from a nightly or pre-release (a `source`
    other than the published packages), copy `roles/vars/artifact_urls.yaml` from your 5.0.0 clone to `/root` on the

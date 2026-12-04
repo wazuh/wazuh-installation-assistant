@@ -1109,31 +1109,49 @@ def cmd_dashboard5(path, *args):
     once: the answer is printed (https://HOST:PORT, or "later": load the dashboards on a later run) and exit 0; open,
     exit 3. WHY: the address answered does not answer as a dashboard: asked again, saying so. --again-if-later (a run
     that names the dashboards part with --only): a "later" answer is asked again."""
+    return dashboard_ask(path, "dashboard5", DASHBOARD5_QUESTION, "later",
+                         "write in \"address\" the dashboard's address (for example https://192.0.2.31), or \"later\" to load "
+                         "the dashboards on a later run (--only dashboards)", *args)
+
+
+DASHBOARD4_QUESTION = ("Where is the Wazuh 4.x dashboard? The export reads your dashboards from it, and the tool did not find "
+                       "it: DASHBOARD4_URL is not set, and no config.yml of the installation assistant names it. Wazuh 4.x "
+                       "still runs: nothing is stopped before this is answered.")
+
+
+def cmd_dashboard4(path, *args):
+    """dashboard4 FILE [--again-if-later] [WHY]: the Wazuh 4.x dashboard's address, on a cluster whose installation files
+    do not name it, asked before Wazuh 4.x is stopped: the answer is printed (https://HOST:PORT, or "skip": export
+    without the dashboards) and exit 0; open, exit 3. WHY and --again-if-later as dashboard5 ("skip" asked again)."""
+    return dashboard_ask(path, "dashboard4", DASHBOARD4_QUESTION, "skip",
+                         "write in \"address\" the dashboard's address (for example https://192.0.2.31), or \"skip\" to "
+                         "export without your dashboards", *args)
+
+
+def dashboard_ask(path, ident, question, other, how, *args):
     again = "--again-if-later" in args
     refused = next((a for a in args if a != "--again-if-later"), "")
     d = load(path)
-    e = flow_entry(d, "dashboard-address", "dashboard5")
-    entry = {"id": "dashboard5", "fill": ["address"], "address": None, "question": DASHBOARD5_QUESTION,
-             "answer": "write in \"address\" the dashboard's address (for example https://192.0.2.31), or \"later\" to load "
-                       "the dashboards on a later run (--only dashboards)"}
+    e = flow_entry(d, "dashboard-address", ident)
+    entry = {"id": ident, "fill": ["address"], "address": None, "question": question, "answer": how}
     if refused:
-        entry["question"] = DASHBOARD5_QUESTION + " The address answered, %s, %s." % ((e or {}).get("address"), refused)
+        entry["question"] = question + " The address answered, %s, %s." % ((e or {}).get("address"), refused)
         reask(path, "dashboard-address", entry)
         return 3
     if e is not None and not flow_open(e):
         a = str(e.get("address")).strip()
-        if a.lower() == "later":
+        if a.lower() == other:
             if again:
-                drop_answered(path, "dashboard-address", "dashboard5")
+                drop_answered(path, "dashboard-address", ident)
                 ask(path, "dashboard-address", entry)
                 return 3
-            print("later")
+            print(other)
             return 0
         u = dashboard5_url(a)
         if u:
             print(u)
             return 0
-        entry["question"] = DASHBOARD5_QUESTION + " The answer %r is not an address." % a
+        entry["question"] = question + " The answer %r is not an address." % a
         reask(path, "dashboard-address", entry)
         return 3
     ask(path, "dashboard-address", entry)
@@ -1172,7 +1190,7 @@ def cmd_prompt(command, *files):
 def main(argv):
     if len(argv) < 2:
         sys.exit(__doc__)
-    fn = {"question": cmd_question, "open": cmd_open, "answer": cmd_answer, "ask": cmd_ask, "role-loss": cmd_role_loss, "inputs": cmd_inputs, "dashboard5": cmd_dashboard5, "input-found": cmd_input_found, "filebeat-admin": cmd_filebeat_admin, "finish-notes": cmd_finish_notes, "last-failure": cmd_last_failure, "cluster-role": cmd_cluster_role,
+    fn = {"question": cmd_question, "open": cmd_open, "answer": cmd_answer, "ask": cmd_ask, "role-loss": cmd_role_loss, "inputs": cmd_inputs, "dashboard5": cmd_dashboard5, "dashboard4": cmd_dashboard4, "input-found": cmd_input_found, "filebeat-admin": cmd_filebeat_admin, "finish-notes": cmd_finish_notes, "last-failure": cmd_last_failure, "cluster-role": cmd_cluster_role,
           "nodes4": cmd_nodes4, "nodes5": cmd_nodes5, "nodes": cmd_nodes, "ssh": cmd_ssh, "ssh-open": cmd_ssh_open, "ssh-args": cmd_ssh_args,
           "ssh-refused": cmd_ssh_refused, "ssh-worked": cmd_ssh_worked, "match": cmd_match, "node-dec": cmd_node_dec, "packages-ask": cmd_packages_ask,
           "ruleset-pending": cmd_ruleset_pending, "left-out": cmd_left_out, "prompt": cmd_prompt, }.get(argv[1])

@@ -83,19 +83,29 @@ node, and the export file as the only copy of the 4.x data.
 
 - **Export.** It reads the cluster's managers from the 4.x Server API, and the indexer and dashboard nodes from the
   `config.yml` inside `wazuh-install-files.tar`. Without that file or its `config.yml` (a cluster deployed with Ansible,
-  for example), it takes the indexers the master's Filebeat sends to, and the dashboard's address from
-  `DASHBOARD4_URL=https://ADDRESS`, for example:
+  for example), it takes the indexers the master's Filebeat sends to, and asks for the dashboard's address before it
+  stops anything. To give it without the question, put `DASHBOARD4_URL` after `sudo` (a variable set before `sudo` does
+  not reach the tool):
 
   ```
   sudo DASHBOARD4_URL=https://ADDRESS ./wazuh-migrate.sh export
   ```
 
+  The export checks that this dashboard answers before it stops Wazuh 4.x, as on an all-in-one.
+
 - **Import.** It reads the Wazuh 5.0.0 managers from the Wazuh 5.0.0 Server API, and the indexers from the master's `<indexer><hosts>`.
   It finds the Wazuh 5.0.0 dashboard in the Wazuh 5.0.0 installation files on the master (`/root/wazuh-install-files.tar`, its
   `config.yml`), where the 4.x one was, on the master, or on another node of the cluster. When none of them answers as
-  a dashboard (a dashboard on a host of its own, deployed with Ansible for example), it asks for its address once, and
-  loads your dashboards in the same run. `DASHBOARD5_URL=https://ADDRESS` gives it without the question. The address is
-  kept for the next runs.
+  a dashboard, it uses the dashboard its own node list names (those installation files, or an earlier run of this
+  import). Only when nothing names one (a dashboard on a host of its own, deployed with Ansible for example) does it
+  ask for its address, once, and load your dashboards in the same run. To give it without the question, put
+  `DASHBOARD5_URL` after `sudo` (a variable set before `sudo` does not reach the tool):
+
+  ```
+  sudo DASHBOARD5_URL=https://ADDRESS ./wazuh-migrate.sh import FILE
+  ```
+
+  The address is kept for the next runs.
 
 Both show the node list before they start.
 

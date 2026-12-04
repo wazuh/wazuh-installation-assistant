@@ -676,7 +676,7 @@ class OneQuestionPerDuplicateInCustomerWords(unittest.TestCase):
 
 
 SYSLOG_REMOTE = ("  <remote>\n    <connection>syslog</connection>\n    <port>514</port>\n    <protocol>udp</protocol>\n"
-                 "    <allowed-ips>198.51.100.25/24</allowed-ips>\n  </remote>\n")
+                 "    <allowed-ips>198.51.100.26/24</allowed-ips>\n  </remote>\n")
 LISTENER_ENTRY = "ossec.conf:/ossec_config[1]/remote[2]"
 
 

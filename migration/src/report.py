@@ -564,6 +564,37 @@ def named_items(items):
     return " (%s)" % ", ".join(items)
 
 
+def own_rule_items(d, home):
+    """The rules that have a "To do later" item of their own (rules_left, rules_refused), as the ruleset tool names its
+    items ("rule 100203"): a grouped item does not list them again."""
+    own = {r for r in rules_left_by(d)}
+    r = jload(os.path.join(home, "ruleset-set-aside.json")) if home else None
+    for v in (r or {}).values() if isinstance(r, dict) else []:
+        own |= {"rule %s" % x for x in (v.get("rules") or [] if isinstance(v, dict) else [])}
+    return own
+
+
+def recipe_todo(rv, own, home):
+    """The rules and decoders Wazuh 5.0.0 cannot express, to set up by hand: one item, its count the number of names it
+    lists, without those that have an item of their own. [] when none is left to name."""
+    items = []
+    for x in rv.get("recipe_items") or []:
+        x = str(x)
+        if x and x not in own and x not in items:
+            items.append(x)
+    if rv.get("recipe_items"):
+        n = len(items)
+    else:
+        try:
+            n = int(rv.get("recipe") or 0)
+        except (TypeError, ValueError):
+            n = 0
+    if not n:
+        return []
+    return ["%d of your rules cannot be written as Wazuh 5.0.0 rules%s: set %s up by hand with the written steps in %s.%s" % (
+        n, named_items(items), "it" if n == 1 else "them", os.path.join(home, "reports", "recipes"), decoders_unread(items))]
+
+
 def decoders_unread(items):
     """A decoder of the person's left as written steps: no decoder reads its source on Wazuh 5.0.0, and Wazuh 5.0.0 keeps no
     event that no decoder reads, so that source's events are not stored until it is set up again. "" for none."""
@@ -616,16 +647,23 @@ def group_files_left(d, home=""):
     return out
 
 
-def rules_left(d):
-    """The custom rules the import left out (they build on a 4.x stock rule or decoder Wazuh 5.0.0 does not have): one
-    line per custom rule (the rules that build on the same stock items share it), the stock items named in short. One
-    rule with <if_level> builds on some 200 stock rules: one line per stock item buried the rest of the list."""
+def rules_left_by(d):
+    """{"rule 100203": [the Wazuh 4.x stock items it builds on that Wazuh 5.0.0 does not have]}: the custom rules the import
+    left out (rules_left)."""
     rs = d.get("ruleset") if isinstance(d.get("ruleset"), dict) else {}
     on = {}
     for k, e in sorted((rs.get("stock") or {}).items()):
         if isinstance(e, dict) and e.get("leave_out"):
             for u in e.get("used_by") or ["a rule of yours"]:
                 on.setdefault(u.replace("rule:", "rule "), []).append(k)
+    return on
+
+
+def rules_left(d):
+    """The custom rules the import left out (they build on a 4.x stock rule or decoder Wazuh 5.0.0 does not have): one
+    line per custom rule (the rules that build on the same stock items share it), the stock items named in short. One
+    rule with <if_level> builds on some 200 stock rules: one line per stock item buried the rest of the list."""
+    on = rules_left_by(d)
     by = {}
     for r, keys in sorted(on.items()):
         by.setdefault(tuple(keys), []).append(r)
@@ -682,6 +720,73 @@ def is_address(x):
         return False
 
 
+VBOX_NAT = "10.0.2.0/24"     # VirtualBox's NAT network: its address (10.0.2.15) reaches nothing outside the machine
+
+
+def nat_only(a):
+    import ipaddress
+    try:
+        return ipaddress.ip_address(str(a).strip("[]")) in ipaddress.ip_network(VBOX_NAT)
+    except ValueError:
+        return False
+
+
+def agent_addresses(ip, here=(), cert=None, facts=None, nets=None):
+    """The addresses of this machine to offer the agents as their manager address, best first: those the Wazuh 5.0.0
+    certificate carries and that are on the network the agents' connections came from (the address Wazuh 4.x saw each
+    agent at), else either of them (several: all, the person picks), else this machine's first address. A VirtualBox NAT
+    address (10.0.2.15 on the OVA) is never offered when another one is known: the agents cannot reach it. nets: this
+    machine's addresses with their prefix ("198.51.100.27/24"; WM_HOST_NETS)."""
+    import ipaddress
+    addrs = []
+    for a in [ip] + list(here or []):
+        a = str(a or "").strip()
+        if a and is_address(a) and a not in addrs and not ipaddress.ip_address(a.strip("[]")).is_loopback:
+            addrs.append(a)
+    if not addrs:
+        return [ip] if ip else []
+    sans = {x.lower() for x in (cert_names(cert) or [])} if cert else set()
+    incert = [a for a in addrs if a.lower() in sans]
+    seen = []
+    for f in (facts or {}).values():
+        x = str((f or {}).get("ip") or "")
+        if is_address(x):
+            seen.append(ipaddress.ip_address(x))
+    near = []
+    for n in (env("WM_HOST_NETS").split() if nets is None else nets):
+        try:
+            i = ipaddress.ip_interface(n)
+        except ValueError:
+            continue
+        if str(i.ip) in addrs and str(i.ip) not in near and any(x in i.network and x != i.ip for x in seen):
+            near.append(str(i.ip))
+    pick = [a for a in incert if a in near] or incert or near
+    reach = [a for a in pick if not nat_only(a)]
+    if reach:
+        return reach
+    # nothing tells which one the agents reach: this machine's first address (its main one), never a NAT-only one when
+    # it has another
+    return ([a for a in addrs if not nat_only(a)] or addrs)[:1]
+
+
+def addresses_words(addrs, inside=False):
+    """One address as it is; several: each, and to pick the one the agents reach (inside: for a parenthesis)."""
+    addrs = list(addrs)
+    if len(addrs) <= 1:
+        return addrs[0] if addrs else ""
+    s = ", ".join(addrs[:-1]) + " or " + addrs[-1]
+    return s + (": pick the one your agents reach" if inside else " (pick the one your agents reach)")
+
+
+def cmd_agent_address(facts_path="", cert=""):
+    """agent-address [FACTS [CERT]]: the address(es) of this machine to offer the agents (agent_addresses), in words for
+    a parenthesis; this machine's first address when nothing better is known."""
+    facts = (jload(facts_path, {}) or {}).get("agents") if facts_path else {}
+    here = env("WM_HOST_ADDRS").split()
+    print(addresses_words(agent_addresses(here[0] if here else "", here, cert or None, facts or {}), inside=True))
+    return 0
+
+
 def names_todo(names, cert, ip):
     """A name the agents dial must be in the Wazuh 5.0.0 certificate for their upgrade (the installer checks it): one
     line when the certificate does not carry it (or cannot be read, then said as a condition)."""
@@ -729,6 +834,12 @@ def agents_todo(cmd, cluster, nodes_file, ip, state, facts_path, here=(), cert=N
     now = jload(os.path.join(state, "agents.now"))
     alt = ""     # the other way to point them, with its own command
     facts = (jload(facts_path, {}) or {}).get("agents", {})
+    if not cluster:     # the address(es) to offer: one the agents can reach, never a NAT-only one when another is known
+        own = [ip] + [h for h in here if is_address(h)]
+        ip_words = addresses_words(agent_addresses(ip, here, cert, facts)) or ip
+        ip_inside = addresses_words(agent_addresses(ip, here, cert, facts), inside=True) or ip
+    else:
+        own, ip_words, ip_inside = [ip], ip, ip
     on4x = [i for i in (now or {}).get("never", []) if (facts.get(i) or {}).get("status") == "active"]
     # the agents the "Point" line is about: those not connected yet (every agent when Wazuh 5.0.0 could not be read)
     pending = sorted(set((now or {}).get("disconnected", []) + on4x)) if now is not None else sorted(facts)
@@ -739,10 +850,10 @@ def agents_todo(cmd, cluster, nodes_file, ip, state, facts_path, here=(), cert=N
         if by_node:
             where = by_node
     else:
-        where = "this machine%s" % (" (%s)" % ip if ip else "")
+        where = "this machine%s" % (" (%s)" % ip_inside if ip_inside else "")
         # the address the agents use, when it is not this machine's own (an Elastic IP, a NAT or load balancer address, a
         # DNS name): moving it here is the change; this machine's private address is the other way
-        dials = sorted({str(d) for i in pending for d in (facts.get(i) or {}).get("dialed") or []} - {ip} - set(here))
+        dials = sorted({str(d) for i in pending for d in (facts.get(i) or {}).get("dialed") or []} - set(own) - set(here))
         if dials:
             where = "this machine: move the address they use (%s) to it, for example an Elastic IP, a NAT rule or a DNS " \
                     "name" % ", ".join(dials)
@@ -750,7 +861,7 @@ def agents_todo(cmd, cluster, nodes_file, ip, state, facts_path, here=(), cert=N
             # see the change, and the address it knows is not in the certificate
             moved = sorted(i for i in pending if set(map(str, (facts.get(i) or {}).get("dialed") or [])) & set(dials))
             alt = "; or change it on each agent to %s, then run: sudo %s import --upgrade-agents --agents-moved %s" % (
-                ip or "this machine's address", cmd, ",".join(moved))
+                ip_words or "this machine's address", cmd, ",".join(moved))
     up = "sudo %s import --upgrade-agents" % cmd
     out = []
     same = not cluster and same_address([i for i in pending if (facts.get(i) or {}).get("status") == "active"] if now is None
@@ -784,7 +895,7 @@ def agents_todo(cmd, cluster, nodes_file, ip, state, facts_path, here=(), cert=N
         out = [l for l in out if not l.startswith("Upgrade your agents to Wazuh 5.0.0: ")]
     if not cluster:      # a cluster's agent upgrade says it per node (the certificate of the node each agent reaches)
         on4 = [i for i in set(pending) | set(now.get("on4") or []) | set(now.get("back") or [])]
-        out += names_todo(sorted({str(d) for i in on4 for d in (facts.get(i) or {}).get("dialed") or []} - set(here)), cert, ip)
+        out += names_todo(sorted({str(d) for i in on4 for d in (facts.get(i) or {}).get("dialed") or []} - set(here)), cert, ip_words)
     return out + w
 
 
@@ -1204,10 +1315,7 @@ def cmd_import_end(summary_path, *kept):
         todo += rules_refused(home)
         hints = dec.get("ruleset-hints") if isinstance(dec.get("ruleset-hints"), dict) else {}
         rv = hints.get("review") if isinstance(hints.get("review"), dict) else {}
-        if rv.get("recipe"):
-            todo.append("%s of your rules cannot be written as Wazuh 5.0.0 rules%s: set %s up by hand with the written steps in %s.%s" % (
-                rv["recipe"], named_items(rv.get("recipe_items")), "it" if str(rv["recipe"]) == "1" else "them",
-                os.path.join(home, "reports", "recipes"), decoders_unread(rv.get("recipe_items"))))
+        todo += recipe_todo(rv, own_rule_items(dec, home), home)
         todo += ruleset_notes_todo(home, cmd, env("IN_FILE") or "FILE", env("MIGRATION_DECISIONS"))
         n, _ = note_of("ruleset")
         if n and "not active" in (n.get("summary") or ""):
@@ -1441,12 +1549,13 @@ def never_connected_todo(home):
                 named)]
 
 
-def cmd_upgrade_end(gate_log):
+def cmd_upgrade_end(gate_log, never_log=""):
     home = env("IMPORT_HOME")
     cmd = env("WM_SELF_CMD", "./wazuh-migrate.sh")
     lines = [l for l in read(gate_log).splitlines()]
     agents = []
-    for l in lines:
+    # the verdicts of the agents that never connected are set aside (one line for them on the screen): report.md lists them
+    for l in lines + (read(never_log).splitlines() if never_log else []):
         m = re.match(r"^agent (\d+) +(\S*) +(.*)$", l)
         if m:
             agents.append(m.groups())
@@ -1565,7 +1674,7 @@ def cmd_export_end(summary_path, out_file, size, stopped):
 def main(argv):
     if len(argv) < 2:
         sys.exit(__doc__)
-    fn = {"part-line": cmd_part_line, "point-now": cmd_point_now, "import-end": cmd_import_end, "export-end": cmd_export_end, "upgrade-end": cmd_upgrade_end,
+    fn = {"part-line": cmd_part_line, "point-now": cmd_point_now, "agent-address": cmd_agent_address, "import-end": cmd_import_end, "export-end": cmd_export_end, "upgrade-end": cmd_upgrade_end,
           "monitoring": cmd_monitoring, "fleet-refresh": cmd_fleet_refresh}.get(argv[1])
     if not fn:
         sys.exit(__doc__)

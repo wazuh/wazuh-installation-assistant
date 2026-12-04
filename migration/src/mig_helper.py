@@ -1812,8 +1812,8 @@ def rmig_outcome(cmd, log, rc=""):
     if "RM-P-ENGINE-LIMIT" in text:
         print("DETECTOR CAP: rmig changed nothing. Raise the setting it names on the 5.0 indexer (PUT _cluster/settings, "
               "for example {\"persistent\": {\"plugins.security_analytics.max_detectors\": N}}) or remove detectors you do "
-              "not use, then run again with RMIG_ENGINE_LIMITS=\"max_detectors=N\" (the tool passes it to rmig as "
-              "--engine-limit max_detectors=N)")
+              "not use, then run the same import again with the limit after sudo: sudo RMIG_ENGINE_LIMITS=\"max_detectors=N\" "
+              "%s import %s (the tool passes it to rmig as --engine-limit max_detectors=N)" % (run_again(), os.environ.get("IN_FILE") or "FILE"))
         return 3
     if "RM-P-REVIEW-PENDING" in text:
         print("the ruleset review is not accepted: set \"review\": \"accepted\" in the \"ruleset\" section of the decisions "
@@ -1956,7 +1956,8 @@ def feed_wait(log_path="/var/wazuh-manager/logs/wazuh-manager.log", max_s="3600"
         if _now() - t0 >= max_s:
             print("feed-wait: NOT LOADED after %d s (state: %s). Packages, OS and vulnerabilities of upgraded agents stay empty "
                   "until it loads, and a manager restart now starts it again. Check that the manager reaches the CTI feed; "
-                  "to go on without it, rerun with FEED_WAIT_MAX=0 (the step then only reports the state)" % (max_s, st))
+                  "to go on without it, run the same command again with the wait off, after sudo: sudo FEED_WAIT_MAX=0 %s "
+                  "import --upgrade-agents (the step then only reports the state)" % (max_s, st, run_again()))
             return 1
         _sleep(poll_s)
 

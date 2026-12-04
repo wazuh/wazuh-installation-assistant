@@ -273,10 +273,17 @@ def check_dashboard(s):
 
 def dashboard5_q(e, where):
     """The Wazuh 5.0.0 dashboard's address, when the tool cannot find it (a dashboard on its own host, no installation
-    files to name it)."""
-    facts = [("Why", "your dashboards are loaded through it, and the tool did not find it (no installation files name it, "
-                     "and no node of this cluster answers as a dashboard)"),
-             ("Needed", "its address, as you open it in your browser")]
+    files to name it); at the export, the Wazuh 4.x dashboard's (entry dashboard4: a cluster whose installation files do
+    not name it), asked before Wazuh 4.x is stopped."""
+    four = e.get("id") == "dashboard4"
+    if four:
+        facts = [("Why", "the export reads your dashboards from it, and the tool did not find it (no config.yml of the "
+                         "installation assistant names it); Wazuh 4.x still runs, nothing is stopped before you answer"),
+                 ("Needed", "its address, as you open it in your browser")]
+    else:
+        facts = [("Why", "your dashboards are loaded through it, and the tool did not find it (no installation files name it, "
+                         "and no node of this cluster answers as a dashboard)"),
+                 ("Needed", "its address, as you open it in your browser")]
     if isinstance(e.get("refused"), dict):
         facts.append(("Last answer", "%s did not answer as a Wazuh dashboard" % (e["refused"].get("answer") or {}).get("address")))
 
@@ -284,7 +291,11 @@ def dashboard5_q(e, where):
         e["address"] = vals[0]
 
     def later(*_):
-        e["address"] = "later"
+        e["address"] = "skip" if four else "later"
+    if four:
+        return Q("where the Wazuh 4.x dashboard is", facts,
+                 [choice("give its address", put, ask=[("Address", None, check_dashboard)]),
+                  choice("export without your dashboards", later)], 1, where)
     return Q("where the Wazuh 5.0.0 dashboard is", facts,
              [choice("give its address", put, ask=[("Address", None, check_dashboard)]),
               choice("load the dashboards later: run the same import again with --only dashboards", later)], 1, where)

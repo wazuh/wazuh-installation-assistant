@@ -143,7 +143,9 @@ drops the events that only your rules read until it uses them. So the import wor
    that reaches Wazuh 5.0.0 is refused, and cannot enroll again and take a new ID. Wazuh 5.0.0 agents can enroll with the
    password at once. On an all-in-one, and on the master of a cluster, Wazuh 4.x agents that enroll are checked
    against it from the manager's next restart; until then, against the password Wazuh 5.0.0 made when it was
-   installed. The agents of the file are not affected: they are already registered.
+   installed. The agents of the file are not affected: they are already registered. While the import runs, an agent
+   that enrolls with the name of an existing agent keeps that agent's ID: this is how agents that enroll again during
+   an import on the same machine keep theirs. So keep the enrollment password private until the migration is done.
 
 **The first connection reloads the agents' settings, and the events they kept are lost.** A Wazuh 4.x manager adds
 its active-response list to each group's files, and Wazuh 5.0.0 does not. So each Wazuh 4.x agent gets its group's files

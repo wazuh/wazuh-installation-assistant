@@ -111,6 +111,31 @@ def log(msg):
     print(f"{iso(now())} {msg}", flush=True)
 
 
+# ---- agents that never connected ---------------------------------------------------------------------
+# A fleet can hold thousands of agents registered and never connected: nothing to upgrade. With --never-log FILE their
+# own lines (the preflight table, the skipped events, the report's detail, the trust audit) go to FILE, which the run's
+# log and report.md keep, and the screen gets one line for all of them in each place
+NEVER_LOG = None
+NEVER_WHY = "never reported to this manager"
+
+
+def is_never(reason):
+    return NEVER_WHY in (reason or "")
+
+
+def never_line(n):
+    return f"{n} never connected: nothing to upgrade; the list is in report.md"
+
+
+def never_aside(title, lines):
+    """The lines of agents that never connected, under a title, into the --never-log file; True when written there."""
+    if not NEVER_LOG or not lines:
+        return False
+    with open(NEVER_LOG, "a") as fh:
+        fh.write("".join(x + "\n" for x in [f"== {title} ({len(lines)} line(s))"] + lines))
+    return True
+
+
 # ---- API client --------------------------------------------------------------------------------
 class Api:
     def __init__(self, url, user, password, ca=None, insecure=False):
@@ -1021,12 +1046,20 @@ def print_preflight(p):
         for x in p[k]:
             print(f"  {label}: {x}")
     print("\nAgents")
+    nv, nvi = [], []
     for i, e in sorted(p["plan"].items()):
         path = " -> ".join([str(e["version"])] + [s["version"] for s in e["steps"]]) if e["steps"] else str(e["version"])
         where = f"wave {e['wave']}" + (" (canary)" if e.get("wave") == 0 else "") if "wave" in e else f"SKIP: {e['skip']}"
-        print(f"  {i} {e['name']:<22} {e['platform']:<8} {e['arch']:<7} {e['status']:<15} {path:<32} {where}")
-        for w in e["warn"]:
-            print(f"        warning: {w}")
+        lines = [f"  {i} {e['name']:<22} {e['platform']:<8} {e['arch']:<7} {e['status']:<15} {path:<32} {where}"]
+        lines += [f"        warning: {w}" for w in e["warn"]]
+        if NEVER_LOG and is_never(e.get("skip")):
+            nv += lines
+            nvi.append(i)
+            continue
+        for x in lines:
+            print(x)
+    if never_aside("preflight: the agents that never connected", nv):
+        print("  " + never_line(len(nvi)))
     waves = {}
     for i, e in p["plan"].items():
         if "wave" in e:
@@ -1034,8 +1067,9 @@ def print_preflight(p):
     print("\nPlan")
     for w in sorted(waves):
         print(f"  wave {w}{' (one canary per operating system)' if w == 0 else ''}: {', '.join(sorted(waves[w]))}")
-    sk = [i for i, e in p["plan"].items() if e["skip"] and e["skip"] != "already-target"]
-    print(f"  skipped: {', '.join(sorted(sk)) or 'none'}; already on target: "
+    sk = [i for i, e in p["plan"].items() if e["skip"] and e["skip"] != "already-target" and not (NEVER_LOG and is_never(e["skip"]))]
+    nvi = [i for i, e in p["plan"].items() if NEVER_LOG and is_never(e.get("skip"))]
+    print(f"  skipped: {', '.join(sorted(sk)) or 'none'}{f' (and {len(nvi)} never connected)' if nvi else ''}; already on target: "
           f"{', '.join(sorted(i for i, e in p['plan'].items() if e['skip'] == 'already-target')) or 'none'}")
     print(f"  time limits: delivery within poll interval {p['poll_interval']}s + sweep; a request is alive for task_ttl {p['task_ttl']}s\n")
 
@@ -1081,6 +1115,13 @@ def already_why(e):
 
 def merge_plan(st, p):
     """Bring a fresh preflight into the state without losing what was already done."""
+    never_ev = []
+    _merge_plan(st, p, never_ev)
+    if never_aside("upgrade: the agents that never connected, skipped", never_ev):
+        log(never_line(len(never_ev)) + " (skipped)")
+
+
+def _merge_plan(st, p, never_ev):
     st.update(target=p["target"], poll_interval=p["poll_interval"], task_ttl=p["task_ttl"])
     for i, e in p["plan"].items():
         s = st["agents"].setdefault(i, {"state": "planned", "step": 0, "requests": [], "evidence": {}})
@@ -1109,7 +1150,11 @@ def merge_plan(st, p):
             continue
         if e["skip"]:
             if s["state"] != "skipped" or s.get("reason") != e["skip"]:
-                event(st, i, "skipped", e["skip"])
+                if NEVER_LOG and is_never(e["skip"]):
+                    st["events"].append({"t": iso(now()), "agent": i, "event": "skipped", "detail": e["skip"]})
+                    never_ev.append(f"{iso(now())} [{i}] skipped: {e['skip']}")
+                else:
+                    event(st, i, "skipped", e["skip"])
             s.update(state="skipped", reason=e["skip"])
             continue
         # steps still to do: preflight computes them from the version the agent reports now
@@ -1863,11 +1908,12 @@ def report(st, a):
     if st.get("brake"):
         print("STOPPED: " + st["brake"])
     print()
+    nv, nvi = [], []
     for i, s in sorted(st["agents"].items()):
         ev = s.get("evidence", {})
-        print(f"{i} {s.get('name', ''):<22} {s.get('platform', ''):<8} {s['state']}")
+        out = [f"{i} {s.get('name', ''):<22} {s.get('platform', ''):<8} {s['state']}"]
         if s.get("reason"):
-            print(f"     reason:   {s['reason']}")
+            out.append(f"     reason:   {s['reason']}")
         for r in s["requests"]:
             line = f"     request:  {iso(r['t'])} -> {r['version']}"
             if r.get("delivered"):
@@ -1876,12 +1922,20 @@ def report(st, a):
                     line += f" (push took {int(r['delivered'] - r['delivering'])}s)"
             if r.get("done"):
                 line += f", target version seen +{int(r['done'] - r['t'])}s"
-            print(line + (f" [{r.get('closed')}]" if r.get("closed") else " [open]"))
+            out.append(line + (f" [{r.get('closed')}]" if r.get("closed") else " [open]"))
         if ev:
-            print("     evidence: " + "; ".join(f"{k}={v}" for k, v in sorted(ev.items()) if k != "checked"))
+            out.append("     evidence: " + "; ".join(f"{k}={v}" for k, v in sorted(ev.items()) if k != "checked"))
         for w in s.get("warn", []):
-            print(f"     warning:  {w}")
-        print(f"     action:   {ACTIONS.get(s['state'], '?')}")
+            out.append(f"     warning:  {w}")
+        out.append(f"     action:   {ACTIONS.get(s['state'], '?')}")
+        if NEVER_LOG and s["state"] == "skipped" and is_never(s.get("reason")):
+            nv += out
+            nvi.append(i)
+            continue
+        for x in out:
+            print(x)
+    if never_aside("report: the agents that never connected", nv):
+        print(never_line(len(nvi)))
     if a.report:
         with open(a.report, "w") as fh:
             json.dump({"generated": iso(now()), "totals": counts, "agents": st["agents"], "waves": st.get("waves")}, fh, indent=1, sort_keys=True)
@@ -1910,7 +1964,11 @@ def trust_audit(api, node_addresses=None, facts=None):
     nodes = manager_facts(api)["nodes"]
     sans = {n: d.get("tls", {}).get("listener", {}).get("sans", []) for n, d in nodes.items()}
     bad = 0
+    nv = []
     for x in fleet(api):
+        if NEVER_LOG and x.get("status") == "never_connected":
+            nv.append(f"{x['id']} {x['name']:<22} {str(x.get('version')):<9} {x.get('status'):<13} never connected: nothing to verify")
+            continue
         v = vtuple(x.get("version")) or (0,)
         m = modes.get(x["id"])
         if v < (5, 0, 0):
@@ -1927,6 +1985,8 @@ def trust_audit(api, node_addresses=None, facts=None):
             if miss:
                 verdict += f"  <-- dials {','.join(miss)}, not in the listener certificate"
         print(f"{x['id']} {x['name']:<22} {str(x.get('version')):<9} {x.get('status'):<13} {verdict}")
+    if never_aside("trust audit: the agents that never connected", nv):
+        print(never_line(len(nv)))
     print(f"{bad} agent(s) on Wazuh 5.0.0 accept any manager certificate")
 
 
@@ -2041,7 +2101,10 @@ def main():
     t.add_argument("--slow-push-limit", type=int, default=1800, help="(a5) how long a push may run while the agent keeps sending keepalives before it counts as no-answer")
     t.add_argument("--dry-run", action="store_true")
     t.add_argument("--report", help="also write the report as JSON to this file")
+    t.add_argument("--never-log", help="the lines of the agents that never connected go to this file; the screen gets one line for them")
     a = ap.parse_args()
+    global NEVER_LOG
+    NEVER_LOG = a.never_log
     try:
         sys.stdout.reconfigure(line_buffering=True)      # a run is usually watched through a log file
     except AttributeError:

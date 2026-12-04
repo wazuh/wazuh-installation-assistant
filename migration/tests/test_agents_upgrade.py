@@ -161,8 +161,8 @@ class HandUpgradeAndWaitCounts(unittest.TestCase):
     def test_an_agent_upgraded_by_hand_shows_what_it_dials_now(self):
         FU = helpers.load(os.path.join(SRC, "fleet-upgrade.py"), "b10_fu", extra_path=SRC)
         self.assertEqual(FU.dialed_on_target(["mgr2.acme.lab"], None), ([], ["mgr2.acme.lab"]))
-        self.assertEqual(FU.dialed_on_target(["mgr2.acme.lab"], ["198.51.100.22"]), (["198.51.100.22"], ["mgr2.acme.lab"]))
-        self.assertEqual(FU.dialed_on_target(["198.51.100.22"], ["198.51.100.22"]), (["198.51.100.22"], None))
+        self.assertEqual(FU.dialed_on_target(["mgr2.acme.lab"], ["198.51.100.23"]), (["198.51.100.23"], ["mgr2.acme.lab"]))
+        self.assertEqual(FU.dialed_on_target(["198.51.100.23"], ["198.51.100.23"]), (["198.51.100.23"], None))
         st = {"agents": {"004": {"name": "acme-w-02", "state": "already-target", "dialed": ["mgr2.acme.lab"], "step": 0,
                                  "requests": [], "evidence": {}}}, "events": []}
         plan = {"target": "v5.0.0", "poll_interval": 900, "task_ttl": 3600,
@@ -369,7 +369,7 @@ class TheUpgradeWords(unittest.TestCase):
 
     def test_the_name_line_leads_with_the_action_and_is_short(self):
         FU = helpers.load(os.path.join(SRC, "fleet-upgrade.py"), "e18_fleet_upgrade", extra_path=SRC)
-        line = "003 (acme-w-01): " + FU.NAME_WORDS % ("198.51.100.10", "003", "mgr2.acme.lab")
+        line = "003 (acme-w-01): " + FU.NAME_WORDS % ("198.51.100.11", "003", "mgr2.acme.lab")
         self.assertLess(len(line), 200, line)
         self.assertNotIn("cannot see", line)
 
@@ -380,10 +380,10 @@ class TheAgentLinesEndWithTheCommand(unittest.TestCase):
 
     def test_unit_every_agent_line_ends_with_its_command(self):
         R = helpers.load(os.path.join(SRC, "report.py"), "b11_report_f8", extra_path=SRC)
-        t = R.todo_agent("003", "acme-w-01", "change its manager address to 198.51.100.15 and run again with --agents-moved 003 "
+        t = R.todo_agent("003", "acme-w-01", "change its manager address to 198.51.100.16 and run again with --agents-moved 003 "
                          "(mgr2.acme.lab is not in the certificate); it stays on 4.x until then", "./wazuh-migrate.sh")
         # the other way too, which changes nothing on the agent (no restart)
-        self.assertEqual(t, "003 (acme-w-01) uses the name mgr2.acme.lab: change its manager address to 198.51.100.15, then run: "
+        self.assertEqual(t, "003 (acme-w-01) uses the name mgr2.acme.lab: change its manager address to 198.51.100.16, then run: "
                             "sudo ./wazuh-migrate.sh import --upgrade-agents --agents-moved 003; or, with nothing to change on "
                             "the agent, add mgr2.acme.lab to the Wazuh 5.0.0 certificate (migration guide, \"The address your "
                             "agents dial is not in the certificate\"), then run: sudo ./wazuh-migrate.sh import --upgrade-agents")
@@ -405,14 +405,14 @@ class ReportJsonRefreshed(unittest.TestCase):
         d = tempfile.mkdtemp(prefix="b11-f7-")
         self.addCleanup(shutil.rmtree, d, True)
         rj, tr = os.path.join(d, "report.json"), os.path.join(d, "trust-audit.txt")
-        json.dump({"agents": {"002": {"name": "acme-m-01", "state": "upgraded", "dialed": ["198.51.100.16"]},
+        json.dump({"agents": {"002": {"name": "acme-m-01", "state": "upgraded", "dialed": ["198.51.100.17"]},
                               "003": {"name": "acme-w-01", "state": "skipped", "dialed": ["mgr2.acme.lab"]}}, "totals": {}}, open(rj, "w"))
         open(tr, "w").write("002 acme-m-01              v5.0.0    active        verification_mode=full, CA /var/ossec/etc/certs/root-ca.pem, "
-                            "dials 198.51.100.15\n003 acme-w-01              v4.14.11  active        4.x agent: verifies nothing by design "
+                            "dials 198.51.100.16\n003 acme-w-01              v4.14.11  active        4.x agent: verifies nothing by design "
                             "(legacy channel)\n0 agent(s) on Wazuh 5.0.0 accept any manager certificate\n")
         R.cmd_fleet_refresh(rj, tr)
         a = json.load(open(rj))["agents"]
-        self.assertEqual((a["002"]["dialed"], a["002"]["dialed_4x"]), (["198.51.100.15"], ["198.51.100.16"]))
+        self.assertEqual((a["002"]["dialed"], a["002"]["dialed_4x"]), (["198.51.100.16"], ["198.51.100.17"]))
         self.assertIn("on Wazuh 5.0.0, active", a["002"]["now"])
         self.assertEqual(a["003"], {"name": "acme-w-01", "state": "skipped", "dialed": ["mgr2.acme.lab"]})   # a 4.x agent: as it was
 
@@ -661,7 +661,10 @@ class FailedAgentsAreVerdicts(_Lab):
         self.assertEqual(rc, 1, out)
         self.assertIn("001 (web-01): upgraded to Wazuh 5.0.0", out)
         self.assertIn("002 (db-01): not upgraded, still on Wazuh 4.x: its installer stopped;", out)   # the plain words
-        self.assertIn("003 (never-01): never connected, so there is nothing to upgrade", out)    # item 9
+        # 003 never connected: one count line on the screen, its own line in report.md
+        self.assertIn("1 never connected: nothing to upgrade; the list is in report.md", out)
+        rep = open(os.path.join(self.lab.home(self.lab.v5root), "import", "report.md")).read()
+        self.assertIn("003 (never-01): never connected, so there is nothing to upgrade", rep)
         self.assertIn("Agent upgrade finished: 1 of 2 agent(s) upgraded, 1 failed", out)     # 003 never connected, not counted
         for x in ("Stopped: something went wrong", "sys.exit", "print(", "Its last lines", "its own report says so", "skipped, still on 4.x"):
             self.assertNotIn(x, out)
@@ -905,9 +908,9 @@ class AgentsOnAName(unittest.TestCase):
 
     def preflight(self, dials_now, allow=False):
         mf = {"version": "v5.0.0", "nodes": {"node01": {
-            "type": "master", "ip": "198.51.100.21", "poll_interval": 900, "task_manager": {},
+            "type": "master", "ip": "198.51.100.22", "poll_interval": 900, "task_manager": {},
             "remote": {"legacy": {"enabled": True}, "https": {"bind_addr": "0.0.0.0", "port": 1517, "verification_mode": "none"}},
-            "tls": {"available": True, "listener": {"sans": ["127.0.0.1", "198.51.100.21", "::1", "ip-198-51-100-21", "localhost"],
+            "tls": {"available": True, "listener": {"sans": ["127.0.0.1", "198.51.100.22", "::1", "ip-198-51-100-22", "localhost"],
                                                     "seconds_until_expiry": 10 ** 9},
                     "ca_bundle": {"chain_valid": True, "matches_active_leaf": True}}}}}
         ka = time.strftime("%Y-%m-%dT%H:%M:%S+00:00", time.gmtime())
@@ -922,7 +925,7 @@ class AgentsOnAName(unittest.TestCase):
         class Api:   # As the real 5.x, GET /agents/{id}/config/... answers 404 (dials_now is not used)
             def call(self, method, path, *x, **k):
                 return 404, {"title": "Not Found", "detail": "404: Not Found"}
-        with mock.patch.dict(os.environ, {"FLEET_LOCAL_ADDRESSES": "198.51.100.21"}), \
+        with mock.patch.dict(os.environ, {"FLEET_LOCAL_ADDRESSES": "198.51.100.22"}), \
                 mock.patch.object(FU_5, "manager_facts", lambda api: mf), mock.patch.object(FU_5, "fleet", lambda api, *x: agents), \
                 mock.patch.object(FU_5, "repo_has", lambda *x, **k: (True, "")), mock.patch.object(FU_5, "probe_listener", lambda *x: (True, "ok", "TLSv1.3")), \
                 mock.patch.object(FU_5, "socket", types.SimpleNamespace(getaddrinfo=lambda *x: [], create_connection=None, gethostname=lambda: "n")):
@@ -930,7 +933,7 @@ class AgentsOnAName(unittest.TestCase):
 
     def test_the_line_leads_with_the_address_change_and_names_no_loopback(self):
         e = self.preflight(None)
-        self.assertIn("change its manager address to 198.51.100.21", e["skip"])     # the plain words
+        self.assertIn("change its manager address to 198.51.100.22", e["skip"])     # the plain words
         self.assertIn("--agents-moved", e["skip"])
         for x in ("127.0.0.1", "::1", "localhost", "add the name to"):
             self.assertNotIn(x, e["skip"])
@@ -969,9 +972,9 @@ class NameAgentsAreNeverRequestedBlind(unittest.TestCase):
 
     def preflight(self, platform="rhel", allow=False, moved=None):
         mf = {"version": "v5.0.0", "nodes": {"node01": {
-            "type": "master", "ip": "198.51.100.11", "poll_interval": 900, "task_manager": {},
+            "type": "master", "ip": "198.51.100.12", "poll_interval": 900, "task_manager": {},
             "remote": {"legacy": {"enabled": True}, "https": {"bind_addr": "0.0.0.0", "port": 1517, "verification_mode": "none"}},
-            "tls": {"available": True, "listener": {"sans": ["127.0.0.1", "198.51.100.11", "::1", "ip-198-51-100-11", "localhost"],
+            "tls": {"available": True, "listener": {"sans": ["127.0.0.1", "198.51.100.12", "::1", "ip-198-51-100-12", "localhost"],
                                                     "seconds_until_expiry": 10 ** 9},
                     "ca_bundle": {"chain_valid": True, "matches_active_leaf": True}}}}}
         ka = time.strftime("%Y-%m-%dT%H:%M:%S+00:00", time.gmtime())
@@ -987,7 +990,7 @@ class NameAgentsAreNeverRequestedBlind(unittest.TestCase):
         class Api:   # the real 5.x: the agent's own configuration cannot be read
             def call(self, method, path, *x, **k):
                 return 404, {"title": "Not Found", "detail": "404: Not Found"}
-        with mock.patch.dict(os.environ, {"FLEET_LOCAL_ADDRESSES": "198.51.100.11"}), \
+        with mock.patch.dict(os.environ, {"FLEET_LOCAL_ADDRESSES": "198.51.100.12"}), \
                 mock.patch.object(FU_6, "manager_facts", lambda api: mf), mock.patch.object(FU_6, "fleet", lambda api, *x: agents), \
                 mock.patch.object(FU_6, "repo_has", lambda *x, **k: (True, "")), mock.patch.object(FU_6, "probe_listener", lambda *x: (True, "ok", "TLSv1.3")), \
                 mock.patch.object(FU_6, "socket", types.SimpleNamespace(getaddrinfo=lambda *x: [], create_connection=None, gethostname=lambda: "n")):
@@ -1000,7 +1003,7 @@ class NameAgentsAreNeverRequestedBlind(unittest.TestCase):
 
     def test_the_line_gives_one_address_and_the_command_with_the_agent(self):
         e = self.preflight()
-        self.assertTrue(e["skip"].startswith("change its manager address to 198.51.100.11 and run again with --agents-moved 005"), e["skip"])   # the plain words
+        self.assertTrue(e["skip"].startswith("change its manager address to 198.51.100.12 and run again with --agents-moved 005"), e["skip"])   # the plain words
         self.assertNotIn(" or ip-172", e["skip"])
         self.assertLess(len(e["skip"]), 240)
 
@@ -1441,8 +1444,8 @@ class TheNameLine(unittest.TestCase):
         return prefix + FU_8.NAME_WORDS % (ip, prefix[:3], name) + "; it stays on 4.x until then"
 
     def test_under_180_for_the_lab_and_for_long_addresses_and_names(self):
-        for prefix, ip, name in (("002 (acme-w-02): ", "198.51.100.12", "mgr2.acme.lab"),
-                                 ("003 (acme-win-01): ", "198.51.100.12", "mgr2.acme.lab"),
+        for prefix, ip, name in (("002 (acme-w-02): ", "198.51.100.13", "mgr2.acme.lab"),
+                                 ("003 (acme-win-01): ", "198.51.100.13", "mgr2.acme.lab"),
                                  ("003 (acme-win-01): ", "255.255.255.255", "mgr2.acme.lab"),
                                  ("004 (acme-db-0004): ", "255.255.255.255", "manager2.acme.lab")):
             ln = self.line(prefix, ip, name)
@@ -1452,7 +1455,7 @@ class TheNameLine(unittest.TestCase):
     def test_the_gate_says_it(self):
         import subprocess
         st = {"agents": {"002": {"name": "acme-w-02", "state": "skipped",
-                                 "reason": FU_8.NAME_WORDS % ("198.51.100.12", "002", "mgr2.acme.lab")}}}
+                                 "reason": FU_8.NAME_WORDS % ("198.51.100.13", "002", "mgr2.acme.lab")}}}
         d = tempfile.mkdtemp(prefix="e20-gate-")
         self.addCleanup(shutil.rmtree, d, True)
         src = open(os.path.join(SRC, "migrate.sh")).read()
@@ -1492,7 +1495,8 @@ class NameAgentsMayBeUpgradedByHand(_Upgrade):
         h = [i for i, l in enumerate(lines) if l == "   You can also upgrade 002 by hand later, without this tool (migration guide, \"Upgrade an agent by hand\")."]
         self.assertEqual(len(h), 1, out)
         self.assertGreater(h[0], k[0], out)          # right after the agents' lines
-        self.assertTrue(all(re.match(r"^   \d{3} \(", l) for l in lines[k[0]:h[0]]), out)
+        # each agent's line, or the one line for the agents that never connected
+        self.assertTrue(all(re.match(r"^   (\d{3} \(|\d+ never connected: )", l) for l in lines[k[0]:h[0]]), out)
         self.assertEqual(sum("by hand" in l for l in lines), 1, out)
 
     def test_no_line_without_such_an_agent(self):
@@ -1922,7 +1926,8 @@ class ALargeFleetEndsWithItsVerdicts(_ScreensLab):
         self.assertNotIn("Stopped: something went wrong", out)
         self.assertIn("001 (web-01): upgraded to Wazuh 5.0.0", out)
         self.assertIn("002 (db-01): not upgraded, still on Wazuh 4.x: its installer stopped;", out)
-        self.assertIn("003 (never-01): never connected, so there is nothing to upgrade", out)
+        self.assertIn("1 never connected: nothing to upgrade; the list is in report.md", out)
+        self.assertIn("003 (never-01): never connected, so there is nothing to upgrade", open(self.home5("report.md")).read())
         self.assertIn("Agent upgrade finished: 1 of 2 agent(s) upgraded, 1 failed", out)
         log = open(os.path.join(self.home5(), "results", "agents.groups_post.log")).read()
         self.assertNotIn("STEP STOPPED", log)
@@ -2032,3 +2037,121 @@ class AnEmptyInventoryIsNotAMissingPackage(unittest.TestCase):
         f = self.facts()
         self.assertEqual((f["004"]["openssl"], f["004"]["curl"]), ("unknown", "unknown"))
         self.assertFalse([c for c in self.calls if c.startswith("/syscollector/004/")], self.calls)
+
+
+class NeverConnectedAgentsAreOneLine(_ScreensLab):
+    """QA inserted 6,000 agents that never connected beside one 4.x agent: --upgrade-agents printed 54,107 lines, each
+    such agent 9 times (preflight table twice, "[id] skipped", three lines of detail, trust audit, gate verdict, closing
+    list), and the upgraded agent's lines were lost among them; the gate counted them "left on 4.x". One line per place
+    says how many now; the full list stays in the run's log and report.md; every other agent keeps its own line."""
+    N = 6000
+
+    def setUp(self):
+        super().setUp()
+        f, _ = self.export()
+        self.import_(f)
+        self.lab.set_world(lambda w: w["v5"].__setitem__("connected", ["001"]))
+
+    def test_the_screen_stays_short_and_shows_the_upgraded_agent(self):
+        rc, out = self.lab.import_("--upgrade-agents", FAKE_NEVER_MANY=str(self.N))
+        lines = screen_lines(out)
+        self.assertLess(len(lines), 200, "\n".join(lines[:50]))
+        self.assertIn("001 (web-01): upgraded to Wazuh 5.0.0", out)
+        self.assertIn("%d never connected: nothing to upgrade; the list is in report.md" % self.N, out)
+        self.assertNotIn("020000", out)
+        self.assertNotIn("never-025999", out)
+        fin = re.search(r"Agent upgrade finished: \d+ of (\d+) agent", out)
+        self.assertTrue(fin and int(fin.group(1)) < 10, out[-1500:])
+
+    def test_the_gate_counts_them_apart_and_the_list_stays_in_the_log_and_the_report(self):
+        rc, out = self.lab.import_("--upgrade-agents", FAKE_NEVER_MANY=str(self.N))
+        gate = open(self.home5("results", "agents.gate.log")).read()
+        m = re.search(r"^gate: (\d+) agent\(s\): (\d+) upgraded with trust proven, (\d+) left on 4\.x, (\d+) never connected, ", gate, re.M)
+        self.assertTrue(m, gate[-2000:])
+        self.assertEqual(int(m.group(4)), self.N)
+        self.assertLess(int(m.group(3)), 10)
+        rep = open(self.home5("report.md")).read()
+        for i in ("020000", "025999"):
+            self.assertIn("- %s (never-%s): never connected, so there is nothing to upgrade" % (i, i), rep)
+        logs = sorted(os.listdir(self.home5("logs")))
+        log = open(self.home5("logs", logs[-1])).read()
+        self.assertIn("agent 025999 never-025999 never connected, so there is nothing to upgrade", log)
+        self.assertIn("[025999] skipped: no version on record", log)
+
+
+class NeverConnectedLinesInTheUpgradeTool(unittest.TestCase):
+    """The upgrade tool itself: with --never-log, the agents that never connected get one line in the preflight table,
+    the skipped events, the report's detail and the trust audit, and their own lines go to that file; without it, each
+    keeps its lines (as the tool run by hand)."""
+    N = 3000
+
+    def setUp(self):
+        self.d = tempfile.mkdtemp(prefix="never-")
+        self.addCleanup(shutil.rmtree, self.d, True)
+        self.log = os.path.join(self.d, "never.log")
+
+    def plan(self):
+        why = "no version on record (the agent never reported to this manager); nothing to upgrade from"
+        p = {"manager": {"hostname": "m", "version": "v5.0.0", "nodes": {}}, "target": "v5.0.0", "repo5": "r5", "repo4": "r4",
+             "dialed": {}, "problems": [], "warnings": [], "notes": [], "poll_interval": 900, "task_ttl": 3600, "sans": {},
+             "plan": {"001": {"name": "web-01", "platform": "ubuntu", "arch": "x86_64", "status": "active", "version": "v4.14.11",
+                              "steps": [{"version": "v5.0.0", "repo": "r5"}], "wave": 0, "skip": None, "warn": [], "os": {},
+                              "dialed": []}}}
+        for k in range(self.N):
+            i = "%06d" % (20000 + k)
+            p["plan"][i] = {"name": "never-" + i, "platform": "?", "arch": "?", "status": "never_connected", "version": None,
+                            "steps": [], "skip": why, "warn": [], "os": {}, "dialed": []}
+        return p
+
+    def run_(self, fn, never_log):
+        buf = io.StringIO()
+        with mock.patch.object(FU, "NEVER_LOG", never_log, create=True), contextlib.redirect_stdout(buf):
+            fn()
+        return buf.getvalue().splitlines()
+
+    def test_the_preflight_table_and_the_skipped_events(self):
+        p = self.plan()
+        out = self.run_(lambda: FU.print_preflight(p), self.log)
+        self.assertLess(len(out), 40, out[:40])
+        self.assertTrue(any(l.startswith("  001 web-01") for l in out))
+        self.assertIn("  %d never connected: nothing to upgrade; the list is in report.md" % self.N, out)
+        self.assertNotIn("020000", "\n".join(out))
+        st = {"agents": {}, "events": []}
+        out = self.run_(lambda: FU.merge_plan(st, p), self.log)
+        self.assertEqual(len(out), 1, out[:5])
+        self.assertIn("%d never connected: nothing to upgrade; the list is in report.md" % self.N, out[0])
+        self.assertEqual(st["agents"]["022999"]["state"], "skipped")
+        self.assertEqual(len([e for e in st["events"] if e["event"] == "skipped"]), self.N)    # the state keeps them
+        kept = open(self.log).read()
+        self.assertIn("  022999 never-022999", kept)
+        self.assertIn("[022999] skipped: no version on record", kept)
+
+    def test_the_report_detail_and_the_trust_audit(self):
+        st = {"agents": {}, "events": []}
+        with mock.patch.object(FU, "NEVER_LOG", self.log, create=True), contextlib.redirect_stdout(io.StringIO()):
+            FU.merge_plan(st, self.plan())
+        st["agents"]["001"].update(state="upgraded")
+        out = self.run_(lambda: FU.report(st, types.SimpleNamespace(report=None)), self.log)
+        self.assertLess(len(out), 20, out[:20])
+        self.assertTrue(any(l.startswith("001 web-01") for l in out))
+        self.assertIn("%d never connected: nothing to upgrade; the list is in report.md" % self.N, out)
+        fleet = [{"id": "001", "name": "web-01", "version": "Wazuh v5.0.0", "status": "active"}] + [
+            {"id": "%06d" % (20000 + k), "name": "never-%06d" % (20000 + k), "version": None, "status": "never_connected"}
+            for k in range(self.N)]
+
+        class Idx:
+            def tls_modes(self):
+                return {"001": {"mode": "full", "ca": "ca.pem", "dials": ["192.0.2.51"]}}
+        with mock.patch.object(FU, "INDEXER", Idx()), mock.patch.object(FU, "fleet", lambda api: fleet), \
+                mock.patch.object(FU, "manager_facts", lambda api: {"nodes": {"node01": {"tls": {"listener": {"sans": ["192.0.2.51"]}}}}}):
+            out = self.run_(lambda: FU.trust_audit(None), self.log)
+        self.assertEqual(len(out), 3, out[:5])
+        self.assertTrue(out[0].startswith("001 web-01") and "verification_mode=full" in out[0], out[0])
+        self.assertIn("%d never connected: nothing to upgrade; the list is in report.md" % self.N, out)
+        kept = open(self.log).read()
+        self.assertIn("022999 never-022999", kept)
+
+    def test_without_the_file_each_agent_keeps_its_lines(self):
+        """guard: the tool run by hand"""
+        out = self.run_(lambda: FU.print_preflight(self.plan()), None)
+        self.assertGreater(len(out), self.N)

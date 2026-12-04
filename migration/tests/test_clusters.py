@@ -207,15 +207,47 @@ class ClusterExport(_C):
 
 
 class ClusterExportWithoutConfigYml(_C):
+    """A cluster whose installation files do not name the Wazuh 4.x dashboard (Ansible, for example): its address is asked
+    before Wazuh 4.x is stopped, never after, so the dashboard check before the stop runs as anywhere."""
     LAB = {"config_yml": False}
 
-    def test_the_indexers_come_from_filebeat_and_the_unknown_dashboard_is_said(self):
-        f, out = self.export()
-        self.assertIn("indexer node(s) 192.0.2.21, 192.0.2.22; dashboard not known.", out)
-        self.assertIn("Dashboards: the dashboard's address is not known (no config.yml of the installation assistant names it): export again with "
-                      "DASHBOARD4_URL=https://ADDRESS", out)
-        f2, out = self.export(DASHBOARD4_URL="https://192.0.2.31:443")
+    def asked(self):
+        rc, out = self.lab.export("--passphrase-file", self.pf)
+        if rc == 3 and "ssh-access" in out:
+            self.lab.ssh_answer(self.lab.v4root)
+            rc, out = self.lab.export("--passphrase-file", self.pf)
+        return rc, out
+
+    def test_the_address_is_asked_before_anything_is_stopped(self):
+        rc, out = self.asked()
+        self.assertEqual(rc, 3, out)
+        self.assertIn("Where is the Wazuh 4.x dashboard?", out)
+        self.assertNotIn("systemctl stop", open(os.path.join(self.lab.v4root, "fake", "calls.log")).read())
+        self.assertEqual(self.lab.ssh_calls().count("stop4"), 0)
+        dashboard4_answer(self.lab, "192.0.2.31")
+        rc, out = self.lab.export("--passphrase-file", self.pf)
+        self.assertEqual(rc, 0, out)
         self.assertIn("Dashboards: 2 dashboard(s)", out)
+        self.assertIn("dash4-probe: https://192.0.2.31:443 answers", self.run_logs())        # the check before the stop ran
+
+    def test_skip_exports_without_them_and_says_how(self):
+        self.assertEqual(self.asked()[0], 3)
+        dashboard4_answer(self.lab, "skip")
+        rc, out = self.lab.export("--passphrase-file", self.pf)
+        self.assertEqual(rc, 0, out)
+        self.assertIn("indexer node(s) 192.0.2.21, 192.0.2.22; dashboard not known.", out)
+        self.assertIn("Dashboards: not exported, as you answered: the dashboard's address is not known (no config.yml of the "
+                      "installation assistant names it); to export them, run: sudo DASHBOARD4_URL=https://ADDRESS ", out)
+
+    def test_an_address_given_is_not_asked(self):
+        """guard"""
+        f2, out = self.export(DASHBOARD4_URL="https://192.0.2.31:443")
+        self.assertNotIn("Where is the Wazuh 4.x dashboard?", out)
+        self.assertIn("Dashboards: 2 dashboard(s)", out)
+
+    def run_logs(self):
+        home = self.lab.home(self.lab.v4root)
+        return "".join(open(os.path.join(r, x), errors="replace").read() for r, _, fs in os.walk(home) for x in fs if x.endswith(".log"))
 
 
 class OneManagerWithItsIndexerElsewhere(_C):
@@ -378,7 +410,7 @@ class ClusterImport(_C):
         out = self.import_ok(f)
         self.assertIn("dashboard not known.", out)
         self.assertIn("Dashboards: the Wazuh 5.0.0 dashboard's address is not known: run the same import again with --only "
-                      "dashboards and give its address when asked (or DASHBOARD5_URL=https://ADDRESS)", out)
+                      "dashboards and give its address when asked (or sudo DASHBOARD5_URL=https://ADDRESS ", out)
         rc, out = self.lab.import_(f, "--passphrase-file", self.pf, "--only", "dashboards")
         self.assertEqual(rc, 3, out)
         self.assertIn("Where is the Wazuh 5.0.0 dashboard?", out)
@@ -679,12 +711,12 @@ class NoKeptCopyHoldsTheClusterKey(_C):
 
 
 class CertificatePreflightPerNode(unittest.TestCase):
-    NODES = {"wazuh-1": {"ip": "198.51.100.19"}, "wazuh-2": {"ip": "198.51.100.18"}}
-    SANS = {"wazuh-1": ["198.51.100.19", "wazuh-1"], "wazuh-2": ["198.51.100.18", "wazuh-2"]}
+    NODES = {"wazuh-1": {"ip": "198.51.100.20"}, "wazuh-2": {"ip": "198.51.100.19"}}
+    SANS = {"wazuh-1": ["198.51.100.20", "wazuh-1"], "wazuh-2": ["198.51.100.19", "wazuh-2"]}
 
     def test_a_node_address_reaches_only_that_node(self):
-        self.assertEqual(FU.nodes_reached("198.51.100.19", self.NODES, resolve=False), ["wazuh-1"])
-        self.assertEqual(FU.cert_missing("198.51.100.19", self.SANS, self.NODES, resolve=False), [])
+        self.assertEqual(FU.nodes_reached("198.51.100.20", self.NODES, resolve=False), ["wazuh-1"])
+        self.assertEqual(FU.cert_missing("198.51.100.20", self.SANS, self.NODES, resolve=False), [])
 
     def test_a_balancer_name_reaches_every_node(self):
         self.assertEqual(FU.nodes_reached("lb.example", self.NODES, resolve=False), ["wazuh-1", "wazuh-2"])
@@ -703,7 +735,7 @@ class CertificatePreflightPerNode(unittest.TestCase):
         ka = time.strftime("%Y-%m-%dT%H:%M:%S+00:00", time.gmtime())
         agents = [{"id": "002", "name": "ag1", "version": "Wazuh v4.14.10", "status": "active", "lastKeepAlive": ka,
                    "os": {"platform": "ubuntu", "arch": "x86_64", "major": "24", "name": "Ubuntu", "version": "24.04"}}]
-        facts = {"002": {"dialed": ["198.51.100.19"], "openssl": "3.0.13", "curl": "8.5"}}
+        facts = {"002": {"dialed": ["198.51.100.20"], "openssl": "3.0.13", "curl": "8.5"}}
         a = types.SimpleNamespace(target="v5.0.0", poll_interval=None, wpk_repo="repo", step_wpk_repo=None, agents=None, groups=None,
                                   package_type=None, step_version=None, include_stale=False, include_disconnected=False,
                                   allow_cert_mismatch=False, listener_host="h", api="https://localhost:55000", canary_key="platform",
@@ -799,8 +831,8 @@ class EachAgentGoesToItsOwn5xManager(unittest.TestCase):
         json.dump({"pairs": {"manager5-master": "wazuh-1", "manager5-worker": "wazuh-2"}},
                   open(os.path.join(self.state, "match.json"), "w"))
         self.nodes = os.path.join(self.t, "nodes.json")
-        json.dump({"nodes": [{"name": "manager5-master", "role": "master", "address": "198.51.100.17"},
-                             {"name": "manager5-worker", "role": "worker", "address": "198.51.100.20"}]}, open(self.nodes, "w"))
+        json.dump({"nodes": [{"name": "manager5-master", "role": "master", "address": "198.51.100.18"},
+                             {"name": "manager5-worker", "role": "worker", "address": "198.51.100.21"}]}, open(self.nodes, "w"))
 
     def todo(self, mod, facts):
         p = os.path.join(self.t, "facts.json")
@@ -811,7 +843,7 @@ class EachAgentGoesToItsOwn5xManager(unittest.TestCase):
         rp = helpers.load(os.path.join(helpers.SRC, "report.py"), "report_b15", extra_path=helpers.SRC)
         out = self.todo(rp, {"002": {"name": "acme-m-01", "node4": "wazuh-1"}, "003": {"name": "acme-w-01", "node4": "wazuh-2"},
                              "004": {"name": "acme-win-01", "node4": "wazuh-2"}})
-        self.assertIn("002 to manager5-master 198.51.100.17; 003, 004 to manager5-worker 198.51.100.20", out)
+        self.assertIn("002 to manager5-master 198.51.100.18; 003, 004 to manager5-worker 198.51.100.21", out)
 
     def test_the_count_and_the_list_agree(self):
         """The To-do said "Point the 3 agents not connected yet" and listed 4: one was already connected."""
@@ -822,14 +854,14 @@ class EachAgentGoesToItsOwn5xManager(unittest.TestCase):
                              "003": {"name": "acme-w-01", "node4": "wazuh-2", "status": "active"},
                              "004": {"name": "acme-win-01", "node4": "wazuh-2", "status": "active"},
                              "005": {"name": "acme-p-01", "node4": "wazuh-2", "status": "active"}})
-        self.assertIn("Point the 3 agents not connected yet to their Wazuh 5.0.0 manager: 002 to manager5-master 198.51.100.17; "
-                      "003, 004 to manager5-worker 198.51.100.20, then run:", out)
+        self.assertIn("Point the 3 agents not connected yet to their Wazuh 5.0.0 manager: 002 to manager5-master 198.51.100.18; "
+                      "003, 004 to manager5-worker 198.51.100.21, then run:", out)
         self.assertNotIn("005", out)
 
     def test_an_older_file_says_which_manager_took_which_place(self):
         rp = helpers.load(os.path.join(helpers.SRC, "report.py"), "report_b15b", extra_path=helpers.SRC)
         out = self.todo(rp, {"002": {"name": "acme-m-01"}, "003": {"name": "acme-w-01"}})
-        self.assertIn("wazuh-1's agents to manager5-master 198.51.100.17; wazuh-2's agents to manager5-worker 198.51.100.20", out)
+        self.assertIn("wazuh-1's agents to manager5-master 198.51.100.18; wazuh-2's agents to manager5-worker 198.51.100.21", out)
 
     def test_the_export_reads_each_agents_4x_manager(self):
         t = open(os.path.join(helpers.SRC, "fleet-facts-4x.py")).read()
@@ -943,7 +975,16 @@ class ClusterExportWithoutInstallFiles(_C):
     NO_TAR = {"V4_INSTALL_FILES_TAR": ""}     # the lab names the file's place, as a person who sets it does: not here
 
     def export(self, *args, **env):
-        return super().export(*args, **dict(self.NO_TAR, **env))
+        env = dict(self.NO_TAR, **env)
+        rc, out = self.lab.export("--passphrase-file", self.pf, *args, **env)
+        if rc == 3 and "ssh-access" in out:
+            self.lab.ssh_answer(self.lab.v4root)
+            rc, out = self.lab.export("--passphrase-file", self.pf, *args, **env)
+        if rc == 3 and "Where is the Wazuh 4.x dashboard?" in out:      # no config.yml names it: asked before the stop
+            dashboard4_answer(self.lab, "192.0.2.31")
+            return super().export(*args, **env)
+        self.assertEqual(rc, 0, out)
+        return self.lab.export_file(out), out
 
     def test_the_export_needs_no_install_files(self):
         f, out = self.export()
@@ -967,6 +1008,16 @@ class ClusterExportWithoutInstallFiles(_C):
         self.assertIn("ssh-access", out)
         self.assertNotIn("wazuh-install-files.tar", out)
         self.assertEqual(json.load(open(dec)).get("inputs") or [], [])
+
+
+def dashboard4_answer(lab, address):
+    """The Wazuh 4.x dashboard's address answered in the export's decisions file."""
+    dec = os.path.join(lab.home(lab.v4root), "export-decisions.json")
+    d = json.load(open(dec))
+    for e in d.get("dashboard-address") or []:
+        if e.get("id") == "dashboard4":
+            e["address"] = address
+    json.dump(d, open(dec, "w"))
 
 
 def dashboard_answer(lab, address):
@@ -1008,6 +1059,41 @@ class TheDashboardOnItsOwnHost(_C):
         self.assertEqual(open(os.path.join(self.lab.home(self.lab.v5root), "import", "dashboard5-url")).read().strip(), "https://198.51.100.99:443")
 
 
+class TheDashboardTheNodeListNamesIsUsed(_C):
+    """Experience Quality: on a cluster the Wazuh 5.0.0 dashboard's address was asked although the import's own node list
+    (the installation files' config.yml on this master) names it. When DASHBOARD5_URL is not set, that dashboard is used
+    before any question, even when it does not answer yet."""
+
+    def v5_install_files(self, dash):
+        wif = os.path.join(self.lab.tmp, "wif5", "wazuh-install-files")
+        os.makedirs(wif, exist_ok=True)
+        open(os.path.join(wif, "config.yml"), "w").write(
+            "nodes:\n  indexer:\n    - name: idx-5a\n      ip: \"198.51.100.21\"\n  dashboard:\n    - name: dash-5\n      ip: \"%s\"\n" % dash)
+        tar = os.path.join(self.lab.v5root, "root", "wazuh-install-files.tar")
+        subprocess.run(["tar", "-cf", tar, "-C", os.path.dirname(wif), "wazuh-install-files"], check=True)
+
+    def test_the_named_dashboard_is_used_without_a_question(self):
+        f, _ = self.export()
+        self.lab.world_set("v5", "dashboard_addr", "198.51.100.99")       # answers only there: the named one does not yet
+        self.v5_install_files("198.51.100.77")
+        out = self.import_ok(f)
+        self.assertNotIn("Where is the Wazuh 5.0.0 dashboard?", out)
+        kept = os.path.join(self.lab.home(self.lab.v5root), "import", "dashboard5-url")
+        self.assertEqual(open(kept).read().strip(), "https://198.51.100.77:443")
+        home = self.lab.home(self.lab.v5root)
+        logs = "".join(open(os.path.join(r, x), errors="replace").read() for r, _, fs in os.walk(home) for x in fs if x.endswith(".log"))
+        self.assertIn("the Wazuh 5.0.0 dashboard: https://198.51.100.77:443, named by this import's node list", logs)
+
+    def test_a_named_dashboard_that_answers_is_used(self):
+        """guard"""
+        f, _ = self.export()
+        self.lab.world_set("v5", "dashboard_addr", "198.51.100.77")
+        self.v5_install_files("198.51.100.77")
+        out = self.import_ok(f)
+        self.assertNotIn("Where is the Wazuh 5.0.0 dashboard?", out)
+        self.assertIn("Dashboards: 2 dashboard(s)", out)
+
+
 class TheNameIsCheckedOnTheAgentsOwnNode(unittest.TestCase):
     """Ansible, one name per manager host (agent_san): 001 dials wazuh-manager.acme.lab (the master), 002
     wazuh-worker.acme.lab (the worker), each name in its own node's certificate, and only the agents resolve them (their
@@ -1015,7 +1101,7 @@ class TheNameIsCheckedOnTheAgentsOwnNode(unittest.TestCase):
     and the To do sent 001 to the worker's address and 002 to the master's, the opposite of the import's own To do. The
     node an agent uses is the one the import paired with its 4.x manager (fleet facts "node5"); when the tool cannot
     tell, it says the master must resolve the name and gives no node's address."""
-    NODES = {"master-5": {"ip": "198.51.100.14"}, "worker-5": {"ip": "198.51.100.13"}}
+    NODES = {"master-5": {"ip": "198.51.100.15"}, "worker-5": {"ip": "198.51.100.14"}}
     SANS = {"master-5": ["wazuh-manager.acme.lab"], "worker-5": ["wazuh-worker.acme.lab"]}
 
     def preflight(self, mod, facts, moved=None):
@@ -1068,7 +1154,7 @@ class TheNameIsCheckedOnTheAgentsOwnNode(unittest.TestCase):
 
     def test_a_name_the_master_resolves_to_its_node_needs_nothing_more(self):
         facts = {i: {k: v for k, v in f.items() if k != "node5"} for i, f in self.FACTS.items()}
-        res = {"wazuh-manager.acme.lab": [(0, 0, 0, "", ("198.51.100.14", 0))], "wazuh-worker.acme.lab": [(0, 0, 0, "", ("198.51.100.13", 0))]}
+        res = {"wazuh-manager.acme.lab": [(0, 0, 0, "", ("198.51.100.15", 0))], "wazuh-worker.acme.lab": [(0, 0, 0, "", ("198.51.100.14", 0))]}
         FU._RESOLVED.clear()
         with mock.patch.object(FU, "_resolve", lambda n: frozenset(x[4][0] for x in res.get(n, []))):
             self.assertEqual(FU.nodes_reached("wazuh-worker.acme.lab", self.NODES), ["worker-5"])
