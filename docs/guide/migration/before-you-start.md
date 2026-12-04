@@ -3,6 +3,17 @@
 Read this page before the export. It lists what each machine needs, how to get the tool, and the choices to make first.
 Check first that the tool covers your deployment: see [Deployment types](./deployments.md).
 
+## How your agents will reach Wazuh 5.0.0
+
+Your agents send to the manager address in their own `ossec.conf`. Wazuh 4.x cannot change it from the manager (the
+shared `agent.conf` only takes `force_reconnect_interval` in `<client>`), so this step is yours. Choose one now:
+
+- **The same machine.** Nothing to do: the address stays.
+- **A new machine, keeping the address the agents use.** Move the DNS name, the Elastic IP, the NAT rule or the load
+  balancer target to the new machine after the import. Nothing changes on the agents.
+- **A new machine with a new address.** Each agent's `ossec.conf` is changed and the agent restarted, by hand or with
+  your own tools. See [Point your agents to Wazuh 5.0.0](upgrade-agents.md#point-your-agents-to-wazuh-500).
+
 ## What you need
 
 The versions: any Wazuh 4.14.x on the Wazuh 4.x machine (tested on 4.14.0 to 4.14.11), and Wazuh 5.0.0 on the new one.
@@ -109,8 +120,8 @@ The tool is one file, `wazuh-migrate.sh`. Get it in one of these ways:
 You need the same file on the Wazuh 4.x machine and on the Wazuh 5.0.0 machine. Put it, with its checksum file, in a
 folder of root, for example `/root`.
 
-On the Wazuh AMI you log in as `wazuh-user`, who cannot open `/root`. Put both files in `/home/wazuh-user`, and run the
-commands below there, with `sudo` where they have it.
+On the Wazuh AMI you log in as `wazuh-user`, who cannot open `/root`. Put both files in `/home/wazuh-user`, and use
+that folder in place of `/root` in the commands below.
 
 A new Wazuh 5.0.0 AMI answers SSH only about six minutes after it starts. Until then, SSH says "Connection refused".
 
@@ -118,22 +129,22 @@ A new Wazuh 5.0.0 AMI answers SSH only about six minutes after it starts. Until 
 
 First, before you run the file in any way (`--version` included), check it against the checksum published with it.
 The checksum file holds the checksum first, then the place the build wrote the file; this command compares the
-checksum only, with the file's name on this machine:
+checksum only, with the file's name on this machine. As your user, with `sudo` (only root can open `/root`):
 
 ```
-F=wazuh-migrate-<version>-<revision>.sh
-echo "$(cut -d' ' -f1 "$F.sha512")  $F" | sha512sum -c -
+F=/root/wazuh-migrate-<version>-<revision>.sh
+echo "$(sudo cut -d' ' -f1 "$F.sha512")  $F" | sudo sha512sum -c -
 ```
 
-It must say `wazuh-migrate-<version>-<revision>.sh: OK`. If it says `FAILED`, do not run the file: get it again. This
+It must say `/root/wazuh-migrate-<version>-<revision>.sh: OK`. If it says `FAILED`, do not run the file: get it again. This
 is the check that the file is the one that was published, launcher lines included. Get the checksum from the same
 place as the file, not from a copy someone sent you. A file you built yourself has no published checksum.
 
 Once it says `OK`, give the file the name this guide uses, and let only root run it:
 
 ```
-sudo mv "$F" wazuh-migrate.sh
-sudo chmod 700 wazuh-migrate.sh
+sudo mv "$F" /root/wazuh-migrate.sh
+sudo chmod 700 /root/wazuh-migrate.sh
 ```
 
 A file you built yourself already has that name: run only the second command.
@@ -141,7 +152,7 @@ A file you built yourself already has that name: run only the second command.
 Then two commands check the file itself. Neither changes anything.
 
 ```
-sudo ./wazuh-migrate.sh --version
+sudo /root/wazuh-migrate.sh --version
 ```
 
 It shows the tool's fingerprint, the version and commit of the ruleset tool it carries, and the identity tool it
@@ -158,7 +169,7 @@ tool, for testing: do not use it for your migration (see
 [Build the migration tool](../../dev/migration/build.md#where-the-ruleset-tool-comes-from)).
 
 ```
-sudo ./wazuh-migrate.sh --self-test
+sudo /root/wazuh-migrate.sh --self-test
 ```
 
 It checks that the file is not damaged or cut short: the tool it carries against the checksum and fingerprints written
@@ -166,6 +177,9 @@ in the same file, and that every script in it can be read. It cannot tell a file
 those values: that is what the published checksum above is for. The last line is `self-test passed`. If it says
 `self-test FAILED`, or that the file "is damaged or incomplete", get the file again and check it against its published
 checksum.
+
+The next pages run the tool from its folder, as `sudo ./wazuh-migrate.sh`. For `/root`, open a root shell there first
+(`sudo -i` starts in `/root`), or give the full path instead: `sudo /root/wazuh-migrate.sh export`.
 
 ## Choose where Wazuh 5.0.0 goes
 
@@ -176,7 +190,7 @@ settings and Server API users would replace one another).
 - **New machines.** Wazuh 4.x stays on its machines. You can start it again after the export, and export again just
   before you switch it off (see [Export again before you switch Wazuh 4.x off](export-again.md)). Plan how the agents
   will reach the new machines: moving the name or address they already use spares them a restart (see
-  [Point your agents to Wazuh 5.0.0](import.md#point-your-agents-to-wazuh-500)).
+  [How your agents will reach Wazuh 5.0.0](#how-your-agents-will-reach-wazuh-500)).
 - **The same machine.** You export, remove Wazuh 4.x, install Wazuh 5.0.0 and import. The export file is then your only
   copy of the 4.x data. Read [Install Wazuh 5.0.0](install-5x.md) before the export: it lists what to copy off the
   machine first.
@@ -192,5 +206,5 @@ export.
 ## Choose a passphrase
 
 The export file holds your agents' keys and password hashes, so it is encrypted. Choose a passphrase of at least 12
-characters (a few words work well) and keep it safe: nobody can open the file without it, you included. See
+characters (a few words work well): that is the only rule, and the export says it before you type it. Keep it safe: nobody can open the file without it, you included. See
 [Troubleshooting and exit codes](troubleshooting.md#the-passphrase-and-the-file) for how the tool keeps it.

@@ -1522,18 +1522,20 @@ class TheImagesOwnAgentStepsAside(_Lab):
 
 class ABareFileNameIsFound(_Lab):
     """The export writes the file to /root and printed "import <bare name>"; run from the folder where the tool is (a sudo
-    user's home), the import refused "... is not a file". The export prints the file's whole place now, and a bare name
-    from another folder is said with the place the export wrote it to."""
+    user's home), the import refused "... is not a file". J1 (manual test: "what if they move it to another
+    folder"): the export prints the bare name, to run in the folder the file was copied to; the import finds a bare name
+    that is not there in /root or a user's home, and says where it found it."""
 
-    def test_the_import_names_where_the_file_is(self):
+    def test_the_import_finds_the_file_and_says_where(self):
         f, out = self.export()
-        self.assertIn("import %s" % f, out)
+        self.assertIn("import %s" % os.path.basename(f), out)
+        self.assertNotIn("import %s" % f, out)
         here = os.path.join(self.lab.v5root, "root", os.path.basename(f))      # the same machine: the file in /root
         shutil.copy(f, here)
-        rc, out = self.lab.import_(os.path.basename(f), "--passphrase-file", self.pf)
-        self.assertEqual(rc, 2, out)
-        self.assertIn("%s is not in this folder; the export wrote it to %s: sudo " % (os.path.basename(f), os.path.dirname(here)), out)
-        self.assertIn("import %s" % here, out)
+        rc, out = self.lab.import_(os.path.basename(f), "--passphrase-file", self.pf, **DEFAULT)
+        self.assertEqual(rc, 0, out)
+        self.assertIn("%s is not in this folder: importing %s" % (os.path.basename(f), here), out)
+        self.assertIn("Import finished", out)
 
 
 class TheImagesOwnAgentWaitsWithoutTheVariable(_Lab):
@@ -1852,11 +1854,13 @@ class TheKeptDashboardsAreNamedNotCounted(_Lab):
         rc, out = self.import_(f, NX_QUIET="1")
         self.assertEqual(rc, 0, out)
         self.assertRegex(out, r"(?m)^  Dashboards +done \(1\)$")
+        self.assertRegex(out, r"(?m)^  \d\. 1 of your dashboards, visualizations or saved searches were not loaded \(report\.md, "
+                              r"item \d\)$")                                                    # J1: the short screen
+        rep = open(os.path.join(self.lab.home(self.lab.v5root), "import", "report.md")).read()
         self.assertIn("1 of your dashboards, visualizations or saved searches were not loaded: they exist on Wazuh 5.0.0 and were "
                       "left as they are there: visualization/v-1 (Top): made on Wazuh 5.0.0, not by this tool. To load the Wazuh "
                       "4.x copy of one, delete it on Wazuh 5.0.0 (Dashboards Management > Saved objects), then run the same "
-                      "import again with --only dashboards.", out)
-        rep = open(os.path.join(self.lab.home(self.lab.v5root), "import", "report.md")).read()
+                      "import again with --only dashboards.", rep)
         self.assertIn("1 dashboard(s), visualization(s) and saved search(es); 1 not loaded, left as they are on Wazuh 5.0.0 (To do "
                       "later names them)", rep)
 
@@ -2531,3 +2535,85 @@ class TheIdentityStagesNewFilesAreRootOnly(unittest.TestCase):
             self.assertEqual(os.stat(p).st_mode & 0o777, 0o600)
         finally:
             os.umask(old)
+
+
+class TheImportFindsTheExportFile(unittest.TestCase):
+    """J1 (manual test): "sudo ./wazuh-migrate.sh import /root/wazuh-export-...tar.gz.gpg, what if they move it to another
+    folder". Without a file (or with a bare name not in this folder) the import looks in this folder, /root and each
+    user's home: one found is taken and said; several are listed newest first and asked by number in a terminal (without
+    one: listed, exit 3); none: the places looked in. Links and names with control characters are passed over."""
+
+    def setUp(self):
+        self.EF = helpers.load(os.path.join(SRC, "export_file.py"), "j1_export_file", extra_path=SRC)
+        self.r = tempfile.mkdtemp(prefix="j1-find-")
+        self.addCleanup(shutil.rmtree, self.r, True)
+        self.cwd = os.path.join(self.r, "work")
+        for d in (self.cwd, os.path.join(self.r, "root"), os.path.join(self.r, "home", "ubuntu"), os.path.join(self.r, "home", "ana")):
+            os.makedirs(d)
+        old = os.getcwd()
+        os.chdir(self.cwd)
+        self.addCleanup(os.chdir, old)
+        p = mock.patch.dict(os.environ, {"WM_ROOT": self.r})
+        p.start()
+        self.addCleanup(p.stop)
+
+    def put(self, folder, name, age=0):
+        p = os.path.join(self.r, folder, name)
+        open(p, "w").write("x")
+        t = time.time() - age
+        os.utime(p, (t, t))
+        return p
+
+    def find(self, *args):
+        out = io.StringIO()
+        with mock.patch("sys.stdout", out):
+            rc = self.EF.main(["find-export"] + list(args))
+        return rc, out.getvalue()
+
+    def test_one_file_in_a_home_is_taken(self):
+        p = self.put("home/ubuntu", "wazuh-export-aio-20261204-114301.tar.gz.gpg")
+        self.assertEqual(self.find(), (0, p + "\n"))
+
+    def test_a_bare_name_is_looked_for_by_its_name(self):
+        self.put("home/ubuntu", "wazuh-export-aio-20261204-114301.tar.gz.gpg")
+        p = self.put("root", "wazuh-export-aio-20261205-090000.tar.gz.gpg")
+        self.assertEqual(self.find("--name", "wazuh-export-aio-20261205-090000.tar.gz.gpg"), (0, p + "\n"))
+
+    def test_several_are_listed_newest_first(self):
+        old = self.put("home/ana", "wazuh-export-aio-20261201-100000.tar.gz.gpg", age=7200)
+        new = self.put("work", "wazuh-export-aio-20261204-114301.tar.gz.gpg", age=60)
+        rc, out = self.find()
+        self.assertEqual(rc, 3)
+        lines = out.splitlines()
+        self.assertTrue(lines[0].startswith("  1. %s (" % new), lines)
+        self.assertTrue(lines[1].startswith("  2. %s (" % old), lines)
+
+    def test_none_says_where_it_looked(self):
+        rc, out = self.find()
+        self.assertEqual(rc, 1)
+        self.assertIn("this folder (%s), %s/root and the users' homes (%s/home/*)" % (self.cwd, self.r, self.r), out)
+
+    def test_links_and_odd_names_are_passed_over(self):
+        target = self.put("root", "secret.txt")
+        os.symlink(target, os.path.join(self.r, "home", "ana", "wazuh-export-aio-20261204-114301.tar.gz.gpg"))
+        self.put("home/ubuntu", "wazuh-export-aio\n-20261204.tar.gz.gpg")
+        self.assertEqual(self.find()[0], 1)
+
+    def test_the_import_runs_without_a_file(self):
+        m = open(os.path.join(SRC, "migrate.sh")).read()
+        self.assertIn("  im_find_file\n", m[m.index("cmd_import() {"):])
+        self.assertNotIn('refuse "give the export file', m)
+
+
+class TheImportWithoutAFileTakesTheOneFound(_Lab):
+    """The whole run: the export's file copied into a user's home on Wazuh 5.0.0, `import` with no file."""
+
+    def test_it_imports_the_file_found(self):
+        f, _ = self.export()
+        home = os.path.join(self.lab.v5root, "home", "ubuntu")
+        os.makedirs(home)
+        shutil.copy(f, home)
+        rc, out = self.lab.import_("--passphrase-file", self.pf, **DEFAULT)
+        self.assertEqual(rc, 0, out)
+        self.assertIn("Importing the export file found here: %s" % os.path.join(home, os.path.basename(f)), out)
+        self.assertIn("Import finished", out)

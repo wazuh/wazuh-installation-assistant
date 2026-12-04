@@ -40,8 +40,8 @@ class InPlaceCodeIsGone(unittest.TestCase):
         self.assertIn("unknown command back: use export or import", p.stdout.decode())
         p = subprocess.run(["bash", os.path.join(SRC, "migrate.sh"), "--help"], stdout=subprocess.PIPE, timeout=60)
         h = p.stdout.decode()
-        for x in ("export [--only PARTS] [-o FILE] [--passphrase-file FILE]", "import FILE [--only PARTS]", "import --upgrade-agents",
-                  "agents users settings ruleset dashboards alerts archives"):
+        for x in ("export [OPTIONS]", "import [FILE] [OPTIONS]", "import --upgrade-agents",
+                  "agents,users,settings,ruleset,dashboards,alerts,archives"):
             self.assertIn(x, h)
         p = subprocess.run(["bash", os.path.join(SRC, "migrate.sh"), "--version"], stdout=subprocess.PIPE, timeout=60)
         self.assertRegex(p.stdout.decode(), r"wazuh-migrate [0-9a-f]{16} \(tool fingerprint, LC_ALL=C form\)\nexport format 1 \(all-in-one\) and 2 \(cluster\);")

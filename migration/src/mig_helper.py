@@ -1013,10 +1013,12 @@ SECRET_TAG = re.compile(r"pass|secret|token|key|auth|cred|hook", re.I)
 def conf_mask(conf):
     """conf-mask OSSEC_CONF: in a working copy of ossec.conf, the text of every element whose tag names a secret (the
     cluster <key>, an integration's <hook_url> and <api_key>, a password) written as *** (the ruleset tool masks the same
-    tags in what it writes): the copy holds no secret of the 4.x manager, and the rules and levels it is made for stay."""
+    tags in what it writes), and the text of every <command> too (a localfile's or a command wodle's command line can
+    hold a password; the reports do not write them either): the copy holds no secret of the 4.x manager, and the rules
+    and levels it is made for stay."""
     text = open(conf, encoding="utf-8", errors="surrogateescape").read()
     new = re.sub(r"<([A-Za-z_][\w.-]*)((?:\s[^<>]*)?)>([^<]*)</\1\s*>",
-                 lambda m: "<%s%s>***</%s>" % (m.group(1), m.group(2), m.group(1)) if SECRET_TAG.search(m.group(1)) and m.group(3).strip() else m.group(0), text)
+                 lambda m: "<%s%s>***</%s>" % (m.group(1), m.group(2), m.group(1)) if (SECRET_TAG.search(m.group(1)) or m.group(1) == "command") and m.group(3).strip() else m.group(0), text)
     fd, tmp = excl_tmp(conf)
     with os.fdopen(fd, "w", encoding="utf-8", errors="surrogateescape") as f:
         f.write(new)

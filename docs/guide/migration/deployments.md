@@ -38,18 +38,19 @@ one, the run stops at once, says which, and nothing is changed.
    passwords of the indexer user `admin` and of the Server API user `wazuh`. Unless you changed them, both are the
    machine's EC2 instance ID with its first letter in capitals: `I-` and the rest of the ID, where the ID is `i-` and
    the rest.
-3. **Copy the file to the new machine.** The export wrote it to `/root` and prints its whole place. As the image's
-   user (`wazuh-user`), give yourself a copy with the file's whole name, then copy it with `scp`:
+3. **Copy the file to the new machine.** The export writes it in the home of the image's user (`wazuh-user`, who ran
+   `sudo`), owned by that user, and prints the copy command with the file's name. Only `NEW-HOST`, the address of the
+   Wazuh 5.0.0 AMI, is left to fill in. For example:
 
    ```
-   sudo install -m 600 -o wazuh-user /root/wazuh-export-<machine>-<time>.tar.gz.gpg ~wazuh-user/
+   scp /home/wazuh-user/wazuh-export-ip-198-51-100-10-20261130-102355.tar.gz.gpg wazuh-user@NEW-HOST:
    ```
 
-4. **Import, on the Wazuh 5.0.0 AMI**, with the place of the file (for a nightly or pre-release Wazuh 5.0.0, step 7
-   first):
+4. **Import, on the Wazuh 5.0.0 AMI**, in `/home/wazuh-user`, with the command the export printed (for a nightly or
+   pre-release Wazuh 5.0.0, step 7 first):
 
    ```
-   sudo ./wazuh-migrate.sh import ~/wazuh-export-<machine>-<time>.tar.gz.gpg
+   sudo ./wazuh-migrate.sh import wazuh-export-ip-198-51-100-10-20261130-102355.tar.gz.gpg
    ```
 
    The Wazuh 5.0.0 AMI enrolls an agent of its own as ID `001`, an ID your agents need. The import moves it out of the
@@ -81,7 +82,7 @@ with steps 2 and 3 above for the export and the copy, and:
   `curl -sO https://packages.wazuh.com/4.14/wazuh-install.sh`.
 - After you install Wazuh 5.0.0, switch off the 4.x image's heap service, or it doubles the Wazuh indexer's memory at
   the next restart of the machine: `sudo systemctl disable updateIndexerHeap.service`.
-- Import with the file's place in `/root`: `sudo ./wazuh-migrate.sh import /root/wazuh-export-<machine>-<time>.tar.gz.gpg`.
+- Import in `/home/wazuh-user`, where the export wrote the file, with the command the export printed.
 - If your agents use the Elastic IP or a public name, add it to the certificate before `--upgrade-agents` (step 6).
 
 **The OVA.** The steps are the same as for the AMI, with these differences:

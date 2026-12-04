@@ -38,34 +38,35 @@ Wazuh 4.x stays on its host. The export stops only its Wazuh manager and Filebea
     connect to it (all of it on Linux, part of it on Windows). See [Export from Wazuh 4.x](./export.md).
 
 4. **Copy the file to the new host**. It holds your agents' keys: handle it like a password. The export writes it in
-   `/root`, and only root can read it, so first give your user a copy on the 4.x host. Write the file's whole name, as
-   the export printed it, and replace `<your user>` and `NEW-HOST`:
+   the home of the user who ran `sudo` (only that user and root can read it), and its last lines give the copy command
+   with the file's name and your user filled in. Only `NEW-HOST`, the address of your Wazuh 5.0.0 machine, is left.
+   For example, as the user `ubuntu` on the 4.x host:
 
     ```bash
-    sudo install -m 600 -o <your user> /root/wazuh-export-<machine>-<time>.tar.gz.gpg ~<your user>/
-    scp ~<your user>/wazuh-export-<machine>-<time>.tar.gz.gpg <your user>@NEW-HOST:
-    rm ~<your user>/wazuh-export-<machine>-<time>.tar.gz.gpg
+    scp /home/ubuntu/wazuh-export-wazuh-aio-20261130-102355.tar.gz.gpg ubuntu@NEW-HOST:
     ```
 
-   On the new host the file is then in your user's home; the import takes it from there. Delete that copy once the
-   migration is checked. See also [Install Wazuh 5.0.0](./install-5x.md#on-the-same-machine).
+   On the new host the file is then in your user's home. Delete both copies once the migration is checked. See also
+   [Install Wazuh 5.0.0](./install-5x.md#on-the-same-machine).
 
-5. **Import, on the new host.**
+5. **Import, on the new host**, in the folder you copied the file to. The export printed this command with your file's
+   name:
 
     ```bash
-    sudo ./wazuh-migrate.sh import wazuh-export-<machine>-<time>.tar.gz.gpg
+    sudo ./wazuh-migrate.sh import wazuh-export-wazuh-aio-20261130-102355.tar.gz.gpg
     ```
 
-    It asks the passphrase, loads every part, registers the agents last and ends with a "To do later" list. See
+    Without a file name, the import takes the export file it finds in that folder, in `/root` or in a user's home. It
+    asks the passphrase, loads every part, registers the agents last and ends with a "To do later" list. See
     [Import into Wazuh 5.0.0](./import.md).
 
 6. **Point the agents to the new host.** Move the DNS name or the address the agents use to the new host: they
-   reconnect by themselves, without a restart. Editing `<client><server><address>` in the `ossec.conf` of each agent
-   works too, but the agent restart it needs drops the events the agent kept. Either way, each agent reloads its
-   settings once on its first connection, and can lose the events it kept then (see
-   [The agents come in last](./import.md#the-agents-come-in-last)). Do not remove `client.keys`
-   on the agents: each agent connects on port `1514` with its key, without enrolling again. See
-   [Point your agents to Wazuh 5.0.0](./import.md#point-your-agents-to-wazuh-500).
+   reconnect by themselves, without a restart. Or change `<client><server><address>` in the `ossec.conf` of each agent
+   and restart it, which drops the events the agent kept. Either way, each agent reloads its settings once on its first
+   connection, and can lose the events it kept then (see
+   [The agents come in last](./import.md#the-agents-come-in-last)). The file, the line and the restart on Linux,
+   Windows and macOS are in [Point your agents to Wazuh 5.0.0](./upgrade-agents.md#point-your-agents-to-wazuh-500);
+   the import's report has the same with your addresses filled in.
 
 7. **Upgrade the agents**, once they show as connected and you no longer need the rollback:
 
@@ -85,8 +86,7 @@ Wazuh 4.x stays on its host. The export stops only its Wazuh manager and Filebea
 
 8. **Do what the "To do later" list says.** See [After the migration](#after-the-migration).
 
-If Wazuh 4.x has to run while you install and import, start it again with the command the export gives
-(`sudo systemctl enable --now wazuh-manager filebeat`), and export again just before you switch. See
+If Wazuh 4.x has to run while you install and import, see
 [Export again before you switch Wazuh 4.x off](./export-again.md).
 
 To roll back, stop the Wazuh manager 5.0.0, start the 4.x one again with `sudo systemctl enable --now wazuh-manager filebeat`,
@@ -137,10 +137,11 @@ On the same host, 4.x is removed before Wazuh 5.0.0 is installed. Before you cho
    registers them, and they cannot enroll again with a new ID (see
    [Install Wazuh 5.0.0](./install-5x.md#on-the-same-machine)).
 
-6. **Import.** Copy the file back if you moved it, then give its place (the export wrote it to `/root`):
+6. **Import.** Copy the file back if you moved it, then run the import in its folder, with the command the export
+   printed (without a file name, the import finds it in that folder, in `/root` or in a user's home):
 
     ```bash
-    sudo ./wazuh-migrate.sh import /root/wazuh-export-<machine>-<time>.tar.gz.gpg
+    sudo ./wazuh-migrate.sh import wazuh-export-wazuh-aio-20261130-102355.tar.gz.gpg
     ```
 
     The agents connect again on port `1514` with their keys, without enrolling again: their address did not change.

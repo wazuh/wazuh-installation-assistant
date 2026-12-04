@@ -155,6 +155,10 @@ After an export or an import, whether it finished or failed:
 - **The import refuses to start and says that the agent upgrade is running**: a `--upgrade-agents` run is still
   waiting for agents. Let it end, or stop it with Ctrl-C.
 - **Agents show as disconnected after the import**: point the address they use to Wazuh 5.0.0 (see
-  [Import into Wazuh 5.0.0](import.md#point-your-agents-to-wazuh-500)).
+  [Point your agents to Wazuh 5.0.0](upgrade-agents.md#point-your-agents-to-wazuh-500)).
+- **The import says it found no export file, or several**: give the file with its folder,
+  `sudo ./wazuh-migrate.sh import /home/ubuntu/wazuh-export-wazuh-aio-20261130-102355.tar.gz.gpg`. Without a file name
+  it looks in the folder it runs in, in `/root` and in the users' homes; in a terminal it asks which of several files to
+  take, newest first.
 - **An agent that uses a name is not upgraded**: see
   [Agents that reach the manager by a name](upgrade-agents.md#agents-that-reach-the-manager-by-a-name).

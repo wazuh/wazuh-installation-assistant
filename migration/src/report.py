@@ -870,13 +870,19 @@ def old_machines_todo(fmt, here):
     many = len(names) > 1
     who = (", ".join(names[:-1]) + " and " + names[-1]) if many else names[0]
     return ["Wazuh 4.x on %s (the machine%s the file was exported from) stays as the export left it: the manager%s and Filebeat "
-            "stopped and disabled, the indexer, the dashboard and the data still there. Once Wazuh 5.0.0 works as you want, "
+            "stopped and disabled (unless you started them again), the indexer, the dashboard and the data still there. Once Wazuh 5.0.0 works as you want, "
             "remove Wazuh 4.x from %s, or retire %s; until then %s your way back." % (
                 who, "s" if many else "", "s" if many else "", "them" if many else "it", "them" if many else "the machine",
                 "they are" if many else "it is")]
 
 
+# what the "Point your agents to Wazuh 5.0.0" section of report.md fills in (agents_todo sets it): the addresses the agents
+# use now, the address(es) to give them, the agents to name with --agents-moved, the commands
+POINT = {}
+
+
 def agents_todo(cmd, cluster, nodes_file, ip, state, facts_path, here=(), cert=None):
+    POINT.clear()
     now = jload(os.path.join(state, "agents.now"))
     alt, repointed = "", []     # the other way to point them, with its own command; a cluster's agents to name
     facts = (jload(facts_path, {}) or {}).get("agents", {})
@@ -915,6 +921,11 @@ def agents_todo(cmd, cluster, nodes_file, ip, state, facts_path, here=(), cert=N
                 ip_words or "this machine's address", cmd, ",".join(moved))
     up = "sudo %s import --upgrade-agents" % cmd
     point_up = "%s --agents-moved %s" % (up, ",".join(repointed)) if cluster and repointed else up
+    old4 = sorted({str(d) for i in pending for d in (facts.get(i) or {}).get("dialed") or [] if is_plain_address(d)})
+    POINT.update(old=old4, new=("" if cluster else ip_words), where=where, up=up, cluster=cluster,
+                 moved=",".join(sorted(i for i in pending if re.match(r"^\d+$", str(i)) and (
+                     not (facts.get(i) or {}).get("dialed") or set(map(str, facts[i]["dialed"])) - set(own) - set(here))))
+                 if not cluster else ",".join(repointed))
     out = []
     same = not cluster and same_address([i for i in pending if (facts.get(i) or {}).get("status") == "active"] if now is None
                                         else pending, facts, here)
@@ -1050,7 +1061,180 @@ TODO_GROUPS = ("agents.notloaded", "parts.notloaded", "users", "alerts.roles", "
                "alerts.left", "archives.left", "settings.agent000", "agents", "oldhosts")
 
 
+def is_plain_address(x):
+    """An address as the tool prints it in a command or a file line: an IP address or a host name of letters, digits,
+    dots, hyphens and underscores (the agents' own reports are checked where they enter; this keeps the report's lines
+    to the same set)."""
+    x = str(x or "")
+    return bool(x) and len(x) <= 253 and (is_address(x) or bool(re.match(r"^[A-Za-z0-9][A-Za-z0-9._-]*$", x)))
+
+
+POINT_GUIDE = "migration guide, \"Point your agents to Wazuh 5.0.0\""
+
+
+def point_section(cmd, fmt=None):
+    """report.md's "Point your agents to Wazuh 5.0.0": the two ways, with the addresses the tool knows filled in (the one
+    the agents use now, the one to give them), the file and the restart on each system, and the commands that follow.
+    [] when no agent is to be pointed (POINT empty: the agents already use this machine's address)."""
+    if not POINT:
+        return []
+    olds = list(POINT.get("old") or [])
+    if not olds and not POINT.get("cluster"):     # what the agents dial was not read: the Wazuh 4.x machine's addresses
+        here = set(env("WM_HOST_ADDRS").split())
+        olds = [a for a in ((fmt or {}).get("source") or {}).get("addresses") or [] if is_plain_address(a) and a not in here][:3]
+    old = ", ".join(olds) or "the address of your Wazuh 4.x manager"
+    new = POINT.get("new") or ""
+    one_old = olds[0] if len(olds) == 1 else "OLD-ADDRESS"
+    one_new = new if is_plain_address(new) else "NEW-ADDRESS"
+    up = POINT.get("up") or "sudo %s import --upgrade-agents" % cmd
+    moved = POINT.get("moved") or ""
+    r = ["## Point your agents to Wazuh 5.0.0", "",
+         "Your agents still send to Wazuh 4.x, at %s. Wazuh 4.x cannot change an agent's manager address from the manager: "
+         "this step is yours. There are two ways." % old, "",
+         "**The simplest: move the address.** Give the address the agents use (%s) to the Wazuh 5.0.0 machine: move the DNS "
+         "name, the Elastic IP, the NAT rule or the load balancer target. Nothing changes on the agents: they reconnect by "
+         "themselves. Once they show as connected, run: %s" % (old, up), "",
+         "**Or change the address on each agent.** In the agent's ossec.conf, inside `<client><server>`, change "
+         "`<address>%s</address>` to `<address>%s</address>`%s%s, then restart the agent:" % (
+             one_old, one_new, " (OLD-ADDRESS: the one your agents use now)" if one_old == "OLD-ADDRESS" else "",
+             (" (%s: the address of %s)" % (one_new, POINT.get("where") or "this machine")) if one_new == "NEW-ADDRESS"
+             else (" (or another address of this machine your agents reach: %s)" % new if "," in new or " or " in new else "")), "",
+         "| System | File | Restart |", "| - | - | - |",
+         "| Linux | `/var/ossec/etc/ossec.conf` | `sudo systemctl restart wazuh-agent` |",
+         "| Windows | `C:\\Program Files (x86)\\ossec-agent\\ossec.conf` | `Restart-Service WazuhSvc` (PowerShell, as Administrator) |",
+         "| macOS | `/Library/Ossec/etc/ossec.conf` | `sudo /Library/Ossec/bin/wazuh-control restart` |", "",
+         "The restart drops the events the agent kept while Wazuh 4.x was stopped. With many agents, make the change with "
+         "your own tools (Ansible, a Windows GPO, ...). Once they show as connected, run: %s" % (
+             ("%s --agents-moved %s" % (up.split(" --agents-moved")[0], moved)) if moved else up), "",
+         "More in the %s." % POINT_GUIDE, ""]
+    return r
+
+
+NOT_CARRIED = re.compile(r"\b(?:was|were) not migrated\b|\b(?:is|are) not carried\b")
+SHORT_ORDER = {"agents.notloaded": 0, "parts.notloaded": 0, "agents": 2, "users": 3, "alerts.roles": 3, "settings.agent000": 6,
+               "oldhosts": 7}
+SHORT_MAX = 80     # the words of a short line before its pointer (each line stays near 110 characters)
+
+
+def first_clause(t, limit=SHORT_MAX):
+    """The lead of a "To do later" line: up to its first ": ", ". " or "; " outside parentheses and quotes; parentheses
+    dropped and the words cut when it is still long."""
+    depth, quoted = 0, False
+    for i, ch in enumerate(t):
+        if ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth = max(0, depth - 1)
+        elif ch == '"':
+            quoted = not quoted
+        elif depth == 0 and not quoted and t[i:i + 2] in (": ", ". ", "; "):
+            t = t[:i]
+            break
+    t = t.rstrip(" .,;:")
+    if len(t) > limit:
+        t = re.sub(r"\s*\([^()]*\)", "", t)
+    if len(t) > limit:
+        t = t[:limit].rsplit(" ", 1)[0].rstrip(" ,;:") + " ..."
+    return t
+
+
+def carried_count(group, line):
+    """(what, how many) of a "not migrated" / "not carried" line, for the one short line that groups them; None for any
+    other line."""
+    if not NOT_CARRIED.search(line):
+        return None
+    if re.match(r"^The \S+ module ran on your Wazuh 4\.x manager", line):
+        return "manager module", 1
+    m = re.search(r"Advanced settings are not carried: (.*?)\. Set them", line)
+    if m:
+        return "dashboard setting", len([x for x in m.group(1).split(", ") if x.strip()])
+    subject = re.split(r"\s+(?:was|were) not migrated\b", line, 1)[0]
+    if group == "ruleset":
+        return "rule", max(1, len(re.findall(r"\b\d{3,}\b", subject)))
+    if group == "settings" and re.match(r"^(The setting |The \S+ section |An? )", subject):
+        return "setting", 1
+    if group == "settings":
+        bare = re.sub(r"\s*\([^()]*\)", "", subject)
+        return "setting", max(1, len([x for x in re.split(r",\s*|\s+and\s+", bare) if x.strip()]))
+    return None
+
+
+def plural(n, what):
+    return "%d %s%s" % (n, what, "" if n == 1 else "s")
+
+
+def recipe_kinds(l):
+    """ "1 rule and 1 decoder" from a To do line naming them ("2 of your rules ... (rule 100203, decoder migtest): ..."),
+    the count alone ("2 rules") when it names none."""
+    m = re.search(r"\(([^)]*)\)", l.split(":")[0])
+    counts, kind = {}, "rule"
+    for x in (m.group(1).split(", ") if m else []):
+        w = x.split(" ", 1)
+        if len(w) == 2 and w[0].rstrip("s") in ("rule", "decoder", "list"):
+            kind = w[0].rstrip("s")
+        counts[kind] = counts.get(kind, 0) + 1
+    if not counts:
+        return plural(int(l.split(" ", 1)[0]), "rule")
+    return " and ".join(plural(n, k) for k, n in counts.items())
+
+
+def short_todo(pairs, cmd):
+    """J1 (manual test: "to do later is huge"): the screen's "To do later", one short line per item, the most
+    urgent first (pointing and upgrading the agents), each ending with where its details are (report.md's item, or a
+    guide page); the things not carried, which ask nothing unless the person needs them, in one line with counts. The
+    report keeps every line whole. pairs: [(group, line)] in the report's order (its items numbered from 1)."""
+    out, grouped = [], []
+    for k, (g, l) in enumerate(pairs, 1):
+        at = "report.md, item %d" % k
+        c = carried_count(g.split(".")[0], l)
+        if c and g.split(".")[0] in ("settings", "ruleset", "dashboards"):
+            grouped.append((k, c))
+            continue
+        rank = SHORT_ORDER.get(g, 5)
+        if g == "agents" and re.match(r"^(Point your agents to |Point the \d+ agents? not connected yet to )", l):
+            rank = 1
+            t = "%s to Wazuh 5.0.0, then upgrade them: see \"Point your agents\" in report.md and the guide" % (
+                "Point your agents" if l.startswith("Point your") else "Point the agents not connected yet")
+        elif g == "agents" and re.match(r"^(Your agents already use the address of |The \d+ agents? not connected yet already uses? )", l):
+            rank = 1
+            t = "Your agents need nothing changed: once they show as connected, run: %s" % l.rsplit("run: ", 1)[-1].split(" (it upgrades")[0]
+        elif g == "agents" and l.startswith("Upgrade your agents to Wazuh 5.0.0: "):
+            rank, t = 1, l
+        elif g == "agents" and l.startswith("Windows event logs from your Windows agents"):
+            rank, t = 2, "Windows event logs are not analysed until your Windows agents are upgraded (%s)" % at
+        elif g == "settings.agent000":
+            t = "To watch %s, install a Wazuh agent on it (guide \"The manager's own machine (agent 000)\")" % (
+                "this machine" if "its own machine" in l else "each manager machine")
+        elif g == "oldhosts":
+            m = re.match(r"^Wazuh 4\.x on (.*?) \(the machines? ", l)
+            t = "Remove Wazuh 4.x from %s once Wazuh 5.0.0 works as you want (%s)" % (
+                m.group(1) if m else "the old machine", at)
+        elif re.match(r"^(\d+) of your rules cannot be written as Wazuh 5\.0\.0 rules", l):
+            dec = re.search(r"\(.*\b(decoders?) ", l.split(":")[0])
+            t = "%s to set up by hand%s (%s)" % (recipe_kinds(l), "; the %s events are lost until then" % (
+                "decoders'" if "decoders" in recipe_kinds(l) else "decoder's") if dec else ", with written steps", at)
+        elif g in ("agents.notloaded", "parts.notloaded") and "sudo " in l:
+            m = re.match(r"^Not loaded yet: ([^(.]+?)(?: \(|\.)", l)       # "Old alerts and archives not loaded yet: sudo ..."
+            t = "%s: %s" % (m.group(1)[:1].upper() + m.group(1)[1:] + " not loaded yet" if m else first_clause(l, 60),
+                            "sudo " + l.rsplit("sudo ", 1)[1])
+        else:
+            t = "%s (%s)" % (first_clause(l), at)
+        out.append((rank, k, t))
+    if grouped:
+        counts = {}
+        for _, (what, n) in grouped:
+            counts[what] = counts.get(what, 0) + n
+        out.append((5.5, grouped[0][0], "Not carried, set up again if needed: %s (report.md, item%s %s)" % (
+            ", ".join(plural(n, w) for w, n in counts.items()), "" if len(grouped) == 1 else "s",
+            ", ".join(str(k) for k, _ in grouped))))
+    return [t for _, _, t in sorted(out, key=lambda x: (x[0], x[1]))]
+
+
 def todo_union(home, groups, sel):
+    return [l for _, l in todo_pairs(home, groups, sel)]
+
+
+def todo_pairs(home, groups, sel):
     """B12 (E23-aio-same A4): the "To do later" list shrank on a later run that loaded only some parts (--only): a part this
     run did not take keeps the lines an earlier run gave it (import/todo-open.json); a part it took has this run's."""
     p = os.path.join(home, "todo-open.json")
@@ -1067,7 +1251,7 @@ def todo_union(home, groups, sel):
         write(p, json.dumps(saved, indent=1) + "\n")
     except OSError:
         pass
-    return [l for g in TODO_GROUPS for l in (saved.get(g) or [])]
+    return [(g, l) for g in TODO_GROUPS for l in (saved.get(g) or [])]
 
 
 def enrollment_todo(bundle, home="", cluster=False, nodes_file="", match=None):
@@ -1421,7 +1605,13 @@ def cmd_import_end(summary_path, *kept):
     if "alerts" in loaded:
         groups["alerts.roles"] = role_loss_todo(home) + fls_todo(home)
     groups["oldhosts"] = old_machines_todo(fmt, env("WM_HOST_ADDRS").split())
-    todo = todo_union(home, groups, sel)
+    pairs = todo_pairs(home, groups, sel)
+    todo = [l for _, l in pairs]
+    try:     # the short screen's list (migrate.sh prints it; the long output and the report keep every line whole)
+        write(os.path.join(state, "todo-short.txt"), "".join(t + "\n" for t in short_todo(pairs, cmd)))
+    except OSError:
+        pass
+    point = point_section(cmd, fmt) if any(g == "agents" and re.match(r"^Point (your|the \d+) agents", l) for g, l in pairs) else []
     # the report: one file, the import's section (and the agent upgrade's, when one ran)
     when = time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime())
     r = ["# Wazuh 4.x import: report", "",
@@ -1429,6 +1619,7 @@ def cmd_import_end(summary_path, *kept):
              src.get("version", "4.x"), src.get("host", "?"), (fmt.get("created") or "?").replace("T", " ").replace("Z", " UTC"),
              when, env("RUNLOG")), "", tools_line(), ""]
     r += ["## To do later", ""] + (["%d. %s" % (k, t) for k, t in enumerate(todo, 1)] or ["Nothing."]) + [""]
+    r += point      # right after the list: how to point the agents, on each system, with the addresses filled in
     body = read(summary_path).splitlines()
     look = [i for i, l in enumerate(body) if l.startswith("Where to look")]
     part1, part2 = (body[:look[0]], body[look[0]:]) if look else (body, [])
@@ -1571,7 +1762,10 @@ def import_todo_after_upgrade(home):
         return
     body = ["%d. %s" % (k, x) for k, x in enumerate(keep, 1)] or ["Nothing."]
     body.append("The agents: see \"Agent upgrade\" below.")
-    write(p, t[:m.start(1)] + "\n".join(body) + t[m.end(1):])
+    t = t[:m.start(1)] + "\n".join(body) + t[m.end(1):]
+    # the import's "Point your agents" section goes with its line: the agent upgrade's list says what each agent left needs
+    t = re.sub(r"(?ms)^## Point your agents to Wazuh 5\.0\.0\n.*?(?=^## |\Z)", "", t)
+    write(p, t)
 
 
 def where_after_upgrade(home):
@@ -1648,6 +1842,11 @@ def cmd_upgrade_end(gate_log, never_log=""):
     assemble(home)
     for t in todo:
         print("TODO\t" + t)
+    # the short screen: one short line per item, its details in report.md (the agent upgrade's own To do list)
+    for k, t in enumerate(todo, 1):
+        m = re.match(r"^(\d+(?: \([^()]*\))?): (.*)$", t)
+        print("SHORT\t%s (report.md, \"Agent upgrade\", item %d)" % (
+            ("%s: %s" % (m.group(1), first_clause(m.group(2), SHORT_MAX - len(m.group(1))))) if m else first_clause(t), k))
     if hand:
         print("HAND\tYou can also upgrade %s by hand, without this tool (migration guide, \"Upgrade an agent by hand\")." % ", ".join(hand))
     return 0

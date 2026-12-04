@@ -20,9 +20,9 @@ import types
 import unittest
 import unittest.mock
 
-from cases import (_C as _CL, _Kept, _Lab, _LoaderBundle, _Retention, AM, CORPUS, DATES, DAY, EVIDENCE, FakeIndexer,
-    FakeISM_2 as FakeISM, FakeOpenSearch, FULL, H, H_8, history_bundle, HISTORY_LOAD, HL, HL_2, HL_3, HL_4, HL_6, LM,
-    LOAD_UNCHANGED, LU_2 as LU, MemIndexer, NEEDS_STOCK, nested_idx, NestedDocs, PY39, quiet, quiet_2,
+from cases import (_C as _CL, DOCS, _Kept, _Lab, _LoaderBundle, _Retention, AM, CORPUS, DATES, DAY, EVIDENCE,
+    FakeIndexer, FakeISM_2 as FakeISM, FakeOpenSearch, FULL, H, H_8, history_bundle, HISTORY_LOAD, HL, HL_2, HL_3, HL_4,
+    HL_6, LM, LOAD_UNCHANGED, LU_2 as LU, MemIndexer, NEEDS_STOCK, nested_idx, NestedDocs, PY39, quiet, quiet_2,
     restarting_indexer, SAMPLE, Served, SHIPPED, SRC, STOCK_2 as STOCK, STOP_SCRIPT, write)
 
 
@@ -1745,8 +1745,9 @@ class NothingDeletedOn4xIsKeptWhole(_Lab):
         self.assertIn("Old alerts: 5 alert(s), kept 90 days from the newest day of each month, as on Wazuh 4.x", out)
 
     def test_the_help_says_so(self):
-        h = subprocess.run(["bash", os.path.join(SRC, "migrate.sh"), "--help"], stdout=subprocess.PIPE, timeout=60).stdout.decode()
-        self.assertIn("when Wazuh 4.x deleted none, every month is loaded and kept", re.sub(r"\s+", " ", h))
+        # J1: --help lists the options only; what they do in detail is in the command line reference
+        h = re.sub(r"\s+", " ", open(os.path.join(DOCS, "ref", "migration", "command-line-options.md")).read())
+        self.assertIn("when Wazuh 4.x deleted none, every month is loaded and kept", h)
         self.assertNotIn("365", h)
 
 

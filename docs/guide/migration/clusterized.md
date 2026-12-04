@@ -33,13 +33,23 @@ are the ones of [All in one](./all-in-one.md), with these differences:
     ```
 
     It shows the node list, asks once for the SSH access to the other nodes, stops `wazuh-manager` and `filebeat` on
-    every manager, and writes one file. Its last lines name each stopped manager with its address.
+    every manager, and writes one file. Its last lines name each stopped manager with its address, and give the copy
+    and import commands with your file's name and your user filled in.
 
-4. **Copy the file to the Wazuh 5.0.0 master** and **import there.**
+4. **Copy the file to the Wazuh 5.0.0 master** and **import there**, in the folder you copied it to. For example, as
+   the user `ubuntu` on the 4.x master (only `NEW-HOST`, the address of the Wazuh 5.0.0 master, is left to fill in):
 
     ```bash
-    sudo ./wazuh-migrate.sh import wazuh-export-<machine>-<time>.tar.gz.gpg
+    scp /home/ubuntu/wazuh-export-master-4-20261130-102355.tar.gz.gpg ubuntu@NEW-HOST:
     ```
+
+    Then, on the Wazuh 5.0.0 master:
+
+    ```bash
+    sudo ./wazuh-migrate.sh import wazuh-export-master-4-20261130-102355.tar.gz.gpg
+    ```
+
+    Delete both copies of the file once the migration is checked.
 
     It asks the passphrase and, once, the SSH access to the Wazuh 5.0.0 workers and one indexer node.
 
@@ -48,7 +58,8 @@ are the ones of [All in one](./all-in-one.md), with these differences:
    `1515` and `1517` to the Wazuh manager 5.0.0 nodes: the agents upgraded to Wazuh 5.0.0 use `1517`. Editing `<client><server><address>` in the `ossec.conf` of each agent works too, but
    the agent restart it needs drops the events the agent kept. Either way, each agent reloads its settings once on its
    first connection, and can lose the events it kept then (see
-   [The agents come in last](./import.md#the-agents-come-in-last)).
+   [The agents come in last](./import.md#the-agents-come-in-last)). The file, the line and the restart on Linux,
+   Windows and macOS are in [Point your agents to Wazuh 5.0.0](./upgrade-agents.md#point-your-agents-to-wazuh-500).
 
 6. **Upgrade the agents** on the Wazuh 5.0.0 master, once they show as connected: `sudo ./wazuh-migrate.sh import --upgrade-agents`.
    It upgrades the agents of every manager. Agents that reach Wazuh 5.0.0 at the same address as on 4.x need nothing
@@ -156,9 +167,9 @@ usual "successful sudo to ROOT" alert for each one. That is the export, not an i
 - It reads each worker's own settings over SSH.
 - It reads the agents, users, rules, alerts, archives and dashboards through the master and the APIs.
 - It writes nothing on any node.
-- Before it copies, it stops and disables `wazuh-manager` and `filebeat` on every manager, and leaves them so. To
-  start them again, run `sudo systemctl enable --now wazuh-manager filebeat` on each manager. The last lines name the managers with
-  their addresses, the master as "this machine".
+- Before it copies, it stops and disables `wazuh-manager` and `filebeat` on every manager, and leaves them so. The
+  last lines name the managers with their addresses, the master as "this machine". To start them again, see
+  [Export again before you switch Wazuh 4.x off](export-again.md).
 - An export of a cluster that an earlier export stopped uses the node list that export kept.
 
 **Import:**

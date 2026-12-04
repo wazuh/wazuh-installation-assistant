@@ -33,7 +33,7 @@ alerts' own line:
 To load them, run the same import again with a longer time:
 
 ```
-sudo ./wazuh-migrate.sh import wazuh-export-<machine>-<time>.tar.gz.gpg --alerts-retention 400d
+sudo ./wazuh-migrate.sh import wazuh-export-wazuh-aio-20261130-102355.tar.gz.gpg --alerts-retention 400d
 ```
 
 For the archives, use `--archives-retention` the same way. A time is a whole number of days followed by `d`, at least

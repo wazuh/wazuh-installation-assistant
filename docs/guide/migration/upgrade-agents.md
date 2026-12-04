@@ -3,6 +3,44 @@
 After the import, your agents connect to Wazuh 5.0.0 as Wazuh 4.x agents. This step upgrades them to Wazuh 5.0.0. You can
 also upgrade an agent yourself, without the tool: see [Upgrade an agent by hand](upgrade-agents-by-hand.md).
 
+## Point your agents to Wazuh 5.0.0
+
+After the import, your agents still send to the address they used for Wazuh 4.x. Wazuh 4.x cannot change an agent's
+manager address from the manager (the shared `agent.conf` only takes `force_reconnect_interval` in `<client>`), so this
+step is yours. Do it once the import says "Your agents are registered". On the same machine there is nothing to do: the
+address stays.
+
+**The simplest: move the address.** Give the address your agents use to the Wazuh 5.0.0 machine: move the DNS name,
+the Elastic IP, the NAT rule or the load balancer target. Nothing changes on the agents: they reconnect by themselves,
+without a restart. Then, once they show as connected, run `sudo ./wazuh-migrate.sh import --upgrade-agents`.
+
+**Or change the address on each agent.** In the agent's `ossec.conf`, inside `<client><server>`, change the
+`<address>` line from the Wazuh 4.x address to the Wazuh 5.0.0 one, then restart the agent. For example, from
+`192.0.2.10` to `192.0.2.51`:
+
+```xml
+<client>
+  <server>
+    <address>192.0.2.51</address>
+```
+
+| System | File | Restart |
+| - | - | - |
+| Linux | `/var/ossec/etc/ossec.conf` | `sudo systemctl restart wazuh-agent` |
+| Windows | `C:\Program Files (x86)\ossec-agent\ossec.conf` | `Restart-Service WazuhSvc` (PowerShell, as Administrator) |
+| macOS | `/Library/Ossec/etc/ossec.conf` | `sudo /Library/Ossec/bin/wazuh-control restart` |
+
+With many agents, make this change with your own tools (Ansible, a Windows GPO, ...). The restart drops the events the
+agent kept while Wazuh 4.x was stopped. The tool cannot see this change, so name these agents by their IDs when you
+upgrade them:
+
+```
+sudo ./wazuh-migrate.sh import --upgrade-agents --agents-moved 001,003
+```
+
+The import's report, `/root/wazuh-migrate/import/report.md`, has this section with your addresses and agent IDs filled
+in. Do not remove `client.keys` on the agents: each agent connects on port `1514` with its key, without enrolling again.
+
 ## Run it
 
 Once your agents show as connected to Wazuh 5.0.0, run on the Wazuh 5.0.0 machine (the master on a cluster):

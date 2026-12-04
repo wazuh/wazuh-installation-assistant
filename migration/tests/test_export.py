@@ -20,8 +20,8 @@ import types
 import unittest
 import unittest.mock
 
-from cases import (_ScreensLab, _Lab, _Lab_2, KEEP_LINE, BS_3 as BS, BS_4, DEFAULT, DF_STUB, EF, PASS, quiet_2 as quiet,
-    SHORT, SRC, guide, tree_digest, write_2 as write)
+from cases import (_ScreensLab, _Lab, _Lab_2, DOCS, KEEP_LINE, BS_3 as BS, BS_4, DEFAULT, DF_STUB, EF, PASS,
+    quiet_2 as quiet, SHORT, SRC, guide, tree_digest, write_2 as write)
 
 
 class WrongPassphraseAskedAgain(_Lab):
@@ -60,8 +60,8 @@ class Stop4xFirst(_ScreensLab):
         self.assertEqual(self.stopped4(), ["filebeat", "wazuh-manager"])
         self.assertLess(c.index("_cat/indices/wazuh-alerts-4.x-*,wazuh-archives-4.x-*"), c.index("systemctl stop wazuh-manager"))  # the space check
         self.assertLess(c.index("systemctl stop wazuh-manager"), c.index("_cat/indices/wazuh-archives-4.x-*?h=index"))           # the copy
-        self.assertIn("Wazuh 4.x is stopped, so nothing arrives after the copy. %sTo start it again meanwhile, sudo systemctl enable --now "
-                      "wazuh-manager filebeat" % KEEP_LINE, out)
+        self.assertIn("Wazuh 4.x is stopped, so nothing arrives after the copy. %s" % KEEP_LINE.rstrip(), out)
+        self.assertNotIn("To start it again meanwhile", out)      # J1: the guide's "Export again" page says how and when
         self.assertTrue(os.path.exists(os.path.join(self.lab.home(self.lab.v4root), "export-fleet-facts.json")))
 
     def test_a_refused_export_stops_nothing(self):   # guard
@@ -523,20 +523,24 @@ class ExportAndImportInATerminal(_Lab_2):
                                        "loading meanwhile.", "  Dashboards    done (2)", "  Old alerts    done (5)", "  Archives      done (4)"])
         self.assertEqual(lines[10:13], ["Import finished.", "Each Wazuh 4.x agent reloads once when it first connects, and can lose "
                                         "the events it kept during the stop.", "To do later:"])
-        # Every setting to set up again, in one line
-        self.assertRegex(lines[13], r"^  1\. Email alerts, the integration \(custom-acme-webhook\), syslog output and active response "
-                                    r"were not migrated: set them up again in Wazuh 5\.0\.0 if you need them\.$")
-        self.assertRegex(lines[-2], r"^  \d\. Point your agents to this machine( \(\S+\))?, then run: sudo \S+ import --upgrade-agents$")
+        # J1: pointing the agents first, the settings to set up again in one line with their count (report.md has them whole)
+        self.assertEqual(lines[13], "  1. Point your agents to Wazuh 5.0.0, then upgrade them: see \"Point your agents\" in report.md and the guide")
+        self.assertEqual(lines[14], "  2. Not carried, set up again if needed: 4 settings (report.md, item 1)")
+        rep = open(re.search(r"Details: (\S+)", im).group(1)).read()
+        self.assertRegex(rep, r"\n1\. Email alerts, the integration \(custom-acme-webhook\), syslog output and active response "
+                              r"were not migrated: set them up again in Wazuh 5\.0\.0 if you need them\.\n")
         self.assertRegex(lines[-1], r"^Details: \S+/root/wazuh-migrate/import/report\.md$")
         self.assertLessEqual(len(lines), 17)
         ex_lines = [l for l in ex.splitlines() if l.strip()]
         self.assertRegex(ex_lines[0], r"^Exporting Wazuh 4\.14\.11 from \S+ \(Wazuh 4\.x is stopped before the copy\)$")
         self.assertIn("  Archives      done (4)", ex_lines)
-        self.assertIn("Wazuh 4.x is stopped, so nothing arrives after the copy. %sTo start it again meanwhile, sudo systemctl enable --now "
-                      "wazuh-manager filebeat (then export again just before you switch)." % ("The events your agents produce while it is stopped are lost: "
-                      "install Wazuh 5.0.0 and import soon. "), ex_lines)   # The short stop
+        self.assertIn("Wazuh 4.x is stopped, so nothing arrives after the copy. The events your agents produce while it is stopped "
+                      "are lost: install Wazuh 5.0.0 and import soon.", ex_lines)   # The short stop
         self.assertRegex(ex_lines[-1], r"^Details: \S+/root/wazuh-migrate/export-\d{8}-\d{6}/report\.md$")
-        self.assertLessEqual(len(ex_lines), 16)
+        # J1: the passphrase's rule said before the first try; the copy and the import commands (two lines more)
+        self.assertLess(ex.index("The passphrase needs at least 12 characters (a few words work well). You type it twice."),
+                        ex.index("Passphrase for the export file:"))
+        self.assertLessEqual(len(ex_lines), 18)
         # A second export and import of the same 4.x (new alerts, a rule's text changed), as the person runs them;
         # The first export left Wazuh 4.x stopped, and the second one works on it
         o = os.path.join(self.lab.v4root, "var", "ossec")
@@ -638,8 +642,10 @@ class TheSpaceCheckCountsThePrimariesOnce(_ScreensLab):
         g = guide("export")
         self.assertIn("WAZUH_MIGRATE_HOME=/bigger/disk/wazuh-migrate", g)
         self.assertIn("without their replicas, plus 200 MB", g)
+        # J1: --help lists the options only; the variables are in the command line reference, which --help names
         h = subprocess.run(["bash", os.path.join(SRC, "migrate.sh"), "--help"], stdout=subprocess.PIPE, universal_newlines=True).stdout
-        self.assertIn("WAZUH_MIGRATE_HOME", h)
+        self.assertIn('the names: guide, "Command line options"', h)
+        self.assertIn("`WAZUH_MIGRATE_HOME=DIR`", open(os.path.join(DOCS, "ref", "migration", "command-line-options.md")).read())
 
 
 class KeepTheStopShort(_ScreensLab):
@@ -1923,14 +1929,17 @@ class FolderNamesAreNeverRun(unittest.TestCase):
         os.symlink(real, alice)
         rc, out, q = self.inputs("V4_INSTALL_FILES_TAR=/nonexistent/wazuh-install-files.tar", cwd=self.d)
         self.assertEqual(rc, 3, out)
-        self.assertIn("passed over, as not files of root: %s, %s" % (alice, os.path.join(self.d, "home", "bob", "wazuh-install-files.tar")), q)
+        self.assertIn("Found but not taken: %s (it is a symbolic link; to use it: sudo install -m 600 -o root %s /root/, then "
+                      "give /root/wazuh-install-files.tar); %s (it is a symbolic link; " % (
+                          alice, alice, os.path.join(self.d, "home", "bob", "wazuh-install-files.tar")), q)
         carol = self.tar(os.path.join(self.d, "home", "carol", "wazuh-install"))
         rc, out, q = self.inputs("V4_INSTALL_FILES_TAR=/nonexistent/wazuh-install-files.tar", cwd=self.d)
         self.assertEqual(rc, 0, out)
         self.assertIn("V4_INSTALL_FILES_TAR=%s\n" % os.path.join(self.d, "copies", "V4_INSTALL_FILES_TAR", "wazuh-install-files.tar"), out)
         self.assertIn("taken from %s" % carol, out)
-        self.assertIn("The 4.x installation files: passed over %s, %s: not a file of root that only root can change" % (
-            alice, os.path.join(self.d, "home", "bob", "wazuh-install-files.tar")), out)
+        self.assertIn("The 4.x installation files: not taken, as only a file of root that only root can change is safe to "
+                      "read as root: %s (it is a symbolic link; to use it: " % alice, out)
+        self.assertIn("; %s (it is a symbolic link;" % os.path.join(self.d, "home", "bob", "wazuh-install-files.tar"), out)
         self.assertNotIn("also found", out)
 
     def test_another_users_file_in_a_home_is_passed_over(self):
@@ -1938,7 +1947,8 @@ class FolderNamesAreNeverRun(unittest.TestCase):
         with mock.patch.object(self.nf.os, "geteuid", lambda: 4242):       # the file is not this "root"'s
             rc, out, q = self.inputs("V4_INSTALL_FILES_TAR=/nonexistent/wazuh-install-files.tar", cwd=self.d)
         self.assertEqual(rc, 3, out)
-        self.assertIn("passed over, as not files of root: %s" % os.path.join(self.d, "home", "dave", "wazuh-install-files.tar"), q)
+        self.assertIn("Found but not taken: %s (it is owned by another user (uid %d); to use it: sudo install -m 600 -o root " % (
+            os.path.join(self.d, "home", "dave", "wazuh-install-files.tar"), os.getuid()), q)
 
     def test_the_file_is_read_once_without_following_a_link(self):
         """Whatever route chose it, the installation files are opened once with no link followed, checked on that open
@@ -1960,10 +1970,41 @@ class FolderNamesAreNeverRun(unittest.TestCase):
         self.assertEqual(open(cp).read(), "the real one")
         os.chmod(real, 0o666)                          # others can write it: refused when given, passed over when found
         rc, out, q = self.inputs("V4_INSTALL_FILES_TAR!=" + real)
-        self.assertIn("its group or others can write it", q)
+        self.assertIn("its group or others can write it. To use it: sudo chmod 600 %s, then give that path." % real, q)
         rc, out, q = self.inputs("V4_INSTALL_FILES_TAR=/nonexistent/x.tar", cwd=os.path.dirname(real))
         self.assertEqual(rc, 3, out)
-        self.assertIn("passed over, as not files of root: %s" % real, q)
+        self.assertIn("Found but not taken: %s (its group or others can write it; to use it: sudo chmod 600 %s, then give "
+                      "that path)" % (real, real), q)
+
+    def test_a_group_writable_file_is_named_once_with_its_reason_and_the_fix_that_works(self):
+        """E39: a group-writable wazuh-install-files.tar of root in /root (664) was named four times (the default path,
+        the current folder, /root, the tool's folder) as "not files of root", and the fix given after (install -m 600
+        ... /root/) fails for a file already in /root: "are the same file". Named once, with its reason and chmod."""
+        f = os.path.join(self.d, "root")
+        t = self.tar(f, 0o664)
+        with mock.patch.dict(os.environ, {"WM_ORIGIN_DIR": f}):
+            rc, out, q = self.inputs("V4_INSTALL_FILES_TAR=" + t, cwd=f)
+        self.assertEqual(rc, 3, out)
+        self.assertIn("Found but not taken: %s (its group or others can write it; to use it: sudo chmod 600 %s, then give "
+                      "that path)" % (t, t), q)
+        self.assertEqual(q.count(t), 2, q)               # the path once, and once in its command
+        self.assertNotIn("not files of root", q)
+        self.assertNotIn("install -m 600", q)
+        rc, out, q = self.inputs("V4_INSTALL_FILES_TAR!=" + t)
+        self.assertIn("The tool does not take the one at %s: its group or others can write it. To use it: sudo chmod 600 %s, "
+                      "then give that path." % (t, t), q)
+        self.assertNotIn("install -m 600", q)
+
+    def test_the_fix_fits_the_reason_and_the_place(self):
+        fix = self.nf.fix_for
+        self.assertEqual(fix("/root/wazuh-install-files.tar", "its group or others can write it"),
+                         "sudo chmod 600 /root/wazuh-install-files.tar, then give that path")
+        self.assertEqual(fix("/root/wazuh-install-files.tar", "it is owned by another user (uid 1000)"),
+                         "sudo chown root:root /root/wazuh-install-files.tar, then sudo chmod 600 "
+                         "/root/wazuh-install-files.tar and give that path")
+        self.assertEqual(fix("/srv/wazuh install/wazuh-install-files.tar", "it is owned by another user (uid 1000)"),
+                         "sudo install -m 600 -o root '/srv/wazuh install/wazuh-install-files.tar' /root/, then give "
+                         "/root/wazuh-install-files.tar")
 
     def test_the_helper_output_is_never_run(self):
         src = open(os.path.join(SRC, "migrate.sh")).read()
@@ -2103,3 +2144,84 @@ class EveryCleanupStepRunsAndFailuresAreSaid(TheCleanupIsNotCutShort):
         self.assertIn('env = dict(os.environ, TMPDIR=os.environ["MIG_SECRET_TMP"])', src)
         self.assertIn("shred -u {tmp}", src)
         self.assertIn('chmod 700 "$IMPORT_HOME/groups4"', open(os.path.join(SRC, "migrate.sh")).read())
+
+class TheFileGoesToTheSudoUsersHome(_ScreensLab):
+    """J1 (manual test): "i'm blocked here i dont know how to get the export" (the file in /root, readable by root only, and a
+    guide step with `sudo install ... ~<your user>/`, `<machine>` and `<time>` to fill in). The export writes the file in
+    the home of the user who ran sudo, owned by that user, mode 600, created on its own descriptor (never through a link
+    that user planted); its last lines give the scp line with the real file and user, only NEW-HOST left, and the import
+    command with the bare name. Without a sudo user it stays in /root; -o keeps working."""
+
+    def setUp(self):
+        super().setUp()
+        import getpass
+        self.user = getpass.getuser()
+        self.homed = os.path.join(self.lab.v4root, "home", self.user)
+        os.makedirs(self.homed, exist_ok=True)
+
+    def run_export(self, *args, **extra):
+        e = dict(WAZUH_EXPORT_DIR="", SUDO_USER=self.user)
+        e.update(extra)
+        rc, out = self.lab.export("--passphrase-file", self.pf, *args, **e, **SHORT)
+        self.assertEqual(rc, 0, out)
+        return re.search(r"The file: (\S+) \(", out).group(1), out
+
+    def test_the_file_is_the_users_and_the_screen_gives_the_commands(self):
+        f, out = self.run_export()
+        self.assertEqual(os.path.dirname(f), self.homed)
+        st = os.lstat(f)
+        self.assertEqual((st.st_mode & 0o777, st.st_uid), (0o600, os.getuid()))
+        self.assertIn("Next: copy the file to your Wazuh 5.0.0 machine. On this machine, as %s (NEW-HOST: the address of your "
+                      "Wazuh 5.0.0 machine):" % self.user, out)
+        self.assertIn("\n  scp %s %s@NEW-HOST:\n" % (f, self.user), out)
+        self.assertRegex(out, r"Then, on Wazuh 5\.0\.0, in the folder you copied the file to: sudo \S+ import %s\n" % re.escape(os.path.basename(f)))
+        for w in ("<your user>", "<machine>", "<time>", "/root/wazuh-export", "off this one", "To start it again meanwhile"):
+            self.assertNotIn(w, out)
+
+    def test_the_owner_is_set_on_the_open_file_never_through_its_name(self):
+        src = open(os.path.join(SRC, "export_file.py")).read()
+        seal = src[src.index("def seal("):src.index("def human(")]
+        self.assertIn("os.fchown(fd, owner[0], owner[1])", seal)
+        self.assertIn("os.O_EXCL | getattr(os, \"O_NOFOLLOW\", 0)", seal)
+        self.assertNotRegex(seal, r"os\.chown\(|os\.chmod\(")
+        m = open(os.path.join(SRC, "migrate.sh")).read()
+        self.assertIn('--owner "$EXPORT_UID:$EXPORT_GID"', m)
+
+    def test_no_sudo_user_root_or_a_linked_home_keeps_root(self):
+        root = os.path.join(self.lab.v4root, "root")
+        f, out = self.run_export(SUDO_USER="")
+        self.assertEqual(os.path.dirname(f), root)
+        self.assertIn("as root, since only root has access to the file", out)
+        self.assertIn("\n  scp %s NEW-HOST:\n" % f, out)
+        f, _ = self.run_export(SUDO_USER="root")
+        self.assertEqual(os.path.dirname(f), root)
+        f, _ = self.run_export(SUDO_USER="../%s" % self.user)
+        self.assertEqual(os.path.dirname(f), root)
+        shutil.rmtree(self.homed)
+        os.symlink(os.path.join(self.lab.v4root, "var"), self.homed)        # a home that is a link: not followed
+        f, _ = self.run_export()
+        self.assertEqual(os.path.dirname(f), root)
+
+    def test_o_still_writes_where_it_says(self):
+        o = os.path.join(self.lab.v4root, "root", "mine.tar.gz.gpg")
+        f, out = self.run_export("-o", o)
+        self.assertEqual(f, o)
+        self.assertIn("import mine.tar.gz.gpg", out)
+
+    def test_a_link_at_the_files_name_is_refused(self):
+        os.symlink("/nonexistent-target", os.path.join(self.homed, "planted"))
+        rc, out = self.lab.export("--passphrase-file", self.pf, "-o", os.path.join(self.homed, "planted"), WAZUH_EXPORT_DIR="",
+                                  SUDO_USER=self.user)
+        self.assertEqual(rc, 2, out)
+        self.assertIn("already exists: choose another name", out)
+
+
+class ThePassphraseRulesAreSaidFirst(unittest.TestCase):
+    """J1 (manual test): "when asking for a passphrase it should say the requirements so the user don't think twice". The
+    question says its one rule, read from the check itself, before the first try."""
+
+    def test_the_rule_is_the_checks(self):
+        self.assertIn("at least %d characters" % EF.MIN_PASSPHRASE, EF.PASSPHRASE_RULES)
+        src = open(os.path.join(SRC, "export_file.py")).read()
+        ask = src[src.index("def ask_passphrase("):src.index("def ask_secret(")]
+        self.assertLess(ask.index("t.write(PASSPHRASE_RULES"), ask.index("getpass.getpass("))

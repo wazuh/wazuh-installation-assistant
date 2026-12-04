@@ -32,6 +32,7 @@ Exit codes: 0 done; 2 refused, with one plain line saying why (wrong passphrase,
 export file, unknown format, unsupported 4.x version); 1 anything else.
 """
 import getpass
+import glob
 import hashlib
 import io
 import json
@@ -41,6 +42,7 @@ import shutil
 import stat
 import subprocess
 import sys
+import time
 import tarfile
 import tempfile
 
@@ -50,6 +52,8 @@ FORMAT_CLUSTER = 2          # B2: a cluster's export (per-node parts under nodes
                             # the master's settings and silently drop every worker's, so it must refuse the file)
 FORMATS_READ = (1, 2)
 MIN_PASSPHRASE = 12
+# what the export's passphrase question says first: every rule ask_passphrase and get_passphrase check
+PASSPHRASE_RULES = "The passphrase needs at least %d characters (a few words work well). You type it twice." % MIN_PASSPHRASE
 CHUNK = 1 << 20
 
 # what each part carries, by path inside the bundle (the stage interfaces of the in-place tool's bundle, kept)
@@ -219,6 +223,9 @@ def ask_passphrase(twice):
         raise Refused("a passphrase is needed and there is no terminal to ask it in: run the tool in a terminal, or give "
                       "--passphrase-file FILE (a file only you can read, holding the passphrase on its first line)")
     try:
+        if twice:
+            # the rules before the first try (the ones checked below), so that a person does not choose a passphrase twice
+            t.write(PASSPHRASE_RULES + "\n")
         for attempt in range(3):
             pw = getpass.getpass("Passphrase for the export file: ", stream=t) if twice else \
                 getpass.getpass("Passphrase of the export file: ", stream=t)
@@ -364,7 +371,17 @@ def manifest_lines(bundle):
     return out
 
 
-def seal(bundle, out, passphrase_file=None):
+def owner_ids(text):
+    """--owner UID:GID: the user the export file is given to (the one who ran sudo), as two numbers; None when not given."""
+    if not text:
+        return None
+    m = re.match(r"^([0-9]+):([0-9]+)$", text)
+    if not m:
+        raise Refused("--owner takes UID:GID (two numbers)")
+    return int(m.group(1)), int(m.group(2))
+
+
+def seal(bundle, out, passphrase_file=None, owner=None):
     bundle = os.path.abspath(bundle)
     out = os.path.abspath(out)
     if out == bundle or out.startswith(bundle + os.sep):
@@ -393,6 +410,19 @@ def seal(bundle, out, passphrase_file=None):
         fd = os.open(part, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o600)
     except FileExistsError:
         raise Refused("%s appeared while the file was being written: remove it, then run the same command again" % part)
+    try:
+        # mode and owner set on the open file itself, never through its name (in a user's home, that user can change
+        # the name's target at any time): only its owner and root can read it
+        os.fchmod(fd, 0o600)
+        if owner:
+            os.fchown(fd, owner[0], owner[1])
+    except OSError as e:
+        os.close(fd)
+        try:
+            os.unlink(part)
+        except OSError:
+            pass
+        raise Refused("the export file could not be given to its user (%s)" % e.strerror)
     g = Gpg(os.path.join(os.path.dirname(bundle), ".gpg"))
     try:
         with os.fdopen(fd, "wb") as fh:
@@ -432,6 +462,88 @@ def seal(bundle, out, passphrase_file=None):
     size = os.path.getsize(out)
     say("sealed %s: %d file(s), %s, encrypted with AES-256 (gpg)" % (out, len(lines) + 2, human(size)))
     return 0
+
+
+# ------------------------------------------------------------------------------------------------ finding the file
+EXPORT_NAMES = "wazuh-export-*.tar.gz.gpg"
+
+
+def export_places():
+    """Where the import looks for an export file it was not given (or given by its bare name): the folder it runs in,
+    /root (where an export run by root writes it), then each user's home (where an export run with sudo writes it, and
+    where scp puts a copy). Under WM_ROOT in the tests."""
+    root = os.environ.get("WM_ROOT", "")
+    homes = sorted(p for p in glob.glob(root + "/home/*") if os.path.isdir(p) and not os.path.islink(p))
+    out = []
+    for d in [os.getcwd(), root + "/root"] + homes:
+        if d not in out:
+            out.append(d)
+    return out
+
+
+def found_exports(name=""):
+    """[(path, size, mtime)] newest first: the export files (or the files of that bare name) at export_places(). Regular
+    files only (never a link), each once, a name with a control character passed over (it could not be printed)."""
+    out, seen = [], set()
+    for d in export_places():
+        for p in glob.glob(os.path.join(glob.escape(d), glob.escape(name) if name else EXPORT_NAMES)):
+            if has_control(p):
+                continue
+            try:
+                st = os.lstat(p)
+            except OSError:
+                continue
+            if not stat.S_ISREG(st.st_mode) or (st.st_dev, st.st_ino) in seen:
+                continue
+            seen.add((st.st_dev, st.st_ino))
+            out.append((os.path.abspath(p), st.st_size, st.st_mtime))
+    out.sort(key=lambda x: (-x[2], x[0]))
+    return out
+
+
+def found_line(k, f):
+    return "  %d. %s (%s, written %s)" % (k, f[0], human(f[1]), time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(f[2])))
+
+
+def find_export(name="", ask=False):
+    """find-export [--name NAME] [--ask]: the export file to import. One found: its path printed, exit 0. Several: with
+    --ask and a terminal, the list newest first and the person's choice by number (exit 0, 130 on Ctrl-C); else the list
+    printed, exit 3. None: the places looked in printed, exit 1."""
+    fs = found_exports(name)
+    if len(fs) == 1:
+        print(fs[0][0])
+        return 0
+    if not fs:
+        root = os.environ.get("WM_ROOT", "")
+        print("this folder (%s), %s/root and the users' homes (%s/home/*)" % (os.getcwd(), root, root))
+        return 1
+    t = tty_streams() if ask else None
+    if t is None:
+        for k, f in enumerate(fs, 1):
+            print(found_line(k, f))
+        return 3
+    try:
+        t.write("Several export files were found, newest first:\n")
+        for k, f in enumerate(fs, 1):
+            t.write(found_line(k, f) + "\n")
+        for _ in range(3):
+            t.write("Which one to import? Type its number (1 to %d): " % len(fs))
+            t.flush()
+            a = t.readline()
+            if not a:
+                return 130
+            a = a.strip()
+            if re.match(r"^[0-9]+$", a) and 1 <= int(a) <= len(fs):
+                print(fs[int(a) - 1][0])
+                return 0
+            t.write("Type a number from 1 to %d.\n" % len(fs))
+        for k, f in enumerate(fs, 1):
+            print(found_line(k, f))
+        return 3
+    except KeyboardInterrupt:
+        return 130
+    finally:
+        t.close()
 
 
 def human(n):
@@ -670,6 +782,7 @@ def main(argv):
     s.add_argument("--out", required=True)
     s.add_argument("--passphrase-file")
     s.add_argument("--passphrase-stdin", action="store_true", help="the passphrase on the first line of standard input")
+    s.add_argument("--owner", default="", help="UID:GID: the file belongs to that user (mode 600)")
     o = sub.add_parser("open")
     o.add_argument("--file", required=True)
     o.add_argument("--into", required=True)
@@ -688,12 +801,15 @@ def main(argv):
     st.add_argument("--work", default=tempfile.gettempdir())
     cn = sub.add_parser("check-names")
     cn.add_argument("roots", nargs="*")
+    fe = sub.add_parser("find-export")
+    fe.add_argument("--name", default="")
+    fe.add_argument("--ask", action="store_true")
     q = sub.add_parser("parse-only")
     q.add_argument("text", nargs="?", default="")
     a = ap.parse_args(argv)
     try:
         if a.cmd == "seal":
-            return seal(a.bundle, a.out, "-" if a.passphrase_stdin else a.passphrase_file)
+            return seal(a.bundle, a.out, "-" if a.passphrase_stdin else a.passphrase_file, owner_ids(a.owner))
         if a.cmd == "ask-passphrase":
             # for the run, which keeps it in its own memory until the file is sealed: printed on standard output, which
             # the run reads through a pipe
@@ -733,6 +849,8 @@ def main(argv):
             if bad:
                 raise Refused(names_refusal(bad))
             return 0
+        if a.cmd == "find-export":
+            return find_export(a.name, a.ask)
         if a.cmd == "parse-only":
             say(" ".join(parse_only(a.text)))
             return 0

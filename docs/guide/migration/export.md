@@ -13,8 +13,10 @@ sudo ./wazuh-migrate.sh export --only agents,alerts              # only some par
 sudo ./wazuh-migrate.sh export -o /var/backups/wazuh-export.tar.gz.gpg   # write the file somewhere else
 ```
 
-By default the file goes to `/root`, named after the machine and the time, for example
-`/root/wazuh-export-wazuh-aio-20261130-102355.tar.gz.gpg`.
+By default the file goes to the home of the user who ran `sudo`, named after the machine and the time, for example
+`/home/ubuntu/wazuh-export-wazuh-aio-20261130-102355.tar.gz.gpg`. It belongs to that user, and only that user and root
+can read it (mode `600`), so the user can copy it to Wazuh 5.0.0 with `scp`. Run as root without `sudo`, the file goes
+to `/root`. `-o` writes it where you say, readable by root only.
 
 ## What happens
 
@@ -39,7 +41,7 @@ and the other parts. If the file still cannot be written after the stop
 Wazuh 4.x again.
 
 **Free disk space.** The export copies the old alerts and archives into `/root/wazuh-migrate`, then writes the file in
-`/root`. It needs about the size they take in the indexer, without their replicas, plus 200 MB. When that disk has
+your home (`/root` when run as root without `sudo`). It needs about the size they take in the indexer, without their replicas, plus 200 MB. When that disk has
 less, it stops before anything changes and gives this command: run it with the tool's folder and the file on a disk
 with more room.
 
@@ -54,6 +56,7 @@ and its folder: a reboot empties it.
 
 ```
 Exporting Wazuh 4.14.11 from wazuh-aio (Wazuh 4.x is stopped before the copy)
+The passphrase needs at least 12 characters (a few words work well). You type it twice.
 Passphrase for the export file:
 Type it again:
 Keep this passphrase safe: the file cannot be opened without it.
@@ -64,17 +67,20 @@ Keep this passphrase safe: the file cannot be opened without it.
   Dashboards    done (2)
   Old alerts    done (5)
   Archives      done (4)
-Export finished. The file: /root/wazuh-export-wazuh-aio-20261130-102355.tar.gz.gpg (36K).
-Wazuh 4.x is stopped, so nothing arrives after the copy. The events your agents produce while it is stopped are lost: install Wazuh 5.0.0 and import soon. To start it again meanwhile, sudo systemctl enable --now wazuh-manager filebeat (then export again just before you switch).
-Next: copy the file to the Wazuh 5.0.0 machine, or off this one if Wazuh 5.0.0 goes here (keep it safe: it holds your agents' keys). Then run on Wazuh 5.0.0, with the place you copied it to: sudo ./wazuh-migrate.sh import /root/wazuh-export-wazuh-aio-20261130-102355.tar.gz.gpg
+Export finished. The file: /home/ubuntu/wazuh-export-wazuh-aio-20261130-102355.tar.gz.gpg (36K).
+Wazuh 4.x is stopped, so nothing arrives after the copy. The events your agents produce while it is stopped are lost: install Wazuh 5.0.0 and import soon.
+Next: copy the file to your Wazuh 5.0.0 machine. On this machine, as ubuntu (NEW-HOST: the address of your Wazuh 5.0.0 machine):
+  scp /home/ubuntu/wazuh-export-wazuh-aio-20261130-102355.tar.gz.gpg ubuntu@NEW-HOST:
+Then, on Wazuh 5.0.0, in the folder you copied the file to: sudo ./wazuh-migrate.sh import wazuh-export-wazuh-aio-20261130-102355.tar.gz.gpg
 Details: /root/wazuh-migrate/export-20261130-102355/report.md
 ```
 
 The screen ends with:
 
 - the file and its size,
-- one line saying that Wazuh 4.x is stopped, with the command to start it again,
-- the next step,
+- one line saying that Wazuh 4.x is stopped,
+- the next step: the copy command, with the file and your user filled in (only `NEW-HOST` is left), and the import
+  command, with the file's name,
 - the report file, `/root/wazuh-migrate/export-<time>/report.md`. It says what was carried and what was not.
 
 When something cannot be copied, a "To do" list after the next step says what and how to carry it:
@@ -96,15 +102,7 @@ Two things are said while Wazuh 4.x is still there, in one line each and in the 
 
 ## Start Wazuh 4.x again, if you need it
 
-If you install Wazuh 5.0.0 on new machines and need Wazuh 4.x running meanwhile, start it again with the command the
-screen gives (it also enables them again):
-
-```
-sudo systemctl enable --now wazuh-manager filebeat
-```
-
-Then run the export again just before you switch. An export of a stopped Wazuh 4.x works: it uses what the first
-export read of your agents while the manager ran. See
+If you install Wazuh 5.0.0 on new machines and need Wazuh 4.x running meanwhile, see
 [Export again before you switch Wazuh 4.x off](export-again.md).
 
 **Keep the stop short.** The events your agents produce while the manager is stopped are lost. A Wazuh 4.x agent keeps

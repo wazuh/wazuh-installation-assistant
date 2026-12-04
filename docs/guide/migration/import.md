@@ -8,14 +8,21 @@ Run the import as root on the Wazuh 5.0.0 all-in-one machine, or on the **master
 Copy the export file and `wazuh-migrate.sh` to the Wazuh 5.0.0 machine (the first time you run the tool on this machine, check it against its published checksum first (see [Check the tool](./before-you-start.md#check-the-tool))). Go to their folder, then run:
 
 ```
-sudo ./wazuh-migrate.sh import wazuh-export-<machine>-<time>.tar.gz.gpg
+sudo ./wazuh-migrate.sh import wazuh-export-wazuh-aio-20261130-102355.tar.gz.gpg
 ```
 
-Use the name of your file. To load only some parts, add `--only`:
+Use the name of your file, for example `wazuh-export-wazuh-aio-20261130-102355.tar.gz.gpg`: the export prints this
+command with it. Run it in the folder you copied the file to. When the file is not there, the import looks for it in
+`/root` and in the users' homes, and says where it found it. Without a file name, it takes the export file it finds
+there (`wazuh-export-*.tar.gz.gpg`); when it finds several, it lists them, newest first, and asks which one by its
+number. To load only some parts, add `--only`:
 
 ```
-sudo ./wazuh-migrate.sh import wazuh-export-<machine>-<time>.tar.gz.gpg --only alerts,dashboards
+sudo ./wazuh-migrate.sh import wazuh-export-wazuh-aio-20261130-102355.tar.gz.gpg --only alerts,dashboards
 ```
+
+Delete the copies of the file (in your home on both machines) once the migration is checked: it holds your agents'
+keys.
 
 ## What happens
 
@@ -52,11 +59,17 @@ Importing Wazuh 4.14.11 from wazuh-aio (exported 2026-11-30 10:23)
 Import finished.
 Each Wazuh 4.x agent reloads once when it first connects, and can lose the events it kept during the stop.
 To do later:
-  1. Email alerts, syslog output, the integration (custom-webhook) and active response were not migrated: set them up again in Wazuh 5.0.0 if you need them.
-  2. Wazuh 5.0.0 does not watch its own machine as 4.x did (agent 000). To keep watching it, install a Wazuh agent on it.
-  3. Point your agents to this machine (192.0.2.51), then run: sudo ./wazuh-migrate.sh import --upgrade-agents
+  1. Point your agents to Wazuh 5.0.0, then upgrade them: see "Point your agents" in report.md and the guide
+  2. Not carried, set up again if needed: 4 settings (report.md, item 1)
+  3. To watch this machine, install a Wazuh agent on it (guide "The manager's own machine (agent 000)")
 Details: /root/wazuh-migrate/import/report.md
 ```
+
+The "To do later" list on the screen has one short line per item, the most urgent first: pointing and upgrading your
+agents. Each line says where its details are. The things the import did not carry, which ask nothing of you unless you
+need them, share one line with their counts. The report has every item in full, numbered (the screen names those
+numbers), and, when your agents are to be pointed, the section "Point your agents to Wazuh 5.0.0" with your addresses
+and agent IDs filled in. Without a terminal, or with `--verbose`, the screen shows the full items as the report does.
 
 Everything else is in one report, `/root/wazuh-migrate/import/report.md`: what was loaded in detail, what the tool
 decided for you, where to look in the dashboard, the copies kept to go back, and what Wazuh 4.x watched on its own
@@ -188,11 +201,12 @@ checked Wazuh 5.0.0. `--upgrade-agents` upgrades the Windows agents first.
 In its first seconds on Wazuh 5.0.0, a Windows agent may log "Duplicate agent name ... Unable to add agent (from
 manager)": it then connects as itself, with its own ID. There is nothing to do.
 
-## Point your agents to Wazuh 5.0.0
+## When to point your agents
 
 Your agents still connect to the address they used for Wazuh 4.x. Either point that address (or its DNS name) to the
-Wazuh 5.0.0 machine, or change the manager address on the agents. Until they are upgraded, they keep working as Wazuh
-4.x agents.
+Wazuh 5.0.0 machine, or change the manager address on the agents: see
+[Point your agents to Wazuh 5.0.0](upgrade-agents.md#point-your-agents-to-wazuh-500) for both ways, with the file and
+the restart on each system. Until they are upgraded, they keep working as Wazuh 4.x agents.
 
 Point them as soon as the screen says your agents are registered: you do not need to wait for the old alerts and
 archives, which keep loading while the agents send events (nothing restarts the manager after the agents).
@@ -272,7 +286,7 @@ keep the field empty.
 To answer the questions yourself, run the import with `--ask`:
 
 ```
-sudo ./wazuh-migrate.sh import wazuh-export-<machine>-<time>.tar.gz.gpg --ask
+sudo ./wazuh-migrate.sh import wazuh-export-wazuh-aio-20261130-102355.tar.gz.gpg --ask
 ```
 
 It asks them one at a time, in plain words. Enter takes the recommended answer. The answers stay in

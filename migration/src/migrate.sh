@@ -1,68 +1,33 @@
 #!/usr/bin/env bash
-# migrate.sh - wazuh-migrate: carries a Wazuh 4.14.x deployment (any 4.14.x; an all-in-one or a cluster) into a Wazuh
-# 5.0.0 one in two steps, export and import. It migrates to Wazuh 5.0.0 only: the import refuses any other version.
-# Bash and the Python 3.8+ standard library only, gpg for the encrypted file, and ssh for a cluster's other nodes.
+# wazuh-migrate: migrates a Wazuh 4.14.x deployment to Wazuh 5.0.0 (to Wazuh 5.0.0 only): export, then import.
+# Guide: "Migration from 4.x" in the Wazuh 5.0.0 documentation. Run every command as root.
 #
-#   sudo ./migrate.sh export [--only PARTS] [-o FILE] [--passphrase-file FILE]
-#        On the Wazuh 4.x all-in-one, or on the master of a 4.x cluster. On a cluster it reads the node list, asks once
-#        for the SSH user and key that reach the other nodes, and copies what each node holds. Asks for a passphrase
-#        (twice); once it and every check pass, it stops the Wazuh 4.x manager and Filebeat (every manager of a cluster)
-#        so nothing arrives after the copy, and leaves them stopped (the indexer and the dashboard keep running; the last
-#        lines give the command to start 4.x again). It writes ONE encrypted file with every part (or the parts named)
-#        and says where the file is and how big. A second export of a stopped Wazuh 4.x works.
-#   sudo ./migrate.sh import FILE [--only PARTS] [--passphrase-file FILE]
-#        On the Wazuh 5.0.0 all-in-one, or the master of the Wazuh 5.0.0 cluster, you installed (new machines, or the
-#        same ones after removing 4.x: the tool installs and removes nothing). Asks the passphrase, checks the file,
-#        takes its recommended answer for each question (it asks only what it cannot guess, such as a cluster's SSH
-#        access), and loads each part: through the Wazuh 5.0.0 APIs from here, and each manager's own settings on that
-#        manager over SSH. It ends with one "To do later" list (what was not migrated and what to do) and the report file
-#        with the details. Importing a newer export of the same 4.x later adds what is new (alerts written meanwhile, new
-#        agents) and duplicates nothing. The agents come last (after the users, the settings and your rules, once the
-#        manager uses them), and no manager restarts after them; the agent package location (--packages, or an
-#        artifact_urls.yaml found here or in /root) is set before them too. Each Wazuh 4.x agent still reloads its
-#        settings once when it first connects, and can lose the events it kept while 4.x was stopped.
-#   sudo ./migrate.sh import --upgrade-agents [--packages LOCATION] [--agents-moved ID,ID] [--node-address NODE=ADDR]
-#        A separate run, once your agents reconnected to Wazuh 5.0.0: upgrades them in waves (the agents of every
-#        manager) and reports each one. 4.x agents keep working against Wazuh 5.0.0 meanwhile. --packages: where the
-#        Wazuh 5.0.0 agent upgrade packages are, for a Wazuh 5.0.0 that is not a published release, or your own copy of
-#        the published ones (a URL, or the artifact_urls.yaml it was installed with; found by itself in this folder or
-#        in /root; set by the import already, else setting it restarts each manager once; kept for later runs; a
-#        development build has them in the wpk/ folder next to its other packages). --agents-moved ID,ID: the agents
-#        whose manager address you changed (by name or IP address: <client><server><address> in the agent's
-#        ossec.conf) need it, with their IDs: Wazuh 5.0.0 cannot see that change, so only the agents you name are
-#        asked. Agents that reach Wazuh 5.0.0 at the same address as on 4.x need nothing, when the Wazuh 5.0.0
-#        certificate carries that address (migration guide,
-#        "The address your agents dial is not in the certificate"). An agent on a name the certificate does not
-#        carry: change its manager address and name it here, add the name to the certificate, or upgrade it by hand
-#        (migration guide, "Agents that reach the manager by a name", "Upgrade an agent by hand").
-#        --node-address NODE=ADDR (repeat it): ADDR, a name or address this master cannot resolve, reaches only the Wazuh
-#        5.0.0 manager node NODE (a name per node, a NAT address): an agent that dials it is checked against that node's
-#        certificate only. Exit code 1 when no agent was upgraded or one failed, 4 when some agents stay on Wazuh 4.x
-#        (the "To do later" list says why for each).
+# Usage:
+#   sudo ./migrate.sh export [OPTIONS]: on the Wazuh 4.x all-in-one, or the 4.x cluster's master
+#   sudo ./migrate.sh import [FILE] [OPTIONS]: on the Wazuh 5.0.0 all-in-one, or the 5.0.0 cluster's master (without
+#        FILE, it finds the export file in this folder, in /root or in a user's home)
+#   sudo ./migrate.sh import --upgrade-agents [OPTIONS]: on the same machine, once your agents are connected to it
 #
-#   Import options: --alerts-retention TIME, --archives-retention TIME (how long the old alerts or archives are kept,
-#            from the newest day of each month, in days: 400d, at least 1d; default: what you set on an earlier import,
-#            else what Wazuh 4.x had; when Wazuh 4.x deleted none, every month is loaded and kept, as there). It applies
-#            to every old month already loaded too (the indexer applies it to those within a few minutes). A longer time
-#            on a later run loads the months an earlier run left out as too old.
+# Options:
+#   --only PARTS               only these parts: agents,users,settings,ruleset,dashboards,alerts,archives
+#   -o, --output FILE          export: write the file there
+#   --passphrase-file FILE     read the passphrase from FILE (yours, chmod 600)
+#   --alerts-retention TIME    import: keep the old alerts this many days, for example 400d
+#   --archives-retention TIME  import: the same, for the old archives
+#   --packages LOCATION        --upgrade-agents: where the agent packages are (a URL or an artifact_urls.yaml)
+#   --agents-moved ID,ID       --upgrade-agents: the agents whose manager address you changed on the agent
+#   --node-address NODE=ADDR   --upgrade-agents: ADDR reaches only the Wazuh 5.0.0 manager node NODE
+#   --ask, --prompt            ask every question at the terminal
+#   --no-prompt                ask nothing: open questions go into the decisions file (exit 3)
+#   --decisions FILE           the decisions file to use
+#   --verbose, --quiet         every line on the screen, or the short screen only
+#   --version                  the tool's version
+#   --self-test                check wazuh-migrate.sh for damage (the one-file tool only)
+#   -h, --help                 this help
 #
-#   Parts (all by default; --only agents,alerts): agents users settings ruleset dashboards alerts archives
-#   Options: --verbose (everything on the console), --ask (every question asked at the terminal, with the recommended
-#            answer on Enter; by default the tool takes that answer itself and asks only what it cannot guess),
-#            --no-prompt (no question at the terminal: open questions go into the decisions file and the run stops with
-#            exit 3; run the same command again after answering), --decisions FILE (that file; default
-#            /root/wazuh-migrate/import/decisions.json), --version, --self-test (wazuh-migrate.sh checks its own file for
-#            damage: checksum, fingerprints, every script; changes nothing; a changed file is found by its published
-#            .sha512, not by this), --help
-#   Disk: the export copies the old alerts and archives into /root/wazuh-migrate first; it needs about their size in
-#            the indexer (primaries, without replicas) plus 200 MB free there. On a fuller disk, put that folder and the
-#            file elsewhere: sudo WAZUH_MIGRATE_HOME=/bigger/disk/wazuh-migrate ./migrate.sh export -o /bigger/disk/FILE
-#   Variables (DASHBOARD4_URL, DASHBOARD5_URL, V4_INSTALL_FILES_TAR, WAZUH_MIGRATE_HOME, ...) go after sudo, as above:
-#            sudo DASHBOARD5_URL=https://ADDRESS ./migrate.sh import FILE. One set before sudo does not reach the tool.
-#   Exit codes: 0 done, 2 refused (nothing was changed), 3 a question is open, 4 the import stopped part-way (the parts
-#               it names are loaded; the same command goes on from the part that failed), or --upgrade-agents left some
-#               agents on Wazuh 4.x, 130 stopped with Ctrl-C (the same command goes on), 1 any other failure (the log says
-#               why)
+# Variables go after sudo: sudo NAME=VALUE ./migrate.sh ... (the names: guide, "Command line options").
+# Exit codes: 0 done, 1 failed, 2 refused (nothing changed), 3 a question is open, 4 stopped part-way or some agents
+# stay on Wazuh 4.x, 130 stopped with Ctrl-C.
 #
 set -Eeuo pipefail
 export PYTHONDONTWRITEBYTECODE=1   # E14: no Python cache file is written anywhere, 4.x's own Python under /var/ossec included
@@ -447,7 +412,7 @@ hostkey_first() { # hostkey_first "<name address>"...: the nodes whose host key 
   say "   Record each key once, on this machine:"
   for n in "$@"; do a=${n##*(}; a=${a%)}
     say "     sudo ssh -p $p -i $(printf '%q' "$k") $(printf '%q' "$u@$a") true"; done
-  say "   Each time, check the fingerprint it shows against \`ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub\` on that node, answer yes, then run the same command again."
+  say "   Each time, check the fingerprint it shows against \`ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub\` on that node and answer yes. Then run the $CMD again: $(rerun_cmd)"
   exit 2; }
 rsudo() { local u _x; read -r u _x < <(ssh_args); [ "$u" = root ] || echo "sudo -n"; }
 remote() { # remote <address> <operation> [args]: cluster/remote.sh on the node; standard input and output are its data
@@ -490,8 +455,11 @@ cl_reach() { # cl_reach "<name role address lines>": the answered SSH access wor
       esac
     done <<<"$lines"
     if [ ${#changed[@]} -gt 0 ]; then
-      local hp; read -r _ _ hp < <(ssh_args) || hp=22
-      say "Not started: the SSH host key of $(printf '%s, ' ${changed[@]+"${changed[@]}"} | sed 's/, $//') changed: it is not the key root recorded for that address. $NOTHING The tool never replaces a recorded key: find out why it changed (the node installed again, or another machine answering for its address). Only if the new key is right, remove the old one yourself ($([ "$hp" = 22 ] && echo "sudo ssh-keygen -R ADDRESS" || echo "sudo ssh-keygen -R '[ADDRESS]:$hp'")), record the new one as for a new node (migration guide, \"SSH\"), then run the same command again."
+      local hp x ca rm=""; read -r _ _ hp < <(ssh_args) || hp=22
+      for x in ${changed[@]+"${changed[@]}"}; do ca=${x##*(}; ca=${ca%)}     # each node's own address and the answered port, filled in
+        if [ "$hp" = 22 ]; then ca=$(printf %q "$ca"); elif [[ "$ca" =~ ^[A-Za-z0-9.:_-]+$ ]]; then ca="'[$ca]:$hp'"; else ca=$(printf %q "[$ca]:$hp"); fi
+        rm+="${rm:+; }sudo ssh-keygen -R $ca"; done
+      say "Not started: the SSH host key of $(printf '%s, ' ${changed[@]+"${changed[@]}"} | sed 's/, $//') changed: it is not the key root recorded for that address. $NOTHING The tool never replaces a recorded key: find out why it changed (the node installed again, or another machine answering for its address). Only if the new key is right, remove the old one yourself ($rm), record the new one as for a new node (migration guide, \"SSH\"), then run the $CMD again: $(rerun_cmd)"
       exit 2; fi
     [ ${#unknown[@]} -eq 0 ] || hostkey_first ${unknown[@]+"${unknown[@]}"}
     [ ${#bad[@]} -eq 0 ] && { python3 "$HERE/next_flow.py" ssh-worked "$MIGRATION_DECISIONS" >> "$RUNLOG" 2>&1 || true; return 0; }
@@ -923,10 +891,24 @@ tar_shown() { # the wazuh-install-files.tar the person gave or the tool found, f
   # reads its private copy (next_flow data_copy), whose place is said nowhere
   local s; s="$(dirname "$(dirname "$V4_INSTALL_FILES_TAR")")/V4_INSTALL_FILES_TAR.source"
   if [ -s "$s" ] && [ "$(basename "$(dirname "$V4_INSTALL_FILES_TAR")")" = V4_INSTALL_FILES_TAR ]; then head -n1 "$s"; else printf '%s\n' "$V4_INSTALL_FILES_TAR"; fi; }
+sudo_home() { # the user who ran the tool with sudo, when the export file can go in that user's home: sets EXPORT_USER,
+  # EXPORT_UID, EXPORT_GID and EXPORT_HOME (the home under WM_ROOT in the tests). That user copies the file to Wazuh 5.0.0
+  # without root (one scp). Not when sudo was run by root, the name or the home is not plain, the home is not a folder of
+  # its own (a link), or it is where the 4.x removal deletes or a reboot empties: the file then goes to /root
+  local u=${SUDO_USER:-} e n x uid gid g c h sh
+  [ -n "$u" ] && [ "$u" != root ] && [[ "$u" =~ ^[A-Za-z0-9_][A-Za-z0-9._-]*$ ]] || return 1
+  e=$(getent passwd "$u" 2>/dev/null | head -n1) || return 1
+  IFS=: read -r n x uid gid g h sh <<<"$e"
+  [ "$n" = "$u" ] && [[ "$uid" =~ ^[0-9]+$ ]] && [[ "$gid" =~ ^[0-9]+$ ]] && [ "$uid" != 0 ] || return 1
+  [[ "$h" =~ ^/[A-Za-z0-9._/-]+$ ]] && [[ "$h" != *..* ]] || return 1
+  h="$R$h"; [ -d "$h" ] && [ ! -L "$h" ] || return 1
+  ! under_unsafe "$h/x" > /dev/null || return 1
+  [ "$(stat -f -c %T "$h" 2>/dev/null)" != tmpfs ] || return 1
+  EXPORT_USER=$u; EXPORT_UID=$uid; EXPORT_GID=$gid; EXPORT_HOME=$h; }
 ex_out_check() { # the export file: never where the 4.x removal deletes or a reboot empties, never over another file
   local u d
   if u=$(under_unsafe "$OUT_FILE"); then refuse "the export file cannot go under $u: removing Wazuh 4.x or a reboot deletes it. Choose a place such as /root or /var/backups (-o FILE)"; fi
-  [ ! -e "$OUT_FILE" ] || refuse "$OUT_FILE already exists: choose another name (-o FILE); the tool never overwrites a file"
+  { [ ! -e "$OUT_FILE" ] && [ ! -L "$OUT_FILE" ]; } || refuse "$OUT_FILE already exists: choose another name (-o FILE); the tool never overwrites a file"
   d=$(dirname "$OUT_FILE"); [ -d "$d" ] || refuse "the folder $d does not exist: create it or choose another place (-o FILE)"
   if [ "$(stat -f -c %T "$d" 2>/dev/null)" = tmpfs ]; then refuse "the folder $d is in memory (tmpfs): a reboot empties it. Choose a place such as /root (-o FILE)"; fi
 }
@@ -997,16 +979,22 @@ ex_facts() { # B10 (J-B): what only a running 4.x manager tells (each agent's ad
       "Start it (sudo systemctl start wazuh-manager), then run the same command again: the export stops it again before it copies."
     return 2; fi
   return 1; }
-stop_cmd4() { # the one command that starts Wazuh 4.x again (a cluster: on each manager)
+managers4() { # a cluster's Wazuh 4.x managers, each with its address, the master as "this machine" (B11, E23-cluster-deb
+  # D7: the first line names it by its host name, the node list by its node name); nothing on an all-in-one
   if [ "$CLUSTER" = 1 ] && [ -n "${NODES_FILE:-}" ] && [ -n "$(nodes_of worker 2>/dev/null)" ]; then
-    # B11 (E23-cluster-deb D7): each manager with its address; the master is "this machine" (the first line names it by its
-    # host name, the node list by its node name)
-    echo "on each Wazuh 4.x manager ($(nodes_of master worker | awk '{ if ($2 == "master") printf "%s%s (this machine, %s)", (NR > 1 ? ", " : ""), $1, $3; else printf "%s%s (%s)", (NR > 1 ? ", " : ""), $1, $3 }')): sudo systemctl enable --now wazuh-manager filebeat"
+    nodes_of master worker | awk '{ if ($2 == "master") printf "%s%s (this machine, %s)", (NR > 1 ? ", " : ""), $1, $3; else printf "%s%s (%s)", (NR > 1 ? ", " : ""), $1, $3 }'; fi; }
+stop_cmd4() { # the one command that starts Wazuh 4.x again (a cluster: on each manager)
+  local m; m=$(managers4)
+  if [ -n "$m" ]; then echo "on each Wazuh 4.x manager ($m): sudo systemctl enable --now wazuh-manager filebeat"
   else echo "sudo systemctl enable --now wazuh-manager filebeat"; fi; }
 stop_line4() { # stop_line4 [end]: at the export's end, the short stop in one sentence, as the guide says it: the events the
-  # agents produce while the 4.x manager is stopped are lost (a 4.x agent loses what it kept when it first connects to 5.0.0)
-  local k=""; [ "${1:-}" != end ] || k=" The events your agents produce while it is stopped are lost: install Wazuh 5.0.0 and import soon."
-  echo "Wazuh 4.x is stopped, so nothing arrives after the copy.$k To start it again meanwhile, $(stop_cmd4) (then export again just before you switch)."; }
+  # agents produce while the 4.x manager is stopped are lost (a 4.x agent loses what it kept when it first connects to 5.0.0).
+  # A finished export does not offer to start Wazuh 4.x again (the guide's "Export again" page says how and when); a
+  # failed one gives the command, since nothing was exported
+  if [ "${1:-}" = end ]; then
+    local m; m=$(managers4)
+    echo "Wazuh 4.x is stopped${m:+ on each manager ($m)}, so nothing arrives after the copy. The events your agents produce while it is stopped are lost: install Wazuh 5.0.0 and import soon."
+  else echo "Wazuh 4.x is stopped, so nothing arrives after the copy. To start it again meanwhile, $(stop_cmd4) (then export again just before you switch)."; fi; }
 ex_stop4() { # B10 (J-B, user test of 2026-11-30): the 4.x manager and Filebeat stopped before the copy, so nothing arrives after it,
   # and left stopped (the indexer and the dashboard keep running for the copy); on a cluster every manager, over the same SSH
   local u was="" n r a
@@ -1461,8 +1449,17 @@ cmd_export() {
   mkdir -p "$BUNDLE_DIR" "$STATE" "$LOGS" "$RESULTS" "$WORK_DIR"; chmod 700 "$W" "$BUNDLE_DIR" "$WORK_DIR"
   export BUNDLE_DIR STATE LOGS RESULTS JOURNAL PARTNOTES WORK_DIR EXPORT_ID PARTS_SEL
   RUNLOG="$LOGS/run-01.log"; : > "$RUNLOG"; chmod 600 "$RUNLOG"; export RUNLOG
-  [ -n "$OUT_FILE" ] || OUT_FILE="${WAZUH_EXPORT_DIR:-$(dirname "$WAZUH_MIGRATE_HOME")}/wazuh-export-$(host_short)-$EXPORT_ID.tar.gz.gpg"
-  OUT_FILE=$(readlink -m "$OUT_FILE"); export OUT_FILE
+  # the file: -o FILE; else the home of the user who ran sudo (owned by that user, who copies it to Wazuh 5.0.0 without
+  # root); else beside the tool's folder (/root). WAZUH_EXPORT_DIR names another folder
+  EXPORT_USER=""; EXPORT_UID=""; EXPORT_GID=""; EXPORT_HOME=""
+  if [ -z "$OUT_FILE" ]; then
+    if [ -n "${WAZUH_EXPORT_DIR:-}" ]; then OUT_FILE="$WAZUH_EXPORT_DIR/wazuh-export-$(host_short)-$EXPORT_ID.tar.gz.gpg"
+    elif sudo_home; then OUT_FILE="$EXPORT_HOME/wazuh-export-$(host_short)-$EXPORT_ID.tar.gz.gpg"
+    else OUT_FILE="$(dirname "$WAZUH_MIGRATE_HOME")/wazuh-export-$(host_short)-$EXPORT_ID.tar.gz.gpg"; fi
+  fi
+  # the folder made absolute, the name itself never followed: a link at the file's name (in a user's home that user can
+  # plant one) is refused below, never written through
+  OUT_FILE="$(readlink -m "$(dirname "$OUT_FILE")")/$(basename "$OUT_FILE")"; export OUT_FILE
   trap 'export_cleanup' EXIT
   detail "Exporting Wazuh 4.x into one encrypted file. Once the checks pass, it stops the Wazuh 4.x manager and Filebeat, so nothing arrives after the copy."
   detail "The whole output of this run is written to $RUNLOG"
@@ -1559,8 +1556,9 @@ cmd_export() {
   local rc=0
   detail "   Writing the encrypted file."
   set +e
-  if [ -n "$PASSFILE" ]; then python3 "$HERE/export_file.py" seal --bundle "$BUNDLE_DIR" --out "$OUT_FILE" --passphrase-file "$PASSFILE" 2>&1 | relay; rc=${PIPESTATUS[0]}
-  else printf '%s\n' "$pw" | python3 "$HERE/export_file.py" seal --bundle "$BUNDLE_DIR" --out "$OUT_FILE" --passphrase-stdin 2>&1 | relay; rc=${PIPESTATUS[1]}; fi
+  local own=(); [ -z "$EXPORT_USER" ] || own=(--owner "$EXPORT_UID:$EXPORT_GID")
+  if [ -n "$PASSFILE" ]; then python3 "$HERE/export_file.py" seal --bundle "$BUNDLE_DIR" --out "$OUT_FILE" ${own[@]+"${own[@]}"} --passphrase-file "$PASSFILE" 2>&1 | relay; rc=${PIPESTATUS[0]}
+  else printf '%s\n' "$pw" | python3 "$HERE/export_file.py" seal --bundle "$BUNDLE_DIR" --out "$OUT_FILE" ${own[@]+"${own[@]}"} --passphrase-stdin 2>&1 | relay; rc=${PIPESTATUS[1]}; fi
   set -e
   pw=""
   if [ "$rc" != 0 ]; then   # B11 (E23-aio-same A1): a full folder in plain words, not gpg's own line
@@ -1577,10 +1575,16 @@ cmd_export() {
   detail "   Copy it to the machine where Wazuh 5.0.0 runs, or to a safe place, before you remove Wazuh 4.x from this machine."
   detail "   Keep the passphrase: the file cannot be opened without it. The file holds your agents' keys and password hashes: store it like a password."
   [ -z "$stopl" ] || say "$stopl"
-  # the file's whole place: from another folder (a sudo user's home, where the tool is) a bare name is not found
-  detail "   Next, on Wazuh 5.0.0: sudo $ME import $OUT_FILE"
-  # the export cannot tell where Wazuh 5.0.0 goes: on this same machine the file goes off it before 4.x is removed
-  brief "Next: copy the file to the Wazuh 5.0.0 machine, or off this one if Wazuh 5.0.0 goes here (keep it safe: it holds your agents' keys). Then run on Wazuh 5.0.0, with the place you copied it to: sudo $ME import $OUT_FILE"
+  # the next step with the real commands: the copy in one scp line (only the new machine's address left to fill in), then
+  # the import with the bare file name, which the import finds in the folder it runs in, in /root or in a user's home
+  if [ -n "$EXPORT_USER" ]; then
+    say "Next: copy the file to your Wazuh 5.0.0 machine. On this machine, as $EXPORT_USER (NEW-HOST: the address of your Wazuh 5.0.0 machine):"
+    say "  scp $OUT_FILE $EXPORT_USER@NEW-HOST:"
+  else
+    say "Next: copy the file to your Wazuh 5.0.0 machine. On this machine, as root, since only root has access to the file (NEW-HOST: the address of your Wazuh 5.0.0 machine):"
+    say "  scp $OUT_FILE NEW-HOST:"
+  fi
+  say "Then, on Wazuh 5.0.0, in the folder you copied the file to: sudo $ME import $(basename "$OUT_FILE")"
   todo_list "$STATE/todo.txt" "To do:"
   say "Details: $(dirname "$LOGS")/report.md"
   detail "   The whole output of this run: $RUNLOG"
@@ -3098,6 +3102,23 @@ if any(k == "ruleset" for k, _ in done + earlier):
     print("   Alerts of your own rules: Discover, index wazuh-findings-v5-other.")
 PY
 }
+im_find_file() { # the export file to import: the one given; with none given, or a bare name that is not in this folder, the
+  # one found in this folder, in /root or in a user's home (export_file.py find-export: newest first; several are asked
+  # by number in a terminal). The file found is said, with its whole place, which the later commands repeat
+  local out rc name=""
+  if [ -n "$IN_FILE" ]; then
+    [ ! -f "$IN_FILE" ] || return 0
+    case "$IN_FILE" in */*) return 0;; esac   # a place given: taken as it is (refused below when it is not a file)
+    name=$IN_FILE; fi
+  set +e; out=$(python3 "$HERE/export_file.py" find-export ${name:+--name "$name"} $([ "$NX_PROMPT" = 0 ] || echo --ask)); rc=$?; set -e
+  case "$rc" in
+    0) IN_FILE=$out
+       if [ -n "$name" ]; then say "$name is not in this folder: importing $IN_FILE"; else say "Importing the export file found here: $IN_FILE"; fi;;
+    1) if [ -n "$name" ]; then refuse "$name is not in this folder, in /root or in a user's home: give it with the folder you copied it to: sudo $ME import FOLDER/$name"; fi
+       refuse "no export file was given, and none (wazuh-export-*.tar.gz.gpg) is in $out. Give it with the folder you copied it to: sudo $ME import FOLDER/wazuh-export-HOST-TIME.tar.gz.gpg";;
+    130) echo "Stopped: nothing was changed."; exit 130;;
+    *) refuse "several export files were found, newest first: $(sed 's/^ *//' <<<"$out" | paste -sd ';' | sed 's/;/; /g'). Give the one to import: sudo $ME import FILE";;
+  esac; }
 cmd_import() {
   # as root first, before any other check, as the export
   [ "$(id -u)" = 0 ] || [ -n "$R" ] || { echo "Not started: run the import as root (sudo $ME import $([ "$UPGRADE" = 1 ] && echo --upgrade-agents || echo FILE)). Nothing was changed."; exit 2; }
@@ -3106,13 +3127,10 @@ cmd_import() {
   py_check
   [ -z "$OUT_FILE" ] || refuse "import takes no -o; give the export file: $ME import FILE"
   if [ "$UPGRADE" = 1 ]; then cmd_upgrade_agents; fi
-  [ -n "$IN_FILE" ] || refuse "give the export file: $ME import FILE (or $ME import --upgrade-agents)"
+  im_find_file
   IN_GIVEN="$IN_FILE"; export IN_GIVEN    # E17-aio-same S3: the file as the person gave it, for the commands said
   IN_FILE=$(readlink -m "$IN_FILE"); export IN_FILE
-  if [ ! -f "$IN_FILE" ]; then   # the export writes the file to /root: a bare name given from another folder is said with it
-    local there; there="$(dirname "$WAZUH_MIGRATE_HOME")/$(basename "$IN_FILE")"
-    [ ! -f "$there" ] || refuse "$IN_GIVEN is not in this folder; the export wrote it to $(dirname "$there"): sudo $ME import $there"
-    refuse "$IN_FILE is not a file"; fi
+  [ -f "$IN_FILE" ] || refuse "$IN_FILE is not a file"
   PARTS_SEL=$(python3 "$HERE/export_file.py" parse-only "$ONLY" 2>&1) || refuse "${PARTS_SEL#REFUSED: }"
   mkdir -p "$WAZUH_MIGRATE_HOME" "$IMPORT_HOME"; chmod 700 "$WAZUH_MIGRATE_HOME" "$IMPORT_HOME"
   BUNDLE_DIR="$IMPORT_HOME/file"; LOGS="$IMPORT_HOME/logs"; JOURNAL="$IMPORT_HOME/journal.ndjson"
@@ -3201,6 +3219,7 @@ PY
   # E14-new M: the copies the import kept of files it replaced on Wazuh 5.0.0, named (root only), never left unsaid
   local kept=() k
   for k in $V5ETC/authd.pass.pre-migration* $V5/api/configuration/security/rbac.db.pre-migration $V5/api/configuration/security/rbac.db.before-import-*; do [ ! -e "$k" ] || { chmod 600 "$k" 2>/dev/null || true; chown root:root "$k" 2>/dev/null || true; kept+=("${k#$R}"); }; done
+  rm -f "$STATE/todo-short.txt"
   WM_TOOL_FP="$(tool_fingerprint)" WM_SELF_CMD="$ME" WM_HOST_IP="$(host_ip)" WM_REMOTED_PEM="$V5ETC/certs/remoted.pem" python3 "$HERE/report.py" import-end "$STATE/summary.txt" ${kept[@]+"${kept[@]}"} > "$STATE/todo.txt" 2>> "$RUNLOG" || true
   # the decrypted copy of the file goes before the last lines (its lines belong to the long output)
   cp -f "$BUNDLE_DIR/FORMAT.json" "$STATE/format.json" 2>/dev/null || true   # what the file holds (no secret), for the lines below
@@ -3239,15 +3258,22 @@ PY
       detail "   Next: once the disconnected agents connect, upgrade them to Wazuh 5.0.0: sudo $ME import --upgrade-agents"
     fi
   fi
-  todo_list "$STATE/todo.txt" "To do later:"
+  todo_list "$STATE/todo.txt" "To do later:" "$STATE/todo-short.txt"
   say "Details: $IMPORT_HOME/report.md"
   detail "   The whole output of this run: $RUNLOG"
   [ "$secret" = 0 ] || { say "Problem: a copy of a secret was found after the import; see $RUNLOG"; exit 1; }
   exit 0
 }
-todo_list() { # todo_list <file> <title>: B10 (J-A, J-C): the numbered list of what was not migrated and what to do, one plain line each
+todo_list() { # todo_list <file> <title> [<short file>]: B10 (J-A, J-C): the numbered list of what was not migrated and what to
+  # do, one plain line each. J1 (manual test): with a short file, the short screen shows its short lines (each
+  # naming where the details are), and the long output and the log every line whole, as report.md has them
   [ -s "$1" ] || return 0
-  say "$2"; local l k=0; while IFS= read -r l; do [ -n "$l" ] || continue; k=$((k + 1)); say "  $k. $l"; done < "$1"; }
+  local l k=0
+  if [ -n "${3:-}" ] && [ -s "$3" ]; then
+    brief "$2"; while IFS= read -r l; do [ -n "$l" ] || continue; k=$((k + 1)); brief "  $k. $l"; done < "$3"
+    k=0; detail "$2"; while IFS= read -r l; do [ -n "$l" ] || continue; k=$((k + 1)); detail "  $k. $l"; done < "$1"
+    return 0; fi
+  say "$2"; while IFS= read -r l; do [ -n "$l" ] || continue; k=$((k + 1)); say "  $k. $l"; done < "$1"; }
 import_cleanup() { # on any exit: the decrypted content of the file does not stay (swept, then removed)
   # As export_cleanup: INT, TERM, HUP and PIPE ignored from here on, the deletions and overwrites first (the input
   # copies, the indexer credentials, the workers' copies of the tool, then the sweep), the line for the person last
@@ -3545,7 +3571,7 @@ cmd_upgrade_agents() {
   local byhand; byhand=$(sed -nE 's/^agent ([0-9]+) +[^ ]* +change its manager address .*/\1/p' "$RESULTS/agents.gate.log" 2>/dev/null | paste -sd ',' | sed 's/,/, /g') || byhand=""
   [ -z "$byhand" ] || detail "   You can also upgrade $byhand by hand later, without this tool (migration guide, \"Upgrade an agent by hand\")."
   WM_SELF_CMD="$ME" python3 "$HERE/report.py" upgrade-end "$RESULTS/agents.gate.log" "$RESULTS/agents.never-connected.log" > "$STATE/todo.raw" 2>> "$RUNLOG" || true
-  sed -n 's/^TODO\t//p' "$STATE/todo.raw" > "$STATE/todo.txt"
+  sed -n 's/^TODO\t//p' "$STATE/todo.raw" > "$STATE/todo.txt"; sed -n 's/^SHORT\t//p' "$STATE/todo.raw" > "$STATE/todo-short.txt"
   # E14 gap 5: the count is the gate's, and a run that upgraded no agent says so and exits 1
   local g up tot nv; g=$({ grep -h '^gate: ' "$RESULTS/agents.gate.log" 2>/dev/null || true; } | tail -n1)
   tot=$(sed -nE 's/^gate: ([0-9]+) agent.*/\1/p' <<<"$g"); up=$(sed -nE 's/^gate: [0-9]+ agent\(s\): ([0-9]+) upgraded.*/\1/p' <<<"$g")
@@ -3578,7 +3604,7 @@ cmd_upgrade_agents() {
   upgrade_end; exit 0
 }
 upgrade_end() { # B10 (J-C): the agents left on Wazuh 4.x and what to do, the by-hand line, the report
-  todo_list "$STATE/todo.txt" "To do later:"
+  todo_list "$STATE/todo.txt" "To do later:" "$STATE/todo-short.txt"
   sed -n 's/^HAND\t/  /p' "$STATE/todo.raw" 2>/dev/null | brief_lines || true
   say "Details: $IMPORT_HOME/report.md"
   detail "The whole output of this run: $RUNLOG"; }

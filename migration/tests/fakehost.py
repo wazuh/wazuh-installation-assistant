@@ -921,7 +921,7 @@ class Lab:
                   "TRUST_TRIES": "1", "IDX_WAIT_STEP": "0", "MIG_V5_CREDENTIALS": os.path.join(root, "etc", "wazuh-manager", "export", "credentials.env"),
                   "HOME": os.path.join(root, "root"), "LC_ALL": "C.UTF-8",
                   "WM_SCHEMA": os.path.join(helpers.ref_dir("base-5.0.0-aio"), "api.schema.json")})
-        for k in ("V4_INDEXER_ADMIN_PASSWORD", "V4_API_PASSWORD", "MIGRATION_DECISIONS", "NX_PROMPT", "NX_QUIET"):
+        for k in ("V4_INDEXER_ADMIN_PASSWORD", "V4_API_PASSWORD", "MIGRATION_DECISIONS", "NX_PROMPT", "NX_QUIET", "SUDO_USER"):
             e.pop(k, None)
         # B10 (J-A): the default run takes the recommended answers; the tests written before it answer the decisions
         # file themselves, as a script does with --no-prompt (NX_PROMPT="" runs the default, as a person does)

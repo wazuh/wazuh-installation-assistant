@@ -57,8 +57,8 @@ class Stop4xCluster(unittest.TestCase):
         self.assertIn("systemctl stop wazuh-manager", open(os.path.join(w, "fake", "calls.log")).read())
         self.assertEqual(sorted(open(os.path.join(w, "fake", "stopped")).read().split()), ["filebeat", "wazuh-manager"])
         # Each manager with its address, the master as "this machine"
-        self.assertRegex(out, r"To start it again meanwhile, on each Wazuh 4\.x manager \(master-4 \(this machine, [0-9.]+\), worker-4 "
-                              r"\([0-9.]+\)\): sudo systemctl enable --now wazuh-manager filebeat")
+        self.assertRegex(out, r"Wazuh 4\.x is stopped on each manager \(master-4 \(this machine, [0-9.]+\), worker-4 "
+                              r"\([0-9.]+\)\), so nothing arrives after the copy\.")
         rc, out = self.lab.export("--passphrase-file", self.pf)
         self.assertEqual(rc, 0, out)
         self.assertIn("Export finished.", out)
@@ -559,13 +559,20 @@ class ClusterExportAndImportInATerminal(_C):
         self.assertIn("Import finished.", im)
         self.assertIn("  Settings      done", im)
         # which 5.x manager took which 4.x manager's place (the fake 4.x API gives no agent's node)
-        self.assertRegex(im, r"To do later:\n(  \d\. .*\n)*  \d\. Point your agents to the Wazuh 5\.0\.0 manager that took the place of the "
+        rep = re.search(r"Details: (\S+)", im).group(1)
+        self.assertRegex(open(rep).read(), r"## To do later\n\n(\d\. .*\n)*\d\. Point your agents to the Wazuh 5\.0\.0 manager that took the place of the "
                              r"Wazuh 4\.x manager each one used \(master-4's agents to master-5 198\.51\.100\.10; worker-4's agents to "
                              r"worker-5 198\.51\.100\.11\), then run: sudo \S+ import --upgrade-agents\n"
-                             r"  \d\. Wazuh 4\.x on master-4, worker-4, .* \(the machines the file was exported from\) stays as the "
-                             r"export left it: .*\nDetails: ")     # a migration to new machines: the 4.x ones are said last
-        self.assertRegex(ex, r"To start it again meanwhile, on each Wazuh 4\.x manager \(master-4 \(this machine, [0-9.]+\), worker-4 "
-                             r"\([0-9.]+\)\): sudo systemctl enable --now wazuh-manager filebeat")
+                             r"\d\. Wazuh 4\.x on master-4, worker-4, .* \(the machines the file was exported from\) stays as the "
+                             r"export left it: .*\n\n")     # a migration to new machines: the 4.x ones are said last
+        # J1: the short screen: pointing the agents first, the 4.x machines last, each line short
+        todo = im[im.index("To do later:"):im.index("Details: ")].splitlines()[1:]
+        self.assertEqual(todo[0], "  1. Point your agents to Wazuh 5.0.0, then upgrade them: see \"Point your agents\" in report.md and the guide")
+        self.assertRegex(todo[-1], r"^  \d\. Remove Wazuh 4\.x from master-4, worker-4\S* .*once Wazuh 5\.0\.0 works as you want \(report\.md, item \d+\)$")
+        self.assertTrue(all(len(l) <= 115 for l in todo[:-1]), todo)     # the last one names the 4.x machines
+        self.assertRegex(ex, r"Wazuh 4\.x is stopped on each manager \(master-4 \(this machine, [0-9.]+\), worker-4 "
+                             r"\([0-9.]+\)\), so nothing arrives after the copy\.")
+        self.assertNotIn("To start it again meanwhile", ex)
         d = os.environ.get("MIG_TEST_TRANSCRIPT_DIR")
         if d:
             for name, text in (("TRANSCRIPT-export-cluster.txt", ex), ("TRANSCRIPT-import-cluster.txt", im)):
@@ -1612,7 +1619,10 @@ class HostKeysAreCheckedNeverAccepted(_C):
             self.assertIn("sudo ssh -p 22 -i %s root@%s true" % (self.lab.key, a), out)
         self.assertNotIn("root@192.0.2.21 true", out)
         self.assertIn("check the fingerprint it shows against `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` on that "
-                      "node, answer yes, then run the same command again.", out)
+                      "node and answer yes. Then run the export again: sudo ", out)
+        again = [l for l in out.splitlines() if "Then run the export again: " in l][0]
+        self.assertIn(" export --passphrase-file %s" % self.pf, again)      # the tool's own command, not the ssh one
+        self.assertNotIn("same command", again)
         self.assertEqual(self.kh(self.lab.v4root), before)            # nothing recorded by the tool
         self.assertNotIn("systemctl stop", open(os.path.join(self.lab.v4root, "fake", "calls.log")).read())
         self.assertNotIn("<remote.sh>", self.lab.ssh_calls())        # only the "true" tries reached any node
@@ -1638,10 +1648,26 @@ class HostKeysAreCheckedNeverAccepted(_C):
         self.assertEqual(rc, 2, out)
         self.assertIn("Not started: the SSH host key of idx-4a (192.0.2.21) changed: it is not the key root recorded for that "
                       "address. Nothing was copied. The tool never replaces a recorded key", out)
-        self.assertIn("sudo ssh-keygen -R ADDRESS", out)
+        self.assertIn("remove the old one yourself (sudo ssh-keygen -R 192.0.2.21), record the new one", out)
+        self.assertIn("then run the export again: sudo ", out)
+        self.assertNotIn("ADDRESS", out)
         self.assertNotIn("asked again", out)
         self.assertEqual(self.kh(self.lab.v4root), before)
         self.assertNotIn("systemctl stop", open(os.path.join(self.lab.v4root, "fake", "calls.log")).read())
+
+    def test_a_changed_key_on_another_port_gets_its_own_address_filled_in(self):
+        """E39: the refusal named the node's address and port but printed sudo ssh-keygen -R '[ADDRESS]:2200'"""
+        self.lab.known_hosts(self.lab.v4root, keys={"idx-4a": "AAAAC3other-key"})
+        kh = os.path.join(self.lab.v4root, "root", ".ssh", "known_hosts")
+        lines = ["[%s]:2200 %s" % tuple(l.split(" ", 1)) for l in open(kh).read().splitlines()]
+        open(kh, "w").write("\n".join(lines) + "\n")
+        rc, out = self.lab.export("--passphrase-file", self.pf)
+        self.assertEqual(rc, 3, out)
+        self.lab.ssh_answer(self.lab.v4root, port=2200)
+        rc, out = self.lab.export("--passphrase-file", self.pf)
+        self.assertEqual(rc, 2, out)
+        self.assertIn("remove the old one yourself (sudo ssh-keygen -R '[192.0.2.21]:2200'), record the new one", out)
+        self.assertNotIn("ADDRESS", out)
 
     def test_the_import_checks_the_5x_nodes_keys_too(self):
         f, _ = self.export()
@@ -1654,6 +1680,7 @@ class HostKeysAreCheckedNeverAccepted(_C):
         self.assertIn("Not started: root on this machine has no SSH host key recorded for worker-5 (198.51.100.11), so the tool "
                       "does not connect to it. Nothing was loaded.", out)
         self.assertIn("sudo ssh -p 22 -i %s root@198.51.100.11 true" % self.lab.key, out)
+        self.assertIn("and answer yes. Then run the import again: sudo ", out)
         self.assertNotIn("agents", self.v5())
 
     def test_the_guide_says_how_to_record_and_check_a_key(self):

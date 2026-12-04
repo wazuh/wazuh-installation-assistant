@@ -195,8 +195,7 @@ class EverySettingToSetUpAgain(_ScreensLab):
         f, _ = self.export()
         rc, out = self.lab.import_(f, "--passphrase-file", self.pf, **SHORT)
         self.assertEqual(rc, 0, out)
-        lines = screen_lines(out)
-        self.assertEqual(lines[lines.index("To do later:") + 1], "  1. %s" % REDO_LINE)
+        self.assertRegex(out, r"\n  \d\. Not carried, set up again if needed: 4 settings \(report\.md, item 1\)\n")   # J1: grouped
         self.assertNotIn("Syslog output was not migrated", out)
         rep = open(self.home5("report.md")).read()
         self.assertIn("1. %s" % REDO_LINE, rep)

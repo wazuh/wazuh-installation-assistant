@@ -519,8 +519,8 @@ class TheToDoNamesTheRulesToSetUpByHand(_ScreensLab):
         self.assertEqual(rc, 0, out)
         line = ("1 of your rules cannot be written as Wazuh 5.0.0 rules (rule 100203): set it up by hand with the written "
                 "steps in %s." % self.home5("reports", "recipes"))
-        self.assertIn(line, out)
         self.assertIn(line, open(self.home5("report.md")).read())
+        self.assertRegex(out, r"(?m)^  \d\. 1 rule to set up by hand, with written steps \(report\.md, item \d\)$")   # J1: short
 
     def test_a_decoder_set_up_by_hand_says_its_events_are_not_stored(self):
         """QA: the events of a source whose decoder became written steps were stored nowhere on Wazuh 5.0.0, and the To do
@@ -531,8 +531,9 @@ class TheToDoNamesTheRulesToSetUpByHand(_ScreensLab):
         line = ("2 of your rules cannot be written as Wazuh 5.0.0 rules (rule 100203, decoder migtest): set them up by hand with "
                 "the written steps in %s. Wazuh 5.0.0 does not store the events of the source your decoder migtest read until "
                 "it is set up again." % self.home5("reports", "recipes"))
-        self.assertIn(line, out)
         self.assertIn(line, open(self.home5("report.md")).read())
+        self.assertRegex(out, r"(?m)^  \d\. 1 rule and 1 decoder to set up by hand; the decoder's events are lost until then "
+                              r"\(report\.md, item \d\)$")                                  # J1: the short screen
         R = helpers.load(os.path.join(SRC, "report.py"), "b25_report_recipes", extra_path=SRC)
         self.assertEqual(R.decoders_unread(["rule 1", "decoder a", "decoder b"]),
                          " Wazuh 5.0.0 does not store the events of the sources your decoders a, b read until they are set up again.")
@@ -782,14 +783,16 @@ class WhatTheRulesDoDifferentlyIsSaid(_ScreensLab):
         self.assertIn("1 rule(s) gave the same alerts as on 4.x, 1 gave them plus a finding of another of your rules for the "
                       "same events (a related rule the ruleset tool could not leave out: see the ruleset report), 0 did not", rep)
         self.assertRegex(out, r"(?m)^  Your rules +done \(2, switched on\)$")
+        self.assertIn("Some events give a finding of two of your rules where Wazuh 4.x gave one alert (report.md, item ", out)
+        self.assertIn("Some fields of your decoders are not kept on Wazuh 5.0.0 (report.md, item ", out)   # J1: short lines
         self.assertIn("Some events give a finding of two of your rules where Wazuh 4.x gave one alert: the events of rule 100101 "
                       "also give a finding of rule 100100. Each migrated rule leaves out the events of its child rules and of "
-                      "the rules Wazuh 4.x tried before it", out)
-        self.assertNotIn("for every rule that matches", out)
-        self.assertIn("Some fields of your decoders are not kept on Wazuh 5.0.0 (decoder uxapp: uxaction, uxresult)", out)
-        self.assertIn("finding titles leave them out", out)
-        self.assertNotIn("<field>", out)
-        self.assertIn("--only ruleset (migration guide, \"Fields of your decoders that are not kept\")", out)
+                      "the rules Wazuh 4.x tried before it", rep)
+        self.assertNotIn("for every rule that matches", rep)
+        self.assertIn("Some fields of your decoders are not kept on Wazuh 5.0.0 (decoder uxapp: uxaction, uxresult)", rep)
+        self.assertIn("finding titles leave them out", rep)
+        self.assertNotIn("<field>", out + rep)
+        self.assertIn("--only ruleset (migration guide, \"Fields of your decoders that are not kept\")", rep)
         plain = open(self.home5("reports", "ruleset-report.md")).read()
         self.assertIn("## Rules that can give a finding together", plain)
         self.assertNotIn("Parent rules give findings", plain)
@@ -799,7 +802,7 @@ class WhatTheRulesDoDifferentlyIsSaid(_ScreensLab):
         self.assertIn("decoder uxapp: uxaction, uxresult", plain)
         fields = self.home5("reports", "wazuh-5.0.0-fields.csv")
         self.assertIn("event.action", open(fields).read())            # the field names, where the person finds them
-        self.assertIn("the field names are in %s" % fields, out)
+        self.assertIn("the field names are in %s" % fields, rep)
 
     def test_a_field_mapped_afterwards_is_loaded_by_the_next_run(self):
         f, _ = self.export()
@@ -814,7 +817,8 @@ class WhatTheRulesDoDifferentlyIsSaid(_ScreensLab):
         logs = os.path.join(self.home5("logs"))
         last = sorted(x for x in os.listdir(logs) if re.fullmatch(r"run-\d+\.log", x))[-1]
         self.assertIn("they are converted and loaded again", open(os.path.join(logs, last)).read())
-        self.assertIn("Some fields of your decoders are not kept on Wazuh 5.0.0 (decoder uxapp: uxresult)", out)
+        self.assertIn("Some fields of your decoders are not kept on Wazuh 5.0.0 (decoder uxapp: uxresult)",
+                      open(self.home5("report.md")).read())
         self.assertEqual(json.load(open(os.path.join(self.home5("work", "ruleset-migration"), "decisions.json")))["fields"]["uxaction"]["wcs"],
                          "event.action")
         rc, out = self.lab.import_(f, "--passphrase-file", self.pf, "--only", "ruleset", **self.FAKE)
@@ -916,7 +920,7 @@ class TheProposedFieldIsSaidAndCanBeAccepted(_ScreensLab):
         rc, out = self.lab.import_(f, "--passphrase-file", self.pf, **self.FAKE)
         self.assertEqual(rc, 0, out)
         self.assertIn("The decisions file proposes a field for uxaction (event.action); uxresult (event.outcome): to accept "
-                      "one, set \"wcs\" to the proposed field.", out)
+                      "one, set \"wcs\" to the proposed field.", open(self.home5("report.md")).read())
         plain = open(self.home5("reports", "ruleset-report.md")).read()
         self.assertIn("For some of them the decisions file proposes a Wazuh 5.0.0 field (\"proposed\"): uxaction: event.action; "
                       "uxresult: event.outcome. A proposal is not used until you accept it.", plain)
@@ -1016,6 +1020,7 @@ class TheLowerLevelCopyHoldsNoSecret(unittest.TestCase):
     the file's content, and the import ended with exit 1 ("a copy of a secret was found"). The copy's secrets are now
     masked: the level and the rules stay."""
     KEY, HOOK = "2123456789abcdef0123456789abcdef", "https://hooks.example.com/services/e38hooksecretvalue"
+    CMD = "curl -s -u monitor:e39-command-password https://192.0.2.80/status"   # E39: a command line can hold a password
 
     def test_no_secret_left_outside_the_file(self):
         sh = helpers.Shell(os.path.join(SRC, "migrate.sh"), stop_marker="###### main\n")
@@ -1029,7 +1034,8 @@ class TheLowerLevelCopyHoldsNoSecret(unittest.TestCase):
             "<ossec_config>\n  <cluster>\n    <key>%s</key>\n    <node_name>wazuh-1</node_name>\n  </cluster>\n"
             "  <integration>\n    <name>slack</name>\n    <hook_url>%s</hook_url>\n    <rule_id>100200</rule_id>\n  </integration>\n"
             "  <ruleset>\n    <rule_dir>etc/rules</rule_dir>\n  </ruleset>\n  <alerts>\n    <log_alert_level>3</log_alert_level>\n  </alerts>\n"
-            "</ossec_config>\n" % (self.KEY, self.HOOK))
+            "  <localfile>\n    <log_format>full_command</log_format>\n    <command>%s</command>\n  </localfile>\n"
+            "</ossec_config>\n" % (self.KEY, self.HOOK, self.CMD))
         d = os.path.join(sh.bundle, "nodes", "wazuh-2", "v4", "config")
         os.makedirs(d)
         open(os.path.join(d, "ossec.conf"), "w").write("<ossec_config>\n  <alerts>\n    <log_alert_level>1</log_alert_level>\n  </alerts>\n</ossec_config>\n")
@@ -1047,6 +1053,24 @@ class TheLowerLevelCopyHoldsNoSecret(unittest.TestCase):
                 t = open(os.path.join(r, f), errors="replace").read()
                 self.assertNotIn(self.KEY, t, f)
                 self.assertNotIn(self.HOOK, t, f)
+                self.assertNotIn("e39-command-password", t, f)
+        self.assertIn("<command>***</command>", conf)
+
+    def test_the_secret_check_looks_for_the_commands_too(self):
+        """E39: the work copy kept every 4.x <command> in clear, and the check at the end of the import did not look for
+        them: it does now, so a copy left with one fails it."""
+        BS = helpers.load(os.path.join(SRC, "bundle_secrets.py"), "b38_bundle_secrets")
+        b = tempfile.mkdtemp(prefix="b38-bs-")
+        self.addCleanup(shutil.rmtree, b, True)
+        os.makedirs(os.path.join(b, "v4", "config"))
+        open(os.path.join(b, "v4", "config", "ossec.conf"), "w").write(
+            "<ossec_config><localfile><command>%s</command></localfile>"
+            "<wodle name=\"command\"><command>/usr/local/bin/backup --token e39tokenvalue</command></wodle>"
+            "<localfile><command>df -P</command></localfile></ossec_config>" % self.CMD)
+        vals = BS.carried_values(b)
+        self.assertEqual(vals.get("4.x <command> 1"), self.CMD)
+        self.assertEqual(vals.get("4.x <command> 2"), "/usr/local/bin/backup --token e39tokenvalue")
+        self.assertNotIn("df -P", vals.values())                    # shorter than 8 characters: not searched
 
 
 class TheScreenAndTheReportsAgreePerRule(unittest.TestCase):

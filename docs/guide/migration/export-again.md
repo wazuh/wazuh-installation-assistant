@@ -3,8 +3,14 @@
 This page is for new machines: Wazuh 5.0.0 runs on other machines than Wazuh 4.x. On the same machine there is no
 "later": the one export is the last step before the removal (see [Install Wazuh 5.0.0](install-5x.md#on-the-same-machine)).
 
-If you started Wazuh 4.x again after the export (with the command its last lines give), Wazuh 4.x keeps receiving
-alerts while you install Wazuh 5.0.0 and import. Just before you switch Wazuh 4.x off:
+If you need Wazuh 4.x running while you install Wazuh 5.0.0 and import, start it again after the export (on a
+cluster, on each manager, the master first). The command also enables it again:
+
+```
+sudo systemctl enable --now wazuh-manager filebeat
+```
+
+Wazuh 4.x then keeps receiving alerts. Just before you switch Wazuh 4.x off:
 
 1. Run the export again on Wazuh 4.x. It stops Wazuh 4.x again.
 
@@ -15,10 +21,12 @@ alerts while you install Wazuh 5.0.0 and import. Just before you switch Wazuh 4.
 2. Import the new file on Wazuh 5.0.0.
 
    ```
-   sudo ./wazuh-migrate.sh import wazuh-export-<machine>-<time>.tar.gz.gpg
+   sudo ./wazuh-migrate.sh import wazuh-export-wazuh-aio-20261204-091500.tar.gz.gpg
    ```
 
-The import adds the alerts written in between and any new agent, and duplicates nothing.
+Copy the new file as the first one, and give its name: the export prints both commands. An export of a stopped
+Wazuh 4.x works: it uses what the first export read of your agents while the manager ran. The import adds the alerts
+written in between and any new agent, and duplicates nothing.
 
 Import only exports of the same Wazuh 4.x deployment. Importing the export of a second, different Wazuh 4.x deployment
 into the same Wazuh 5.0.0 is not supported: its agent IDs, settings and Server API users would replace those of the

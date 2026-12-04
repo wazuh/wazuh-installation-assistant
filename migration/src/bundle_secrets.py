@@ -83,6 +83,7 @@ def carried_values(b):
     rb = os.path.join(b, "v4/rollback/var-ossec.tar.gz")
     confs = [_read(os.path.join(b, f)) for f in ("v4/config/ossec.conf", "v4/etc/ossec.conf")] + [_tar_member(rb, "var/ossec/etc/ossec.conf")]
     confs += [_read(f) for f in sorted(glob.glob(os.path.join(b, "nodes", "*", "v4", "config", "ossec.conf")))]   # B2: each worker's
+    cmds = []
     for c in confs:
         for k in re.findall(r"<cluster>.*?<key>([^<]+)</key>", c, re.S):
             vals["4.x cluster key"] = k
@@ -90,6 +91,14 @@ def carried_values(b):
             vals["4.x integration hook_url %d" % i] = u
         for i, u in enumerate(re.findall(r"<api_key>([^<]+)</api_key>", c)):
             vals["4.x integration api_key %d" % i] = u
+        # the command line of a <localfile> or a command wodle can hold a password (an active response's <command> is a
+        # name, not searched)
+        for blk in re.findall(r"<localfile>.*?</localfile>|<wodle\s+name=\"command\">.*?</wodle>", c, re.S):
+            for u in re.findall(r"<command>([^<]+)</command>", blk):
+                if u.strip() and u.strip() not in cmds:
+                    cmds.append(u.strip())
+    for i, u in enumerate(cmds):
+        vals["4.x <command> %d" % (i + 1)] = u
     e = (_read(os.path.join(b, "identity/authd.pass")).strip() or _read(os.path.join(b, "v4/etc/authd.pass")).strip()
          or _tar_member(rb, "var/ossec/etc/authd.pass").strip())
     if e:

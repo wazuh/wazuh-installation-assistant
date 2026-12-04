@@ -39,6 +39,7 @@ import glob
 import json
 import os
 import re
+import shlex
 import shutil
 import sys
 import tarfile
@@ -557,6 +558,42 @@ def root_file(p):
     return stat.S_ISREG(st.st_mode) and st.st_uid in (0, os.geteuid())
 
 
+def not_taken(p):
+    """Why the tool does not take the file at p as it is, in plain words (the first reason that holds), or None."""
+    import stat
+    try:
+        st = os.lstat(p)
+    except OSError as e:
+        return "it cannot be read (%s)" % e.strerror
+    if stat.S_ISLNK(st.st_mode):
+        return "it is a symbolic link"
+    if not stat.S_ISREG(st.st_mode):
+        return "it is not a regular file"
+    if st.st_uid not in (0, os.geteuid()):
+        return "it is owned by another user (uid %d)" % st.st_uid
+    if st.st_mode & 0o022:
+        return "its group or others can write it"
+    return None
+
+
+def fix_for(p, why):
+    """The command that makes the file at p one the tool takes, for the reason given: chmod for a file only its mode
+    keeps out (install into /root would fail for a file already there: "are the same file"); a copy into /root for
+    another user's file or a link (the file it points to is copied)."""
+    q = shlex.quote(shown(p))
+    if why == "its group or others can write it":
+        return "sudo chmod 600 %s, then give that path" % q
+    if os.path.dirname(os.path.abspath(p)) != "/root":
+        return "sudo install -m 600 -o root %s /root/, then give /root/%s" % (q, shlex.quote(shown(os.path.basename(p))))
+    return "sudo chown root:root %s, then sudo chmod 600 %s and give that path" % (q, q) if why.startswith("it is owned") \
+        else "give the path of the file itself"
+
+
+def passed_text(passed):
+    """The files found and not taken, each once, with why and the command that fixes it."""
+    return "; ".join("%s (%s; to use it: %s)" % (shown(c), why, fix_for(c, why)) for c, why in passed)
+
+
 WHERE_USUALLY = {"V4_INSTALL_FILES_TAR": "The 4.x installation assistant writes it in the folder where you ran it, such as "
                                          "/home/<user>/wazuh-install/. To find it: sudo find / -name wazuh-install-files.tar"}
 
@@ -647,6 +684,8 @@ def cmd_inputs(path, *pairs):
         cands = [given] if explicit else [given, answered] + [os.path.join(r, n) for r in roots if r for n in names] + homes
         if explicit and answered:
             cands.append(answered)           # an explicit copy refused as unsafe: the answer given since
+        seen = set()
+        cands = [c for c in cands if not (c and c in seen) and not seen.add(c)]     # the same path once (cwd may be /root)
         val, refused = None, None
         passed = []
         for c in cands:
@@ -655,10 +694,10 @@ def cmd_inputs(path, *pairs):
             if has_control(c):
                 continue                     # found, not given: passed over
             if c in homes and not root_file(c):
-                passed.append(c)             # another user's file (or a link) in a home: named, not taken
+                passed.append((c, not_taken(c)))    # another user's file (or a link) in a home: named, not taken
                 continue
             if name in DATA_COPIED and not explicit and c != answered and c != given and not root_file(c):
-                passed.append(c)             # found where the tool looks, not a regular file of root: named, not taken
+                passed.append((c, not_taken(c)))    # found where the tool looks, not a regular file of root: not taken
                 continue
             src_found = c
             if name in DATA_COPIED:
@@ -667,7 +706,7 @@ def cmd_inputs(path, *pairs):
                     if c == given and explicit or c == answered:
                         refused = refused or (c, why)
                     else:
-                        passed.append(c)     # found, not acceptable: named, not taken
+                        passed.append((c, why))      # found, not acceptable: named, not taken
                     continue
                 c = cp
                 w = None
@@ -691,10 +730,8 @@ def cmd_inputs(path, *pairs):
             val = c
             break
         if passed:
-            notes.append("%s: passed over %s: not a file of root that only root can change (the installation assistant, "
-                         "run with sudo, writes it as root), so another user could have put it there or change it. To use "
-                         "it, copy it as root into /root (sudo install -m 600 -o root FILE /root/) and give that path"
-                         % (PLAIN[name], ", ".join(map(shown, passed))))
+            notes.append("%s: not taken, as only a file of root that only root can change is safe to read as root: %s"
+                         % (PLAIN[name], passed_text(passed)))
         if val:
             out.append((name, val))
             if e is not None and flow_open(e):
@@ -710,21 +747,22 @@ def cmd_inputs(path, *pairs):
                                    "answer": "write the absolute path in \"path\""})
         elif refused:
             reask(path, "inputs", {"id": name, "fill": ["path"], "path": None,
-                                   "question": "Where is %s? The tool does not take the one at %s: %s. Give a copy kept by "
-                                               "root that only root can change, for example: sudo install -m 600 -o root "
-                                               "FILE /root/" % (what, shown(refused[0]), refused[1]),
+                                   "question": "Where is %s? The tool does not take the one at %s: %s. To use it: %s." % (
+                                               what, shown(refused[0]), refused[1], fix_for(refused[0], refused[1])),
                                    "answer": "write the absolute path in \"path\""})
         else:
             bad = e.get("path") if e and e.get("path") else None
             # /root is named once: the default place is in /root
             looked = "in the current directory or /root" if not given or os.path.dirname(given) == "/root" else \
                 "at %s nor in the current directory or /root" % shown(given)
-            ask(path, "inputs", {"id": name, "fill": ["path"], "path": None,
-                                 "question": "Where is %s? It was not found %s%s%s%s.%s" % (
-                                     what, looked, ", nor in the users' homes" if name in WHERE_USUALLY else "",
-                                     (" (the path answered, %s, does not hold it)" % shown(bad)) if bad else "",
-                                     ("; passed over, as not files of root: %s" % ", ".join(map(shown, passed))) if passed else "",
-                                     (" " + WHERE_USUALLY[name]) if name in WHERE_USUALLY else ""),
+            if passed:          # found: what is wrong with it and the fix come first, not "it was not found"
+                q = "Where is %s? Found but not taken: %s. Or give the path of another copy." % (what, passed_text(passed))
+            else:
+                q = "Where is %s? It was not found %s%s%s.%s" % (
+                    what, looked, ", nor in the users' homes" if name in WHERE_USUALLY else "",
+                    (" (the path answered, %s, does not hold it)" % shown(bad)) if bad else "",
+                    (" " + WHERE_USUALLY[name]) if name in WHERE_USUALLY else "")
+            ask(path, "inputs", {"id": name, "fill": ["path"], "path": None, "question": q,
                                  "answer": "write the absolute path in \"path\""})
         rc = 3
     for n in notes:
