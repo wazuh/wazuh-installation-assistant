@@ -1,0 +1,1178 @@
+"""The user's rules: the ruleset tool's run at import, the review and activation questions, the wait for the rules' sync
+before the agents, the stock lists and examples, and the ruleset report."""
+from unittest import mock
+import fakehost
+import gzip
+import helpers
+import io
+import json
+import contextlib
+import os
+import pty
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import cases
+import time
+import unittest
+import unittest.mock
+
+from cases import (_Ruleset, RMIG, STOCK_2, _ScreensLab, _Lab, answer_all, CONSOLE, DEFAULT, LAB_REPORT, MH, MH_2, newer_4x, NF_8 as NF, quiet, quiet_2,
+    rmig_server, SHORT, SRC, SYNC_LINE)
+
+
+class EveryRulesetFolderIsCarried(_Lab):
+    """QA: rules and decoders in extra folders the 4.x <ruleset> declares (<rule_dir>etc/rules-extra</rule_dir>,
+    <decoder_dir>etc/decoders-extra</decoder_dir>) were not exported and never named: the export copied etc/rules,
+    etc/decoders and etc/lists only. Every folder, list and include the 4.x <ruleset> declares under /var/ossec/etc is
+    carried at the same place (where the ruleset tool reads it), and what cannot be carried is in the To do list."""
+
+    def test_the_extra_folders_are_in_the_file_and_the_rest_is_said(self):
+        o = os.path.join(self.lab.v4root, "var", "ossec")
+        conf = os.path.join(o, "etc", "ossec.conf")
+        text = open(conf).read()
+        extra = ("    <decoder_dir>etc/decoders-extra</decoder_dir>\n    <rule_dir>etc/rules-extra</rule_dir>\n"
+                 "    <rule_include>etc/one-rule/r.xml</rule_include>\n    <list>etc/lists-extra/bad-hosts</list>\n"
+                 "    <rule_dir>/opt/rules-elsewhere</rule_dir>\n    <decoder_dir>etc/decoders-gone</decoder_dir>\n")
+        with open(conf, "w") as f:
+            f.write(text.replace("    <!-- User-defined ruleset -->\n", "    <!-- User-defined ruleset -->\n" + extra, 1))
+        files = {"etc/decoders-extra/d.xml": "<decoder name=\"x\"><prematch>x</prematch></decoder>\n",
+                 "etc/rules-extra/r1.xml": "<group name=\"x,\"><rule id=\"100601\" level=\"5\"><decoded_as>x</decoded_as><description>x</description></rule></group>\n",
+                 "etc/rules-extra/r2.xml": "<group name=\"x,\"><rule id=\"100602\" level=\"5\"><if_sid>100601</if_sid><description>y</description></rule></group>\n",
+                 "etc/one-rule/r.xml": "<group name=\"z,\"></group>\n", "etc/lists-extra/bad-hosts": "a:b\n",
+                 "etc/lists-extra/bad-hosts.cdb": "cdb\n"}
+        for rel, body in files.items():
+            os.makedirs(os.path.dirname(os.path.join(o, rel)), exist_ok=True)
+            with open(os.path.join(o, rel), "w") as f:
+                f.write(body)
+        f, out = self.export("--only", "ruleset")
+        self.assertIn("PART Your rules: done (", out)
+        into = os.path.join(self.lab.tmp, "open")
+        EF = helpers.load(os.path.join(SRC, "export_file.py"), "b20_ef", extra_path=SRC)
+        with contextlib.redirect_stdout(io.StringIO()):
+            EF.open_file(f, into, None, self.pf)
+        for rel in files:
+            self.assertTrue(os.path.isfile(os.path.join(into, "ruleset-src", rel)), rel)
+        sums = open(os.path.join(into, "ruleset-src", "custom-content.sha256")).read()
+        self.assertIn("etc/rules-extra/r1.xml", sums)
+        for line in ("The rule_dir /opt/rules-elsewhere in the 4.x <ruleset> is outside /var/ossec/etc, so it was not copied",
+                     "The decoder_dir etc/decoders-gone in the 4.x <ruleset> does not exist on Wazuh 4.x"):
+            self.assertIn(line, out)
+        self.assertIn("To do:", out)
+
+
+class RulesKeptOffByTheToolAreNotAsYouChose(unittest.TestCase):
+    """E31-ansible: ruleset-report.md said "not switched on, as you chose" when nobody was asked (the default run takes
+    the tool's recommended answer); report.md said "as the tool recommends". Both say who decided now."""
+
+    def report(self, decided_by):
+        t = tempfile.mkdtemp(prefix="b20-rules-")
+        self.addCleanup(shutil.rmtree, t, True)
+        with open(os.path.join(t, "report.md"), "w") as f:
+            f.write("## Review before activate\n\n| Kind | Rules |\n| --- | --- |\n| migrate | 5 |\n")
+        dec = os.path.join(t, "decisions.json")
+        e = {"id": "activate", "action": "test"}
+        if decided_by:
+            e["decided_by"] = decided_by
+        with open(dec, "w") as f:
+            json.dump({"ruleset-activate": [e]}, f)
+        mh = helpers.load(os.path.join(SRC, "mig_helper.py"), "b20_mh_rules", extra_path=SRC)
+        with contextlib.redirect_stdout(io.StringIO()):
+            p = mh.person_report(t, dec, "off")
+        return open(p).read()
+
+    def test_the_tools_answer_is_said_as_the_tools(self):
+        r = self.report("tool-recommended")
+        self.assertIn("not switched on, as the tool recommends", r)
+        self.assertNotIn("as you chose", r)
+
+    def test_a_persons_answer_stays_as_they_chose(self):
+        """guard"""
+        self.assertIn("not switched on, as you chose", self.report(None))
+
+
+class StockListNotCounted(_Lab):
+    def test_the_4x_package_lists_are_carried_but_not_counted(self):
+        o = os.path.join(self.lab.v4root, "var", "ossec", "etc", "lists")
+        fakehost.write(os.path.join(o, "audit-keys"), "a:b\n")
+        fakehost.write(os.path.join(o, "amazon", "aws-sources"), "a:b\n")
+        f, out = self.export()
+        self.assertIn("Your rules: 3 file(s) of your own rules, decoders and lists", out)
+
+
+class OneWordForActivation(unittest.TestCase):
+    def test_the_review_does_not_promise_an_activation_the_tool_may_ask_about(self):
+        t = open(os.path.join(SRC, "ask_terminal.py")).read()
+        self.assertNotIn("then activated", t)
+        self.assertIn("the tool activates them when every check passes, else it asks you", t)
+
+
+class TheRulesetReportIsPlain(unittest.TestCase):
+    """The plain report still told the person to edit the decisions file ("set action to migrate",
+    "review ... accepted in the decisions file"), listed "Waiting for an answer: 1" after the question was answered, and
+    gave a doubled path (".../ruleset-migration//root/.../out/recipes"); words: silencer, stock, MITRE, tuning."""
+
+    def report(self):
+        mh = helpers.load(os.path.join(SRC, "mig_helper.py"), "e18_mig_helper_a2", extra_path=SRC)
+        d = tempfile.mkdtemp(prefix="e18-a2-")
+        self.addCleanup(shutil.rmtree, d, True)
+        open(os.path.join(d, "report.md"), "w").write(LAB_REPORT.replace("{D}", d))        # the lab's report names an absolute path
+        json.dump({"items": [{"kind": "rule", "ref": "rule:100200", "state": "NOT_APPLICABLE", "codes": [{"code": "RM-R-GROUPING-ONLY"}]}]},
+                  open(os.path.join(d, "report.json"), "w"))
+        with mock.patch.object(mh, "ruleset_kinds", lambda w: {"covered": {}}):
+            return d, open(mh.person_report(d)).read()
+
+    def test_it_never_asks_to_edit_a_file_nor_says_waiting(self):
+        d, text = self.report()
+        for x in ("decisions", "set \"action\"", "Waiting", "run plan", "silencer", "stock", "MITRE", "tuning", "RM-", "`"):
+            self.assertNotIn(x, text)
+        self.assertIn("| Your answers | 1 | Your answers in the terminal decide what happens to them. |", text)   # the plain words
+
+    def test_no_path_is_doubled(self):
+        d, text = self.report()
+        self.assertNotIn("//", text)
+        self.assertEqual(text.count(d + "/out/recipes"), 1, text)
+        self.assertIn("the ruleset tool's full report: %s" % os.path.join(d, "report.md"), text)
+
+
+class TheReviewQuestionNamesThePlainReport(unittest.TestCase):
+    """The review question named work/ruleset-build/report-for-you.md; the plain
+    import/reports/ruleset-report.md was not named."""
+
+    def test_the_review_hint_is_the_report_in_import_reports(self):
+        mh = helpers.load(os.path.join(SRC, "mig_helper.py"), "e18_mig_helper_r4", extra_path=SRC)
+        t = tempfile.mkdtemp(prefix="e18-r4-")
+        self.addCleanup(shutil.rmtree, t, True)
+        rwork = os.path.join(t, "import", "work", "ruleset-build")
+        os.makedirs(rwork)
+        open(os.path.join(rwork, "report.md"), "w").write(LAB_REPORT.replace("{D}", rwork))
+        json.dump({"items": []}, open(os.path.join(rwork, "report.json"), "w"))
+        flow = os.path.join(t, "import", "decisions.json")
+        json.dump({}, open(flow, "w"))
+        with mock.patch.object(mh, "ruleset_kinds", lambda w: {"covered": {}, "telemetry": [], "untagged": []}):
+            quiet(mh.ruleset_review_show, rwork, flow)
+        rep = json.load(open(flow))["ruleset-hints"]["review"]["report"]
+        self.assertEqual(rep, os.path.join(t, "import", "reports", "ruleset-report.md"))
+        text = open(rep).read()
+        self.assertIn(os.path.join(t, "import", "reports", "ruleset-report-full.md"), text)
+        self.assertNotIn("decisions", text)
+
+
+class TheRulesetFolderOthersCanChangeIsNotRun(_ScreensLab):
+    """A ruleset tool folder other users could change was copied and the copy run as root (a note in the log said so):
+    another user could change it before the copy. The import does not run it: it stops before loading anything, with the
+    reason and the way past."""
+
+    def test_the_import_stops_with_the_way_past(self):
+        f, _ = self.export()
+        os.chmod(self.lab.rmig, os.stat(self.lab.rmig).st_mode | 0o002)
+        rc, out = self.lab.import_(f, "--passphrase-file", self.pf, **SHORT)
+        self.assertEqual(rc, 3, out)
+        self.assertIn("The tool runs it as root, and the one at %s can be changed by another user" % self.lab.rmig, out)
+        self.assertNotIn("uses a copy of it", out)
+        self.assertFalse(os.path.exists(os.path.join(self.lab.home(self.lab.v5root), "inputs", "RMIG_DIR")))
+
+
+class ARuleTheToolLeftOutIsTheTools(unittest.TestCase):
+    """Ruleset-report.md said "Left out, as you chose" for rule 100300, which nobody was asked about; its decisions
+    entry had no decided_by."""
+
+    def setUp(self):
+        self.AT = helpers.load(os.path.join(SRC, "ask_terminal.py"), "b11_at", extra_path=SRC)
+        self.MH = helpers.load(os.path.join(SRC, "mig_helper.py"), "b11_mh", extra_path=SRC)
+        self.t = tempfile.mkdtemp(prefix="b11-f1-")
+        self.addCleanup(shutil.rmtree, self.t, True)
+
+    def test_the_tool_marks_its_answer(self):
+        f = os.path.join(self.t, "decisions.json")
+        json.dump({"ruleset": {"stock": {"rule:5716": {"used_by": ["rule:100300"]}}}}, open(f, "w"))
+        rc = self.AT.run("sudo ./wazuh-migrate.sh import F", [f], inp=lambda: "\n", out=io.StringIO(), auto=True, can_ask=False)
+        self.assertEqual(rc, 0)
+        e = json.load(open(f))["ruleset"]["stock"]["rule:5716"]
+        self.assertEqual((e.get("leave_out"), e.get("decided_by")), (True, "tool-recommended"))
+
+    def test_the_report_says_the_tool_left_it_out(self):
+        d = self.t
+        open(os.path.join(d, "report.md"), "w").write(LAB_REPORT.replace("{D}", d))
+        json.dump({"items": [{"kind": "rule", "ref": "rule:100300", "state": "DECISION"}]}, open(os.path.join(d, "report.json"), "w"))
+        flow = os.path.join(d, "answers.json")
+        json.dump({"ruleset": {"stock": {"rule:5716": {"leave_out": True, "used_by": ["rule:100300"], "decided_by": "tool-recommended"}}}},
+                  open(flow, "w"))
+        from unittest import mock
+        with mock.patch.object(self.MH, "ruleset_kinds", lambda w: {"covered": {}}):
+            t = open(self.MH.person_report(d, flow)).read()
+        self.assertIn("| Left out by the tool (recommended) | 1 | Each builds on a Wazuh 4.x rule that Wazuh 5.0.0 does not have: rule "
+                      "100300 (on the 4.x rule 5716).", t)
+        self.assertNotIn("as you chose", t)
+
+
+class TheRulesWaitBeforeTheAgents(_ScreensLab):
+    """The engine uses the rules switched on only once it synchronized them (about 2 min later): the import
+    waits for the manager's line, with one line on the screen, and goes on with a note when it never comes."""
+
+    def test_the_wait_never_hangs_and_the_report_says_the_rules_may_start_late(self):
+        f, _ = self.export()
+        t0 = time.time()
+        rc, out = self.lab.import_(f, "--passphrase-file", self.pf, FAKE_NO_SYNC="1", SYNC_WAIT_MAX="3", SYNC_WAIT_STEP="0",
+                                   WM_CONSOLE_WAIT_S="1", WM_CONSOLE_SYNC_AFTER="0", **SHORT)
+        self.assertEqual(rc, 0, out)
+        self.assertLess(time.time() - t0, 200)
+        waits = [l for l in out.splitlines() if "Waiting until Wazuh 5.0.0 uses your rules" in l]
+        self.assertEqual(len(waits), 1, out)
+        # the wait has its one line, never a "Still ..." one (another step, slow on a loaded machine, may say Still)
+        self.assertNotRegex(out, r"(?m)^ *Still waiting until Wazuh 5\.0\.0 uses your rules")
+        self.assertNotIn("start a few minutes late", out)              # not on the short screen: the report says it
+        rep = open(self.home5("report.md")).read()
+        self.assertIn("Your rules may start a few minutes late", rep)
+        self.assertLess(out.index("Your rules"), out.index("  Agents"))   # the agents' line after the rules'
+
+    def test_the_wait_ends_when_the_manager_says_it_uses_the_rules(self):
+        f, _ = self.export()
+        rc, out = self.lab.import_(f, "--passphrase-file", self.pf, SYNC_WAIT_MAX="600", **DEFAULT)
+        self.assertEqual(rc, 0, out)
+        log = open(os.path.join(self.home5("results"), "ruleset.sync.log")).read()
+        self.assertIn("the manager uses your rules", log)
+        self.assertNotIn("Your rules may start a few minutes late", open(self.home5("report.md")).read())
+
+    def test_without_the_agents_no_wait(self):        # guard: only an import that lets agents in waits
+        f, _ = self.export()
+        rc, out = self.lab.import_(f, "--passphrase-file", self.pf, "--only", "ruleset", FAKE_NO_SYNC="1", SYNC_WAIT_MAX="30",
+                                   **DEFAULT)
+        self.assertEqual(rc, 0, out)
+        self.assertFalse(os.path.exists(os.path.join(self.home5("results"), "ruleset.sync.log")))
+
+
+class TheSyncLineIsReadThroughARotation(unittest.TestCase):
+    """The manager log rotates (daily or by size): the line written just before a rotation is in the rotated copy."""
+
+    def setUp(self):
+        self.d = tempfile.mkdtemp(prefix="b12-log-")
+        self.log = os.path.join(self.d, "wazuh-manager.log")
+
+    def tearDown(self):
+        import shutil
+        shutil.rmtree(self.d, ignore_errors=True)
+
+    def stamp(self, t):
+        return time.strftime("%Y/%m/%d %H:%M:%S", time.localtime(t))
+
+    def test_unit_a_line_before_the_switch_does_not_count(self):
+        now = int(time.time())
+        open(self.log, "w").write(SYNC_LINE % self.stamp(now - 120))
+        self.assertIsNone(MH.rules_synced(self.log, now))
+        open(self.log, "a").write(SYNC_LINE % self.stamp(now + 3))
+        self.assertEqual(MH.rules_synced(self.log, now), self.stamp(now + 3))
+
+    def test_unit_the_line_in_a_rotated_copy(self):
+        now = int(time.time())
+        rot = os.path.join(self.d, "wazuh-manager", "2026", "Nov")
+        os.makedirs(rot)
+        with gzip.open(os.path.join(rot, "wazuh-manager-30.log.gz"), "wt") as g:
+            g.write("2026/11/30 00:00:01 wazuh-manager-remoted: INFO: something\n" + SYNC_LINE % self.stamp(now + 1))
+        open(self.log, "w").write("")                       # the new log, empty since the rotation
+        self.assertEqual(MH.rules_synced(self.log, now), self.stamp(now + 1))
+        rc = subprocess.run([sys.executable, os.path.join(SRC, "mig_helper.py"), "sync-seen", self.log, str(now)],
+                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        self.assertEqual(rc.returncode, 0, rc.stdout)
+
+
+class TheSyncWaitIsOneLine(unittest.TestCase):
+    """The console: one wait line (in place in a terminal, cleared at the wait's end), no "Still ..." lines meanwhile."""
+
+    def run_console(self, tty):
+        d = tempfile.mkdtemp(prefix="b12-console-")
+        log = os.path.join(d, "run.log")
+        e = dict(os.environ, WM_CONSOLE_WAIT_S="1", WM_CONSOLE_SYNC_AFTER="1")
+        if tty:
+            m, s = pty.openpty()
+            p = subprocess.Popen([sys.executable, CONSOLE, log, "--short"], stdin=subprocess.PIPE, stdout=s, env=e)
+            os.close(s)
+        else:
+            p = subprocess.Popen([sys.executable, CONSOLE, log, "--short"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=e)
+        for l in ("[t]   step  ruleset: wait until the manager uses your rules",
+                  "ruleset sync: waiting up to 240 s until the manager uses your rules (switched on at 04:02:22 UTC)"):
+            p.stdin.write((l + "\n").encode()); p.stdin.flush()
+        time.sleep(4.5)
+        p.stdin.write(b"[t]   done  ruleset: wait until the manager uses your rules (4 s)\n"); p.stdin.flush()
+        p.stdin.write(b"PART Agents: done (3)\n"); p.stdin.close()
+        raw = b""
+        if tty:
+            import select
+            while True:
+                r, _, _ = select.select([m], [], [], 5)
+                if not r:
+                    break
+                try:
+                    c = os.read(m, 65536)
+                except OSError:
+                    break
+                if not c:
+                    break
+                raw += c
+            p.wait()
+        else:
+            raw = p.stdout.read(); p.wait()
+        return raw.decode(errors="replace"), open(log).read()
+
+    def test_in_a_terminal_one_line_in_place_then_cleared(self):
+        raw, log = self.run_console(True)
+        self.assertNotIn("Still", raw)
+        self.assertIn("Waiting until Wazuh 5.0.0 uses your rules, before your agents come in (at most 4 min)", raw)
+        seen = [l.split("\r")[-1].replace("\x1b[K", "") for l in raw.replace("\r\n", "\n").split("\n")]
+        self.assertEqual([l for l in seen if l.strip()], ["  Agents        done (3)"], raw)
+        self.assertIn("Waiting until Wazuh 5.0.0 uses your rules", log)
+
+    def test_without_a_terminal_one_line(self):
+        raw, _ = self.run_console(False)
+        self.assertNotIn("Still", raw)
+        self.assertEqual(raw.count("Waiting until Wazuh 5.0.0 uses your rules"), 1, raw)
+
+
+class SecondImportKeepsTheRulesActive(_Lab):
+    """A second import of a newer file found the rules the first one activated and stopped at "ruleset: activate" on
+    every run (the earlier rules were rolled back from test and loaded again under new ids, and the promotion would
+    have left the first import's detector with no rule). Now the earlier rules are updated in place."""
+
+    def assert_active(self):
+        v = rmig_server(self.lab)
+        self.assertEqual(sorted(v["custom"].values()), ["rule-100100"])
+        self.assertEqual(v["detectors"]["wazuh4-local-1"], sorted(v["custom"]))
+
+    def test_a_second_import_of_a_newer_file_goes_through_with_the_rules_still_active(self):
+        f, _ = self.export()
+        self.import_(f)
+        self.assert_active()
+        first = dict(rmig_server(self.lab)["custom"])
+        newer_4x(self.lab, "e15a")
+        f2, _ = self.export()
+        rc, out = self.import_(f2)
+        self.assertNotIn("Stopped", out)
+        self.assert_active()
+        self.assertEqual(rmig_server(self.lab)["custom"], first)        # the same rules, updated in place
+        rc, out = self.import_(f2, "--alerts-retention", "400d")        # the screen's own advice: no stop either
+        self.assert_active()
+
+    def test_the_same_file_again_goes_through(self):
+        f, _ = self.export()
+        self.import_(f)
+        rc, out = self.import_(f)
+        self.assertNotIn("Stopped", out)
+        self.assert_active()
+
+    def test_rules_stuck_by_an_earlier_tool_are_replaced_and_active_again(self):
+        """The lab's own state, left by the tool before this fix: the earlier rules rolled back from test but still in
+        custom with their detector, the new ones in test under new ids. The import replaces them (one clean reload)."""
+        f, _ = self.export()
+        self.import_(f)
+        newer_4x(self.lab, "e15b")
+        f2, _ = self.export()
+        w = os.path.join(self.lab.home(self.lab.v5root), "import", "work", "ruleset-migration")
+        e = dict(self.lab.env(self.lab.v5root))
+        import subprocess, sys
+        run = lambda *a: subprocess.run([sys.executable, "-m", "rmig"] + list(a), cwd=self.lab.rmig, env=e,
+                                        stdout=subprocess.DEVNULL, check=False)
+        run("rollback", "--workdir", w)                                 # what the earlier tool did, then a new apply
+        run("apply", "--workdir", w)
+        rc, out = self.import_(f2)
+        self.assertNotIn("Stopped", out)
+        self.assert_active()
+
+
+class PackageExamplesAndStockLists(_Lab):
+    def setUp(self):
+        super().setUp()
+        o = os.path.join(self.lab.v4root, "var", "ossec", "etc")
+        ref = os.path.join(fakehost.SRC, "converter", "refs", "stock-local")
+        import shutil
+        shutil.copy(os.path.join(ref, "local_decoder.xml"), os.path.join(o, "decoders", "local_decoder.xml"))
+        self.rules = os.path.join(o, "rules", "local_rules.xml")
+
+    def test_the_package_example_alone_is_not_counted_nor_migrated(self):
+        import shutil
+        shutil.copy(os.path.join(fakehost.SRC, "converter", "refs", "stock-local", "local_rules.xml"), self.rules)
+        f, out = self.export()      # The long output (the short screen leaves these words to the report)
+        self.assertIn("Your rules: 1 file(s) of your own rules", out)          # my-list only: the two package files are not yours
+        rc, out = self.import_(f, "--quiet")
+        log = open(os.path.join(self.lab.home(self.lab.v5root), "import", "results", "plan.ruleset.log")).read()
+        self.assertIn("stock example left out: rules/local_rules.xml (as the package wrote it)", log)
+        self.assertIn("stock example left out: decoders/local_decoder.xml (as the package wrote it)", log)
+
+    def test_the_example_inside_a_file_with_your_rules_is_cut_out(self):
+        stock = open(os.path.join(fakehost.SRC, "converter", "refs", "stock-local", "local_rules.xml")).read()
+        open(self.rules, "w").write(stock + '<group name="local,"><rule id="100100" level="5"><if_sid>5716</if_sid><description>x</description></rule></group>\n')
+        f, _ = self.export()
+        self.import_(f)
+        src = os.path.join(self.lab.home(self.lab.v5root), "import", "work", "ruleset-build", "out", "local-ids.json")
+        self.assertEqual(json.load(open(src)), ["rule-100100"])                 # 100001 never reached the ruleset tool
+
+    def test_stock_lists_are_not_named_as_yours_and_words_say_5x(self):
+        H = fakehost.helpers.load(os.path.join(fakehost.SRC, "mig_helper.py"), "e15_mh", extra_path=fakehost.SRC)
+        import tempfile, shutil
+        d = tempfile.mkdtemp(prefix="e15-")
+        self.addCleanup(shutil.rmtree, d, True)
+        json.dump({"items": [{"state": "NOT_APPLICABLE", "kind": "list", "ref": "list:etc/lists/amazon/aws-sources"},
+                             {"state": "NOT_APPLICABLE", "kind": "rule", "ref": "rule:100200", "codes": [{"code": "RM-R-GROUPING-ONLY"}]}]},
+                  open(os.path.join(d, "report.json"), "w"))
+        open(os.path.join(d, "report.md"), "w").write("| not applicable | 2 |\n| migrate | 1 |\n")
+        s = H.review_summary(d)
+        self.assertEqual(s["not_applicable_items"], ["rule 100200 (it only groups other rules, which keep its conditions)"])
+        self.assertEqual(s["not_applicable"], 1)
+        text = "".join(open(os.path.join(fakehost.SRC, x)).read() for x in ("next_flow.py", "mig_helper.py", "ask_terminal.py"))
+        # "Wazuh 5.0" alone was the old wording; the target is now named Wazuh 5.0.0
+        for gone in (r"Not needed on Wazuh 5\.0(?!\.0)", r"which Wazuh 5\.0 does not have", r"how 5\.0 works", r'"it is called %s"'):
+            self.assertNotRegex(text, gone)
+
+
+class Question2SaysWhatTheRulesDo(unittest.TestCase):
+    """Question 2 said "(events of authentication failed, sshd, syslog)" and never what the person's rule
+    100300 does."""
+
+    def test_both_rules_in_their_own_words(self):
+        mh = helpers.load(os.path.join(SRC, "mig_helper.py"), "e17_mig_helper", extra_path=SRC)
+        d = tempfile.mkdtemp(prefix="e17-q2-")
+        self.addCleanup(shutil.rmtree, d, True)
+        os.makedirs(os.path.join(d, "ruleset", "rules"))
+        os.makedirs(os.path.join(d, "etc", "rules"))
+        open(os.path.join(d, "ruleset", "rules", "0095-sshd_rules.xml"), "w").write(
+            '<group name="syslog,sshd,">\n  <rule id="5716" level="5">\n    <if_sid>5700</if_sid>\n    <match>Failed password</match>\n'
+            '    <description>sshd: authentication failed.</description>\n    <group>authentication_failed,</group>\n  </rule>\n</group>\n')
+        open(os.path.join(d, "etc", "rules", "local_rules.xml"), "w").write(
+            '<group name="local,">\n  <rule id="100300" level="10">\n    <if_sid>5716</if_sid>\n    <srcip>10.0.0.0/8</srcip>\n'
+            '    <description>ACME: failed SSH login from the office network.</description>\n  </rule>\n</group>\n')
+        flow = os.path.join(d, "decisions.json")
+        json.dump({"ruleset": {"stock": {"rule:5716": {"used_by": ["rule:100300"]}}}}, open(flow, "w"))
+        quiet(mh.ruleset_hints, flow, d, os.path.join(d, "no-rmig"))
+        h = json.load(open(flow))["ruleset-hints"]["stock/rule:5716"]
+        A = helpers.load(os.path.join(SRC, "ask_terminal.py"), "e17_ask", extra_path=SRC)
+        q = A.stock_q({}, "rule:5716", {"used_by": ["rule:100300"]}, h, "")
+        text = "\n".join("%s: %s" % f for f in q.facts)
+        self.assertIn('100300 ("ACME: failed SSH login from the office network") adds to the Wazuh 4.x rule 5716 '
+                      '("sshd: authentication failed")', text)
+        self.assertNotIn("syslog", text)
+
+
+class TheRulesetReportReadsPlainly(unittest.TestCase):
+    """The report the review question points to said "`activate` stops (`RM-P-REVIEW-PENDING`) until
+    decisions.json has ...", "rmig"."""
+
+    def test_the_review_points_to_a_report_in_plain_words(self):
+        mh = helpers.load(os.path.join(SRC, "mig_helper.py"), "e17_mig_helper_c8", extra_path=SRC)
+        d = tempfile.mkdtemp(prefix="e17-c8-")
+        self.addCleanup(shutil.rmtree, d, True)
+        open(os.path.join(d, "report.md"), "w").write(
+            "# Ruleset migration report\n\nSource: `etc`. Tool: rmig 0.1.0.\n\n## Review before activate (mandatory)\n\n"
+            "Most detection of the usual sources is already in the 5.0 stock content. The review is mandatory: `activate` stops "
+            "(`RM-P-REVIEW-PENDING`) until decisions.json has `\"review\": \"accepted\"`\n\n| Custom rules | Count | Recommendation |\n"
+            "|---|---:|---|\n| Migrate | 5 | Built in out/ (a silencer as part of the rule it silences). Apply, verify, then activate. |\n"
+            "| Needs your decision | 1 | Answer the entries of decisions.json, then run plan again. |\n\n## Summary\n\n| `AUTO` | 15 |\n")
+        json.dump({"items": []}, open(os.path.join(d, "report.json"), "w"))
+        with mock.patch.object(mh, "ruleset_kinds", lambda w: {"covered": {}}):
+            s = mh.review_summary(d)
+        text = open(s["report"]).read()
+        for x in ("RM-P-REVIEW-PENDING", "decisions.json", "rmig", "`"):
+            self.assertNotIn(x, text)
+        self.assertNotRegex(text, r"(?<![\d.])5\.0(?!\.\d)")      # the ruleset tool's "5.0": the report says Wazuh 5.0.0
+        self.assertIn("| Migrated | 5 |", text)
+        self.assertIn("the ruleset tool's full report: %s" % os.path.join(d, "report.md"), text)
+
+
+class TheRulesetReportNamesTheRules(unittest.TestCase):
+    """The plain report did not name the rules (100203 to set up by hand, 100300 left out), and "Your
+    answers: 1 ... the import asks you about these" stayed after the question was answered."""
+
+    def report(self, answered):
+        d = tempfile.mkdtemp(prefix="e19-a5-")
+        self.addCleanup(shutil.rmtree, d, True)
+        open(os.path.join(d, "report.md"), "w").write(LAB_REPORT.replace("{D}", d))
+        json.dump({"items": [{"kind": "rule", "ref": "rule:100300", "state": "DECISION"},
+                             {"kind": "rule", "ref": "rule:100203", "state": "RECIPE"},
+                             {"kind": "rule", "ref": "rule:100200", "state": "NOT_APPLICABLE", "codes": [{"code": "RM-R-GROUPING-ONLY"}]}]},
+                  open(os.path.join(d, "report.json"), "w"))
+        flow = os.path.join(d, "answers.json")
+        json.dump({"ruleset": {"stock": {"rule:5716": {"leave_out": answered, "used_by": ["rule:100300"]}}}}, open(flow, "w"))
+        with mock.patch.object(MH_2, "ruleset_kinds", lambda w: {"covered": {}}):
+            return open(MH_2.person_report(d, flow)).read()
+
+    def test_the_rules_are_named_and_an_answer_is_said_as_given(self):
+        t = self.report(True)
+        self.assertIn("rule 100203", t)
+        self.assertIn("| Left out, as you chose | 1 | Each builds on a Wazuh 4.x rule that Wazuh 5.0.0 does not have: rule 100300 "
+                      "(on the 4.x rule 5716).", t)
+        self.assertNotIn("asks you about these", t)
+        for x in ("decisions", "stock", "Waiting", "`"):
+            self.assertNotIn(x, t)
+
+    def test_before_the_answer_it_names_the_rule_it_asks_about(self):
+        t = self.report(False)
+        self.assertIn("| Your answers | 1 | Your answers in the terminal decide these: rule 100300. |", t)   # the plain words
+
+
+class TheToDoNamesTheRulesToSetUpByHand(_ScreensLab):
+    """QA (E32): "To do later" said "2 of your rules cannot be written as Wazuh 5.0.0 rules" without saying which; only
+    the ruleset report named them (100203, 100603). The To do line names them now."""
+
+    def test_the_import_names_the_rule_on_screen_and_in_the_report(self):
+        f, _ = self.export()
+        rc, out = self.lab.import_(f, "--passphrase-file", self.pf, FAKE_RMIG_RECIPE="1", NX_PROMPT="", NX_QUIET="1")
+        self.assertEqual(rc, 0, out)
+        line = ("1 of your rules cannot be written as Wazuh 5.0.0 rules (rule 100203): set it up by hand with the written "
+                "steps in %s." % self.home5("reports", "recipes"))
+        self.assertIn(line, open(self.home5("report.md")).read())
+        self.assertRegex(out, r"(?m)^  \d\. 1 rule to set up by hand, with written steps \(report\.md, item \d\)$")   # J1: short
+
+    def test_a_decoder_set_up_by_hand_says_its_events_are_not_stored(self):
+        """QA: the events of a source whose decoder became written steps were stored nowhere on Wazuh 5.0.0, and the To do
+        line said only "set them up by hand"."""
+        f, _ = self.export()
+        rc, out = self.lab.import_(f, "--passphrase-file", self.pf, FAKE_RMIG_RECIPE="decoder", NX_PROMPT="", NX_QUIET="1")
+        self.assertEqual(rc, 0, out)
+        line = ("2 of your rules cannot be written as Wazuh 5.0.0 rules (rule 100203, decoder migtest): set them up by hand with "
+                "the written steps in %s. Wazuh 5.0.0 does not store the events of the source your decoder migtest read until "
+                "it is set up again." % self.home5("reports", "recipes"))
+        self.assertIn(line, open(self.home5("report.md")).read())
+        self.assertRegex(out, r"(?m)^  \d\. 1 rule and 1 decoder to set up by hand; the decoder's events are lost until then "
+                              r"\(report\.md, item \d\)$")                                  # J1: the short screen
+        R = helpers.load(os.path.join(SRC, "report.py"), "b25_report_recipes", extra_path=SRC)
+        self.assertEqual(R.decoders_unread(["rule 1", "decoder a", "decoder b"]),
+                         " Wazuh 5.0.0 does not store the events of the sources your decoders a, b read until they are set up again.")
+        self.assertEqual(R.decoders_unread(["rule 1"]), "")
+
+    def test_two_rules_are_named_and_none_named_says_nothing_more(self):
+        R = helpers.load(os.path.join(SRC, "report.py"), "b21_report_recipes", extra_path=SRC)
+        self.assertEqual(R.named_items(["rule 100203", "rule 100603"]), " (rules 100203, 100603)")
+        self.assertEqual(R.named_items(["rule 100203"]), " (rule 100203)")
+        self.assertEqual(R.named_items(["decoder acme", "rule 1"]), " (decoder acme, rule 1)")
+        self.assertEqual(R.named_items(None), "")
+        MH_ = helpers.load(os.path.join(SRC, "mig_helper.py"), "b21_mh_recipes", extra_path=SRC)
+        w = tempfile.mkdtemp(prefix="b21-recipes-")
+        self.addCleanup(shutil.rmtree, w, True)
+        with open(os.path.join(w, "report.json"), "w") as h:
+            json.dump({"items": [{"kind": "rule", "ref": "rule:100203", "state": "RECIPE"},
+                                 {"kind": "rule", "ref": "rule:100603", "state": "RECIPE"},
+                                 {"kind": "rule", "ref": "rule:100601", "state": "MIGRATE"}]}, h)
+        self.assertEqual(MH_.review_summary(w)["recipe_items"], ["rule 100203", "rule 100603"])
+
+
+class OneRecipesFolder(_Lab):
+    """The review question named work/ruleset-build/out/recipes, the report
+    work/ruleset-migration/out/recipes."""
+
+    def test_the_question_and_the_report_name_one_folder(self):
+        f, _ = self.export()
+        rc, out = self.lab.import_(f, "--passphrase-file", self.pf, FAKE_RMIG_RECIPE="1")
+        self.assertEqual(rc, 3, out)
+        home = os.path.join(self.lab.home(self.lab.v5root), "import")
+        want = os.path.join(home, "reports", "recipes")
+        d = json.load(open(os.path.join(home, "decisions.json")))
+        self.assertEqual(d["ruleset-hints"]["review"]["recipes"], want)
+        self.assertTrue(os.path.isfile(os.path.join(want, "rule-100203.md")))
+        answer_all(self.lab)
+        rc, out = self.lab.import_(f, "--passphrase-file", self.pf, FAKE_RMIG_RECIPE="1", FAKE_RMIG_REPRODUCED="1", FAKE_RMIG_NO_SAMPLE="1")
+        self.assertEqual(rc, 3, out)
+        t = open(os.path.join(home, "reports", "ruleset-report.md")).read()
+        self.assertIn("the written steps for each one are in %s." % want, t)
+        self.assertNotIn("/work/ruleset-", t)
+        self.assertTrue(os.path.isfile(os.path.join(want, "rule-100203.md")))
+
+
+class SwitchedOnIfYouSayYes(_Lab):
+    """At the activation question the report's Migrated row already said the import "switches them on"."""
+
+    def report(self, home):
+        return open(os.path.join(home, "reports", "ruleset-report.md")).read()
+
+    def at_the_question(self):
+        f, _ = self.export()
+        self.lab.import_(f, "--passphrase-file", self.pf)
+        answer_all(self.lab)
+        env = dict(FAKE_RMIG_REPRODUCED="1", FAKE_RMIG_NO_SAMPLE="1")
+        rc, out = self.lab.import_(f, "--passphrase-file", self.pf, **env)
+        self.assertEqual(rc, 3, out)
+        return f, env, os.path.join(self.lab.home(self.lab.v5root), "import")
+
+    def answer(self, home, action):
+        dec = os.path.join(home, "decisions.json")
+        d = json.load(open(dec))
+        for e in d["ruleset-activate"]:
+            e["action"] = action
+        json.dump(d, open(dec, "w"))
+
+    def test_until_the_answer_then_the_result(self):
+        f, env, home = self.at_the_question()
+        t = self.report(home)
+        self.assertIn("switched on if you say yes", t)
+        self.assertNotIn("switches them on", t)
+        self.answer(home, "test")
+        rc, out = self.lab.import_(f, "--passphrase-file", self.pf, **env)
+        self.assertEqual(rc, 0, out)
+        t = self.report(home)
+        self.assertIn("not switched on, as you chose", t)
+        self.assertNotIn("if you say yes", t)
+
+    def test_switched_on_after_yes(self):
+        f, env, home = self.at_the_question()
+        self.answer(home, "activate")
+        rc, out = self.lab.import_(f, "--passphrase-file", self.pf, **env)
+        self.assertEqual(rc, 0, out)
+        t = self.report(home)
+        self.assertIn("checked against your old alerts and switched on.", t)
+        self.assertNotIn("if you say yes", t)
+
+
+class TheReviewTimeReport(_Lab):
+    def test_the_report_the_review_question_names(self):
+        f, _ = self.export()
+        rc, out = self.lab.import_(f, "--passphrase-file", self.pf)
+        self.assertEqual(rc, 3, out)
+        t = open(os.path.join(self.lab.home(self.lab.v5root), "import", "reports", "ruleset-report.md")).read()
+        self.assertIn("then switches them on if every check passes, or asks you first.", t)
+        self.assertNotIn("switches them on.", t)
+
+
+class VersionNamesTheEmbeddedRulesetTool(unittest.TestCase):
+    """--version said "the run asks for RMIG_DIR", an environment variable the person never sets; it names the ruleset
+    tool the file carries."""
+
+    def test_version(self):
+        t = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, t, True)
+        out = os.path.join(t, "wazuh-migrate.sh")
+        p = subprocess.run(["bash", os.path.join(SRC, "build-wazuh-migrate.sh"), "--out", out], stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        self.assertEqual(p.returncode, 0, p.stdout.decode())
+        v = subprocess.run(["bash", out, "--version"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT).stdout.decode()
+        self.assertRegex(v, r"ruleset tool .* at commit \S+ \(.*\): embedded")
+        self.assertNotIn("RMIG_DIR", v)
+        self.assertNotIn("IDENTITY_TOOL", v)
+
+
+class TheInputQuestionNamesNoVariable(unittest.TestCase):
+    """The question for a missing input said "(or set RMIG_DIR in the environment)": the decisions file is the answer."""
+
+    def test_input_question(self):
+        t = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, t, True)
+        dec = os.path.join(t, "decisions.json")
+        rc, _ = quiet_2(NF.cmd_inputs, dec, "RMIG_DIR=" + os.path.join(t, "nowhere"))
+        self.assertEqual(rc, 3)
+        e = NF.flow_entry(NF.load(dec), "inputs", "RMIG_DIR")
+        self.assertNotIn("RMIG_DIR", e["answer"] + e["question"])
+
+
+# ------------------------------------------------------------------------------------------------ the one-file build carries the ruleset tool; the guide; the parallel runner
+_COMMIT = "0123abcd" * 5
+
+
+class RulesLeftOffKeepTheirRulesetTool(unittest.TestCase):
+    """With the file's own ruleset tool (removed when the run ends), rules loaded but not switched on name a copy kept
+    beside the import's work for activating them later; both reports name the tool fingerprint and the ruleset tool
+    commit."""
+
+    def test_the_copy_and_the_tools_line(self):
+        import fakehost
+        if not os.path.isfile(fakehost.IDENTITY):
+            self.skipTest("needs the identity tool wazuh-migrate-identity.py: set MIG_TEST_IDENTITY_TOOL")
+        lab = fakehost.Lab()
+        self.addCleanup(lab.close)
+        pf = lab.passfile()
+        rc, out = lab.export("--passphrase-file", pf)
+        self.assertEqual(rc, 0, out)
+        f = lab.export_file(out)
+        own = {"RMIG_DIR": "", "WM_RMIG_DIR": lab.rmig, "WM_RMIG_COMMIT": _COMMIT, "FAKE_RMIG_REPRODUCED": "1", "FAKE_RMIG_NO_SAMPLE": "1"}
+        rc, out = lab.import_(f, "--passphrase-file", pf, **own)
+        answer_all(lab)
+        rc, out = lab.import_(f, "--passphrase-file", pf, **own)
+        self.assertEqual(rc, 3, out)
+        home = lab.home(lab.v5root)
+        dec = os.path.join(home, "import", "decisions.json")
+        d = json.load(open(dec))
+        d["ruleset-activate"][0]["action"] = "test"
+        json.dump(d, open(dec, "w"))
+        rc, out = lab.import_(f, "--passphrase-file", pf, **own)
+        self.assertEqual(rc, 0, out)
+        self.assertIn("Your rules: loaded but not active (as you chose)", out)
+        kept = os.path.join(home, "import", "ruleset-tool")
+        self.assertTrue(os.path.isfile(os.path.join(kept, "rmig", "__main__.py")))
+        logs = "".join(open(os.path.join(r, x), errors="replace").read() for r, _, fs in os.walk(home) for x in fs if x.endswith(".log"))
+        self.assertIn("to activate them later: cd %s && python3 -m rmig activate" % kept, logs)
+        rep = open(os.path.join(home, "import", "report.md")).read()
+        self.assertRegex(rep, r"Tools: wazuh-migrate [0-9a-f]{16}, with the ruleset tool \(version unknown\) at commit %s, not the "
+                              r"pinned version\." % _COMMIT)
+        exp = [os.path.join(r, x) for r, _, fs in os.walk(lab.home(lab.v4root)) for x in fs if x == "report.md"]
+        self.assertTrue(exp)
+        self.assertRegex(open(exp[0]).read(), r"Tools: wazuh-migrate [0-9a-f]{16}, with ")
+
+
+if __name__ == "__main__":
+    unittest.main()
+
+
+class TheReviewIsNotCalledMandatory(unittest.TestCase):
+    """Experience Quality: the ruleset report called the review "mandatory" (the ruleset tool's words, "`activate`
+    stops until decisions.json has ...") while the import's default run accepts it without asking, as the tool
+    recommends. The plain report, the review shown and the full report kept beside them now say how it is accepted."""
+    FULL = ("# Ruleset migration report\n\n## Review before activate (mandatory)\n\nMost detection is in stock. The review is "
+            "mandatory: `activate` stops (`RM-P-REVIEW-PENDING`) until decisions.json has `\"review\": \"accepted\"`.\n\n"
+            "| Custom rules | Count | Recommendation |\n|---|---:|---|\n| Migrate | 2 | Apply, verify, then activate. |\n\n## Summary\n")
+
+    def setUp(self):
+        self.mh = helpers.load(os.path.join(SRC, "mig_helper.py"), "b22_mig_helper_review", extra_path=SRC)
+        self.d = tempfile.mkdtemp(prefix="b22-review-")
+        self.addCleanup(shutil.rmtree, self.d, True)
+        open(os.path.join(self.d, "report.md"), "w").write(self.FULL)
+        json.dump({"items": []}, open(os.path.join(self.d, "report.json"), "w"))
+
+    def test_the_reports_say_how_the_review_is_accepted(self):
+        reports = os.path.join(self.d, "reports")
+        with mock.patch.object(self.mh, "ruleset_kinds", lambda w: {"covered": {}}):
+            out = self.mh.publish_person_report(self.d, reports)
+        plain = open(out).read()
+        self.assertIn("It loads them once this review is accepted: the default run accepts it, as the tool recommends; a run "
+                      "with --ask asks you first.", plain)
+        self.assertNotIn("after you accept", plain)
+        full = open(os.path.join(reports, "ruleset-report-full.md")).read()
+        self.assertNotIn("mandatory", full)
+        self.assertIn("The migrated rules are activated only once this review is accepted: the import's default run accepts it",
+                      full)
+        self.assertIn("| Migrate | 2 | Apply, verify, then activate. |", full)       # the rest as the ruleset tool wrote it
+
+    def test_the_review_shown_says_it_too(self):
+        text = self.mh.review_customer(self.FULL.split("## Summary")[0], self.d)
+        self.assertNotIn("mandatory", text)
+        self.assertIn("the default run accepts it, as the tool recommends; a run with --ask asks you first", text)
+
+
+class OneToDoLinePerRuleLeftOut(unittest.TestCase):
+    """QA: one custom rule with <if_level> builds on 212 Wazuh 4.x stock rules and gave 212 "To do later" lines (one per
+    stock rule), burying the agents' line. One line per custom rule now, the stock rules named in short."""
+
+    def test_one_line_per_rule_and_the_stock_rules_in_short(self):
+        R = helpers.load(os.path.join(SRC, "report.py"), "b25_report_rules_left", extra_path=SRC)
+        stock = {"rule:%d" % k: {"leave_out": True, "used_by": ["rule:100514"]} for k in range(5701, 5913)}
+        stock["rule:5716"] = {"leave_out": True, "used_by": ["rule:100300", "rule:100301", "rule:100514"]}
+        stock["rule:5402"] = {"leave_out": False, "integration": "x", "used_by": ["rule:100600"]}
+        stock["decoder:sshd"] = {"leave_out": True, "used_by": ["rule:100700"]}
+        lines = R.rules_left({"ruleset": {"stock": stock}})
+        self.assertEqual(lines, [
+            "Rule 100300, rule 100301 were not migrated: they build on the Wazuh 4.x rule 5716, which Wazuh 5.0.0 does not have. "
+            "Set them up again in Wazuh 5.0.0 if you need them.",
+            "Rule 100514 was not migrated: it builds on 212 Wazuh 4.x stock rules (rule 5701, rule 5702, rule 5703 and 209 more), "
+            "which Wazuh 5.0.0 does not have. Set it up again in Wazuh 5.0.0 if you need it.",
+            "Rule 100700 was not migrated: it builds on the Wazuh 4.x decoder sshd, which Wazuh 5.0.0 does not have. Set it up "
+            "again in Wazuh 5.0.0 if you need it."])
+
+
+class WhatTheRulesDoDifferentlyIsSaid(_ScreensLab):
+    """Experience: two rules could give a finding for one event (12 events, 20 findings) while the import said "2
+    rule(s) gave the same alerts as on 4.x"; a decoder's own fields were not kept. Only the ruleset tool's full report
+    said either. Now the check counts a rule whose events also gave another
+    rule's finding apart, and the plain report and To do later say both, with what to do; a field mapped in the decisions
+    file afterwards is converted and loaded by the next run of the same file. The conversion is the ruleset tool's."""
+    FAKE = {"FAKE_RMIG_SHADOW": "1", "FAKE_RMIG_NOTSTORED": "1", "NX_PROMPT": "", "NX_QUIET": "1"}
+
+    def test_the_words_the_report_and_the_todo(self):
+        os.makedirs(os.path.join(self.lab.rmig, "rmig", "data"), exist_ok=True)
+        with open(os.path.join(self.lab.rmig, "rmig", "data", "wcs-fields.csv"), "w") as h:
+            h.write("ECS_Version,Indexed,Field_Set,Field,Type\n9,true,event,event.action,keyword\n")
+        f, _ = self.export()
+        rc, out = self.lab.import_(f, "--passphrase-file", self.pf, **self.FAKE)
+        self.assertEqual(rc, 0, out)
+        rep = open(self.home5("report.md")).read()
+        self.assertNotIn("2 rule(s) gave the same alerts as on 4.x", rep)
+        self.assertIn("1 rule(s) gave the same alerts as on 4.x, 1 gave them plus a finding of another of your rules for the "
+                      "same events (a related rule the ruleset tool could not leave out: see the ruleset report), 0 did not", rep)
+        self.assertRegex(out, r"(?m)^  Your rules +done \(2, switched on\)$")
+        self.assertIn("Some events give a finding of two of your rules where Wazuh 4.x gave one alert (report.md, item ", out)
+        self.assertIn("Some fields of your decoders are not kept on Wazuh 5.0.0 (report.md, item ", out)   # J1: short lines
+        self.assertIn("Some events give a finding of two of your rules where Wazuh 4.x gave one alert: the events of rule 100101 "
+                      "also give a finding of rule 100100. Each migrated rule leaves out the events of its child rules and of "
+                      "the rules Wazuh 4.x tried before it", rep)
+        self.assertNotIn("for every rule that matches", rep)
+        self.assertIn("Some fields of your decoders are not kept on Wazuh 5.0.0 (decoder uxapp: uxaction, uxresult)", rep)
+        self.assertIn("finding titles leave them out", rep)
+        self.assertNotIn("<field>", out + rep)
+        self.assertIn("--only ruleset (migration guide, \"Fields of your decoders that are not kept\")", rep)
+        plain = open(self.home5("reports", "ruleset-report.md")).read()
+        self.assertIn("## Rules that can give a finding together", plain)
+        self.assertNotIn("Parent rules give findings", plain)
+        self.assertNotIn("<field>", plain)
+        self.assertIn("the events of rule 100101 also gave a finding of rule 100100", plain)
+        self.assertIn("## Fields of your decoders that are not kept", plain)
+        self.assertIn("decoder uxapp: uxaction, uxresult", plain)
+        fields = self.home5("reports", "wazuh-5.0.0-fields.csv")
+        self.assertIn("event.action", open(fields).read())            # the field names, where the person finds them
+        self.assertIn("the field names are in %s" % fields, rep)
+
+    def test_a_field_mapped_afterwards_is_loaded_by_the_next_run(self):
+        f, _ = self.export()
+        rc, out = self.lab.import_(f, "--passphrase-file", self.pf, **self.FAKE)
+        self.assertEqual(rc, 0, out)
+        dec = self.home5("decisions.json")
+        d = json.load(open(dec))
+        d["ruleset"]["fields"]["uxaction"].update(action="map", wcs="event.action")
+        json.dump(d, open(dec, "w"), indent=1)
+        rc, out = self.lab.import_(f, "--passphrase-file", self.pf, "--only", "ruleset", **self.FAKE)
+        self.assertEqual(rc, 0, out)
+        logs = os.path.join(self.home5("logs"))
+        last = sorted(x for x in os.listdir(logs) if re.fullmatch(r"run-\d+\.log", x))[-1]
+        self.assertIn("they are converted and loaded again", open(os.path.join(logs, last)).read())
+        self.assertIn("Some fields of your decoders are not kept on Wazuh 5.0.0 (decoder uxapp: uxresult)",
+                      open(self.home5("report.md")).read())
+        self.assertEqual(json.load(open(os.path.join(self.home5("work", "ruleset-migration"), "decisions.json")))["fields"]["uxaction"]["wcs"],
+                         "event.action")
+        rc, out = self.lab.import_(f, "--passphrase-file", self.pf, "--only", "ruleset", **self.FAKE)
+        self.assertEqual(rc, 0, out)
+        last = sorted(x for x in os.listdir(logs) if re.fullmatch(r"run-\d+\.log", x))[-1]
+        self.assertNotIn("they are converted and loaded again", open(os.path.join(logs, last)).read())   # nothing changed since
+
+
+class RulesWazuhRefusesAreNeverSaidLoaded(_ScreensLab):
+    """Wazuh 5.0.0 refused an integration of the migrated rules (a CDB list over its size limit): the ruleset tool set it
+    aside, its rules were gone, and the screen said the rules were loaded. The rules line says "except", and "To do
+    later" names the rules, Wazuh 5.0.0's message and what to do."""
+
+    def test_the_refusal_is_said_on_screen_and_in_to_do(self):
+        f, _ = self.export()
+        rc, out = self.lab.import_(f, "--passphrase-file", self.pf, FAKE_RMIG_SET_ASIDE="wazuh-local-rules",
+                                   FAKE_RMIG_REPRODUCED="1", FAKE_RMIG_NO_SAMPLE="1", NX_PROMPT="", NX_QUIET="0")
+        self.assertEqual(rc, 0, out)
+        self.assertIn("except 2 rule(s) of wazuh-local-rules, which Wazuh 5.0.0 refused (see To do later)", out)
+        rep = open(self.home5("report.md")).read()
+        self.assertIn("Wazuh 5.0.0 refused 2 of your rules (100100, 100101), of wazuh-local-rules, so they are not on Wazuh "
+                      "5.0.0. Its message: Request body exceeds maximum allowed size of 50000 bytes for type 'kvdb'.", rep)
+
+    def test_nothing_is_said_when_nothing_was_refused(self):
+        """guard"""
+        f, _ = self.export()
+        rc, out = self.lab.import_(f, "--passphrase-file", self.pf, FAKE_RMIG_REPRODUCED="1", FAKE_RMIG_NO_SAMPLE="1", NX_PROMPT="", NX_QUIET="0")
+        self.assertEqual(rc, 0, out)
+        self.assertNotIn("which Wazuh 5.0.0 refused", out)
+        self.assertNotIn("Wazuh 5.0.0 refused", open(self.home5("report.md")).read())
+
+
+class TheToolsLineNamesTheRulesetToolVersion(unittest.TestCase):
+    """The reports named the ruleset tool by its commit only; they name its version too, and say when the file carries
+    one that is not the pinned version."""
+
+    def line(self, **env):
+        rp = helpers.load(os.path.join(SRC, "report.py"), "report_tools_line", extra_path=SRC)
+        base = {"RMIG_DIR": "", "WM_RMIG_DIR": "/x", "WM_TOOL_FP": "0" * 16, "WM_RMIG_VERSION": "", "WM_RMIG_PIN": "", "WM_RMIG_COMMIT": ""}
+        with mock.patch.dict(os.environ, dict(base, **env)):
+            return rp.tools_line()
+
+    def test_pinned_and_not(self):
+        fp = "0" * 16
+        self.assertEqual(self.line(WM_RMIG_COMMIT=_COMMIT, WM_RMIG_VERSION="1.0.0", WM_RMIG_PIN="pinned"),
+                         "Tools: wazuh-migrate %s, with the ruleset tool 1.0.0 at commit %s." % (fp, _COMMIT))
+        self.assertEqual(self.line(WM_RMIG_COMMIT=_COMMIT, WM_RMIG_VERSION="0.1.0", WM_RMIG_PIN="override"),
+                         "Tools: wazuh-migrate %s, with the ruleset tool 0.1.0 at commit %s, not the pinned version." % (fp, _COMMIT))
+        t = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, t, True)
+        os.makedirs(os.path.join(t, "rmig"))
+        open(os.path.join(t, "rmig", "__init__.py"), "w").write('__version__ = "1.0.0"\n')
+        self.assertEqual(self.line(RMIG_DIR=t), "Tools: wazuh-migrate %s, with the ruleset tool in %s (version 1.0.0)." % (fp, t))
+
+
+class RulesBelowTheAlertLevelAreSaid(_ScreensLab):
+    """The ruleset tool gives no finding for a rule below log_alert_level, as Wazuh 4.x gave no alert, and its review
+    counts them ("Events, tagged"); the import's plain report and its review question counted them nowhere, so those
+    rules were missing from what it said was migrated. They are a row of their own, with what it means."""
+    FAKE = {"FAKE_RMIG_EVENTS": "2", "FAKE_RMIG_REPRODUCED": "1", "FAKE_RMIG_NO_SAMPLE": "1", "NX_PROMPT": "", "NX_QUIET": "1"}
+
+    def test_the_plain_report_counts_them(self):
+        f, _ = self.export()
+        rc, out = self.lab.import_(f, "--passphrase-file", self.pf, **self.FAKE)
+        self.assertEqual(rc, 0, out)
+        plain = open(self.home5("reports", "ruleset-report.md")).read()
+        self.assertIn("| Events, no finding | 2 | Their level is below the level Wazuh 4.x alerted from (log_alert_level), so "
+                      "Wazuh 4.x stored their events without an alert: Wazuh 5.0.0 stores them without a finding too.", plain)
+        self.assertNotIn("not marked", plain)            # a row whose count is 0 is not printed
+
+    def test_the_review_question_says_them(self):
+        at = helpers.load(os.path.join(SRC, "ask_terminal.py"), "ask_terminal_events", extra_path=SRC)
+        q = at.review_q({}, {"review": {"migrate": 2, "telemetry": 3, "untagged": 1, "log_alert_level": 4, "report": "r.md"}}, "")
+        self.assertIn(("Events, no finding", "4 custom rule(s) below the level Wazuh 4.x alerted from (log_alert_level 4): "
+                       "Wazuh 4.x stored their events without an alert, and so does Wazuh 5.0.0, with no finding"), q.facts)
+        q = at.review_q({}, {"review": {"migrate": 2, "report": "r.md"}}, "")
+        self.assertFalse([x for x in q.facts if x[0] == "Events, no finding"])          # guard: none, nothing said
+
+    def test_the_summary_reads_the_rows_and_the_level(self):
+        t = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, t, True)
+        open(os.path.join(t, "report.md"), "w").write(
+            "## Review before activate (mandatory)\n\n| Custom rules | Count | R |\n|---|---:|---|\n| Migrate | 1 | x |\n"
+            "| Events, tagged | 2 | x |\n| Events, untagged | 1 | x |\n| Findings, no tag possible | 1 | x |\n\n"
+            "log_alert_level 5 (`<alerts>` of ossec.conf): a rule below it raises no finding, as in 4.x.\n")
+        s = MH.review_summary(t)
+        self.assertEqual((s.get("migrate"), s.get("telemetry"), s.get("untagged"), s.get("finding_untagged"), s.get("log_alert_level")),
+                         (1, 2, 1, 1, 5))
+
+
+class TheProposedFieldIsSaidAndCanBeAccepted(_ScreensLab):
+    """The ruleset tool proposes a Wazuh 5.0.0 field for an unmapped decoder field ("proposed" in the decisions file),
+    used only once the person accepts it. The report, To do later, the question and the decisions-file help say the
+    proposal and how to accept it; nothing accepts it for the person."""
+    FAKE = {"FAKE_RMIG_NOTSTORED": "1", "FAKE_RMIG_PROPOSE": "1", "NX_PROMPT": "", "NX_QUIET": "1"}
+
+    def test_the_report_and_the_todo(self):
+        f, _ = self.export()
+        rc, out = self.lab.import_(f, "--passphrase-file", self.pf, **self.FAKE)
+        self.assertEqual(rc, 0, out)
+        self.assertIn("The decisions file proposes a field for uxaction (event.action); uxresult (event.outcome): to accept "
+                      "one, set \"wcs\" to the proposed field.", open(self.home5("report.md")).read())
+        plain = open(self.home5("reports", "ruleset-report.md")).read()
+        self.assertIn("For some of them the decisions file proposes a Wazuh 5.0.0 field (\"proposed\"): uxaction: event.action; "
+                      "uxresult: event.outcome. A proposal is not used until you accept it.", plain)
+        d = json.load(open(self.home5("decisions.json")))
+        self.assertIsNone(d["ruleset"]["fields"]["uxaction"]["action"])        # never accepted for the person
+        self.assertEqual(d["ruleset"]["fields"]["uxaction"]["proposed"], "event.action")
+
+    def test_the_question_and_the_help(self):
+        at = helpers.load(os.path.join(SRC, "ask_terminal.py"), "ask_terminal_prop", extra_path=SRC)
+        e = {"action": None, "wcs": None, "used_by": ["rule:100201"], "proposed": "event.outcome", "proposed_note": "success, failure, unknown"}
+        q = at.field_q(e, "uxresult", "")
+        self.assertIn(("Proposed", "event.outcome, which takes only success, failure, unknown (a guess from the field's name: "
+                       "check that its values fit)"), q.facts)
+        labels = [c["label"] for c in q.choices]
+        self.assertTrue(labels[q.default - 1].startswith("drop it"))          # the recommended answer is unchanged
+        q.choices[labels.index("keep its value in the proposed field, event.outcome")]["apply"]([])
+        self.assertEqual((e["action"], e["wcs"]), ("map", "event.outcome"))
+        self.assertEqual(len(at.field_q({"action": None, "used_by": []}, "uxresult", "").choices), 2)   # guard: no proposal
+        q = [x for x in NF.open_questions({"ruleset": {"fields": {"uxresult": {"action": None, "used_by": ["rule:100201"],
+                                                                              "proposed": "event.outcome"}}}}) if x[1] == "fields/uxresult"]
+        self.assertIn('to accept the proposed field, "action": "map" and "wcs": "event.outcome"', q[0][3])
+
+
+class AnUntaggableFindingIsAskedInItsOwnWords(unittest.TestCase):
+    """With RMIG_FINDINGS=mitre the ruleset tool keeps a rule without a technique as a finding when its events cannot
+    be tagged (decisions "findings", why "no tag possible ..."); the question said it "looks like a security finding" and
+    that telemetry tags its events, neither true for it."""
+
+    def test_the_words(self):
+        at = helpers.load(os.path.join(SRC, "ask_terminal.py"), "ask_terminal_notag", extra_path=SRC)
+        q = at.finding_q({"action": None, "why": "no tag possible: a list lookup"}, "100300", "")
+        self.assertEqual(q.title, "a custom rule with no MITRE technique whose events cannot be marked")
+        self.assertIn("keep only its events, without a finding and without the rule's tag", [c["label"] for c in q.choices])
+        q = at.finding_q({"action": None, "why": "level 12"}, "100301", "")       # guard: the security-finding question
+        self.assertEqual(q.title, "a custom rule with no MITRE technique that looks like a security finding")
+
+
+def _rmig_version(d):
+    m = re.search(r'__version__\s*=\s*"(\d+)\.(\d+)', open(os.path.join(d, "rmig", "__init__.py")).read()) if d else None
+    return tuple(int(x) for x in m.groups()) if m else (0, 0)
+
+
+@unittest.skipUnless(RMIG and STOCK_2 and _rmig_version(RMIG) >= (1, 0),
+                     "needs the ruleset tool 1.0.0 or later and the 4.14.10 stock ruleset: set MIG_TEST_RMIG_DIR and MIG_TEST_STOCK_RULESET")
+class EveryManagersAlertLevelIsKept(_Ruleset):
+    """The ruleset tool takes the level a rule must reach to give a finding from <alerts><log_alert_level> of the
+    ossec.conf it reads, the master's; a cluster's worker with a lower level alerted on rules the master did not, and
+    those became events without a finding. The rules take the lowest level of all the managers. With the real ruleset
+    tool: rule 200110 has level 3."""
+
+    def shell(self, tree):
+        sh = helpers.Shell(os.path.join(tree, "migrate.sh"), stop_marker="###### main\n")
+        self.addCleanup(sh.close)
+        lib = open(sh.lib).read()
+        open(sh.lib, "w").write("set -- __step\n" + lib)
+        cases.custom_etc(os.path.join(sh.bundle, "ruleset-src"))
+        os.symlink(STOCK_2, os.path.join(sh.bundle, "ruleset-src", "ruleset"))
+        return sh
+
+    def build(self, sh, env=None):
+        return super().build(sh, dict({"STATE": os.path.join(sh.tmp, "state"), "LOGS": os.path.join(sh.tmp, "logs"),
+                                       "RESULTS": os.path.join(sh.tmp, "results")}, **(env or {})))
+
+    def run_levels(self, master, workers):
+        sh = self.shell(SRC)
+        conf = os.path.join(sh.bundle, "ruleset-src", "etc", "ossec.conf")
+        with open(conf, "a") as f:
+            f.write("<ossec_config>\n  <alerts>\n    <log_alert_level>%d</log_alert_level>\n  </alerts>\n</ossec_config>\n" % master)
+        for n, lv in workers.items():
+            d = os.path.join(sh.bundle, "nodes", n, "v4", "config")
+            os.makedirs(d)
+            open(os.path.join(d, "ossec.conf"), "w").write(
+                "<ossec_config>\n  <alerts>\n    <log_alert_level>%d</log_alert_level>\n  </alerts>\n</ossec_config>\n" % lv)
+        rc, out = self.build(sh)
+        self.assertIn(rc, (0, 1, 3), out)                              # 3: the review question is open
+        tele = {i["ref"] for i in self.report(sh).get("items", []) for c in i.get("codes", []) if c.get("code", "").startswith("RM-R-TELEMETRY")}
+        return sh, out, tele, open(conf).read()
+
+    def test_a_worker_with_a_lower_level_keeps_the_findings(self):
+        sh, out, tele, conf = self.run_levels(4, {"worker-1": 3, "worker-2": 5})
+        self.assertNotIn("rule:200110", tele)
+        lv = json.load(open(os.path.join(sh.bundle, "ruleset-migration", "alert-levels.json")))
+        self.assertEqual(lv, {"master": 4, "nodes": {"worker-1": 3, "worker-2": 5}, "used": 3})
+        self.assertIn("the Wazuh 4.x managers alerted from different levels: your rules take the lowest, 3", out)
+        self.assertNotIn("<log_alert_level>3", conf)                  # the bundle's ossec.conf is not changed
+
+    def test_the_masters_level_alone_is_the_ruleset_tools(self):
+        sh, out, tele, _ = self.run_levels(4, {"worker-1": 5})
+        self.assertIn("rule:200110", tele)                            # below 4 on every manager: events, no finding
+        self.assertFalse(os.path.exists(os.path.join(sh.bundle, "ruleset-source")))
+        self.assertNotIn("alerted from different levels", out)
+
+
+class TheLowerLevelCopyHoldsNoSecret(unittest.TestCase):
+    """E38: a worker whose log_alert_level is lower than the master's made the import copy the whole 4.x etc folder to
+    give the ruleset tool that level; the copy's ossec.conf kept the cluster key and the integration's hook_url outside
+    the file's content, and the import ended with exit 1 ("a copy of a secret was found"). The copy's secrets are now
+    masked: the level and the rules stay."""
+    KEY, HOOK = "2123456789abcdef0123456789abcdef", "https://hooks.example.com/services/e38hooksecretvalue"
+    CMD = "curl -s -u monitor:e39-command-password https://192.0.2.80/status"   # E39: a command line can hold a password
+
+    def test_no_secret_left_outside_the_file(self):
+        sh = helpers.Shell(os.path.join(SRC, "migrate.sh"), stop_marker="###### main\n")
+        self.addCleanup(sh.close)
+        lib = open(sh.lib).read()
+        open(sh.lib, "w").write("set -- __step\n" + lib)
+        etc = os.path.join(sh.bundle, "ruleset-src", "etc")
+        os.makedirs(os.path.join(etc, "rules"))
+        open(os.path.join(etc, "rules", "local_rules.xml"), "w").write('<group name="local,"><rule id="100200" level="3"><match>x</match></rule></group>\n')
+        open(os.path.join(etc, "ossec.conf"), "w").write(
+            "<ossec_config>\n  <cluster>\n    <key>%s</key>\n    <node_name>wazuh-1</node_name>\n  </cluster>\n"
+            "  <integration>\n    <name>slack</name>\n    <hook_url>%s</hook_url>\n    <rule_id>100200</rule_id>\n  </integration>\n"
+            "  <ruleset>\n    <rule_dir>etc/rules</rule_dir>\n  </ruleset>\n  <alerts>\n    <log_alert_level>3</log_alert_level>\n  </alerts>\n"
+            "  <localfile>\n    <log_format>full_command</log_format>\n    <command>%s</command>\n  </localfile>\n"
+            "</ossec_config>\n" % (self.KEY, self.HOOK, self.CMD))
+        d = os.path.join(sh.bundle, "nodes", "wazuh-2", "v4", "config")
+        os.makedirs(d)
+        open(os.path.join(d, "ossec.conf"), "w").write("<ossec_config>\n  <alerts>\n    <log_alert_level>1</log_alert_level>\n  </alerts>\n</ossec_config>\n")
+        work = os.path.join(sh.tmp, "import", "work")
+        rc, out = sh.run('ruleset_source "$BUNDLE_DIR/ruleset-src" %s/ruleset-migration; echo "rc=$?"' % work)
+        self.assertIn("rc=0", out)
+        src = out.strip().splitlines()[-2]
+        self.assertEqual(src, os.path.join(work, "ruleset-source"))
+        conf = open(os.path.join(src, "ossec.conf")).read()
+        self.assertIn("<log_alert_level>1</log_alert_level>", conf)
+        self.assertIn("<rule_id>100200</rule_id>", conf)
+        self.assertTrue(os.path.isfile(os.path.join(src, "rules", "local_rules.xml")))
+        for r, _, fs in os.walk(work):
+            for f in fs:
+                t = open(os.path.join(r, f), errors="replace").read()
+                self.assertNotIn(self.KEY, t, f)
+                self.assertNotIn(self.HOOK, t, f)
+                self.assertNotIn("e39-command-password", t, f)
+        self.assertIn("<command>***</command>", conf)
+
+    def test_the_secret_check_looks_for_the_commands_too(self):
+        """E39: the work copy kept every 4.x <command> in clear, and the check at the end of the import did not look for
+        them: it does now, so a copy left with one fails it."""
+        BS = helpers.load(os.path.join(SRC, "bundle_secrets.py"), "b38_bundle_secrets")
+        b = tempfile.mkdtemp(prefix="b38-bs-")
+        self.addCleanup(shutil.rmtree, b, True)
+        os.makedirs(os.path.join(b, "v4", "config"))
+        open(os.path.join(b, "v4", "config", "ossec.conf"), "w").write(
+            "<ossec_config><localfile><command>%s</command></localfile>"
+            "<wodle name=\"command\"><command>/usr/local/bin/backup --token e39tokenvalue</command></wodle>"
+            "<localfile><command>df -P</command></localfile></ossec_config>" % self.CMD)
+        vals = BS.carried_values(b)
+        self.assertEqual(vals.get("4.x <command> 1"), self.CMD)
+        self.assertEqual(vals.get("4.x <command> 2"), "/usr/local/bin/backup --token e39tokenvalue")
+        self.assertNotIn("df -P", vals.values())                    # shorter than 8 characters: not searched
+
+
+class TheScreenAndTheReportsAgreePerRule(unittest.TestCase):
+    """E38: rule 100806 (an <if_level> rule left out) had written steps (reports/recipes/rule-100806.md, counted in the
+    ruleset report's "To set up by hand 2") but its To do item said only "set it up again", the "cannot be written"
+    item counted 1, and the "can do the same" item listed 100203, 100300 and 100806, none of them loaded. Now a rule
+    with written steps is named with them, the count takes every such rule, and only a rule the build wrote is listed
+    as one that can give a finding with another."""
+
+    def setUp(self):
+        self.home = tempfile.mkdtemp(prefix="b37-e38-")
+        self.addCleanup(shutil.rmtree, self.home, True)
+        os.makedirs(os.path.join(self.home, "reports", "recipes"))
+        for r in ("100806", "100203"):
+            open(os.path.join(self.home, "reports", "recipes", "rule-%s.md" % r), "w").write("steps\n")
+        self.dec = {"ruleset": {"stock": dict(
+            [("rule:%d" % (1000 + k), {"leave_out": True, "used_by": ["rule:100806"]}) for k in range(909)] +
+            [("rule:5716", {"leave_out": True, "used_by": ["rule:100300"]})])}}
+        self.rv = {"recipe": 2, "recipe_items": ["rule 100806", "rule 100203"]}
+
+    def test_a_rule_left_out_with_written_steps_is_named_with_them(self):
+        R = cases.REPORT
+        lines = R.rules_left(self.dec, self.rv["recipe_items"], self.home)
+        l806 = [l for l in lines if l.startswith("Rule 100806 ")][0]
+        self.assertTrue(l806.endswith("Set it up by hand with the written steps in %s." % os.path.join(self.home, "reports", "recipes", "rule-100806.md")), l806)
+        l300 = [l for l in lines if l.startswith("Rule 100300 ")][0]
+        self.assertTrue(l300.endswith("Set it up again in Wazuh 5.0.0 if you need it."), l300)
+
+    def test_the_count_takes_every_rule_with_written_steps(self):
+        R = cases.REPORT
+        line = R.recipe_todo(self.rv, R.own_rule_items(self.dec, self.home), self.home)[0]
+        self.assertTrue(line.startswith("2 of your rules cannot be written as Wazuh 5.0.0 rules (rule 100203, and rule 100806 named above): "
+                                        "set them up by hand"), line)
+
+    def test_can_do_the_same_lists_only_rules_the_build_wrote(self):
+        M = helpers.load(os.path.join(SRC, "mig_helper.py"), "b37_helper_notes", extra_path=SRC)
+        rw = os.path.join(self.home, "rw")
+        os.makedirs(rw)
+        sh = [{"code": "RM-R-SHADOWING"}]
+        json.dump({"items": [{"kind": "rule", "ref": "rule:100806", "state": "RECIPE", "codes": sh},
+                             {"kind": "rule", "ref": "rule:100203", "state": "RECIPE", "codes": sh},
+                             {"kind": "rule", "ref": "rule:100300", "state": "DECISION", "codes": sh},
+                             {"kind": "rule", "ref": "rule:100801", "state": "AUTO", "codes": sh}]}, open(os.path.join(rw, "report.json"), "w"))
+        self.assertEqual(M.ruleset_notes(rw)["possible"], ["100801"])
+        # and the To do line, from a notes file of an earlier build that still names them
+        json.dump({"possible": ["100203", "100300", "100806", "100801"]}, open(os.path.join(self.home, "ruleset-notes.json"), "w"))
+        R = cases.REPORT
+        own = R.own_rule_items(self.dec, self.home)
+        out = R.ruleset_notes_todo(self.home, "./wazuh-migrate.sh", "FILE", "", not_loaded={x[5:] for x in own | set(self.rv["recipe_items"])})
+        self.assertIn("rule 100801 can do the same", out[0])
+        for r in ("100203", "100300", "100806"):
+            self.assertNotIn(r, out[0])
+
+
+class TheRulesToSetUpByHandAreCountedAsListed(unittest.TestCase):
+    """Experience Quality: one "To do later" item said 25 rules but listed 28 names, and 4 of them also had items of
+    their own. The count is now the number of names the item lists, and a rule with its own item is not listed again."""
+
+    def case(self, extra=()):
+        items = ["rule %d" % (100300 + k) for k in range(28)] + list(extra)
+        rv = {"recipe": 25, "recipe_items": items}
+        dec = {"ruleset": {"stock": {"rule:%d" % (5700 + k): {"leave_out": True, "used_by": ["rule:%d" % (100300 + k)]}
+                                     for k in range(4)}}}
+        return rv, dec
+
+    def test_experiences_case(self):
+        rv, dec = self.case()
+        own = cases.REPORT.rules_left(dec)
+        self.assertEqual(len(own), 4)
+        line = cases.REPORT.recipe_todo(rv, cases.REPORT.own_rule_items(dec, ""), "/root/wazuh-migrate/import")
+        self.assertEqual(len(line), 1)
+        m = re.match(r"^(\d+) of your rules cannot be written as Wazuh 5\.0\.0 rules \(rules ([0-9, ]+), and rules", line[0])
+        self.assertTrue(m, line[0])
+        listed = m.group(2).split(", ")
+        self.assertEqual(len(listed), 24)
+        for k in range(4):
+            self.assertNotIn(str(100300 + k), listed)
+        # B37 (E38): the count takes every rule with written steps; those with their own item are said to be named above
+        self.assertEqual(int(m.group(1)), 28)
+        self.assertIn(", and rules 100300, 100301, 100302, 100303 named above): set them up by hand", line[0])
+
+    def test_decoders_are_counted_and_named_too(self):
+        """a decoder the ruleset tool names counts like a rule"""
+        rv, dec = self.case(extra=["decoder mig-json"])
+        line = cases.REPORT.recipe_todo(rv, cases.REPORT.own_rule_items(dec, ""), "/root/wazuh-migrate/import")[0]
+        self.assertTrue(line.startswith("29 of your rules cannot be written as Wazuh 5.0.0 rules ("), line)
+        self.assertIn("decoder mig-json", line)
+
+    def test_a_refused_rule_has_its_own_item_too(self):
+        d = tempfile.mkdtemp(prefix="recipe-")
+        self.addCleanup(shutil.rmtree, d, True)
+        json.dump({"local_rules.xml": {"rules": ["100310", "100311"], "message": "too big"}}, open(os.path.join(d, "ruleset-set-aside.json"), "w"))
+        rv, dec = self.case()
+        line = cases.REPORT.recipe_todo(rv, cases.REPORT.own_rule_items(dec, d), d)[0]
+        self.assertTrue(line.startswith("28 of your rules"), line)
+        self.assertIn("rules 100300, 100301, 100302, 100303, 100310, 100311 named above", line)
+
+    def test_nothing_left_to_name_gives_no_item(self):
+        """B37 (E38): a rule whose only other item is its own is still counted, as the ruleset report counts it, and said
+        to be named above (it was left out of the count, so the screen said 1 where the report said 2)"""
+        rv = {"recipe": 1, "recipe_items": ["rule 100300"]}
+        dec = {"ruleset": {"stock": {"rule:5700": {"leave_out": True, "used_by": ["rule:100300"]}}}}
+        self.assertEqual(cases.REPORT.recipe_todo(rv, cases.REPORT.own_rule_items(dec, ""), ""),
+                         ["1 of your rules cannot be written as Wazuh 5.0.0 rules (rule 100300 named above): set it up by hand with "
+                          "the written steps in reports/recipes."])

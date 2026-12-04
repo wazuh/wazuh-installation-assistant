@@ -1,0 +1,89 @@
+# What the converter gives for tests/fixtures/f1a-linux-servers-agent.conf: the converted file and its reports (refpack.py reads it).
+=== agent.conf 257 6ceaa91e9f1f27e7a30b464a8e4d38264215d7af72d810406bf77481ae74bc13
+<agent_config>
+  <localfile>
+    <log_format>syslog</log_format>
+    <location>/var/log/acmeshop/gateway.log</location>
+  </localfile>
+  <sca>
+    <policies>
+      <policy>etc/shared/acme_linux_baseline.yml</policy>
+    </policies>
+  </sca>
+</agent_config>
+
+=== decisions.required.json 3 ca3d163bab055381827226140568f3bef7eaac187cebd76878e0b63e9e442356
+{}
+
+=== report.json 2040 253284f7cc39e60e90ca20cb8f564ed05ee5e84cac459193cad3803de2594767
+{
+  "counts": {
+    "carried_as_is": 3
+  },
+  "format_version": 1,
+  "input_sha256": {
+    "f1a-linux-servers-agent.conf": "6ceaa91e9f1f27e7a30b464a8e4d38264215d7af72d810406bf77481ae74bc13"
+  },
+  "options": [
+    {
+      "action": "Preserve exact bytes; this is an evidenced surviving setting, not a full schema check.",
+      "automatic": true,
+      "classification": "carried_as_is",
+      "emitted": true,
+      "guide": "manager-4x-to-5x.md#groups",
+      "id": "f1a-linux-servers-agent.conf:/agent_config[1]/localfile[1]/log_format[1]",
+      "input_option": true,
+      "option": "/agent_config[1]/localfile[1]/log_format[1]",
+      "resolved": true,
+      "rule": "agent.keep",
+      "source": "f1a-linux-servers-agent.conf",
+      "value": "[masked]"
+    },
+    {
+      "action": "Preserve exact bytes; this is an evidenced surviving setting, not a full schema check.",
+      "automatic": true,
+      "classification": "carried_as_is",
+      "emitted": true,
+      "guide": "manager-4x-to-5x.md#groups",
+      "id": "f1a-linux-servers-agent.conf:/agent_config[1]/localfile[1]/location[1]",
+      "input_option": true,
+      "option": "/agent_config[1]/localfile[1]/location[1]",
+      "resolved": true,
+      "rule": "agent.keep",
+      "source": "f1a-linux-servers-agent.conf",
+      "value": "[masked]"
+    },
+    {
+      "action": "Preserve exact bytes; this is an evidenced surviving setting, not a full schema check.",
+      "automatic": true,
+      "classification": "carried_as_is",
+      "emitted": true,
+      "guide": "manager-4x-to-5x.md#groups",
+      "id": "f1a-linux-servers-agent.conf:/agent_config[1]/sca[1]/policies[1]/policy[1]",
+      "input_option": true,
+      "option": "/agent_config[1]/sca[1]/policies[1]/policy[1]",
+      "resolved": true,
+      "rule": "agent.keep",
+      "source": "f1a-linux-servers-agent.conf",
+      "value": "[masked]"
+    }
+  ],
+  "status": "candidate_requires_lab_validation",
+  "warning": "Candidate files are incomplete while decisions remain. No runtime validation was run."
+}
+
+=== report.md 984 1f247bb68cc8afd7ebd8555b6538ba12c57b9065d6828c41dfe9e2efacd035db
+# Migration report
+
+Status: candidate_requires_lab_validation.
+
+Candidate files are incomplete while decisions remain. No runtime validation was run.
+
+All input values are masked, including unknown values. Generated configs retain required secrets; protect them.
+
+| Option id | Classification | Guide section | Action left to user |
+|---|---|---|---|
+| f1a-linux-servers-agent.conf:/agent_config[1]/localfile[1]/log_format[1] | carried_as_is | manager-4x-to-5x.md#groups | Preserve exact bytes; this is an evidenced surviving setting, not a full schema check. |
+| f1a-linux-servers-agent.conf:/agent_config[1]/localfile[1]/location[1] | carried_as_is | manager-4x-to-5x.md#groups | Preserve exact bytes; this is an evidenced surviving setting, not a full schema check. |
+| f1a-linux-servers-agent.conf:/agent_config[1]/sca[1]/policies[1]/policy[1] | carried_as_is | manager-4x-to-5x.md#groups | Preserve exact bytes; this is an evidenced surviving setting, not a full schema check. |
+
