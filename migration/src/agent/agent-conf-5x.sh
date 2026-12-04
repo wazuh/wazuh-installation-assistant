@@ -150,16 +150,17 @@ fi
 echo "file: $FILE"; sed 's/^/  /' "$REPORT"
 if [ -n "$OUT" ]; then cp "$TMP" "$OUT"; echo "written: $OUT"; exit 0; fi
 
-BACKUP="$FILE.4x-backup-$(date +%Y%m%d%H%M%S)"
-cp -p "$FILE" "$BACKUP" || exit 1
+# the backup: a new file of random name, readable by root only (the file's own mode is not copied)
+BACKUP=$(mktemp "$FILE.4x-backup-$(date +%Y%m%d%H%M%S)-XXXXXX") || exit 1
+chmod 600 "$BACKUP" && cat "$FILE" > "$BACKUP" || exit 1
 # keep owner, group and mode: write into the existing inode
-cat "$TMP" > "$FILE" || { cp -p "$BACKUP" "$FILE"; exit 1; }
+cat "$TMP" > "$FILE" || { cat "$BACKUP" > "$FILE"; exit 1; }
 echo "backup: $BACKUP"
 AGENTD="$HOME_DIR/bin/wazuh-agentd"
 if [ -x "$AGENTD" ]; then
   OUTV=$("$AGENTD" -t 2>&1); VRC=$?
   echo "validation: rc=$VRC $(printf '%s' "$OUTV" | tail -c 400)"
-  if [ $VRC != 0 ]; then cp -p "$BACKUP" "$FILE"; echo "restored: the backup is back in place"; exit 3; fi
+  if [ $VRC != 0 ]; then cat "$BACKUP" > "$FILE"; echo "restored: the backup is back in place"; exit 3; fi
 fi
 if [ "$RESTART" = 1 ]; then
   if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then systemctl restart wazuh-agent; RRC=$?

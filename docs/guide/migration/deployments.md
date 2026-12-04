@@ -32,7 +32,8 @@ one, the run stops at once, says which, and nothing is changed.
 
 1. **Launch the Wazuh 5.0.0 AMI on an address your agents do not use.** Keep the Elastic IP (or the DNS name) on the
    4.x machine until you switch. Do not point any agent to the new machine yet. It answers SSH about six minutes after
-   it starts. Copy the tool to `/home/wazuh-user` on both machines (see [Get the tool](./before-you-start.md#get-the-tool)).
+   it starts. Copy the tool and its checksum file to `/home/wazuh-user` on both machines, and check it there before you run it (see
+   [Get the tool](./before-you-start.md#get-the-tool) and [Check the tool](./before-you-start.md#check-the-tool)).
 2. **Export, on the 4.x AMI.** The 4.x AMI has no `wazuh-install-files.tar`, so the export asks for the Wazuh 4.x
    passwords of the indexer user `admin` and of the Server API user `wazuh`. Unless you changed them, both are the
    machine's EC2 instance ID with its first letter in capitals: `I-` and the rest of the ID, where the ID is `i-` and
@@ -124,8 +125,9 @@ Wazuh 4.x deployed with the `wazuh-ansible` 4.x playbooks, and Wazuh 5.0.0 deplo
    ansible -i inventory.ini <the other hosts> -m ansible.posix.authorized_key -a "user=<ansible_user> key='<the master's public key>'"
    ```
 
-   When the tool asks for the SSH access, answer the inventory's `ansible_user`, Enter for the key, and the inventory's
-   `ansible_port`. On an all-in-one machine there is nothing to do.
+   Before you run the tool, record each node's host key on that master, as [Clusterized, SSH](./clusterized.md#ssh)
+   says. When the tool asks for the SSH access, answer the inventory's `ansible_user`, Enter for the key, and the
+   inventory's `ansible_port`. On an all-in-one machine there is nothing to do.
 
 3. **Export, on the 4.x master.** An Ansible deployment has no `wazuh-install-files.tar`. The export does not need it:
    it reads the cluster's nodes from the 4.x Server API and the indexer nodes from Filebeat's settings, and the

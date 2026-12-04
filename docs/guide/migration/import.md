@@ -5,7 +5,7 @@ Run the import as root on the Wazuh 5.0.0 all-in-one machine, or on the **master
 
 ## Run it
 
-Copy the export file and `wazuh-migrate.sh` to the Wazuh 5.0.0 machine. Go to their folder, then run:
+Copy the export file and `wazuh-migrate.sh` to the Wazuh 5.0.0 machine (the first time you run the tool on this machine, check it against its published checksum first (see [Check the tool](./before-you-start.md#check-the-tool))). Go to their folder, then run:
 
 ```
 sudo ./wazuh-migrate.sh import wazuh-export-<machine>-<time>.tar.gz.gpg

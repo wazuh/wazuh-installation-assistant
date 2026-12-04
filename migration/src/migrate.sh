@@ -51,8 +51,9 @@
 #            answer on Enter; by default the tool takes that answer itself and asks only what it cannot guess),
 #            --no-prompt (no question at the terminal: open questions go into the decisions file and the run stops with
 #            exit 3; run the same command again after answering), --decisions FILE (that file; default
-#            /root/wazuh-migrate/import/decisions.json), --version, --self-test (wazuh-migrate.sh checks its own file:
-#            checksum, fingerprints, every script; changes nothing), --help
+#            /root/wazuh-migrate/import/decisions.json), --version, --self-test (wazuh-migrate.sh checks its own file for
+#            damage: checksum, fingerprints, every script; changes nothing; a changed file is found by its published
+#            .sha512, not by this), --help
 #   Disk: the export copies the old alerts and archives into /root/wazuh-migrate first; it needs about their size in
 #            the indexer (primaries, without replicas) plus 200 MB free there. On a fuller disk, put that folder and the
 #            file elsewhere: sudo WAZUH_MIGRATE_HOME=/bigger/disk/wazuh-migrate ./migrate.sh export -o /bigger/disk/FILE
@@ -114,6 +115,7 @@ HERE="$(dirname "$SELF")"
 V4=$R/var/ossec; V5=$R/var/wazuh-manager; V5ETC=$R/etc/wazuh-manager
 IDXETC="${IDXETC:-$R/etc/wazuh-indexer}"   # the indexer's certificates and published passwords (a cluster: a private copy)
 IMPORT_HOME="$WAZUH_MIGRATE_HOME/import"; export IMPORT_HOME
+MIG_SECRET_TMP="$IMPORT_HOME/work/private-tmp"; export MIG_SECRET_TMP   # the import's temporary copies that can hold a secret
 PART_ORDER=(agents users settings ruleset dashboards alerts archives)
 # Directories the 4.x removal deletes, and places a reboot empties: the export file is never written there.
 UNSAFE_PATHS=(/var/ossec /var/lib/wazuh-indexer /etc/wazuh-indexer /usr/share/wazuh-indexer /var/log/wazuh-indexer
@@ -212,7 +214,7 @@ host_ips() { local a=""   # every address of this machine, space separated (empt
   [ -n "${a//[[:space:]]/}" ] || a=$(ip -o addr show scope global 2>/dev/null | awk '{sub(/\/.*/, "", $4); print $4}') || a=""
   echo $a; }
 host_ip() { local a; a=$(host_ips); printf '%s\n' "${a%% *}"; }
-host_nets() { ip -o addr show scope global 2>/dev/null | awk '{print $4}' | paste -sd ' ' || true; }   # "198.51.100.27/24 ..."
+host_nets() { ip -o addr show scope global 2>/dev/null | awk '{print $4}' | paste -sd ' ' || true; }   # "198.51.100.30/24 ..."
 # A Docker, Podman or Kubernetes container that systemd does not run: Wazuh there runs from images, not from packages
 # and system services, so the tool does not migrate it (the Docker and Kubernetes guides do). A container that boots
 # systemd, as a machine does, is not refused.
@@ -316,8 +318,12 @@ idxhost() { [ -z "${IDX_HOST:-}" ] || { echo "$IDX_HOST"; return; }   # a cluste
 # a password goes to curl through a configuration read from a pipe, never on its command line (the process list)
 curl_user() { printf 'user = "%s"\n' "$(printf '%s' "$1" | sed 's/[\\"]/\\&/g')"; }
 idx4() { local m=$1 p=$2; shift 2
-  # a cluster's indexer node, once its CA is here: the admin password goes only to a certificate that CA signed
-  if [ -n "${IDX_HOST:-}" ] && [ -s "${MIG_REMOTE_CA:-}" ] && [ "$m" = GET ] && [ $# = 0 ]; then python3 "$HELPER" idx4-get "$p"; return; fi
+  # a cluster's indexer node (another host): every call goes through the helper, which checks the node's certificate
+  # with the deployment's CA (MIG_REMOTE_CA once it is here, else another on this host) or refuses before any password
+  # is sent; never curl -k with the admin password to another host
+  if [ -n "${IDX_HOST:-}" ]; then
+    if [ "$m" = GET ] && [ $# = 0 ]; then MIG_IDX_URL="https://$IDX_HOST:9200" python3 "$HELPER" idx4-get "$p"; return; fi
+    echo "idx4: $m $p with options is not sent to the indexer node $IDX_HOST (only checked GET requests are)" >&2; return 1; fi
   curl -sS -k -K <(curl_user "admin:$V4_INDEXER_ADMIN_PASSWORD") -X "$m" "https://$(idxhost):9200$p" -H 'Content-Type: application/json' "$@"; }
 idx5pw() { v5env "$IDXETC/export/credentials.env" WAZUH_INDEXER_ADMIN_PASSWORD; }
 idx5() { local m=$1 p=$2; shift 2; curl -sS --cacert "$IDXETC/certs/root-ca.pem" -K <(curl_user "admin:$(idx5pw)") -X "$m" "https://$(idxhost):9200$p" -H 'Content-Type: application/json' "$@"; }
@@ -427,10 +433,22 @@ CLUSTER="${CLUSTER:-0}"; NODES_FILE="${NODES_FILE:-}"; MATCH="${MATCH:-0}"; NOTH
 REMOTE_B64=""
 ssh_args() { python3 "$HERE/next_flow.py" ssh-args "$NODES_FILE"; }
 rsh() { # rsh <address> <remote command>: one SSH command as the answered user; BatchMode: never a password prompt
+  # Only a node whose host key root has recorded (root's known_hosts, for this address as written and this port) is
+  # reached: an unknown or changed key is refused, and no key is ever added, removed or replaced (UpdateHostKeys=no)
   local a=$1 u k p; shift
   read -r u k p < <(ssh_args) || { echo "no SSH access answered in $NODES_FILE" >&2; return 255; }
   "$MIG_SSH" -i "$k" -p "$p" -o BatchMode=yes -o IdentitiesOnly=yes -o ConnectTimeout=20 -o ServerAliveInterval=30 \
-    -o StrictHostKeyChecking=accept-new "$u@$a" "$@"; }
+    -o StrictHostKeyChecking=yes -o UpdateHostKeys=no "$u@$a" "$@"; }
+hostkey_first() { # hostkey_first "<name address>"...: the nodes whose host key root has not recorded, refused with the one
+  # command that records each key after the person checks it on the node (exit 2: nothing was stopped or copied)
+  local u k p n a
+  read -r u k p < <(ssh_args) || return 0
+  say "Not started: root on this machine has no SSH host key recorded for $(printf '%s, ' "$@" | sed 's/, $//'), so the tool does not connect to $([ $# = 1 ] && echo it || echo them). $NOTHING"
+  say "   Record each key once, on this machine:"
+  for n in "$@"; do a=${n##*(}; a=${a%)}
+    say "     sudo ssh -p $p -i $(printf '%q' "$k") $(printf '%q' "$u@$a") true"; done
+  say "   Each time, check the fingerprint it shows against \`ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub\` on that node, answer yes, then run the same command again."
+  exit 2; }
 rsudo() { local u _x; read -r u _x < <(ssh_args); [ "$u" = root ] || echo "sudo -n"; }
 remote() { # remote <address> <operation> [args]: cluster/remote.sh on the node; standard input and output are its data
   local a=$1 x args=""; shift
@@ -451,24 +469,31 @@ PY
 }
 cl_reach() { # cl_reach "<name role address lines>": the answered SSH access works on each of those nodes. Asked when it
   # is not answered; asked again at once when a node refuses the key; a node that cannot be reached stops the run, named
-  local lines=$1 n r a out rc bad
+  local lines=$1 n r a out rc bad unknown changed
   while :; do
     rc=0; out=$(python3 "$HERE/next_flow.py" ssh "$NODES_FILE" "$MIGRATION_DECISIONS" $(awk '{print $1}' <<<"$lines") 2>&1) || rc=$?
     [ -z "$out" ] || printf '%s\n' "$out" >> "$RUNLOG"
     if [ "$rc" = 3 ]; then grep -h '^SSH ACCESS ASKED AGAIN: ' <<<"$out" | sed 's/^SSH ACCESS ASKED AGAIN: /   The SSH access is asked again: /' | say_lines || true
       questions_or_stop; continue; fi
     [ "$rc" = 0 ] || { say "Not started: the SSH access could not be read ($out)"; exit 2; }
-    bad=()
+    bad=(); unknown=(); changed=()
     while read -r n r a; do
       [ -n "$n" ] || continue
       if out=$(rsh "$a" "$(rsudo) true" < /dev/null 2>&1); then printf '[%s] ssh: %s (%s, %s) answers\n' "$(ts)" "$n" "$r" "$a" >> "$RUNLOG"; continue; fi
       printf '[%s] ssh: %s (%s, %s): %s\n' "$(ts)" "$n" "$r" "$a" "$out" >> "$RUNLOG"
       case "$out" in
+        *"REMOTE HOST IDENTIFICATION HAS CHANGED"*|*"has changed and you have requested strict checking"*) changed+=("$n ($a)");;
+        *"host key is known for"*|*"Host key verification failed"*) unknown+=("$n ($a)");;
         *"Permission denied"*|*publickey*|*"Too many authentication failures"*|*"invalid format"*|*"Load key"*) bad+=("$n ($a)");;
         *"password is required"*|*"sudo: "*) say "Not started: on the node $n ($a) the SSH user needs a password for sudo: answer root, or a user with sudo without a password, then run the same command again. $NOTHING"; exit 2;;
         *) say "Not started: the node $n ($r, $a) cannot be reached over SSH ($(grep -v '^\s*$' <<<"$out" | tail -n1)). $NOTHING Check that it runs and that this host reaches it, then run the same command again."; exit 2;;
       esac
     done <<<"$lines"
+    if [ ${#changed[@]} -gt 0 ]; then
+      local hp; read -r _ _ hp < <(ssh_args) || hp=22
+      say "Not started: the SSH host key of $(printf '%s, ' ${changed[@]+"${changed[@]}"} | sed 's/, $//') changed: it is not the key root recorded for that address. $NOTHING The tool never replaces a recorded key: find out why it changed (the node installed again, or another machine answering for its address). Only if the new key is right, remove the old one yourself ($([ "$hp" = 22 ] && echo "sudo ssh-keygen -R ADDRESS" || echo "sudo ssh-keygen -R '[ADDRESS]:$hp'")), record the new one as for a new node (migration guide, \"SSH\"), then run the same command again."
+      exit 2; fi
+    [ ${#unknown[@]} -eq 0 ] || hostkey_first ${unknown[@]+"${unknown[@]}"}
     [ ${#bad[@]} -eq 0 ] && { python3 "$HERE/next_flow.py" ssh-worked "$MIGRATION_DECISIONS" >> "$RUNLOG" 2>&1 || true; return 0; }
     if ! python3 "$HERE/next_flow.py" ssh-refused "$MIGRATION_DECISIONS" "the key was refused by $(printf '%s, ' ${bad[@]+"${bad[@]}"} | sed 's/, $//')" >> "$RUNLOG" 2>&1; then
       say "Not started: the SSH key named in $NODES_FILE is refused by $(printf '%s, ' ${bad[@]+"${bad[@]}"} | sed 's/, $//'): correct it there, then run the same command again. $NOTHING"; exit 2; fi
@@ -482,7 +507,9 @@ cl_nodes4() { # the node list: the managers from the cluster API, the indexer an
   if [ "$(cat "$STATE/role4" 2>/dev/null)" = single ]; then   # one manager (its cluster off), the indexer on other nodes
     python3 -I -c 'import json,re,sys; t=open(sys.argv[1]).read(); m=re.search(r"<node_name>\s*([^<]*?)\s*</node_name>", t); json.dump([{"name": m.group(1) if m else sys.argv[2], "role": "master", "address": sys.argv[2]}], open(sys.argv[3], "w"))' \
       "$V4/etc/ossec.conf" "$(host_short)" "$WORK_DIR/managers.json"
-  elif ! python3 "$HELPER" cluster-nodes 4 "$WORK_DIR/managers.json" >> "$RUNLOG" 2>&1; then
+  elif ! python3 "$HELPER" cluster-nodes 4 "$WORK_DIR/managers.json" > "$WORK_DIR/cluster-nodes.txt" 2>&1; then
+    cat "$WORK_DIR/cluster-nodes.txt" >> "$RUNLOG"
+    ! grep -q '^REFUSED: ' "$WORK_DIR/cluster-nodes.txt" || { say "Not started: $(sed -n 's/^REFUSED: //p' "$WORK_DIR/cluster-nodes.txt" | head -n1) $NOTHING"; exit 2; }
     # B10 (J-B): a 4.x cluster an earlier export stopped: its node list is the one that export kept
     if ! systemctl is-active --quiet wazuh-manager 2>/dev/null && [ -s "$NODES_FILE" ] \
        && python3 -I -c 'import json,sys; m=[n for n in json.load(open(sys.argv[1]))["nodes"] if n.get("role") in ("master","worker")]; m or sys.exit(1); json.dump(m, open(sys.argv[2], "w"))' "$NODES_FILE" "$WORK_DIR/managers.json" 2>> "$RUNLOG"; then
@@ -533,14 +560,20 @@ idx_certs_tar() { # the indexer's admin certificate and its CA from the 4.x inst
   [ -s "$c/admin.pem" ] && [ -s "$c/admin-key.pem" ] && [ -s "$c/root-ca.pem" ]; }
 ex_idx_certs() { # the indexer's admin certificate: from the 4.x install files, else from the indexer node (read only)
   local c="${IDXETC:?}/certs"
-  if idx_certs_tar; then echo "the indexer's admin certificate: from the 4.x install files (its CA: $V4_INSTALL_FILES_TAR, wazuh-install-files/root-ca.pem)"; return 0; fi
-  remote "$IDX_HOST" idx-creds < /dev/null | tar -xf - -C "$IDXETC" certs/root-ca.pem certs/admin.pem certs/admin-key.pem \
+  if idx_certs_tar; then echo "the indexer's admin certificate: from the 4.x install files (its CA: $(tar_shown), wazuh-install-files/root-ca.pem)"; return 0; fi
+  # the node's answer is data: only the three files named, each a regular file (a link is refused, never followed)
+  { remote "$IDX_HOST" idx-creds < /dev/null | python3 "$HELPER" node-extract "$IDXETC" certs/root-ca.pem certs/admin.pem certs/admin-key.pem \
+      && [ -s "$c/root-ca.pem" ] && [ -s "$c/admin.pem" ] && [ -s "$c/admin-key.pem" ]; } \
     || { echo "the indexer's admin certificate is neither in the install files nor readable on $IDX_HOST"; return 1; }
   chmod 600 "$c"/*; echo "the indexer's admin certificate: from the indexer node $IDX_HOST"; }
 ex_node_settings() { # ex_node_settings <worker> <address>: its settings files, read over SSH, with the stock reference of its system
   local n=$1 a=$2 d="${BUNDLE_DIR:?}/nodes/$1/v4/config" raw="${WORK_DIR:?}/node-$1" f cj
   rm -rf "${d:?}" "${raw:?}"; mkdir -p "$d" "$raw"; chmod 700 "$raw" "$BUNDLE_DIR/nodes"
-  remote "$a" settings4 < /dev/null | tar -xf - -C "$raw" || { echo "$n: its settings could not be read over SSH"; return 1; }
+  # the worker's answer is data: only the files named, each a regular file (a link is refused, never followed)
+  remote "$a" settings4 < /dev/null | python3 "$HELPER" node-extract "$raw" var/ossec/etc/ossec.conf var/ossec/etc/local_internal_options.conf \
+      var/ossec/etc/internal_options.conf var/ossec/api/configuration/api.yaml etc/os-release \
+      var/ossec/framework/wazuh/core/cluster/cluster.json 'var/ossec/framework/python/*/wazuh/core/cluster/cluster.json' \
+    && [ -f "$raw/var/ossec/etc/ossec.conf" ] || { echo "$n: its settings could not be read over SSH"; return 1; }
   cp -f "$raw/var/ossec/etc/ossec.conf" "$d/"
   for f in var/ossec/etc/local_internal_options.conf var/ossec/etc/internal_options.conf var/ossec/api/configuration/api.yaml; do
     [ ! -f "$raw/$f" ] || cp -f "$raw/$f" "$d/"; done
@@ -631,7 +664,10 @@ dash5_ask() { # the Wazuh 5.0.0 dashboard's address, asked once when the tool ca
 cl_setup5() { # cl_setup5 [upgrade]: the node list, the SSH access, the indexer's admin credentials (a private copy)
   NODES_FILE="$IMPORT_HOME/nodes5.json"; export NODES_FILE
   manager5_up >> "$RUNLOG" 2>&1 || true
-  python3 "$HELPER" cluster-nodes 5 "$IMPORT_HOME/managers5.json" >> "$RUNLOG" 2>&1 \
+  local cn=0; python3 "$HELPER" cluster-nodes 5 "$IMPORT_HOME/managers5.json" > "$IMPORT_HOME/cluster-nodes.txt" 2>&1 || cn=$?
+  cat "$IMPORT_HOME/cluster-nodes.txt" >> "$RUNLOG"
+  ! grep -q '^REFUSED: ' "$IMPORT_HOME/cluster-nodes.txt" || { say "Not started: $(sed -n 's/^REFUSED: //p' "$IMPORT_HOME/cluster-nodes.txt" | head -n1) $NOTHING"; exit 2; }
+  [ "$cn" = 0 ] \
     || { say "Not started: the Wazuh 5.0.0 Server API on this master did not give the cluster's nodes (see $RUNLOG): is the manager running?"; exit 2; }
   if [ "${1:-}" != upgrade ]; then MIG_DASH5_URL=$(cl_dash5); [ -n "$MIG_DASH5_URL" ] || dash5_ask; export MIG_DASH5_URL; fi
   local dash; dash=$(sed -E 's#^https?://##; s#[:/].*$##' <<<"${MIG_DASH5_URL:-}")
@@ -657,7 +693,8 @@ cl_versions5() { # every Wazuh 5.0.0 worker runs Wazuh 5.0.0 with a python3 for 
 cl_creds5() { # the Wazuh 5.0.0 indexer's admin certificate, CA and password, read from its first node into a private folder
   local a; a=$(first_of indexer)
   IDXETC="$IMPORT_HOME/work/idx5"; rm -rf "${IDXETC:?}"; mkdir -p "$IDXETC"; chmod 700 "$IMPORT_HOME/work" "$IDXETC"
-  remote "$a" idx-creds < /dev/null 2>> "$RUNLOG" | tar -xf - -C "$IDXETC" 2>> "$RUNLOG" || true
+  remote "$a" idx-creds < /dev/null 2>> "$RUNLOG" | python3 "$HELPER" node-extract "$IDXETC" certs/root-ca.pem certs/admin.pem \
+    certs/admin-key.pem export/credentials.env 2>> "$RUNLOG" || true
   if [ ! -s "$IDXETC/export/credentials.env" ] || [ ! -s "$IDXETC/certs/admin.pem" ] || [ ! -s "$IDXETC/certs/root-ca.pem" ]; then
     cl_wipe_creds; say "Not started: the indexer node $a did not give its admin certificate and password over SSH (/etc/wazuh-indexer/certs, /etc/wazuh-indexer/export/credentials.env; see $RUNLOG). $NOTHING"; exit 2; fi
   chmod -R go= "$IDXETC"
@@ -721,7 +758,8 @@ cl_base5() { # cl_base5 <worker>: the files Wazuh 5.0.0 installed on it (read ov
   [ -s "$b/base-installed/wazuh-manager.conf" ] && [ -s "$b/targets.json" ] && return 0
   a=$(addr_of "$w"); rm -rf "${b:?}"; mkdir -p "$b"; chmod 700 "$BUNDLE_DIR/settings" "$BUNDLE_DIR/settings/nodes" "$b"
   [ -e "$IMPORT_HOME/pushed.$w" ] || cl_push "$w" "$a" || { echo "$w: the tool could not be copied to it over SSH"; return 1; }
-  remote "$a" run base5 < /dev/null | tar -xf - -C "$b" || { echo "$w: its installed settings could not be read over SSH"; return 1; }
+  remote "$a" run base5 < /dev/null | python3 "$HELPER" node-extract "$b" 'base-installed/*' targets.json \
+    && [ -s "$b/targets.json" ] || { echo "$w: its installed settings could not be read over SSH"; return 1; }
   pristine_base "$b/base-installed" "$w"
   echo "$w: installed base read: $(ls "$b/base-installed" | tr '\n' ' ')"; }
 node_dec() { python3 "$HERE/next_flow.py" node-dec "$@"; }
@@ -872,6 +910,19 @@ ex_check() { # what the export needs; refuses in one plain line
   python3 "$HELPER" hash-check > "$LOGS/hash-check.txt" 2>&1 || refuse "$(sed -n 's/^REFUSED: //p' "$LOGS/hash-check.txt" | head -n1)"
   python3 "$HERE/export_file.py" selftest --work "$WORK_DIR" > "$LOGS/gpg-selftest.txt" 2>&1 || refuse "$(grep -h 'REFUSED' "$LOGS/gpg-selftest.txt" | sed 's/^REFUSED: //' | head -n1 || echo "gpg does not work on this machine")"
 }
+ex_names() { # the carried names (your rules, decoders and lists, the stock ruleset, the agent groups): one holding a
+  # control character (a line break) would split its line in the file's list of contents; refused before Wazuh 4.x is stopped
+  local roots=()
+  if part_on ruleset; then roots+=("$V4/etc/rules" "$V4/etc/decoders" "$V4/etc/lists" "$V4/ruleset"); fi
+  if part_on agents; then roots+=("$V4/etc/shared"); fi
+  [ ${#roots[@]} != 0 ] || return 0
+  python3 "$HERE/export_file.py" check-names ${roots[@]+"${roots[@]}"} > "$LOGS/names-check.txt" 2>&1 \
+    || refuse "$(sed -n 's/^REFUSED: //p' "$LOGS/names-check.txt" | head -n1)"
+}
+tar_shown() { # the wazuh-install-files.tar the person gave or the tool found, for the lines the person reads: the tool
+  # reads its private copy (next_flow data_copy), whose place is said nowhere
+  local s; s="$(dirname "$(dirname "$V4_INSTALL_FILES_TAR")")/V4_INSTALL_FILES_TAR.source"
+  if [ -s "$s" ] && [ "$(basename "$(dirname "$V4_INSTALL_FILES_TAR")")" = V4_INSTALL_FILES_TAR ]; then head -n1 "$s"; else printf '%s\n' "$V4_INSTALL_FILES_TAR"; fi; }
 ex_out_check() { # the export file: never where the 4.x removal deletes or a reboot empties, never over another file
   local u d
   if u=$(under_unsafe "$OUT_FILE"); then refuse "the export file cannot go under $u: removing Wazuh 4.x or a reboot deletes it. Choose a place such as /root or /var/backups (-o FILE)"; fi
@@ -1077,13 +1128,17 @@ PY
   chmod -R go= "$BUNDLE_DIR/indexer" "$d"
   part_note users 1 "Server API users and roles; indexer users, roles and mappings"
 }
+os_field() { # os_field <NAME> <os-release>: the value of NAME, its quotes taken off, letters, digits, dots, dashes and underscores only
+  sed -n "s/^$1=//p" "$2" 2>/dev/null | head -n1 | sed -E 's/^"(.*)"$/\1/; s/^'"'"'(.*)'"'"'$/\1/' | tr -cd 'A-Za-z0-9._-'; }
 settings_stock() { # settings_stock <dir> [<4.x version> [<this manager's internal_options.conf>]]: what the 4.x package itself
   # would write, so that only the site's changes are carried. E14-old C: the reference is chosen by the installed
   # version and system and its words never claim a match that is not there; internal_options.conf is the manager's own
   # (the package replaces it at every upgrade, so it is the stock file of exactly the installed version: the site's
   # changes belong in local_internal_options.conf)
   local o=$1 ver=${2:-$(cat "$STATE/source.version" 2>/dev/null || echo unknown)} io=${3:-$V4/etc/internal_options.conf} os ref="" d why
-  . "${MIG_OS_RELEASE:-$R/etc/os-release}"; os="${ID:-unknown}${VERSION_ID%%.*}"
+  # only ID and VERSION_ID are read, as data (a worker's copy comes over SSH): the file is never run
+  local osr="${MIG_OS_RELEASE:-$R/etc/os-release}" id vid
+  id=$(os_field ID "$osr"); vid=$(os_field VERSION_ID "$osr"); os="${id:-unknown}${vid%%.*}"
   ref=$(python3 -I - "$HERE/converter/refs" "$ver" "$os" <<'PY'
 import os, re, sys
 d, ver, osn = sys.argv[1:4]
@@ -1313,9 +1368,9 @@ ex_archives() { # the 4.x archive indices, when they exist
   part_note archives 1 "$d archived event(s) in $i, with their retention$(cut_words "$cut" "archived events")$lw"
 }
 ex_format() { # FORMAT.json: the format, the 4.x version, what each part carried
-  python3 -I - "$BUNDLE_DIR/FORMAT.json" "$PARTNOTES" "$(cat "$STATE/source.version")" "$(host_short)" "$(tool_fingerprint)" "$EXPORT_ID" "$PARTS_SEL" "${NODES_FILE:-}" <<'PY'
+  python3 -I - "$BUNDLE_DIR/FORMAT.json" "$PARTNOTES" "$(cat "$STATE/source.version")" "$(host_short)" "$(tool_fingerprint)" "$EXPORT_ID" "$PARTS_SEL" "${NODES_FILE:-}" "$(host_ips)" <<'PY'
 import json, os, sys, time
-out, notes, ver, host, fp, eid, sel, nodes = sys.argv[1:9]
+out, notes, ver, host, fp, eid, sel, nodes, addrs = sys.argv[1:10]
 parts = {}
 for p in ("agents", "users", "settings", "ruleset", "dashboards", "alerts", "archives"):
     f = os.path.join(notes, p + ".json")
@@ -1324,6 +1379,7 @@ for p in ("agents", "users", "settings", "ruleset", "dashboards", "alerts", "arc
     elif os.path.isfile(f):
         parts[p] = json.load(open(f))
 src = {"product": "wazuh", "version": ver, "host": host, "deployment": "all-in-one"}
+src["addresses"] = addrs.split()   # this Wazuh 4.x machine's own addresses: never offered for the Wazuh 5.0.0 certificate
 if nodes:   # B2: a cluster's file (format 2): its nodes, and each worker's settings under nodes/<node>/
     src["deployment"] = "cluster"
     src["nodes"] = [{k: n.get(k) for k in ("name", "role", "address")} for n in json.load(open(nodes))["nodes"]]
@@ -1412,6 +1468,7 @@ cmd_export() {
   detail "The whole output of this run is written to $RUNLOG"
   ( ex_check ) >> "$RUNLOG" 2>&1 || { local rc=$?; say_refusal "$RUNLOG"; exit "$rc"; }
   ( ex_out_check ) >> "$RUNLOG" 2>&1 || { local rc=$?; say_refusal "$RUNLOG"; exit "$rc"; }
+  ( ex_names ) >> "$RUNLOG" 2>&1 || { local rc=$?; say_refusal "$RUNLOG"; exit "$rc"; }
   [ "$(cat "$STATE/deployment" 2>/dev/null)" != cluster ] || CLUSTER=1
   NOTHING="Nothing was copied."; export CLUSTER NOTHING
   [ "$CLUSTER" != 1 ] || detail "   This is the master of a Wazuh 4.x cluster: every node is read from here; nothing on any node changes until the copy, then every manager is stopped."
@@ -1438,7 +1495,7 @@ cmd_export() {
   load_v4_passwords
   if [ "$pwneed" = 1 ] && [ "$tar4" = 0 ]; then v4_passwords_asked; fi
   if [[ " ${need[*]-} " == *" V4_INSTALL_FILES_TAR "* ]] && [ -z "$V4_INDEXER_ADMIN_PASSWORD" ]; then
-    refuse "$V4_INSTALL_FILES_TAR holds no indexer admin password (wazuh-install-files/wazuh-passwords.txt): is it the file the Wazuh 4.x installation assistant wrote?"; fi
+    refuse "$(tar_shown) holds no indexer admin password (wazuh-install-files/wazuh-passwords.txt): is it the file the Wazuh 4.x installation assistant wrote?"; fi
   if [ "$CLUSTER" = 1 ]; then   # the nodes, the SSH access to them (asked here), what each one runs
     cl_nodes4
     cl_reach "$(nodes_of worker indexer dashboard)"
@@ -1455,7 +1512,7 @@ cmd_export() {
     # found while Wazuh 4.x still runs
     local tarca=""
     if [ "$CLUSTER" = 1 ] && part_on users && [ -n "$V4_INSTALL_FILES_TAR" ]; then
-      if idx_certs_tar; then tarca="the CA certificate in $V4_INSTALL_FILES_TAR (wazuh-install-files/root-ca.pem)"; log "the 4.x indexer's certificate is checked with $tarca, the one the copy uses" >> "$RUNLOG"
+      if idx_certs_tar; then tarca="the CA certificate in $(tar_shown) (wazuh-install-files/root-ca.pem)"; log "the 4.x indexer's certificate is checked with $tarca, the one the copy uses" >> "$RUNLOG"
       else rm -rf "${IDXETC:?}"; fi
     fi
     local lrc=0; python3 "$HELPER" login-check indexer "https://$(idxhost):9200" >> "$RUNLOG" 2>&1 || lrc=$?
@@ -1466,7 +1523,7 @@ cmd_export() {
         say "Not started: ${tarca} did not sign the certificate of the Wazuh 4.x indexer at https://$(idxhost):9200, so the export cannot check the indexer it copies from: the file is from another deployment or from before a certificate change. Give the wazuh-install-files.tar of this deployment, whose root-ca.pem is the one in /etc/wazuh-indexer/certs/ on the indexer node: sudo V4_INSTALL_FILES_TAR=/path/to/wazuh-install-files.tar $ME export. $NOTHING Wazuh 4.x still runs."; exit 2; fi
       say "Not started: the CA certificate $(sed -n 's/^login-check indexer: the CA \(.*\) did not sign the certificate of .*/\1/p' "$RUNLOG" | tail -n1) did not sign the certificate of the Wazuh 4.x indexer at https://$(idxhost):9200, so the export cannot check the indexer it copies from. Check that it is this deployment's CA (the root-ca.pem in /etc/wazuh-indexer/certs/ on the indexer node), then run the same command again. $NOTHING Wazuh 4.x still runs."; exit 2; fi
     if [ "$lrc" = 1 ] && [ "$tar4" = 1 ]; then
-      say "Not started: the Wazuh 4.x indexer refuses the admin password $([ -n "$pwgiven" ] && echo "given in V4_INDEXER_ADMIN_PASSWORD" || echo "in $V4_INSTALL_FILES_TAR (it keeps the one of the install: was it changed since?)"). Give the current one: sudo $([ -z "${NX_GIVEN[V4_INSTALL_FILES_TAR]:-}" ] || printf 'V4_INSTALL_FILES_TAR=%q ' "$V4_INSTALL_FILES_TAR")V4_INDEXER_ADMIN_PASSWORD='PASSWORD' $ME export. $NOTHING Wazuh 4.x still runs."; exit 2; fi
+      say "Not started: the Wazuh 4.x indexer refuses the admin password $([ -n "$pwgiven" ] && echo "given in V4_INDEXER_ADMIN_PASSWORD" || echo "in $(tar_shown) (it keeps the one of the install: was it changed since?)"). Give the current one: sudo $([ -z "${NX_GIVEN[V4_INSTALL_FILES_TAR]:-}" ] || printf 'V4_INSTALL_FILES_TAR=%q ' "$(tar_shown)")V4_INDEXER_ADMIN_PASSWORD='PASSWORD' $ME export. $NOTHING Wazuh 4.x still runs."; exit 2; fi
   fi
   # the indices the copy reads, healthy, and the dashboard, answering: both were found only after Wazuh 4.x was stopped
   # (the copy waited for the whole cluster, which an index it does not read kept red; the dashboards step met a stopped
@@ -1530,12 +1587,18 @@ cmd_export() {
   STOP_SAID=1; exit 0
 }
 export_cleanup() { # on any exit: nothing unencrypted with secrets stays (the bundle is swept, then removed)
-  local rc=$?; trap - ERR
+  # A second Ctrl-C, a closed terminal or a pipe whose reader is gone (a write then fails) must not cut it short: those
+  # signals are ignored from here on, the deletions and overwrites come first and the lines for the person last, each
+  # allowed to fail
+  local rc=$? left="" found=""; trap '' INT TERM HUP PIPE; trap - ERR; set +e   # a failed step never skips the next
+  wipe_inputs || left+=" $WAZUH_MIGRATE_HOME/inputs"
+  [ -z "${WORK_DIR:-}" ] || rm -rf "$WORK_DIR" 2>/dev/null || left+=" $WORK_DIR"
+  swept || found=1
   # B10 (J-B): an export that stopped Wazuh 4.x and then failed (or was stopped) says so, with the command to start it again
-  if [ "$rc" != 0 ] && [ -z "${STOP_SAID:-}" ] && [ -e "${STATE:-/nonexistent}/stopped4" ]; then say "$(stop_line4 2>/dev/null || true)"; fi
-  swept || true
-  wipe_inputs
-  [ -z "${WORK_DIR:-}" ] || rm -rf "$WORK_DIR"
+  if [ "$rc" != 0 ] && [ -z "${STOP_SAID:-}" ] && [ -e "${STATE:-/nonexistent}/stopped4" ]; then say "$(stop_line4 2>/dev/null || true)" 2>/dev/null || true; fi
+  [ -z "$left" ] || { echo "Problem: could not delete:$left; delete it as root" >&2 2>/dev/null || true; [ "$rc" != 0 ] || rc=1; }
+  if [ -n "$found" ]; then
+    echo "Problem: a copy of a secret was found after the export; see ${RUNLOG:-the log}" >&2 2>/dev/null || true; [ "$rc" != 0 ] || rc=1; fi
   exit "$rc"
 }
 swept() { # swept: sweep_bundle into the run's log, with a line at least every minute while it runs (E14 gap 9: the end
@@ -1564,7 +1627,8 @@ wipe_inputs() { # the private copies of the inputs (next_flow.py private_copy: t
   # passwords) are overwritten and deleted at the end of every run, done or stopped, as the other secret copies
   local d="$WAZUH_MIGRATE_HOME/inputs"
   [ -d "$d" ] || return 0
-  python3 "$HERE/export_file.py" wipe "$d" 2>/dev/null || rm -rf "${d:?}"/* "${d:?}"/.[!.]* 2>/dev/null || true; }
+  python3 "$HERE/export_file.py" wipe "$d" 2>/dev/null || rm -rf "${d:?}"/* "${d:?}"/.[!.]* 2>/dev/null || true
+  [ -z "$(find "$d" -mindepth 1 -print -quit 2>/dev/null)" ]; }   # 1 when anything is left: said by the caller
 sweep_bundle() { # the bundle's secret parts overwritten and deleted, the rest (and the work folder, the logs) searched for
   # the secrets' values; then the whole bundle goes
   [ -d "$BUNDLE_DIR" ] || return 0
@@ -1849,6 +1913,7 @@ im_groups_pre() { # the group files a 4.x agent or the Wazuh 5.0.0 API refuses a
   python3 "$(stagep settings_stage.py)" groups --phase pre-upgrade --groups "$BUNDLE_DIR/groups4" --decisions "$MIGRATION_DECISIONS" \
     --work "$BUNDLE_DIR/settings/groups-pre" --shared "$V5ETC/shared" ${post[@]+"${post[@]}"}
   rm -rf "$IMPORT_HOME/groups4"; cp -a "$BUNDLE_DIR/groups4" "$IMPORT_HOME/groups4"   # the post-upgrade pass of --upgrade-agents
+  chmod 700 "$IMPORT_HOME/groups4"   # the group files can hold a secret: root only (the person deletes it, see the guide)
 }
 facts_node5() { # facts_node5 <kept fleet facts> <match.json>: each agent's Wazuh 5.0.0 manager, the one that took the settings
   # of the Wazuh 4.x manager it reported to ("node5"), so the To-do and the agent upgrade name that manager's address
@@ -1866,16 +1931,31 @@ for f in d.get("agents", {}).values():
 json.dump(d, open(sys.argv[1], "w"), indent=1)
 PY
 }
-facts_keep() { # facts_keep <new fleet facts> <kept>: E17-cluster-rpm P2: an export taken once the agents moved to Wazuh 5.0.0 reads no
+facts_keep() { # facts_keep <new fleet facts> <kept> [FORMAT.json]: E17-cluster-rpm P2: an export taken once the agents moved to Wazuh 5.0.0 reads no
   # address for them (4.x no longer reaches them); the address an earlier file recorded is kept, never dropped for "unknown"
+  # Every manager address of the file (and of an earlier one) goes through the upgrade tool's one address check here,
+  # where the file's facts enter: one that is neither an IP address nor a host name is left out, the agent named.
+  # The Wazuh 4.x managers' own addresses (FORMAT.json) are recorded as "managers4": the agent upgrade never offers one
+  # of them for the Wazuh 5.0.0 certificate
   [ -s "$1" ] || return 0
-  python3 -I - "$1" "$2" <<'PY'
-import json, os, sys
+  python3 -I - "$1" "$2" "$HERE/fleet-upgrade.py" "${3:-}" <<'PY'
+import importlib.util, json, os, sys
+sp = importlib.util.spec_from_file_location("fleet_upgrade", sys.argv[3]); F = importlib.util.module_from_spec(sp); sp.loader.exec_module(F)
 new = json.load(open(sys.argv[1])); old, at = {}, "an earlier export"
+src = {}
+try:
+    src = json.load(open(sys.argv[4])).get("source") or {} if sys.argv[4] else {}
+except (OSError, ValueError, AttributeError):
+    src = {}
+m4 = [n.get("address") for n in src.get("nodes") or [] if isinstance(n, dict) and n.get("role") in ("master", "worker")]
+m4 += src.get("addresses") if isinstance(src.get("addresses"), list) else []
+new["managers4"] = sorted(F.old_managers({"managers4": m4}))
 try:
     od = json.load(open(sys.argv[2])); old, at = od.get("agents", {}), od.get("captured_at") or at
 except (OSError, ValueError):
     pass
+new["agents"] = F.checked_facts(new.get("agents"))
+old = F.checked_facts(old)
 kept = []
 for i, f in (new.get("agents") or {}).items():
     o = old.get(i) or {}
@@ -1900,7 +1980,7 @@ im_agents_check() { # the registry against the file (keys included), repaired th
     $py "$(stagep identity_stage.py)" verify "$BUNDLE_DIR/identity" --state "$IMPORT_HOME/identity-stage" --keep-others ${EXP[@]+"${EXP[@]}"} > "$LOGS/identity-verify-2.json" 2>&1 \
       || { cat "$LOGS/identity-verify-2.json"; echo "the registry still differs from the file"; return 1; }
   fi
-  mkdir -p "$IMPORT_HOME/preflight"; facts_keep "$BUNDLE_DIR/preflight/fleet-facts.json" "$IMPORT_HOME/preflight/fleet-facts.json"
+  mkdir -p "$IMPORT_HOME/preflight"; facts_keep "$BUNDLE_DIR/preflight/fleet-facts.json" "$IMPORT_HOME/preflight/fleet-facts.json" "$BUNDLE_DIR/FORMAT.json"
   [ "$CLUSTER" != 1 ] || facts_node5 "$IMPORT_HOME/preflight/fleet-facts.json" "$STATE/match.json"
   echo "every agent of the file is registered with its ID, name, key and groups"
 }
@@ -2339,7 +2419,9 @@ ruleset_source() { # ruleset_source <ruleset-src> <workdir>: the folder the rule
   c="$(dirname "$w")/ruleset-source"; rm -rf "$c"
   low=$(python3 "$HELPER" alert-levels "$s/etc/ossec.conf" "$BUNDLE_DIR/nodes" "$(dirname "$w")/alert-levels.json") || low=""
   [ -n "$low" ] || { echo "$s/etc"; return 0; }
-  cp -a "$s/etc" "$c" && python3 "$HELPER" alert-level-set "$c/ossec.conf" "$low" && echo "$c"; }
+  # the copy's ossec.conf holds the 4.x secrets (the cluster key, the integrations' hook_url): masked, so that no copy of
+  # them stays outside the file's content (the sweep at the end looks for them)
+  cp -a "$s/etc" "$c" && python3 "$HELPER" conf-mask "$c/ossec.conf" && python3 "$HELPER" alert-level-set "$c/ossec.conf" "$low" && echo "$c"; }
 ruleset_build() { # ruleset_build <workdir> <engine helper dialect>: rmig migrate, the person's answers, plan, build.
   # Exit codes as rmig: 0 done, 1 done with questions open, 2 stopped. The step stays open (exit 3) while a question is.
   local w="$1" s="$BUNDLE_DIR/ruleset-src" rc=0 dl="$2" answered=0 fd src
@@ -2731,6 +2813,8 @@ im_dashboards() {
   fi
   local np; np=$(sed -n 's/^import-saved-objects: index-pattern [^ ]* (\(.*\)) left out: .*/\1/p' <<<"$code" | paste -sd, | sed 's/,/, /g')
   [ -z "$np" ] || nl="$nl; the index pattern(s) $np left out: they read indices of your own, which the migration does not carry"
+  local nt; nt=$(sed -n 's/^import-saved-objects: not imported: \(.*\) (types the migration does not carry)$/\1/p' <<<"$code" | tail -n1)
+  [ -z "$nt" ] || nl="$nl; saved objects of other types not imported ($nt): the migration does not carry them"
   loaded dashboards "$n dashboard(s), visualization(s) and saved search(es)$more; $how$nl"
 }
 # This machine's own Wazuh agent. A Wazuh 5.0.0 image (AMI, OVA) enrolls an agent on its own manager at first boot, as
@@ -3165,12 +3249,20 @@ todo_list() { # todo_list <file> <title>: B10 (J-A, J-C): the numbered list of w
   [ -s "$1" ] || return 0
   say "$2"; local l k=0; while IFS= read -r l; do [ -n "$l" ] || continue; k=$((k + 1)); say "  $k. $l"; done < "$1"; }
 import_cleanup() { # on any exit: the decrypted content of the file does not stay (swept, then removed)
-  local rc=$?; trap - ERR
-  if [ -n "${BUNDLE_DIR:-}" ] && [ -d "$BUNDLE_DIR" ]; then
-    swept || { echo "Problem: a copy of a secret was found after the import; see ${RUNLOG:-the log}" >&2; [ "$rc" != 0 ] || rc=1; }
-  fi
-  cl_clean_nodes 2>/dev/null || true; cl_wipe_creds; wipe_inputs
+  # As export_cleanup: INT, TERM, HUP and PIPE ignored from here on, the deletions and overwrites first (the input
+  # copies, the indexer credentials, the workers' copies of the tool, then the sweep), the line for the person last
+  local rc=$? found="" left="" w; trap '' INT TERM HUP PIPE; trap - ERR; set +e   # a failed step never skips the next
+  wipe_inputs || left+=" $WAZUH_MIGRATE_HOME/inputs"
+  cl_wipe_creds 2>/dev/null || left+=" ${IDXETC:-}"
+  if [ -d "${MIG_SECRET_TMP:-}" ]; then   # the private temporary copies (an agent.conf checked, a securityconfig)
+    python3 "$HERE/export_file.py" wipe "$MIG_SECRET_TMP" 2>/dev/null; rm -rf "${MIG_SECRET_TMP:?}" 2>/dev/null || left+=" $MIG_SECRET_TMP"; fi
+  cl_clean_nodes 2>/dev/null
+  for w in "$IMPORT_HOME"/pushed.*; do [ -e "$w" ] && left+=" the tool's folder on ${w##*/pushed.} (/root/wazuh-migrate/node)"; done
+  if [ -n "${BUNDLE_DIR:-}" ] && [ -d "$BUNDLE_DIR" ]; then swept || found=1; fi
   rm -f "$IMPORT_HOME/state/run.pid" 2>/dev/null || true
+  [ -z "$left" ] || { echo "Problem: could not delete:$left; delete it as root" >&2 2>/dev/null || true; [ "$rc" != 0 ] || rc=1; }
+  if [ -n "$found" ]; then
+    echo "Problem: a copy of a secret was found after the import; see ${RUNLOG:-the log}" >&2 2>/dev/null || true; [ "$rc" != 0 ] || rc=1; fi
   exit "$rc"
 }
 when_utc() { # when_utc <epoch>: "02:33 UTC", "tomorrow at 02:33 UTC" or "2026-11-29 at 02:33 UTC" (E17 C4, P6: the day when not today)
@@ -3287,6 +3379,9 @@ ag_gate() { # a verdict for every agent: upgraded, left on 4.x (and why), or fai
   python3 -I - "$IMPORT_HOME/fleet/upgrade-state.json" "$IMPORT_HOME/fleet/trust-audit.txt" "$IMPORT_HOME/preflight/fleet-facts.json" "$ME" "$RESULTS/agents.preflight.log" "$RESULTS/agents.never-connected.log" <<'EOF'
 import json, re, sys
 st = json.load(open(sys.argv[1])); ags = st.get("agents", {})
+# the trust audit's verdict, read where the audit writes it (after the state column): the fields before it are printed by
+# the audit with no "=" or "<" in them, and the mode is one the agent documents, else "unknown"
+CONFIRMED = re.compile(r"^\d{3,} .* verification_mode=full, CA (set|none), dials ")
 # E19-cluster-rpm R1: the upgrade's state keeps "upgraded" from an earlier run, so a run that upgraded nothing said
 # "upgraded" for every agent. This run's preflight read each agent's version from Wazuh 5.0.0 before any request: those
 # already on Wazuh 5.0.0 then were upgraded by an earlier run (or were never on 4.x)
@@ -3316,12 +3411,12 @@ upgraded, left, bad, never = {}, {}, {}, {}
 UPGRADE_LOG = "its upgrade log on the agent says why (/var/ossec/logs/upgrade.log; on Windows, upgrade\\upgrade.log in the agent's folder)"
 for i, a in sorted(ags.items()):
     s, t = a.get("state"), trust.get(i, "")
-    if (s == "already-target" or (s == "upgraded" and i in before)) and "verification_mode=full" in t and "<--" not in t:
+    if (s == "already-target" or (s == "upgraded" and i in before)) and CONFIRMED.match(t) and "<--" not in t:
         upgraded[i] = "already on Wazuh 5.0.0 and connected securely to your manager"     # E18-cluster-rpm R5: an earlier run's
         earlier.add(i)
     elif s in ("upgraded", "already-target"):
         # E17-cluster-deb C5: "it checks it talks to the real manager" was unclear
-        if "verification_mode=full" in t and "<--" not in t: upgraded[i] = "upgraded to Wazuh 5.0.0 and connected securely to your manager"
+        if CONFIRMED.match(t) and "<--" not in t: upgraded[i] = "upgraded to Wazuh 5.0.0 and connected securely to your manager"
         else: bad[i] = "upgraded, but it was not seen checking the manager's identity: " + (t.split(None, 4)[-1] if t else "no line in the trust audit")
     elif s in ("upgraded-trust-unconfirmed", "upgraded-not-verifying"):
         bad[i] = "upgraded, but it was not seen checking the manager's identity: " + a.get("reason", "")
@@ -3691,7 +3786,13 @@ inputs_or_ask() { # the inputs the run needs: the environment's, found, or answe
     rc=0; out=$(WM_INPUT_COPIES="$WAZUH_MIGRATE_HOME/inputs" python3 "$HERE/next_flow.py" inputs "$MIGRATION_DECISIONS" ${a[@]+"${a[@]}"}) || rc=$?
     # B11 (E23-cluster-rpm F4): a note on a copy the tool made of an input (the ruleset tool's folder) cannot be acted on:
     # the log and the report's notes, not the short screen
-    while IFS= read -r kv; do case "$kv" in NOTE$'\t'*) detail "   ${kv#NOTE$'\t'}"; [ -z "${RUNLOG:-}" ] || printf '[%s] WARN  %s\n' "$(ts)" "${kv#NOTE$'\t'}" >> "$RUNLOG" 2>/dev/null || true;; ?*) eval "export $kv";; esac; done <<<"$out"
+    # The helper's lines are data, never run: NAME=value split here, only the names this function was asked for
+    # (the helper's inputs), each set with printf -v and exported
+    while IFS= read -r kv; do case "$kv" in NOTE$'\t'*) detail "   ${kv#NOTE$'\t'}"; [ -z "${RUNLOG:-}" ] || printf '[%s] WARN  %s\n' "$(ts)" "${kv#NOTE$'\t'}" >> "$RUNLOG" 2>/dev/null || true;;
+      ?*=*) n=${kv%%=*}
+            case " $* " in *" $n "*) ;; *) continue;; esac
+            case "$n" in V4_INSTALL_FILES_TAR|IDENTITY_TOOL|RMIG_DIR) printf -v "$n" '%s' "${kv#*=}"; export "${n?}";; esac;;
+    esac; done <<<"$out"
     [ "$rc" = 0 ] && return 0
     questions_or_stop
   done; }

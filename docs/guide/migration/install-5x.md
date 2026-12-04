@@ -29,6 +29,9 @@ only copy of the 4.x data. So:
   Copy that copy off the machine with `scp`, then delete it on the machine. Before the import, copy the file back the
   same way.
 - **Keep the passphrase off the machine too**, and away from the file.
+- **Keep a copy of the commands the manager ran to watch its own machine**, if any: the `<localfile>` blocks with a
+  `<command>` in `/var/ossec/etc/ossec.conf`. The import's report lists them, but not the command lines, which can hold
+  a password (see [The manager's own machine (agent 000)](agent-000.md)).
 - **Keep a copy of `wazuh-install-files.tar`**, or run the Wazuh 5.0.0 installation in another folder than `/root`. The
   Wazuh 5.0.0 installation assistant's `-a` option deletes any `wazuh-install-files.tar` in the folder where it runs,
   the Wazuh 4.x one included. The import does not need it, but it holds the Wazuh 4.x passwords and certificates if

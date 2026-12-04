@@ -874,7 +874,7 @@ class TheReportIsThisRuns(unittest.TestCase):
     reason "change its manager address ... --agents-moved 004" for agents upgraded by hand since: the state kept the
     reason of the run before."""
 
-    STALE = "change its manager address to 198.51.100.24 and run again with --agents-moved 004 (mgr2.acme.lab is not in the certificate)"
+    STALE = "change its manager address to 198.51.100.27 and run again with --agents-moved 004 (mgr2.acme.lab is not in the certificate)"
 
     def plan(self):
         return {"target": "v5.0.0", "poll_interval": 900, "task_ttl": 3600,
@@ -882,7 +882,7 @@ class TheReportIsThisRuns(unittest.TestCase):
                                  "warn": [], "skip": "already-target", "version": "v5.0.0", "steps": []}}}
 
     def state(self, state):
-        return {"agents": {"004": {"name": "acme-w-02", "state": state, "reason": self.STALE, "give": "198.51.100.24",
+        return {"agents": {"004": {"name": "acme-w-02", "state": state, "reason": self.STALE, "give": "198.51.100.27",
                                    "step": 0, "requests": [], "evidence": {}}}, "events": []}
 
     def check(self, st):
@@ -1637,7 +1637,7 @@ class TheAmiAndAnsibleStepsAsTheLabRanThem(unittest.TestCase):
 
     def test_before_you_start_says_where_the_tool_goes_on_the_ami(self):
         w = guide("before-you-start")
-        for text in ("On the Wazuh AMI you log in as `wazuh-user`, who cannot open `/root`. Put the file in `/home/wazuh-user`",
+        for text in ("On the Wazuh AMI you log in as `wazuh-user`, who cannot open `/root`. Put both files in `/home/wazuh-user`",
                      "sudo chmod 700 wazuh-migrate.sh", "sudo ./wazuh-migrate.sh --version",
                      "A new Wazuh 5.0.0 AMI answers SSH only about six minutes after it starts."):
             self.assertIn(text, w)
@@ -2047,10 +2047,10 @@ class TheGuideSaysWhatIsTrue(unittest.TestCase):
 
 class TheAgentsAreNotSentToANatAddress(unittest.TestCase):
     """QA, on the OVA: "To do later" offered the VirtualBox NAT address 10.0.2.15 for the agents ("change their manager
-    address to 10.0.2.15 before you upgrade them"), which the agents cannot reach; the certificate carries 198.51.100.27,
+    address to 10.0.2.15 before you upgrade them"), which the agents cannot reach; the certificate carries 198.51.100.30,
     the address they do reach. The address offered is one the Wazuh 5.0.0 certificate carries or one on the agents'
     network; never the NAT one when another is known; several are listed, to pick the one the agents reach."""
-    HERE = ["10.0.2.15", "198.51.100.27", "wazuh-ova"]
+    HERE = ["10.0.2.15", "198.51.100.30", "wazuh-ova"]
 
     def setUp(self):
         self.d = tempfile.mkdtemp(prefix="nat-")
@@ -2069,25 +2069,25 @@ class TheAgentsAreNotSentToANatAddress(unittest.TestCase):
                                       cert="remoted.pem")
 
     def test_qa_case_the_certificate_address_not_the_nat_one(self):
-        for sans in (["198.51.100.27", "wazuh-ova"], ["10.0.2.15", "198.51.100.27"]):
+        for sans in (["198.51.100.30", "wazuh-ova"], ["10.0.2.15", "198.51.100.30"]):
             out = self.todo(sans)
             text = "\n".join(out)
             self.assertNotIn("10.0.2.15", text)
-            self.assertIn("or change their manager address to 198.51.100.27 before you upgrade them.", text)
-            self.assertIn("or change it on each agent to 198.51.100.27, then run: sudo ./wazuh-migrate.sh import "
+            self.assertIn("or change their manager address to 198.51.100.30 before you upgrade them.", text)
+            self.assertIn("or change it on each agent to 198.51.100.30, then run: sudo ./wazuh-migrate.sh import "
                           "--upgrade-agents --agents-moved 001", text)
 
     def test_the_agents_network_when_the_certificate_says_nothing(self):
-        out = self.todo(None, dialed=("192.0.2.99",), ip4x="198.51.100.28", nets="10.0.2.15/24 198.51.100.27/24")
-        self.assertIn("or change it on each agent to 198.51.100.27, then run", out[0])
+        out = self.todo(None, dialed=("192.0.2.99",), ip4x="198.51.100.31", nets="10.0.2.15/24 198.51.100.30/24")
+        self.assertIn("or change it on each agent to 198.51.100.30, then run", out[0])
         self.assertNotIn("10.0.2.15", out[0])
         out = self.todo(None, dialed=("192.0.2.99",))          # nothing tells: the first address that is not the NAT one
-        self.assertIn("or change it on each agent to 198.51.100.27, then run", out[0])
+        self.assertIn("or change it on each agent to 198.51.100.30, then run", out[0])
 
     def test_several_are_listed_to_pick_the_one_the_agents_reach(self):
-        out = self.todo(["198.51.100.27", "198.51.100.10", "10.0.2.15"], dialed=("192.0.2.99",),
-                        here=["10.0.2.15", "198.51.100.27", "198.51.100.10"])
-        self.assertIn("or change it on each agent to 198.51.100.27 or 198.51.100.10 (pick the one your agents reach), then "
+        out = self.todo(["198.51.100.30", "198.51.100.10", "10.0.2.15"], dialed=("192.0.2.99",),
+                        here=["10.0.2.15", "198.51.100.30", "198.51.100.10"])
+        self.assertIn("or change it on each agent to 198.51.100.30 or 198.51.100.10 (pick the one your agents reach), then "
                       "run", out[0])
 
     def test_a_machine_with_only_the_nat_address_keeps_it(self):
@@ -2103,10 +2103,10 @@ class TheImportOffersTheAddressTheAgentsReach(_ScreensLab):
     def test_the_todo_and_the_report_name_the_certificate_address(self):
         self.lab.set_world(lambda w: w["v4"].__setitem__("dials", {i: ["192.0.2.99"] for i in w["v4"]["agents"]}))
         f, _ = self.export()
-        fakehost.write(os.path.join(self.lab.bin, "hostname"), "#!/bin/sh\ncase \"$1\" in -I) echo '10.0.2.15 198.51.100.27 ';; "
+        fakehost.write(os.path.join(self.lab.bin, "hostname"), "#!/bin/sh\ncase \"$1\" in -I) echo '10.0.2.15 198.51.100.30 ';; "
                        "*) echo wazuh-ova;; esac\n", 0o755)
         fakehost.write(os.path.join(self.lab.bin, "ip"), "#!/bin/sh\necho '2: enp0s3    inet 10.0.2.15/24 brd 10.0.2.255 scope "
-                       "global dynamic enp0s3'\necho '3: enp0s8    inet 198.51.100.27/24 brd 198.51.100.29 scope global enp0s8'\n", 0o755)
+                       "global dynamic enp0s3'\necho '3: enp0s8    inet 198.51.100.30/24 brd 198.51.100.32 scope global enp0s8'\n", 0o755)
         certs = os.path.join(self.lab.v5root, "etc", "wazuh-manager", "certs")
         os.makedirs(certs, exist_ok=True)
         pem = os.path.join(certs, "remoted.pem")
@@ -2114,16 +2114,16 @@ class TheImportOffersTheAddressTheAgentsReach(_ScreensLab):
             shutil.copy(pem, pem + ".kept")
             self.addCleanup(shutil.move, pem + ".kept", pem)
         r = subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-subj", "/CN=wazuh-ova", "-days", "1",
-                            "-addext", "subjectAltName=IP:198.51.100.27,DNS:wazuh-ova", "-keyout", os.path.join(self.lab.tmp, "k.pem"),
+                            "-addext", "subjectAltName=IP:198.51.100.30,DNS:wazuh-ova", "-keyout", os.path.join(self.lab.tmp, "k.pem"),
                             "-out", pem], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         self.assertEqual(r.returncode, 0)
         rc, out = self.lab.import_(f, "--passphrase-file", self.pf, **SHORT)
         self.assertEqual(rc, 0, out)
         todo = out[out.index("To do later:"):]
-        self.assertIn("or change it on each agent to 198.51.100.27, then run", todo)
+        self.assertIn("or change it on each agent to 198.51.100.30, then run", todo)
         self.assertNotIn("10.0.2.15", todo)
         rep = open(self.home5("report.md")).read()
-        self.assertIn("this machine (198.51.100.27)", rep)
+        self.assertIn("this machine (198.51.100.30)", rep)
         self.assertNotIn("this machine (10.0.2.15)", rep)
 
 
@@ -2254,3 +2254,32 @@ class EveryMessageSetsVariablesAfterSudo(unittest.TestCase):
 def contextlib_redirect(buf):
     import contextlib
     return contextlib.redirect_stdout(buf)
+
+
+class TheGuideIsTrueToTheSecurityFixes(unittest.TestCase):
+    """The guide pages the security fixes changed: the checksum is checked before any run of the file and the self-test
+    is said to catch damage only; the clean-up list says what is overwritten, what is only deleted, what is kept and
+    how to remove it; the report's masked command lines are explained."""
+
+    def test_the_checksum_comes_before_any_run(self):
+        g = guide("before-you-start")
+        self.assertIn("Do not run the file in any way before that, not even with `--version`.", g)
+        self.assertIn('echo "$(cut -d\' \' -f1 "$F.sha512")  $F" | sha512sum -c -', g)
+        self.assertLess(g.index("sha512sum -c -"), g.index("sudo ./wazuh-migrate.sh --version"))
+        self.assertIn('sudo mv "$F" wazuh-migrate.sh', g)
+        self.assertIn("It cannot tell a file that someone changed together with those values: that is what the published "
+                      "checksum above is for.", g)
+        for page in ("export", "import", "clusterized", "deployments"):
+            self.assertIn("(./before-you-start.md#check-the-tool)", guide(page), page)
+
+    def test_the_cleanup_list_is_true_to_the_code(self):
+        g = guide("troubleshooting")
+        self.assertIn("The export's work folder (with its copy of the 4.x agent registry) is deleted, not overwritten.", g)
+        self.assertIn("If one of these deletions fails, the others still run, and the last line names what is left", g)
+        self.assertIn("`sudo rm -rf /root/wazuh-migrate/import/groups4`", g)
+        self.assertIn("readable by root only", g)
+
+    def test_the_masked_command_is_explained(self):
+        g = guide("agent-000")
+        self.assertIn("The report does not show the value of a `<command>`", g)
+        self.assertIn("COPY FROM wazuh-1 /var/ossec/etc/ossec.conf: /ossec_config[1]/localfile[2]/command", g)

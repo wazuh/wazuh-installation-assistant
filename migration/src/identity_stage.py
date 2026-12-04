@@ -84,14 +84,17 @@ def log(msg):
 # --------------------------------------------------------------------------- durable files
 def excl_tmp(path, suffix=".tmp"):
     """A new temporary file beside path whose name nobody can guess (path.<random><suffix>), created by this call
-    alone: O_EXCL, and a symbolic link placed there is never followed (O_NOFOLLOW). The mode is what open() gives a new
-    file. Returns (fd open for writing, its path)."""
+    alone: O_EXCL, and a symbolic link placed there is never followed (O_NOFOLLOW). It is created 0600 and set so on
+    the open descriptor (fchmod), whatever the umask: what it holds (authd.pass, a key) is root's only until the caller
+    gives the final file its own mode. Returns (fd open for writing, its path)."""
     for _ in range(100):
         tmp = "%s.%s%s" % (path, os.urandom(8).hex(), suffix)
         try:
-            return os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o666), tmp
+            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o600)
         except FileExistsError:
             continue
+        os.fchmod(fd, 0o600)
+        return fd, tmp
     raise FileExistsError("no free temporary name beside %s" % path)
 
 
@@ -460,6 +463,22 @@ def read_api_yaml_limit():
 
 
 # --------------------------------------------------------------------------- preflight
+@contextlib.contextmanager
+def wiped(path):
+    """path overwritten with zeros when the block ends, before its folder is removed"""
+    try:
+        yield path
+    finally:
+        try:
+            n = os.path.getsize(path)
+            with open(path, "r+b") as h:
+                h.write(b"\0" * n)
+                h.flush()
+                os.fsync(h.fileno())
+        except OSError:
+            pass
+
+
 def preflight(bundle, args, api=None, quiet=False, views=None):
     """Every reason to refuse or to set aside, before the first write. Returns a report dict."""
     m, want, by_id = views or load_bundle(bundle)
@@ -480,10 +499,20 @@ def preflight(bundle, args, api=None, quiet=False, views=None):
     too_many = [a for a, v in want.items() if len(v) > GROUPS_PER_AGENT_MAX]
     if too_many:
         rep["blockers"].append("agents in more than %d groups: %s" % (GROUPS_PER_AGENT_MAX, too_many[:5]))
+    not_plain = ["%s/%s" % (g.get("name"), n) for g in m["groups"] + ([m["default_group"]] if m.get("default_group") else [])
+                 for n in g.get("sca_policies") or [] if not plain_policy(n)]
+    if not_plain:
+        rep["blockers"].append("SCA policy names that are not a plain file name: %s" % [ascii(x)[1:-1] for x in not_plain[:5]])
     rep["cli_groups"] = [g["name"] for g in m["groups"] if len(g["name"]) > API_NAME_MAX]
     # every carried agent.conf through 5.0's own validator (what PUT /groups/{g}/configuration runs)
     t = time.time()
-    with tempfile.TemporaryDirectory(prefix="g5-conf-") as tmp:
+    # an agent.conf can hold a secret (a wodle's key): the copy checked goes to the run's private folder, which the
+    # finish overwrites and deletes (MIG_SECRET_TMP), never the system's temporary folder
+    base = os.environ.get("MIG_SECRET_TMP") or None
+    if base:
+        os.makedirs(base, mode=0o700, exist_ok=True)
+        os.chmod(base, 0o700)
+    with tempfile.TemporaryDirectory(prefix="g5-conf-", dir=base) as tmp, wiped(os.path.join(tmp, "agent.conf")):
         for g in m["groups"]:
             text = g.get("agent_conf") or ""
             if is_empty_conf(text):
@@ -723,7 +752,16 @@ def read_registry(api):
     return agents, groups
 
 
+def plain_policy(name):
+    """An SCA policy name is a bare file name of the group folder (as the no-agent import takes it): never a path, ".",
+    "..", a control character, or one of the group's own files"""
+    return (isinstance(name, str) and name not in ("", ".", "..", "agent.conf", "merged.mg") and name == os.path.basename(name)
+            and "\\" not in name and not any(ord(c) < 32 or ord(c) == 127 for c in name))
+
+
 def install_policy(bundle, group, name):
+    if not plain_policy(name):
+        raise ValueError("SCA policy name %r is not a plain file name" % name)
     src = os.path.join(bundle, "groups", group, name)
     dst = os.path.join(SHARED, group, name)
     shutil.copyfile(src, dst)
@@ -1092,6 +1130,33 @@ def repairable(d):
     return any(d[k] for k in ("groups_missing", "conf_differs", "policies_missing", "agents_missing", "membership_differs"))
 
 
+def root_backup(src, backup):
+    """A copy only root can read, made as a new file: the live file's mode is not copied (the service account can
+    change it, setuid bit included), and a name already there (a link included) is never written through. An earlier
+    backup is kept: this one takes the time, then a number, after the name."""
+    data = open(src, "rb").read()
+    names = [backup] + ["%s.%s%s" % (backup, time.strftime("%Y%m%d%H%M%S"), "" if n == 0 else ".%d" % n) for n in range(100)]
+    for b in names:
+        try:
+            fd = os.open(b, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+        except FileExistsError:
+            continue
+        try:
+            os.fchmod(fd, 0o600)
+            with os.fdopen(fd, "wb") as fh:
+                fd = None
+                fh.write(data)
+                fh.flush()
+                os.fsync(fh.fileno())
+        except BaseException:
+            if fd is not None:
+                os.close(fd)
+            os.unlink(b)
+            raise
+        return b
+    raise OSError("no free name for a backup of %s" % src)
+
+
 def install_secret(st, bundle, name):
     src = os.path.join(bundle, name)
     dst = CONF + "/authd.pass" if name == "authd.pass" else RBAC_DB
@@ -1100,9 +1165,7 @@ def install_secret(st, bundle, name):
     will_write(st, name)
     backup = dst + ".pre-migration"
     if os.path.exists(dst):
-        if os.path.exists(backup):
-            backup = "%s.pre-migration.%s" % (dst, time.strftime("%Y%m%d%H%M%S"))
-        shutil.copy2(dst, backup)
+        backup = root_backup(dst, backup)
     durable_write(dst, open(src, "rb").read())   # authd.pass was 0 bytes after the cut and stopped the manager
     os.chmod(dst, 0o640)
     try:

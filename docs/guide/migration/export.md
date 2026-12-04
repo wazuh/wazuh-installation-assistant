@@ -5,7 +5,7 @@ Run the export as root on the Wazuh 4.x all-in-one machine, or on the **master**
 
 ## Run it
 
-Go to the folder where `wazuh-migrate.sh` is, then run one of these:
+Go to the folder where `wazuh-migrate.sh` is (the first time you run it on this machine, check it against its published checksum first (see [Check the tool](./before-you-start.md#check-the-tool))), then run one of these:
 
 ```
 sudo ./wazuh-migrate.sh export                                   # every part

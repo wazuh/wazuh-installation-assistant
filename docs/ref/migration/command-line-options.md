@@ -37,7 +37,7 @@ wazuh-migrate.sh --version | --self-test | --help
 | `--verbose` | export, import | Print every line, with its time, as without a terminal. |
 | `--quiet` | export, import | Keep the screen short also without a terminal (progress at 25, 50 and 75 % at most). |
 | `--version` | | The tool's fingerprint, the version and commit of the ruleset tool it carries, and the identity tool it carries. Changes nothing. |
-| `--self-test` | | Checks the file: its checksum, the fingerprints of the tool and of the ruleset tool, and that every script can be read. Changes nothing. Ends with `self-test passed`. |
+| `--self-test` | | Checks the file for damage (a broken or cut copy): the tool it carries against the checksum and fingerprints written in the same file, and that every script can be read. It does not cover the launcher lines and cannot tell a file changed together with those values: check the file against its published checksum first ([Check the tool](../../guide/migration/before-you-start.md#check-the-tool)). Changes nothing. Ends with `self-test passed`. |
 | `-h`, `--help` | | The tool's own help, with every command. |
 
 ## Environment variables

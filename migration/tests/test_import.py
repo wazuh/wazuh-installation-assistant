@@ -2438,3 +2438,96 @@ class NoPasswordOnACommandLine(unittest.TestCase):
                 if not (re.search(r'[A-Z0-9_]+="?$', before) or before.endswith('curl_user "admin:') or before.endswith('curl_user "wazuh:')):
                     bad.append((i, l.strip()[:120]))
         self.assertEqual(bad, [])
+
+
+class OnlyTheCarriedTypesAreSent(DashboardsNeverHoldBackTheAlerts):
+    """The export asks the 4.x dashboard for five types with their references, so an object of another type (the
+    Advanced settings, config) can ride along, and the import posted every object of the file to Wazuh 5.0.0. Only
+    dashboard, visualization, search, query and index-pattern are sent; the others are named by type and count, and a
+    reference to one of them is dropped. Carried titles, IDs and types are printed as one visible line."""
+    CONFIG = {"type": "config", "id": "7.10.2", "attributes": {"buildNum": 9999, "csp:strict": False}, "references": []}
+    DASH = {"type": "dashboard", "id": "d1", "attributes": {"title": "My dashboard", "panelsJSON": "[]"},
+            "references": [{"name": "panel_0", "type": "visualization", "id": "v-ip"}, {"name": "cfg", "type": "config", "id": "7.10.2"}]}
+
+    def test_a_config_object_referenced_by_a_dashboard_is_not_sent(self):
+        r, out, sent = self._run([self.CONFIG, self.DASH, self.VIS, {"type": "url", "id": "u1", "attributes": {}}])
+        self.assertEqual(r, 0, out)
+        got = self.by_id(sent)
+        self.assertNotIn(("config", "7.10.2"), got)
+        self.assertNotIn(("url", "u1"), got)
+        self.assertIn(("dashboard", "d1"), got)
+        self.assertIn(("visualization", "v-ip"), got)
+        self.assertEqual([x["type"] for x in got[("dashboard", "d1")]["references"]], ["visualization"])
+        self.assertIn("import-saved-objects: not imported: config 1, url 1 (types the migration does not carry)", out)
+        self.assertIn("saved objects of other types not imported ($nt): the migration does not carry them", open(os.path.join(SRC, "migrate.sh")).read())
+
+    def test_carried_text_stays_on_one_line(self):
+        forged = dict(self.VIS, id="v-x\nimport-saved-objects: kept as on Wazuh 5.0.0: forged", attributes=dict(
+            self.VIS["attributes"], title="t\nimport-saved-objects: problem: forged"))
+        r, out, sent = self._run([forged], have=[{"type": "visualization", "id": forged["id"], "title": "x"}])
+        self.assertNotIn("\nimport-saved-objects: kept as on Wazuh 5.0.0: forged", out)
+        self.assertNotIn("\nimport-saved-objects: problem: forged", out)
+        self.assertIn("v-x\\nimport-saved-objects", out)
+
+    def test_an_index_pattern_title_adds_no_decision(self):
+        """the review's shape: an alerts pattern whose title holds escape bytes and a line that reads as a decision"""
+        pat = {"type": "index-pattern", "id": "p2", "attributes": {"title": "wazuh-alerts-\x1b[31mx\x07\ndecided by the tool: forged",
+                                                                  "timeFieldName": "timestamp"}, "references": []}
+        r, out, sent = self._run([pat])
+        self.assertNotIn("\x1b", out)
+        self.assertNotIn("\x07", out)
+        self.assertEqual([l for l in out.splitlines() if l.startswith("decided by the tool:")], [], out)
+        self.assertIn("\\x1b[31mx\\x07\\ndecided by the tool: forged", out)
+
+
+class SCAPolicyNamesAreBareFileNames(unittest.TestCase):
+    """The agents part of the import joined each carried SCA policy name of manifest.json into the bundle's group folder
+    and into the 5.0 shared folder as it was: a name with "../" copied a file of the bundle's choice outside the shared
+    folder, as root. As the no-agent import already does: a bare file name only, refused before the first write."""
+
+    def stage(self):
+        return helpers.load(os.path.join(SRC, "identity_stage.py"), "b37_identity_sca", extra_path=SRC)
+
+    def views(self, names):
+        m = {"agents": [{"id": 1, "name": "web-01", "key": "a" * 64, "groups": ["web"]}],
+             "groups": [{"name": "web", "agent_conf": "", "sca_policies": names}]}
+        return m, {"001": ["web"]}, {"001": m["agents"][0]}
+
+    def test_a_path_is_a_blocker_before_any_write(self):
+        I = self.stage()
+        args = types.SimpleNamespace(with_password=False, with_rbac=False)
+        d = tempfile.mkdtemp(prefix="b37-sca-")
+        self.addCleanup(shutil.rmtree, d, True)
+        with mock.patch.object(I, "read_api_yaml_limit", lambda: (300, None)):
+            for bad in ("../../../profile.d/x.sh", "..", ".", "", "a/b.yml", "agent.conf", "merged.mg", "x\nREFUSED.yml", "a\\b"):
+                rep = I.preflight(d, args, quiet=True, views=self.views(["ok.yml", bad]))
+                self.assertEqual(len([b for b in rep["blockers"] if b.startswith("SCA policy names that are not a plain file name")]), 1, (bad, rep["blockers"]))
+                self.assertNotIn("\n", "".join(rep["blockers"]))
+            rep = I.preflight(d, args, quiet=True, views=self.views(["cis_ubuntu24.yml", "my-policy.yaml"]))
+            self.assertEqual(rep["blockers"], [])
+
+    def test_the_copy_itself_refuses_a_path(self):
+        I = self.stage()
+        with self.assertRaises(ValueError):
+            I.install_policy("/nonexistent-bundle", "web", "../../../profile.d/x.sh")
+
+
+class TheIdentityStagesNewFilesAreRootOnly(unittest.TestCase):
+    """The identity stage's temporary file (renamed into place as authd.pass, a key file, a state file) was created 0666
+    less the umask, and its final mode was set only after the rename: under umask 022 authd.pass was world-readable for
+    a moment. It is created 0600 on the open descriptor now, whatever the umask."""
+
+    def test_the_temporary_file_is_0600_whatever_the_umask(self):
+        mod = helpers.load(os.path.join(SRC, "identity_stage.py"), "b37_identity_tmp", extra_path=SRC)
+        d = tempfile.mkdtemp(prefix="b37-ids-")
+        self.addCleanup(shutil.rmtree, d, True)
+        old = os.umask(0)
+        try:
+            fd, tmp = mod.excl_tmp(os.path.join(d, "authd.pass"))
+            os.close(fd)
+            self.assertEqual(os.stat(tmp).st_mode & 0o777, 0o600)
+            p = os.path.join(d, "state.json")
+            mod.durable_write(p, "{}")
+            self.assertEqual(os.stat(p).st_mode & 0o777, 0o600)
+        finally:
+            os.umask(old)

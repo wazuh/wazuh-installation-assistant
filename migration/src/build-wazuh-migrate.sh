@@ -7,7 +7,9 @@
 # directory (mode 700, under /root, never under /tmp: a reboot cleans /tmp while the tool runs), runs migrate.sh from
 # there with the same arguments (export, import), and removes the directory at exit.
 #   wazuh-migrate.sh --version     the tool fingerprint, the ruleset tool version and commit, and the identity tool it carries
-#   wazuh-migrate.sh --self-test   extracts, checks the sha256 and the fingerprints, parses every script; changes nothing
+#   wazuh-migrate.sh --self-test   extracts, checks the sha256 and the fingerprints, parses every script; changes nothing.
+#                                  It finds a damaged or cut copy, not a changed one: the values it compares with are
+#                                  launcher lines of the same file (the published .sha512 is the check for that)
 #
 # The ruleset tool (rmig, tools/ruleset-migration of wazuh/intelligence-data) is always embedded, at the version the
 # build manifest pins (manifest/builds.json "ruleset_tool": version, tag, commit and content fingerprint). By default it
@@ -32,7 +34,7 @@ HERE="$(cd "$(dirname "$(readlink -f "$0")")" && pwd)"
 OUT="$PWD/wazuh-migrate.sh"; IDENT=""; FETCH=0
 while [ $# -gt 0 ]; do case "$1" in
   --out) OUT="$2"; shift;; --identity) IDENT="$2"; shift;; --fetch-identity) FETCH=1;;
-  -h|--help) sed -n '2,27p' "$0"; exit 0;; *) echo "unknown option $1" >&2; exit 2;; esac; shift; done
+  -h|--help) sed -n '2,29p' "$0"; exit 0;; *) echo "unknown option $1" >&2; exit 2;; esac; shift; done
 mf() { python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1]));
 for k in sys.argv[2].split("."): d=(d or {}).get(k)
 print(d or "")' "$HERE/manifest/builds.json" "$1"; }
@@ -129,7 +131,7 @@ cat <<'LAUNCHER' | sed -e "s|@FP@|$FP|" -e "s|@RMIG@|$RMIG|" -e "s|@RMIGC@|$RMIG
 # passphrase). Install Wazuh 5.0.0 your own way, then as root on it: `wazuh-migrate.sh import FILE` loads it (it asks the passphrase, and in a terminal every
 # question, Enter taking the recommended answer). Later, `wazuh-migrate.sh import --upgrade-agents` upgrades the agents.
 #   --version     the tool fingerprint, the ruleset tool version and commit, and the identity tool it carries
-#   --self-test   checks the embedded tool (sha256, fingerprints, syntax); changes nothing
+#   --self-test   checks the embedded tool for damage (sha256, fingerprints, syntax); changes nothing
 #   --help        the tool's own help (every command, the advanced ones included)
 set -euo pipefail
 WM_TOOL_FINGERPRINT="@FP@"
@@ -145,7 +147,7 @@ WM_FILE="$(readlink -f "$0")"
 wm_extract() { # wm_extract <dir>: the embedded tool, checked against its sha256, into <dir>
   awk 'f{print} $0=="__WAZUH_MIGRATE_PAYLOAD__"{f=1}' "$WM_FILE" | base64 -d > "$1/payload.tgz"
   if [ "$(sha256sum "$1/payload.tgz" | cut -d' ' -f1)" != "$WM_PAYLOAD_SHA256" ]; then
-    echo "wazuh-migrate.sh: the embedded tool does not match its sha256 ($WM_PAYLOAD_SHA256): the file is damaged or was changed; download it again" >&2
+    echo "wazuh-migrate.sh: the embedded tool does not match its sha256 ($WM_PAYLOAD_SHA256): the file is damaged or incomplete; get it again and check it against its published checksum" >&2
     return 1
   fi
   wm_untar "$1/payload.tgz" "$1" || return 1; rm -f "$1/payload.tgz"; }

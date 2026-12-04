@@ -416,9 +416,14 @@ class Indexer:
             cfg = ag.get("configuration", {}).get("content", {}).get("agent", {}).get("agent", {})
             mgr = cfg.get("manager") or []
             mgr = mgr if isinstance(mgr, list) else [mgr]
-            out[ag.get("id")] = {"mode": (cfg.get("ssl") or {}).get("verification_mode"),
-                                 "ca": (cfg.get("ssl") or {}).get("certificate_authorities"),
-                                 "dials": [m.get("address") for m in mgr if m.get("address")],
+            ssl_ = cfg.get("ssl") if isinstance(cfg.get("ssl"), dict) else {}
+            mode = ssl_.get("verification_mode")
+            # what an agent reports for itself is checked before any use: a mode other than the documented ones is
+            # "unknown" (not full), the CA only set or not (its path is never printed), the addresses checked
+            said = [m.get("address") for m in mgr if isinstance(m, dict) and m.get("address")]
+            dials = checked_addresses(ag.get("id"), said, "in its own report (wazuh-agent-config)")
+            out[ag.get("id")] = {"mode": mode if isinstance(mode, str) and mode in VERIFICATION_MODES or mode is None else "unknown",
+                                 "ca": bool(ssl_.get("certificate_authorities")), "dials": dials, "dropped": len(dials) != len(said),
                                  "reported": parse_ts((src.get("state") or {}).get("modified_at"))}
         return out
 
@@ -650,6 +655,75 @@ def is_ip(addr):
         return False
 
 
+HOST_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,252}$")
+
+
+def valid_address(addr):
+    """The one check of a manager address that comes from outside this tool (the export file's facts, an agent's own
+    report): an IP address, with or without brackets, or a host name of letters, digits, dots, hyphens and underscores
+    (starting with a letter or a digit), at most 253 characters. Anything else is never used: not looked up, not
+    printed, not put in a line the person acts on."""
+    if not isinstance(addr, str) or not addr:
+        return False
+    if addr.startswith("[") or addr.endswith("]"):
+        return addr.startswith("[") and addr.endswith("]") and ":" in addr and is_ip(addr)
+    return is_ip(addr) or bool(HOST_NAME.match(addr))
+
+
+def plain_field(v, n=64):
+    """A value reported by an agent or carried in the export file (a name, a version, a state), as the tool prints it in
+    the trust audit and the agents' lines: letters, digits, blanks and . _ : / ( ) + - only (anything else becomes "?"),
+    so it is one line and can never hold text the gate reads (no "=", no "<--")."""
+    return re.sub(r"[^A-Za-z0-9._ :/()+-]", "?", "" if v is None else str(v))[:n]
+
+
+_ADDRESS_SAID = set()
+
+
+def checked_addresses(aid, addrs, where):
+    """The addresses of `addrs` that pass valid_address. When one does not, one line names the agent (never the value),
+    once per agent and source in a run; the agent is then treated as having no such address on record."""
+    addrs = addrs if isinstance(addrs, list) else ([addrs] if addrs else [])
+    keep = [a for a in addrs if valid_address(a)]
+    if len(keep) != len(addrs) and (aid, where) not in _ADDRESS_SAID:
+        _ADDRESS_SAID.add((aid, where))
+        print("agent %s: a manager address %s is neither an IP address nor a host name: it is left out" % (
+            aid if isinstance(aid, str) and aid.isdigit() and aid.isascii() else "?", where), flush=True)
+    return keep
+
+
+def old_managers(doc):
+    """The Wazuh 4.x managers' own addresses the import recorded in the fleet facts file ("managers4"), each through the
+    one address check; anything else is left out. An agent that dialed one of them was re-pointed (or must be): its line
+    never offers that address for the Wazuh 5.0.0 certificate."""
+    got = (doc or {}).get("managers4") if isinstance(doc, dict) else None
+    return {x.lower().strip("[]") for x in got if valid_address(x)} if isinstance(got, list) else set()
+
+
+def checked_facts(facts):
+    """The carried fleet facts ({agent id: {...}}) with every "dialed" and "dialed_4x" address checked (checked_addresses):
+    an agent whose addresses all fail has none on record. An entry whose ID is not a number is left out, with one line."""
+    out, odd = {}, 0
+    for aid, f in (facts if isinstance(facts, dict) else {}).items():
+        if not (isinstance(aid, str) and aid.isdigit() and aid.isascii()) or not isinstance(f, dict):
+            odd += 1
+            continue
+        for k in ("dialed", "dialed_4x"):
+            if k in f:
+                f[k] = checked_addresses(aid, f[k], "in the export file's facts")
+        if "name" in f:
+            f["name"] = plain_field(f["name"], 128)
+        out[aid] = f
+    if odd:
+        print("%d agent entr%s of the export file's facts %s no agent ID: left out" % (odd, "y" if odd == 1 else "ies",
+                                                                                   "has" if odd == 1 else "have"), flush=True)
+    return out
+
+
+# the values of <ssl><verification_mode> a Wazuh 5.0.0 agent documents; any other reported value counts as not "full"
+VERIFICATION_MODES = ("full", "certificate", "system", "none")
+
+
 def moved_or_named(addr, active, here, sans):
     """E15-cluster: what a 4.x address the Wazuh 5.0.0 certificate does not carry means for an agent now.
     "moved": an IP address that is not this host's, of an agent connected here: it dials another address now (the
@@ -682,7 +756,8 @@ def dials_now(api, aid):
     srv = ((d.get("client") or {}).get("server")) if isinstance(d, dict) else None
     if isinstance(srv, dict):
         srv = [srv]
-    out = [str(s.get("address")).strip() for s in srv or [] if isinstance(s, dict) and s.get("address")]
+    out = checked_addresses(aid, [str(s.get("address")).strip() for s in srv or [] if isinstance(s, dict) and s.get("address")],
+                            "in its own answer (its <client> settings)")
     return out or None
 
 
@@ -711,10 +786,15 @@ def plain_names(names, nodes=None):
 # E19-cluster-rpm R3: 214 characters with the "003 (acme-w-01): " prefix and the "until then" end: shorter, action first
 # E20-cluster-rpm J1: 180-182 with the prefix (163 without): under 180 also for the longest IPv4 address and longer names
 NAME_WORDS = "change its manager address to %s and run again with --agents-moved %s (%s is not in the certificate)"
-CERT_WORDS = ("it reaches the manager at %s, which the Wazuh 5.0.0 certificate does not carry, so its upgrade would fail (a "
-              "Windows agent would upgrade and then not connect): add %s to the certificate "
-              "(migration guide, \"The address your agents dial is not in the certificate\"), "
-              "then run again; if you changed its manager address to one the certificate carries, run again with --agents-moved %s")
+# E38-cluster: the re-point advice first; the certificate only for an address that now leads to this Wazuh 5.0.0
+# deployment (an address of the Wazuh 4.x managers never does: OLD4_WORDS, with no certificate advice)
+CERT_WORDS = ("on Wazuh 4.x it reached the manager at %s, which the Wazuh 5.0.0 certificate does not carry, so its upgrade "
+              "would fail while it dials that address (a Windows agent would upgrade and then not connect): change its manager "
+              "address to %s (if you have not already), then run again with --agents-moved %s; only if %s now leads to this "
+              "Wazuh 5.0.0 deployment (an address moved here, such as an Elastic IP), add it to the certificate instead "
+              "(migration guide, \"The address your agents dial is not in the certificate\"), then run again")
+OLD4_WORDS = ("on Wazuh 4.x it reached the Wazuh 4.x manager at %s, which is not a host of this Wazuh 5.0.0 deployment: change "
+              "its manager address to %s (if you have not already), then run again with --agents-moved %s")
 
 
 STEP_WORDS = ("agent is below 4.14: it needs a 4.14 package first, and the manager takes every agent package from your package "
@@ -946,8 +1026,10 @@ def preflight(api, a, facts_4x):
                         # connected to Wazuh 5.0.0, but that proves nothing about the address it dials: an address moved to
                         # this host (an Elastic IP, a NAT or load balancer address) reaches it too, and the agent then
                         # refuses the certificate after its upgrade (a Windows agent installs Wazuh 5.0.0 and is cut off).
-                        # Requested only when the person names it (--agents-moved ID)
-                        e["skip"] = CERT_WORDS % (addr, addr, aid)
+                        # Requested only when the person names it (--agents-moved ID). A Wazuh 4.x manager's own address
+                        # does not lead here: re-pointing is the only advice for it
+                        old4 = addr.lower().strip("[]") in (getattr(a, "old_managers", None) or set())
+                        e["skip"] = OLD4_WORDS % (addr, give, aid) if old4 else CERT_WORDS % (addr, give, aid, addr)
                         e["skip_detail"] = msg
                     elif why == "name":
                         # E15-cluster: a name pointed to Wazuh 5.0.0 (DNS) stays the agent's address: the certificate must carry it
@@ -1380,15 +1462,15 @@ def verify(api, st, a, only=None):
             except Exception as e:  # noqa: BLE001
                 ev["tls"] = f"indexer not readable: {e}"
                 continue
-            if tls and tls["reported"] >= req["t"] and tls["mode"] in ("full", "certificate", "system"):
-                ev["tls"] = f"verification_mode={tls['mode']}, CA {tls['ca'] or 'none'}, dials {','.join(tls['dials']) or '?'} (agent's own report, wazuh-agent-config, {iso(tls['reported'])})"
+            if tls and tls["reported"] >= req["t"] and tls["mode"] in ("full", "certificate", "system") and not tls.get("dropped"):
+                ev["tls"] = f"verification_mode={tls['mode']}, CA {'set' if tls['ca'] else 'none'}, dials {','.join(tls['dials']) or '?'} (agent's own report, wazuh-agent-config, {iso(tls['reported'])})"
                 req["closed"] = "upgraded"
                 req["closed_at"] = now()
                 s.update(state="upgraded", reason=f"trust proven after the verdict '{s['state']}': the agent now reports verification_mode={tls['mode']} "
                                                   f"({iso(tls['reported'])}); no new request was sent")
                 event(st, i, "upgraded", s["reason"])
             elif tls and tls["reported"] >= req["t"] and s["state"] == "upgraded-trust-unconfirmed" and tls["mode"] in (None, "none"):
-                ev["tls"] = f"verification_mode={tls['mode']}, CA {tls['ca'] or 'none'} (agent's own report, {iso(tls['reported'])})"
+                ev["tls"] = f"verification_mode={tls['mode']}, CA {'set' if tls['ca'] else 'none'} (agent's own report, {iso(tls['reported'])})"
                 s.update(state="upgraded-not-verifying", reason=f"the agent's own report arrived late: verification_mode={tls['mode']}; it accepts any certificate")
                 event(st, i, "upgraded-not-verifying", s["reason"])
             continue
@@ -1425,8 +1507,8 @@ def verify(api, st, a, only=None):
                     del req["done"]
                     continue                                # the agent has not reported its Wazuh 5.0.0 configuration yet
             if tls and tls["reported"] >= req["t"]:
-                ev["tls"] = f"verification_mode={tls['mode']}, CA {tls['ca'] or 'none'}, dials {','.join(tls['dials']) or '?'} (agent's own report, wazuh-agent-config)"
-                if tls["mode"] in ("full", "certificate", "system"):
+                ev["tls"] = f"verification_mode={tls['mode']}, CA {'set' if tls['ca'] else 'none'}, dials {','.join(tls['dials']) or '?'} (agent's own report, wazuh-agent-config)"
+                if tls["mode"] in ("full", "certificate", "system") and not tls.get("dropped"):
                     close("upgraded", f"reports {ag.get('version')}, active, last keepalive {ag.get('lastKeepAlive')}; the agent reports verification_mode={tls['mode']}")
                 else:
                     close("upgraded-not-verifying", f"reports {ag.get('version')} and is active, but the agent reports verification_mode={tls['mode']}: "
@@ -1978,13 +2060,17 @@ def trust_audit(api, node_addresses=None, facts=None):
         else:
             home = ((facts or {}).get(x["id"]) or {}).get("node5") or None
             miss = [d for d in m["dials"] if cert_missing(d, sans, nodes, node_addresses, home=home)]   # per node
-            verdict = f"verification_mode={m['mode']}, CA {m['ca'] or 'none'}, dials {','.join(m['dials']) or '?'}"
+            verdict = f"verification_mode={m['mode']}, CA {'set' if m['ca'] else 'none'}, dials {','.join(m['dials']) or '?'}"
+            if m.get("dropped"):
+                verdict += "  <-- a manager address it reports is neither an IP address nor a host name (left out)"
             if m["mode"] in (None, "none"):
                 verdict += "  <-- VERIFIES NOTHING"
                 bad += 1
+            elif m["mode"] == "unknown":
+                verdict += "  <-- reports no verification_mode Wazuh 5.0.0 documents"
             if miss:
                 verdict += f"  <-- dials {','.join(miss)}, not in the listener certificate"
-        print(f"{x['id']} {x['name']:<22} {str(x.get('version')):<9} {x.get('status'):<13} {verdict}")
+        print(f"{plain_field(x['id'])} {plain_field(x['name']):<22} {plain_field(x.get('version')):<9} {plain_field(x.get('status')):<13} {verdict}")
     if never_aside("trust audit: the agents that never connected", nv):
         print(never_line(len(nv)))
     print(f"{bad} agent(s) on Wazuh 5.0.0 accept any manager certificate")
@@ -2117,9 +2203,12 @@ def main():
         sys.exit("no API password: set WAZUH_API_PASSWORD or --password-file")
     api = Api(a.api, a.user, pw, a.ca, a.insecure)
     facts = None
+    a.old_managers = set()
     if a.fleet_facts:
         with open(a.fleet_facts) as fh:
-            facts = json.load(fh).get("agents", {})
+            doc = json.load(fh)
+        facts = checked_facts(doc.get("agents", {}))
+        a.old_managers = old_managers(doc)
     global INDEXER
     if a.indexer:
         ipw = open(a.indexer_password_file).read().strip() if a.indexer_password_file else os.environ.get("WAZUH_INDEXER_PASSWORD")

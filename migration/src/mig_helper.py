@@ -39,21 +39,24 @@ _CA_OF = {}          # host: the CA file its certificate is checked with (ctx_fo
 
 
 def is_local(host):
-    """True for an address of this host (loopback, or one a socket can bind to)."""
-    if not host or host in ("localhost", "::1") or host.startswith("127."):
+    """True for this host, decided from the text itself and never from a name lookup: no host, "localhost", a loopback
+    IP literal (127.0.0.0/8, ::1), or an IP literal of this host (a socket binds to it). Any other name is another
+    host (its certificate is checked)."""
+    import ipaddress
+    if not host or host == "localhost":
         return True
     try:
-        infos = socket.getaddrinfo(host, None)
+        ip = ipaddress.ip_address(host[1:-1] if host.startswith("[") and host.endswith("]") else host)
+    except ValueError:
+        return False
+    if ip.is_loopback:
+        return True
+    try:
+        with socket.socket(socket.AF_INET6 if ip.version == 6 else socket.AF_INET, socket.SOCK_DGRAM) as s:
+            s.bind((str(ip), 0))
+        return True
     except OSError:
         return False
-    for fam, _, _, _, sa in infos:
-        try:
-            with socket.socket(fam, socket.SOCK_DGRAM) as s:
-                s.bind((sa[0], 0))
-            return True
-        except OSError:
-            continue
-    return False
 
 
 def ctx_for(url):
@@ -269,7 +272,7 @@ def export_saved_objects(out):
     open(out, "wb").write(raw)
     lines = [json.loads(l) for l in raw.decode().splitlines() if l.strip()]
     objs = [l for l in lines if "type" in l]
-    print(f"export-saved-objects: {len(objs)} object(s): " + ", ".join(sorted(f"{o['type']}:{o['id']}" for o in objs)))
+    say1(f"export-saved-objects: {len(objs)} object(s): " + ", ".join(sorted(f"{o['type']}:{o['id']}" for o in objs)))
     advanced_settings(os.environ.get("MIG_DASH4_URL", "https://127.0.0.1:443"), pw, os.path.join(os.path.dirname(out), "advanced-settings-4x.json"))
 
 
@@ -288,11 +291,11 @@ def advanced_settings(url, pw, out):
     except (ValueError, AttributeError):
         objs = None
     if objs is None:
-        print(f"export-saved-objects: the Advanced settings could not be read (HTTP {code}): not named in the reports")
+        say1(f"export-saved-objects: the Advanced settings could not be read (HTTP {code}): not named in the reports")
         return
     names = sorted({k for o in objs for k in (o.get("attributes") or {}) if k not in PRODUCT_SETTINGS})
     durable_json(out, {"settings": names})
-    print("export-saved-objects: Advanced settings changed on Wazuh 4.x (not carried): %s" % (", ".join(names) or "none"))
+    say1("export-saved-objects: Advanced settings changed on Wazuh 4.x (not carried): %s" % (", ".join(names) or "none"))
 
 
 def build_manifest():
@@ -328,6 +331,23 @@ def pattern_kind(text):
     return None
 
 
+def vis(text):
+    """Text as one visible line: control characters (a line break, a carriage return, an escape) written as \\n, \\r,
+    \\xNN. A title, an ID or a type carried from the 4.x dashboard is printed this way, so it cannot start a line of its
+    own that reads as one of the tool's (a decision, a note)."""
+    return "".join(c if not (ord(c) < 32 or 127 <= ord(c) < 160) else {"\n": "\\n", "\r": "\\r", "\t": "\\t"}.get(c, "\\x%02x" % ord(c))
+                   for c in str(text))
+
+
+def say1(*parts):
+    """print, as one visible line (vis)"""
+    print(vis(" ".join(str(p) for p in parts)), flush=False)
+
+
+# the saved-object types the dashboards part sends to Wazuh 5.0.0 (those it reads, retitles or makes); no other
+IMPORTED_TYPES = ("dashboard", "visualization", "search", "query", "index-pattern")
+
+
 def import_saved_objects(ndjson):
     """A 4.x dashboard is built on 4.x field names. It is imported as a view of the migrated history: the 4.x alerts
     pattern points at the history indices and every field is read under legacy.alert.* (the preserved alert); a 4.x
@@ -344,7 +364,7 @@ def import_saved_objects(ndjson):
     code, al = idx("GET", "/_cat/aliases/" + HISTORY_PATTERN + "?format=json&h=alias,index", pw)
     history_on = code == 200 and bool(al)
     if not history_on:   # E14 gap 4: imported anyway; the pattern reads the old alerts once they are switched on
-        print(f"import-saved-objects: the old alerts are not on yet (no alias matches {HISTORY_PATTERN}, HTTP {code}): the "
+        say1(f"import-saved-objects: the old alerts are not on yet (no alias matches {HISTORY_PATTERN}, HTTP {code}): the "
               "dashboards are imported and show them once they are loaded")
     out = []
     have5 = [o for o in (saved_objects(os.environ.get("MIG_DASH5_URL", "https://127.0.0.1:443"), "admin", pw) or []) if isinstance(o, dict)]
@@ -388,12 +408,27 @@ def import_saved_objects(ndjson):
             q["query"] = fix_query(q["query"])
         return json.dumps(d)
     n = {"index-pattern": 0, "rewritten": 0, "skipped_stock": 0}
-    objs = []
+    objs, other = [], {}
     for line in open(ndjson):
         if line.strip():
             o = json.loads(line)
-            if "exportedCount" not in o:
+            if not isinstance(o, dict) or "exportedCount" in o:
+                continue
+            # only the types this part carries go to Wazuh 5.0.0: an object of another type (the Advanced settings,
+            # config, for example) that rode along as a reference is not sent, and is named by type and count only
+            if o.get("type") in IMPORTED_TYPES:
                 objs.append(o)
+            else:
+                t = o.get("type") if isinstance(o.get("type"), str) and re.match(r"^[A-Za-z0-9_.-]{1,64}$", o.get("type")) else "of another kind"
+                other[t] = other.get(t, 0) + 1
+    # before the references are followed: a reference to an object of another type (not sent) is dropped from the object
+    # that names it, never forwarded dangling
+    for o in objs:
+        refs = o.get("references") if isinstance(o.get("references"), list) else []
+        o["references"] = [r for r in refs if isinstance(r, dict) and r.get("type") in IMPORTED_TYPES]
+    if other:
+        say1("import-saved-objects: not imported: %s (types the migration does not carry)" % ", ".join(
+            "%s %d" % (t, c) for t, c in sorted(other.items())))
     # which data each index pattern reads: the file's patterns by title, Wazuh 5.0.0's by title, a missing one by its id
     kinds = {o.get("id"): pattern_kind((o.get("attributes") or {}).get("title")) for o in objs if o.get("type") == "index-pattern"}
     kinds_5 = {o["id"]: pattern_kind(o.get("title")) for o in have5 if o.get("type") == "index-pattern"}
@@ -409,13 +444,13 @@ def import_saved_objects(ndjson):
             title = {"alerts": HISTORY_PATTERN, "archives": ARCHIVES_PATTERN}.get(k)
             if title and title in titled_5:
                 remap[rid] = titled_5[title]
-                print(f"import-saved-objects: index pattern {rid}: not in the file; the objects that read it use the Wazuh 5.0.0 "
+                say1(f"import-saved-objects: index pattern {rid}: not in the file; the objects that read it use the Wazuh 5.0.0 "
                       f"pattern {titled_5[title]} ('{title}')")
             elif title:
                 made[rid] = {"type": "index-pattern", "id": rid, "references": [],
                              "attributes": {"title": title, "timeFieldName": "@timestamp" if k == "alerts" else "timestamp"}}
                 kinds[rid] = k
-                print(f"import-saved-objects: index pattern {rid}: not in the file, made -> '{title}', time field "
+                say1(f"import-saved-objects: index pattern {rid}: not in the file, made -> '{title}', time field "
                       f"{made[rid]['attributes']['timeFieldName']}")
     # objects that read a pattern nobody has (other data), and the objects that show them: left out, each named once
     gone = True
@@ -437,7 +472,7 @@ def import_saved_objects(ndjson):
                 if key in left:
                     gone = True
                     title = (o.get("attributes") or {}).get("title")
-                    print(f"import-saved-objects: {key[0]} {key[1]}{' (%s)' % title if title else ''} left out: {left[key]}")
+                    say1(f"import-saved-objects: {key[0]} {key[1]}{' (%s)' % title if title else ''} left out: {left[key]}")
                     break
     for o, new in [(m, True) for m in made.values()] + [(o, False) for o in objs]:
         at = o.get("attributes", {})
@@ -452,13 +487,13 @@ def import_saved_objects(ndjson):
                 # what the earlier import loaded is what the file has: nothing to load
                 n["unchanged"] = n.get("unchanged", 0) + 1
                 res["unchanged"] += 1 if view else 0
-                print(f"import-saved-objects: {key} exists on 5.0 (written by an earlier run): unchanged on Wazuh 4.x since, not sent again")
+                say1(f"import-saved-objects: {key} exists on 5.0 (written by an earlier run): unchanged on Wazuh 4.x since, not sent again")
                 continue
             now5 = stored(o.get("type"), o.get("id")) if rec.get("stored") else None
             if rec.get("stored") and now5 == rec["stored"]:
                 # the tool's own, untouched on 5.0, changed on 4.x since: written again (overwrite for these only)
                 updates.append(key)
-                print(f"import-saved-objects: {key} exists on 5.0 (written by an earlier run, not changed there since): "
+                say1(f"import-saved-objects: {key} exists on 5.0 (written by an earlier run, not changed there since): "
                       "changed on Wazuh 4.x, updated")
             else:
                 why = ("changed on Wazuh 5.0.0 since the import that loaded it" if rec.get("stored") and now5 is not None else
@@ -468,7 +503,7 @@ def import_saved_objects(ndjson):
                 if view:
                     res["skipped"] += 1
                     kept5.append((key, title, why))
-                print(f"import-saved-objects: {key} exists on 5.0 ({why}{', not the tool’s' if not rec else ''}): not overwritten")
+                say1(f"import-saved-objects: {key} exists on 5.0 ({why}{', not the tool’s' if not rec else ''}): not overwritten")
                 continue
         if (o.get("type"), o.get("id")) in left:
             n.setdefault("left_out", 0)
@@ -487,17 +522,17 @@ def import_saved_objects(ndjson):
                 at["timeFieldName"] = "@timestamp"
                 at.pop("fields", None)
                 n["index-pattern"] += 1
-                print(f"import-saved-objects: index pattern {o['id']}: title '{title}' -> '{HISTORY_PATTERN}', time field @timestamp")
+                say1(f"import-saved-objects: index pattern {o['id']}: title '{title}' -> '{HISTORY_PATTERN}', time field @timestamp")
             elif k == "archives":
                 at["title"] = ARCHIVES_PATTERN
                 at["timeFieldName"] = "timestamp"
                 at.pop("fields", None)
                 n["index-pattern"] += 1
-                print(f"import-saved-objects: index pattern {o['id']}: title '{title}' -> '{ARCHIVES_PATTERN}', time field timestamp")
+                say1(f"import-saved-objects: index pattern {o['id']}: title '{title}' -> '{ARCHIVES_PATTERN}', time field timestamp")
             else:
                 n["skipped_stock"] += 1
                 if not title.startswith("wazuh"):     # a pattern of the person's own indices, which are not migrated: named
-                    print(f"import-saved-objects: index-pattern {o['id']} ({title}) left out: it reads data the migration does not carry")
+                    say1(f"import-saved-objects: index-pattern {o['id']} ({title}) left out: it reads data the migration does not carry")
                 continue    # monitoring, statistics, states: nothing of them is migrated
         elif o.get("type") in ("visualization", "search", "dashboard"):
             reads = {kinds.get(r.get("id"), kinds_5.get(r.get("id"))) for r in o.get("references") or [] if r.get("type") == "index-pattern"}
@@ -528,12 +563,12 @@ def import_saved_objects(ndjson):
 
     def result():
         # the counts the dashboards part says (dashboards, visualizations and saved searches only), and what was kept
-        print("import-saved-objects: result new=%d updated=%d unchanged=%d skipped=%d" % (
+        say1("import-saved-objects: result new=%d updated=%d unchanged=%d skipped=%d" % (
             res["new"], res["updated"], res["unchanged"], res["skipped"]))
         for k, t, why in kept5:
-            print("import-saved-objects: kept as on Wazuh 5.0.0: %s%s: %s" % (k, " (%s)" % t if t else "", why))
+            say1("import-saved-objects: kept as on Wazuh 5.0.0: %s%s: %s" % (k, " (%s)" % t if t else "", why))
     if not out:
-        print(f"import-saved-objects: {json.dumps(n)}; nothing to import")
+        say1(f"import-saved-objects: {json.dumps(n)}; nothing to import")
         result()
         return 0
     payload = ("\n".join(out) + "\n").encode()
@@ -544,7 +579,7 @@ def import_saved_objects(ndjson):
     # overwrite only when an object of the tool's is updated: every other object sent does not exist on 5.0
     code, raw = http("POST", dash5 + "/api/saved_objects/_import" + ("?overwrite=true" if updates else ""), user="admin", password=pw, body=body,
                      headers={"osd-xsrf": "true", "Content-Type": "multipart/form-data; boundary=" + boundary})
-    print(f"import-saved-objects: {json.dumps(n)}; HTTP {code} {raw.decode(errors='replace')[:900]}")
+    say1(f"import-saved-objects: {json.dumps(n)}; HTTP {code} {raw.decode(errors='replace')[:900]}")
     try:
         d = json.loads(raw)
     except ValueError:
@@ -553,7 +588,7 @@ def import_saved_objects(ndjson):
         errs = (d or {}).get("errors") or [] if isinstance(d, dict) else []
         what = ", ".join("%s %s: %s" % (e.get("type"), e.get("id"), (e.get("error") or {}).get("type", "refused"))
                          for e in errs[:5] if isinstance(e, dict))
-        print("import-saved-objects: problem: the Wazuh 5.0.0 dashboard refused %s%s" % (
+        say1("import-saved-objects: problem: the Wazuh 5.0.0 dashboard refused %s%s" % (
             "%d object(s) (%s)" % (len(errs), what) if errs else "them (HTTP %s)" % code, "" if len(errs) <= 5 else ", ..."))
         return 1
     # each object as Wazuh 5.0.0 keeps it now: a later import tells an object nobody changed on 5.0 from one changed there
@@ -574,10 +609,10 @@ def import_saved_objects(ndjson):
         nf = len(json.loads(fraw).get("fields", []))
     except ValueError:
         nf = 0
-    print(f"import-saved-objects: field list of {HISTORY_PATTERN}: HTTP {fcode}, {nf} field(s)")
+    say1(f"import-saved-objects: field list of {HISTORY_PATTERN}: HTTP {fcode}, {nf} field(s)")
     if fcode == 200 and nf:
         return 0
-    print(f"import-saved-objects: problem: the Wazuh 5.0.0 dashboard took them, but gives no field for {HISTORY_PATTERN} (HTTP {fcode})")
+    say1(f"import-saved-objects: problem: the Wazuh 5.0.0 dashboard took them, but gives no field for {HISTORY_PATTERN} (HTTP {fcode})")
     return 1
 
 
@@ -768,16 +803,39 @@ def ism_record_of(policies, explain):
     return {"policies": sorted(pols, key=lambda p: p["policy_id"]), "attached": dict(sorted(attached.items()))}
 
 
+def excl_tmp(path, suffix=".tmp"):
+    """A new temporary file beside path whose name nobody can guess (path.<random><suffix>), created by this call
+    alone: O_EXCL, and a symbolic link placed there is never followed (O_NOFOLLOW). Returns (fd open for writing, its
+    path). As identity_stage.excl_tmp (this file runs on its own), but the file
+    is created 0600 and set so on the open descriptor (fchmod), whatever the umask: only root reads what it holds."""
+    for _ in range(100):
+        tmp = "%s.%s%s" % (path, os.urandom(8).hex(), suffix)
+        try:
+            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o600)
+        except FileExistsError:
+            continue
+        os.fchmod(fd, 0o600)
+        return fd, tmp
+    raise FileExistsError("no free temporary name beside %s" % path)
+
+
 def durable_json(path, obj):
     """Written so a cut leaves the old file or the new one, never a partial one."""
     d = os.path.dirname(os.path.abspath(path))
     os.makedirs(d, exist_ok=True)
-    tmp = path + ".tmp"
-    with open(tmp, "w") as f:
-        json.dump(obj, f, indent=1, sort_keys=True)
-        f.flush()
-        os.fsync(f.fileno())
-    os.replace(tmp, path)
+    fd, tmp = excl_tmp(path)        # never a fixed name: a link placed there is not followed
+    try:
+        with os.fdopen(fd, "w") as f:
+            json.dump(obj, f, indent=1, sort_keys=True)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
     try:
         fd = os.open(d, os.O_RDONLY)
         try:
@@ -946,6 +1004,23 @@ def alert_level_set(conf, level):
     (the last value wins, as Wazuh 4.x and the ruleset tool read it)."""
     with open(conf, "a") as f:
         f.write("\n<ossec_config>\n  <alerts>\n    <log_alert_level>%d</log_alert_level>\n  </alerts>\n</ossec_config>\n" % int(level))
+    return 0
+
+
+SECRET_TAG = re.compile(r"pass|secret|token|key|auth|cred|hook", re.I)
+
+
+def conf_mask(conf):
+    """conf-mask OSSEC_CONF: in a working copy of ossec.conf, the text of every element whose tag names a secret (the
+    cluster <key>, an integration's <hook_url> and <api_key>, a password) written as *** (the ruleset tool masks the same
+    tags in what it writes): the copy holds no secret of the 4.x manager, and the rules and levels it is made for stay."""
+    text = open(conf, encoding="utf-8", errors="surrogateescape").read()
+    new = re.sub(r"<([A-Za-z_][\w.-]*)((?:\s[^<>]*)?)>([^<]*)</\1\s*>",
+                 lambda m: "<%s%s>***</%s>" % (m.group(1), m.group(2), m.group(1)) if SECRET_TAG.search(m.group(1)) and m.group(3).strip() else m.group(0), text)
+    fd, tmp = excl_tmp(conf)
+    with os.fdopen(fd, "w", encoding="utf-8", errors="surrogateescape") as f:
+        f.write(new)
+    os.replace(tmp, conf)
     return 0
 
 
@@ -1141,8 +1216,9 @@ def ruleset_notes(rwork):
     for it in _report_items(rwork):
         ref = str(it.get("ref", "")).split(":", 1)[-1]
         for c in it.get("codes") or []:
-            if c.get("code") == "RM-R-SHADOWING" and it.get("kind") == "rule" and ref not in out["shadowed"] \
-                    and ref not in out["possible"]:
+            # only a rule the build wrote (AUTO) can give a finding: one left out, answered out or set up by hand cannot
+            if c.get("code") == "RM-R-SHADOWING" and it.get("kind") == "rule" and it.get("state") == "AUTO" \
+                    and ref not in out["shadowed"] and ref not in out["possible"]:
                 out["possible"].append(ref)
             elif c.get("code") == "RM-F-NOT-STORED" and it.get("kind") == "decoder":
                 f = [d for d in c.get("details") or [] if isinstance(d, str) and d.lower() not in answered]
@@ -2165,7 +2241,8 @@ def wpk_guess(manifest):
 def cluster_nodes(side, out):
     """cluster-nodes 4|5 OUT: the managers of the cluster this master runs, from its Server API (/cluster/nodes on
     loopback): [{"name", "role", "address", "version"}] into OUT, the master first. 4: the 4.x API password
-    (V4_API_PASSWORD); 5: the one the Wazuh 5.0.0 install published. Unreadable: exit 1 with the reason (rule 19)."""
+    (V4_API_PASSWORD); 5: the one the Wazuh 5.0.0 install published. Unreadable: exit 1 with the reason (rule 19); a
+    node name the tool does not take: exit 2, a REFUSED line naming the node."""
     pw = os.environ.get("V4_API_PASSWORD") if side == "4" else api_password5()
     if not pw:
         print("cluster-nodes: no Server API password for Wazuh %s.x" % side)
@@ -2181,6 +2258,15 @@ def cluster_nodes(side, out):
         return 1
     rows = sorted(({"name": n.get("name"), "role": "master" if n.get("type") == "master" else "worker", "address": n.get("ip"),
                     "version": n.get("version")} for n in nodes if isinstance(n, dict)), key=lambda n: (n["role"] != "master", n["name"] or ""))
+    # a node's name becomes a folder name and a word of the tool's lines: letters, digits, "_" and "-" only, as Wazuh
+    # itself requires from 4.14.6 on (an earlier 4.14 master took any name)
+    bad = [n for n in rows if not isinstance(n["name"], str) or not re.fullmatch(r"[A-Za-z0-9_-]+", n["name"])]
+    if bad:
+        for n in bad:
+            print("REFUSED: the %s node %s (%s) has a name with characters other than letters, digits, \"_\" and \"-\", which "
+                  "the tool does not take: give it a name of those only (<node_name> in its ossec.conf, then restart it), then "
+                  "run again" % (n["role"], vis(n["name"]), vis(n["address"])))
+        return 2
     durable_json(out, rows)
     for n in rows:
         print("cluster-nodes: %s %s %s (%s)" % (n["role"], n["name"], n["address"], n["version"]))
@@ -2337,11 +2423,58 @@ def agents_state(out=None):
     return 0
 
 
+def node_extract(into, *names):
+    """node-extract <dir> <name|pattern>...: a node's tar answer (standard input) into <dir>, as data: only the members
+    named (a * in a name stands for any part of a path), each a regular file, written as a new file only root can read;
+    a link or any other kind of member is refused (exit 2) and nothing is kept. Folders in the answer are passed over."""
+    import fnmatch, tarfile
+    done, bad = [], None
+    try:
+        with tarfile.open(fileobj=sys.stdin.buffer, mode="r|*") as t:
+            for m in t:
+                n = m.name[2:] if m.name.startswith("./") else m.name
+                if m.isdir():
+                    continue
+                if not m.isfile():
+                    bad = "%s is not a regular file (%s)" % (vis(n), "a link" if m.issym() or m.islnk() else "another kind")
+                    break
+                if n.startswith("/") or ".." in n.split("/") or any(ord(c) < 32 or 127 <= ord(c) < 160 for c in n):
+                    bad = "%s is not a name the answer holds" % vis(n)
+                    break
+                if not any(n == x or ("*" in x and fnmatch.fnmatchcase(n, x)) for x in names):
+                    continue                     # not asked for: not written
+                dst = os.path.join(into, n)
+                os.makedirs(os.path.dirname(dst), mode=0o700, exist_ok=True)
+                fd, tmp = excl_tmp(dst)
+                try:
+                    src = t.extractfile(m)
+                    with os.fdopen(fd, "wb") as fh:
+                        for b in iter(lambda: src.read(1 << 20), b""):
+                            fh.write(b)
+                    os.replace(tmp, dst)
+                except BaseException:
+                    if os.path.exists(tmp):
+                        os.unlink(tmp)
+                    raise
+                done.append(dst)
+    except (tarfile.TarError, EOFError, OSError) as e:
+        bad = "it is not a readable tar (%s)" % vis(str(e))
+    if bad:
+        for d in done:
+            try:
+                os.unlink(d)
+            except OSError:
+                pass
+        print("REFUSED: the node's answer was not taken: %s" % bad, file=sys.stderr)
+        return 2
+    return 0
+
+
 if __name__ == "__main__":
     cmd, args = (sys.argv[1] if len(sys.argv) > 1 else ""), sys.argv[2:]
     fn = {"export-saved-objects": export_saved_objects,
           "import-saved-objects": import_saved_objects, "feed-status": feed_status, "feed-wait": feed_wait, "sync-seen": sync_seen, "group-versions": group_versions, "retention-4x": retention_4x, "source-version": source_version,
-          "decisions-section": decisions_section, "wpk-repo": wpk_repo, "wpk-guess": wpk_guess, "repo-norm": repo_norm_cmd, "task-manager-repo": task_manager_repo, "rmig-check": rmig_check, "ruleset-review": ruleset_review, "ruleset-answers-differ": ruleset_answers_differ, "ruleset-open": ruleset_open, "ruleset-merge": ruleset_merge, "ruleset-hints": ruleset_hints, "rmig-outcome": rmig_outcome, "ruleset-set-aside": ruleset_set_aside, "cluster-nodes": cluster_nodes, "dash-probe": dash_probe, "dash4-probe": dash4_probe, "login-check": login_check, "idx4-get": idx4_get, "agent-delete5": agent_delete5, "bundle-settle": bundle_settle, "hash-check": hash_check, "merged-sums": merged_sums, "index-pattern": index_pattern, "strip-stock-examples": stock_examples, "agents-state": agents_state, "ruleset-notes": cmd_ruleset_notes, "alert-levels": cmd_alert_levels, "alert-level-set": alert_level_set, }.get(cmd)
+          "decisions-section": decisions_section, "wpk-repo": wpk_repo, "wpk-guess": wpk_guess, "repo-norm": repo_norm_cmd, "task-manager-repo": task_manager_repo, "rmig-check": rmig_check, "ruleset-review": ruleset_review, "ruleset-answers-differ": ruleset_answers_differ, "ruleset-open": ruleset_open, "ruleset-merge": ruleset_merge, "ruleset-hints": ruleset_hints, "rmig-outcome": rmig_outcome, "ruleset-set-aside": ruleset_set_aside, "cluster-nodes": cluster_nodes, "dash-probe": dash_probe, "dash4-probe": dash4_probe, "login-check": login_check, "idx4-get": idx4_get, "agent-delete5": agent_delete5, "bundle-settle": bundle_settle, "hash-check": hash_check, "merged-sums": merged_sums, "index-pattern": index_pattern, "strip-stock-examples": stock_examples, "agents-state": agents_state, "ruleset-notes": cmd_ruleset_notes, "alert-levels": cmd_alert_levels, "alert-level-set": alert_level_set, "node-extract": node_extract, "conf-mask": conf_mask, }.get(cmd)
     if not fn:
         sys.exit(__doc__)
     sys.exit(fn(*args) or 0)

@@ -109,7 +109,7 @@ class ManagerTests(unittest.TestCase):
 
     def test_a_syslog_remote_beside_the_secure_one_closes_with_omit(self):
         body = ('<remote><connection>secure</connection><port>1514</port><protocol>tcp</protocol><queue_size>262144</queue_size></remote>'
-                '<remote><connection>syslog</connection><port>514</port><protocol>udp</protocol><allowed-ips>198.51.100.26/24</allowed-ips></remote>')
+                '<remote><connection>syslog</connection><port>514</port><protocol>udp</protocol><allowed-ips>198.51.100.29/24</allowed-ips></remote>')
         e, r = self.convert(body)
         self.assertEqual((e.findtext('remote/legacy/port'), e.findtext('remote/legacy/queue_size')), ('1514', '262144'))
         rows = [x for x in r.rows if x['rule'] == 'remote.syslog']

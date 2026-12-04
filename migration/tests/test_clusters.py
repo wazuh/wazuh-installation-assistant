@@ -12,6 +12,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
 import time
 import types
@@ -711,12 +712,12 @@ class NoKeptCopyHoldsTheClusterKey(_C):
 
 
 class CertificatePreflightPerNode(unittest.TestCase):
-    NODES = {"wazuh-1": {"ip": "198.51.100.20"}, "wazuh-2": {"ip": "198.51.100.19"}}
-    SANS = {"wazuh-1": ["198.51.100.20", "wazuh-1"], "wazuh-2": ["198.51.100.19", "wazuh-2"]}
+    NODES = {"wazuh-1": {"ip": "198.51.100.22"}, "wazuh-2": {"ip": "198.51.100.21"}}
+    SANS = {"wazuh-1": ["198.51.100.22", "wazuh-1"], "wazuh-2": ["198.51.100.21", "wazuh-2"]}
 
     def test_a_node_address_reaches_only_that_node(self):
-        self.assertEqual(FU.nodes_reached("198.51.100.20", self.NODES, resolve=False), ["wazuh-1"])
-        self.assertEqual(FU.cert_missing("198.51.100.20", self.SANS, self.NODES, resolve=False), [])
+        self.assertEqual(FU.nodes_reached("198.51.100.22", self.NODES, resolve=False), ["wazuh-1"])
+        self.assertEqual(FU.cert_missing("198.51.100.22", self.SANS, self.NODES, resolve=False), [])
 
     def test_a_balancer_name_reaches_every_node(self):
         self.assertEqual(FU.nodes_reached("lb.example", self.NODES, resolve=False), ["wazuh-1", "wazuh-2"])
@@ -735,7 +736,7 @@ class CertificatePreflightPerNode(unittest.TestCase):
         ka = time.strftime("%Y-%m-%dT%H:%M:%S+00:00", time.gmtime())
         agents = [{"id": "002", "name": "ag1", "version": "Wazuh v4.14.10", "status": "active", "lastKeepAlive": ka,
                    "os": {"platform": "ubuntu", "arch": "x86_64", "major": "24", "name": "Ubuntu", "version": "24.04"}}]
-        facts = {"002": {"dialed": ["198.51.100.20"], "openssl": "3.0.13", "curl": "8.5"}}
+        facts = {"002": {"dialed": ["198.51.100.22"], "openssl": "3.0.13", "curl": "8.5"}}
         a = types.SimpleNamespace(target="v5.0.0", poll_interval=None, wpk_repo="repo", step_wpk_repo=None, agents=None, groups=None,
                                   package_type=None, step_version=None, include_stale=False, include_disconnected=False,
                                   allow_cert_mismatch=False, listener_host="h", api="https://localhost:55000", canary_key="platform",
@@ -832,7 +833,7 @@ class EachAgentGoesToItsOwn5xManager(unittest.TestCase):
                   open(os.path.join(self.state, "match.json"), "w"))
         self.nodes = os.path.join(self.t, "nodes.json")
         json.dump({"nodes": [{"name": "manager5-master", "role": "master", "address": "198.51.100.18"},
-                             {"name": "manager5-worker", "role": "worker", "address": "198.51.100.21"}]}, open(self.nodes, "w"))
+                             {"name": "manager5-worker", "role": "worker", "address": "198.51.100.23"}]}, open(self.nodes, "w"))
 
     def todo(self, mod, facts):
         p = os.path.join(self.t, "facts.json")
@@ -843,7 +844,7 @@ class EachAgentGoesToItsOwn5xManager(unittest.TestCase):
         rp = helpers.load(os.path.join(helpers.SRC, "report.py"), "report_b15", extra_path=helpers.SRC)
         out = self.todo(rp, {"002": {"name": "acme-m-01", "node4": "wazuh-1"}, "003": {"name": "acme-w-01", "node4": "wazuh-2"},
                              "004": {"name": "acme-win-01", "node4": "wazuh-2"}})
-        self.assertIn("002 to manager5-master 198.51.100.18; 003, 004 to manager5-worker 198.51.100.21", out)
+        self.assertIn("002 to manager5-master 198.51.100.18; 003, 004 to manager5-worker 198.51.100.23", out)
 
     def test_the_count_and_the_list_agree(self):
         """The To-do said "Point the 3 agents not connected yet" and listed 4: one was already connected."""
@@ -855,13 +856,13 @@ class EachAgentGoesToItsOwn5xManager(unittest.TestCase):
                              "004": {"name": "acme-win-01", "node4": "wazuh-2", "status": "active"},
                              "005": {"name": "acme-p-01", "node4": "wazuh-2", "status": "active"}})
         self.assertIn("Point the 3 agents not connected yet to their Wazuh 5.0.0 manager: 002 to manager5-master 198.51.100.18; "
-                      "003, 004 to manager5-worker 198.51.100.21, then run:", out)
+                      "003, 004 to manager5-worker 198.51.100.23, then run:", out)
         self.assertNotIn("005", out)
 
     def test_an_older_file_says_which_manager_took_which_place(self):
         rp = helpers.load(os.path.join(helpers.SRC, "report.py"), "report_b15b", extra_path=helpers.SRC)
         out = self.todo(rp, {"002": {"name": "acme-m-01"}, "003": {"name": "acme-w-01"}})
-        self.assertIn("wazuh-1's agents to manager5-master 198.51.100.18; wazuh-2's agents to manager5-worker 198.51.100.21", out)
+        self.assertIn("wazuh-1's agents to manager5-master 198.51.100.18; wazuh-2's agents to manager5-worker 198.51.100.23", out)
 
     def test_the_export_reads_each_agents_4x_manager(self):
         t = open(os.path.join(helpers.SRC, "fleet-facts-4x.py")).read()
@@ -871,6 +872,31 @@ class EachAgentGoesToItsOwn5xManager(unittest.TestCase):
     def test_the_upgrade_names_the_agents_own_manager(self):
         t = open(os.path.join(helpers.SRC, "fleet-upgrade.py")).read()
         self.assertIn('fx.get("node5")', t)
+
+
+class TheClusterToDoNamesTheMovedAgents(EachAgentGoesToItsOwn5xManager):
+    """The import's agent line on a cluster said "Point your agents to ..., then run: ... --upgrade-agents", and that
+    command upgraded none of them: an agent re-pointed by IP is upgraded only when named (--agents-moved), as the
+    all-in-one line already says. The command names the agents whose 4.x address is not a Wazuh 5.0.0 manager's."""
+
+    test_each_agent_is_named_with_its_manager = test_the_count_and_the_list_agree = None
+    test_an_older_file_says_which_manager_took_which_place = test_the_export_reads_each_agents_4x_manager = None
+    test_the_upgrade_names_the_agents_own_manager = None
+
+    def test_the_command_names_the_re_pointed_agents(self):
+        rp = helpers.load(os.path.join(helpers.SRC, "report.py"), "report_b37_moved", extra_path=helpers.SRC)
+        out = self.todo(rp, {"002": {"name": "acme-m-01", "node4": "wazuh-1", "dialed": ["198.51.100.25"]},
+                             "003": {"name": "acme-w-01", "node4": "wazuh-2", "dialed": ["198.51.100.20"]},
+                             "004": {"name": "acme-x-01", "node4": "wazuh-2", "dialed": ["198.51.100.23"]},
+                             "005": {"name": "acme-y-01", "node4": "wazuh-2"}})
+        self.assertIn("run: sudo ./wazuh-migrate.sh import --upgrade-agents --agents-moved 002,003", out)
+        self.assertEqual(out.count("--agents-moved"), 1, out)
+
+    def test_agents_already_on_a_5x_address_need_no_name(self):
+        rp = helpers.load(os.path.join(helpers.SRC, "report.py"), "report_b37_moved2", extra_path=helpers.SRC)
+        out = self.todo(rp, {"004": {"name": "acme-x-01", "node4": "wazuh-2", "dialed": ["198.51.100.23"]}})
+        self.assertTrue(out.endswith("run: sudo ./wazuh-migrate.sh import --upgrade-agents"), out)
+        self.assertNotIn("--agents-moved", out)
 
 if __name__ == "__main__":
     unittest.main()
@@ -919,6 +945,52 @@ seccomp:
 """
 
 
+# /etc/filebeat/filebeat.yml as the 4.x installation assistant (4.14) writes it on a manager of a distributed deployment:
+# its filebeat_distributed.yml template, then the indexers it was given, added at the end
+ASSISTANT_DISTRIBUTED_FILEBEAT_4X = """# Wazuh - Filebeat configuration file
+output.elasticsearch:
+  protocol: https
+  username: ${username}
+  password: ${password}
+  ssl.certificate_authorities:
+    - /etc/filebeat/certs/root-ca.pem
+  ssl.certificate: "/etc/filebeat/certs/wazuh-1.pem"
+  ssl.key: "/etc/filebeat/certs/wazuh-1-key.pem"
+setup.template.json.enabled: true
+setup.template.json.path: '/etc/filebeat/wazuh-template.json'
+setup.template.json.name: 'wazuh'
+setup.ilm.overwrite: true
+setup.ilm.enabled: false
+
+filebeat.modules:
+  - module: wazuh
+    alerts:
+      enabled: true
+    archives:
+      enabled: false
+
+logging.level: info
+logging.to_files: true
+logging.files:
+  path: /var/log/filebeat
+  name: filebeat
+  keepfiles: 7
+  permissions: 0644
+
+logging.metrics.enabled: false
+
+seccomp:
+  default_action: allow
+  syscalls:
+  - action: allow
+    names:
+    - rseq
+
+output.elasticsearch.hosts:
+  - 192.0.2.18:9200
+"""
+
+
 class FilebeatHostsAreTheIndexerListOnly(unittest.TestCase):
     """The export took every "- item" line after `hosts:` to the end of the file: on the Filebeat settings Ansible writes,
     the indexers became "192.0.2.21, /etc/pki/filebeat/root-ca.pem, action:, rseq" and the export stopped on a node
@@ -943,6 +1015,27 @@ class FilebeatHostsAreTheIndexerListOnly(unittest.TestCase):
                 ('output.elasticsearch:\n  hosts: 192.0.2.21:9200\n', ["192.0.2.21"]),
                 ('filebeat.modules:\n  - module: wazuh\noutput.logstash:\n  hosts:\n    - 192.0.2.99\n', [])):
             self.assertEqual(self.hosts(text), want, text)
+
+    def test_the_assistant_file_names_its_indexers_after_a_block_without_hosts(self):
+        """A 4.x cluster made with the installation assistant: its filebeat.yml has an `output.elasticsearch:` block
+        without hosts on line 2 and `output.elasticsearch.hosts:` added at the end (line 40). The export read the block,
+        found no hosts and stopped there: "filebeat.yml names no indexer"."""
+        self.assertEqual(ASSISTANT_DISTRIBUTED_FILEBEAT_4X.splitlines()[1], "output.elasticsearch:")
+        self.assertEqual(ASSISTANT_DISTRIBUTED_FILEBEAT_4X.splitlines()[39], "output.elasticsearch.hosts:")
+        self.assertEqual(self.hosts(ASSISTANT_DISTRIBUTED_FILEBEAT_4X), ["192.0.2.18"])
+        self.assertEqual(self.hosts(ASSISTANT_DISTRIBUTED_FILEBEAT_4X + "  - 192.0.2.19:9200\n  - 192.0.2.20:9200\n"),
+                         ["192.0.2.18", "192.0.2.19", "192.0.2.20"])
+
+    def test_the_other_shapes_of_the_assistant_and_the_step_by_step_guide(self):
+        # the all-in-one (dotted key first, then the block) and the guide's step-by-step template (hosts in the block)
+        aio = ("# Wazuh - Filebeat configuration file\noutput.elasticsearch.hosts:\n        - 127.0.0.1:9200\n"
+               "#        - <elasticsearch_ip_node_2>:9200\n\noutput.elasticsearch:\n  protocol: https\n  username: ${username}\n")
+        self.assertEqual(self.hosts(aio), ["127.0.0.1"])
+        step = ASSISTANT_DISTRIBUTED_FILEBEAT_4X.split("output.elasticsearch.hosts:")[0].replace(
+            "output.elasticsearch:\n", 'output.elasticsearch:\n  hosts: ["192.0.2.21:9200"]\n', 1)
+        self.assertEqual(self.hosts(step), ["192.0.2.21"])
+        # the dotted key wins over a block's hosts, wherever it is
+        self.assertEqual(self.hosts(step + "output.elasticsearch.hosts:\n  - 192.0.2.22:9200\n"), ["192.0.2.22"])
 
     def test_the_admin_password_is_read_only_when_filebeat_sends_as_admin(self):
         with tempfile.TemporaryDirectory() as t:
@@ -1279,3 +1372,294 @@ class TheEnrollmentLineNamesItsManagers(_C):
             self.assertNotIn("master-4 let new agents", text)
             self.assertNotIn("Wazuh 4.x let new agents enroll", text)
         self.assertEqual(report.count(line), 1)
+
+
+class AWorkersLowerLevelEndsClean(_C):
+    """E38, as the lab ran it: the worker alerts from level 1, the master from 3, and the master's ossec.conf holds the
+    cluster key and an integration's hook_url. The import ended with exit 1 ("a copy of a secret was found"): the
+    ruleset tool's copy of the 4.x etc folder kept them. It now ends with exit 0 and no secret left."""
+    HOOK = "https://hooks.example.com/services/e38hooksecretvalue"
+
+    def test_exit_0_and_no_secret_left(self):
+        add = "\n<ossec_config>\n  <alerts>\n    <log_alert_level>%d</log_alert_level>\n  </alerts>\n%s</ossec_config>\n"
+        m = os.path.join(self.lab.v4root, "var/ossec/etc/ossec.conf")
+        open(m, "a").write(add % (3, "  <integration>\n    <name>slack</name>\n    <hook_url>%s</hook_url>\n    <alert_format>json</alert_format>\n"
+                                     "  </integration>\n" % self.HOOK))
+        w = os.path.join(self.lab.node_root("4", "worker-4"), "var/ossec/etc/ossec.conf")
+        open(w, "a").write(add % (1, ""))
+        f, _ = self.export()
+        out = self.import_ok(f)
+        self.assertNotIn("a copy of a secret was found", out)
+        home = self.lab.home(self.lab.v5root)
+        self.assertEqual(self.lab.find_secrets(home), [])
+        blob = "".join(open(os.path.join(r, x), errors="replace").read() for r, _, fs in os.walk(home) for x in fs)
+        for v in (self.HOOK, fakecluster.CLUSTER_KEY4):
+            self.assertNotIn(v, blob)
+
+
+class ANodesAnswerIsData(unittest.TestCase):
+    """On a cluster export the master sourced the worker's os-release (a line in it ran as root on the master), copied
+    link members of the worker's answer (a file of the master landed in the export) and ran chmod 600 through a link
+    member of the indexer node's answer. Now only ID and VERSION_ID are read; the node sends files, not links; the
+    master writes only the members it names, each a regular file, and refuses an answer with any other member."""
+
+    def answer(self, members):
+        """a tar as a node sends it: (name, text) for a file, (name, "->target") for a link"""
+        buf = io.BytesIO()
+        with tarfile.open(fileobj=buf, mode="w") as t:
+            for n, c in members:
+                ti = tarfile.TarInfo(n)
+                if c.startswith("->"):
+                    ti.type, ti.linkname = tarfile.SYMTYPE, c[2:]
+                    t.addfile(ti)
+                else:
+                    ti.size = len(c.encode())
+                    t.addfile(ti, io.BytesIO(c.encode()))
+        p = os.path.join(self.sh.tmp, "answer-%d.tar" % len(os.listdir(self.sh.tmp)))
+        open(p, "wb").write(buf.getvalue())
+        return p
+
+    def setUp(self):
+        self.sh = helpers.Shell(os.path.join(SRC, "migrate.sh"), stop_marker="###### main\n")
+        self.addCleanup(self.sh.close)
+        lib = open(self.sh.lib).read()
+        open(self.sh.lib, "w").write("set -- __step\n" + lib)
+        self.outside = os.path.join(self.sh.tmp, "master-only")
+        open(self.outside, "w").write("only root can read this file on the master\n")
+        os.chmod(self.outside, 0o644)
+        self.ran = os.path.join(self.sh.tmp, "ran-on-master")
+
+    def run_(self, code, tar):
+        env = {k: os.path.join(self.sh.tmp, k.lower()) for k in ("STATE", "LOGS", "RESULTS")}
+        env["IDXETC"] = os.path.join(self.sh.tmp, "idxetc")
+        return self.sh.run('mkdir -p "$STATE"; echo 4.14.11 > "$STATE/source.version"; remote() { cat %s; }; %s' % (tar, code), env=env)
+
+    def settings(self, osr, conf="<ossec_config/>\n"):
+        return [("etc/os-release", osr), ("var/ossec/etc/ossec.conf", conf), ("var/ossec/etc/internal_options.conf", "x=1\n"),
+                ("var/ossec/etc/stray.conf", "not asked for\n")]
+
+    def bundle(self, *p):
+        return os.path.join(self.sh.bundle, "nodes", "w1", "v4", "config", *p)
+
+    def test_the_worker_os_release_is_never_run(self):
+        osr = 'ID=ubuntu\nVERSION_ID="24.04"\nid > %s\nHERE=/nonexistent\no=/nonexistent\n' % self.ran
+        rc, out = self.run_("ex_node_settings w1 192.0.2.2; echo rc=$?", self.answer(self.settings(osr)))
+        self.assertIn("rc=0", out)
+        self.assertFalse(os.path.exists(self.ran), out)
+        self.assertIn("stock-4.14.11-ubuntu24", out)          # the same reference as a plain os-release gives
+        self.assertTrue(os.path.isfile(self.bundle("ossec.conf")), out)
+        self.assertFalse(os.path.exists(self.bundle("stray.conf")))
+        rc, plain = self.run_("ex_node_settings w1 192.0.2.2", self.answer(self.settings('ID=ubuntu\nVERSION_ID="24.04"\n')))
+        self.assertEqual(re.findall(r"stock reference: [^\n]*", out), re.findall(r"stock reference: [^\n]*", plain))
+
+    def test_a_link_in_the_worker_answer_is_refused(self):
+        m = self.settings('ID=ubuntu\nVERSION_ID="24.04"\n', conf="->" + self.outside)
+        rc, out = self.run_("ex_node_settings w1 192.0.2.2; echo rc=$?", self.answer(m))
+        self.assertIn("rc=1", out)
+        self.assertIn("w1: its settings could not be read over SSH", out)
+        self.assertIn("var/ossec/etc/ossec.conf is not a regular file (a link)", out)
+        self.assertFalse(os.path.exists(self.bundle("ossec.conf")))
+        for r, _, fs in os.walk(self.sh.tmp):
+            for f in fs:
+                if f != "master-only" and not f.endswith(".tar") and os.path.isfile(os.path.join(r, f)):
+                    self.assertNotIn("only root can read", open(os.path.join(r, f), errors="replace").read(), os.path.join(r, f))
+
+    def test_a_link_in_the_indexer_answer_changes_no_mode(self):
+        m = [("certs/root-ca.pem", "ca\n"), ("certs/admin.pem", "->" + self.outside), ("certs/admin-key.pem", "key\n")]
+        rc, out = self.run_('V4_INSTALL_FILES_TAR=/nonexistent IDX_HOST=192.0.2.3; ex_idx_certs; echo rc=$?', self.answer(m))
+        self.assertIn("rc=1", out)
+        self.assertEqual(os.stat(self.outside).st_mode & 0o777, 0o644)
+        m = [("certs/root-ca.pem", "ca\n"), ("certs/admin.pem", "cert\n"), ("certs/admin-key.pem", "key\n")]
+        rc, out = self.run_('V4_INSTALL_FILES_TAR=/nonexistent IDX_HOST=192.0.2.3; ex_idx_certs; echo rc=$?', self.answer(m))
+        self.assertIn("rc=0", out)
+        c = os.path.join(self.sh.tmp, "idxetc", "certs")
+        self.assertEqual(sorted(os.listdir(c)), ["admin-key.pem", "admin.pem", "root-ca.pem"])
+        self.assertEqual({os.stat(os.path.join(c, f)).st_mode & 0o777 for f in os.listdir(c)}, {0o600})
+
+    def test_the_import_takes_only_the_named_files(self):
+        body = open(os.path.join(SRC, "migrate.sh")).read()
+        self.assertNotRegex(body, r"remote [^\n]*\| *tar -x")
+        self.assertNotIn('. "${MIG_OS_RELEASE', body)
+        r = open(os.path.join(SRC, "cluster", "remote.sh")).read()
+        self.assertEqual(r.count("-hcf -"), 2)
+
+    def test_the_master_own_os_release_link(self):
+        """guard: /etc/os-release is usually a link to ../usr/lib/os-release; read as data, through the link"""
+        os.makedirs(os.path.join(self.sh.root, "usr", "lib"))
+        os.makedirs(os.path.join(self.sh.root, "etc"), exist_ok=True)
+        open(os.path.join(self.sh.root, "usr", "lib", "os-release"), "w").write('NAME="Ubuntu"\nID=ubuntu\nVERSION_ID="24.04"\n')
+        os.symlink("../usr/lib/os-release", os.path.join(self.sh.root, "etc", "os-release"))
+        rc, out = self.run_('R=%s; settings_stock "$STATE/stock"' % self.sh.root, "/dev/null")
+        self.assertIn("stock-4.14.11-ubuntu24", out)
+
+
+class ANodeNameIsAWordOfTheTool(unittest.TestCase):
+    """A 4.14.0-4.14.5 master takes any worker name, and the export built folder paths from it (nodes/<name>/...): a
+    name such as ".." or "a/../../x" pointed them elsewhere. A name of anything but letters, digits, "_" and "-" is
+    refused before any path is built, the node named."""
+
+    def nodes(self, names):
+        M = helpers.load(os.path.join(SRC, "mig_helper.py"), "b37_helper_nodes", extra_path=SRC)
+        rows = [{"name": n, "type": "master" if i == 0 else "worker", "ip": "192.0.2.%d" % (i + 1), "version": "4.14.5"}
+                for i, n in enumerate(names)]
+        api = types.SimpleNamespace(get=lambda path: rows)
+        d = tempfile.mkdtemp(prefix="b37-nodes-")
+        self.addCleanup(shutil.rmtree, d, True)
+        out, buf = os.path.join(d, "managers.json"), io.StringIO()
+        with unittest.mock.patch.dict(os.environ, {"V4_API_PASSWORD": "x"}), unittest.mock.patch.object(M, "Api", lambda *a, **k: api), \
+                contextlib.redirect_stdout(buf):
+            rc = M.cluster_nodes("4", out)
+        return rc, buf.getvalue(), out
+
+    def test_a_name_with_other_characters_is_refused(self):
+        for bad in ("..", ".", "w1/../../tmp/x", "w 1", "w1\nREFUSED", ""):
+            rc, out, f = self.nodes(["master-1", bad])
+            self.assertEqual(rc, 2, (bad, out))
+            self.assertRegex(out, r"^REFUSED: the worker node .* \(192\.0\.2\.2\) has a name with characters other than", bad)
+            self.assertEqual(out.count("\n"), 1, out)
+            self.assertFalse(os.path.exists(f))
+
+    def test_ordinary_names_pass(self):
+        rc, out, f = self.nodes(["master-1", "worker_01", "W2"])
+        self.assertEqual(rc, 0, out)
+        self.assertEqual([n["name"] for n in json.load(open(f))], ["master-1", "W2", "worker_01"])
+
+    def test_the_refusal_reaches_the_screen(self):
+        body = open(os.path.join(SRC, "migrate.sh")).read()
+        self.assertIn("""grep -q '^REFUSED: ' "$WORK_DIR/cluster-nodes.txt" || { say "Not started: """, body)
+        self.assertIn("""grep -q '^REFUSED: ' "$IMPORT_HOME/cluster-nodes.txt" || { say "Not started: """, body)
+
+
+class TheIndexerNodeGetsNoPasswordUnchecked(unittest.TestCase):
+    """On a cluster export with no CA file in place yet, idx4 sent the indexer's admin password with curl -k to the
+    indexer node. With IDX_HOST set, every request goes through the helper, which picks the CA or refuses first."""
+
+    def run_idx4(self, code, ca=""):
+        sh = helpers.Shell(os.path.join(SRC, "migrate.sh"), stop_marker="###### main\n")
+        self.addCleanup(sh.close)
+        lib = open(sh.lib).read()
+        open(sh.lib, "w").write("set -- __step\n" + lib)
+        sh.stub("curl", 'echo CURL-RAN')
+        helper = os.path.join(sh.bin, "helper")
+        open(helper, "w").write("import os, sys\nprint('helper', ' '.join(sys.argv[1:]), os.environ.get('MIG_IDX_URL'))\n")
+        rc, out = sh.run('HELPER=%s; %s' % (helper, code),
+                         env={"IDX_HOST": "192.0.2.21", "MIG_REMOTE_CA": ca, "V4_INDEXER_ADMIN_PASSWORD": "fake-v4-admin-password",
+                              "STATE": os.path.join(sh.tmp, "s"), "LOGS": os.path.join(sh.tmp, "l"), "RESULTS": os.path.join(sh.tmp, "r")})
+        return rc, out, sh.called()
+
+    def test_every_get_goes_through_the_checked_helper(self):
+        for ca in ("", "/nonexistent/root-ca.pem"):
+            rc, out, calls = self.run_idx4('idx4 GET "/_cluster/health"; idx_status idx4 "wazuh-alerts-4.x-*"', ca)
+            self.assertNotIn("CURL-RAN", out)
+            self.assertEqual([c for c in calls if c.startswith("curl")], [])
+            self.assertIn("helper idx4-get /_cluster/health https://192.0.2.21:9200", out)
+
+    def test_anything_else_is_refused_not_sent(self):
+        rc, out, calls = self.run_idx4('idx4 POST "/_search" -d "{}"; echo "rc=$?"')
+        self.assertIn("rc=1", out)
+        self.assertEqual([c for c in calls if c.startswith("curl")], [])
+
+    def test_this_hosts_indexer_still_uses_curl(self):
+        """guard: an all-in-one (no IDX_HOST) keeps its local call"""
+        rc, out, calls = self.run_idx4('IDX_HOST=""; idx4 GET "/_cluster/health"')
+        self.assertIn("CURL-RAN", out)
+
+
+class ThisHostIsDecidedFromTheTextAlone(unittest.TestCase):
+    """is_local took any name starting with "127." as this host (127.attacker.invalid), and looked other names up in DNS:
+    such a host got the unchecked TLS context and the admin password. Now: "localhost", a loopback IP literal, or an IP
+    literal this host binds to; a name is another host, and nothing is looked up."""
+
+    def test_no_name_is_looked_up_and_a_127_name_is_another_host(self):
+        M = helpers.load(os.path.join(SRC, "mig_helper.py"), "b37_helper_local", extra_path=SRC)
+
+        def no_lookup(*a, **k):
+            raise AssertionError("a name lookup: %r" % (a,))
+        with unittest.mock.patch.object(M.socket, "getaddrinfo", no_lookup):
+            for h in ("", "localhost", "127.0.0.1", "127.9.9.9", "::1", "[::1]"):
+                self.assertTrue(M.is_local(h), h)
+            for h in ("127.attacker.invalid", "127.0.0.1.nip.io", "localhost.example", "manager", "192.0.2.77", "[192.0.2.77]"):
+                self.assertFalse(M.is_local(h), h)
+            M.REMOTE_CAS = ()
+            with unittest.mock.patch.dict(os.environ, {"MIG_REMOTE_CA": "", "MIG_IDX_CAFILE": "", "IDX5_CA": ""}):
+                with self.assertRaises(SystemExit):
+                    M.ctx_for("https://127.attacker.invalid:9200")
+
+
+class HostKeysAreCheckedNeverAccepted(_C):
+    """The tool reached every node with StrictHostKeyChecking=accept-new: a machine answering for a node's address at the
+    first contact was trusted, and its key recorded. Now only a key root has recorded for that address and port is
+    taken: an unknown key stops the run before anything is stopped or copied, naming each node with the one command that
+    records its key after the person checks it; a changed key is refused, and no key is ever added or replaced."""
+
+    def kh(self, root):
+        return open(os.path.join(root, "root", ".ssh", "known_hosts")).read()
+
+    def asked(self):
+        rc, out = self.lab.export("--passphrase-file", self.pf)
+        self.assertEqual(rc, 3, out)
+        self.lab.ssh_answer(self.lab.v4root)
+
+    def test_an_unknown_key_is_refused_with_the_command_to_record_it(self):
+        self.lab.known_hosts(self.lab.v4root, skip=("worker-4", "idx-4b"))
+        before = self.kh(self.lab.v4root)
+        self.asked()
+        rc, out = self.lab.export("--passphrase-file", self.pf)
+        self.assertEqual(rc, 2, out)
+        self.assertIn("Not started: root on this machine has no SSH host key recorded for worker-4 (192.0.2.11), "
+                      "idx-4b (192.0.2.22), so the tool does not connect to them. Nothing was copied.", out)
+        for a in ("192.0.2.11", "192.0.2.22"):
+            self.assertIn("sudo ssh -p 22 -i %s root@%s true" % (self.lab.key, a), out)
+        self.assertNotIn("root@192.0.2.21 true", out)
+        self.assertIn("check the fingerprint it shows against `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` on that "
+                      "node, answer yes, then run the same command again.", out)
+        self.assertEqual(self.kh(self.lab.v4root), before)            # nothing recorded by the tool
+        self.assertNotIn("systemctl stop", open(os.path.join(self.lab.v4root, "fake", "calls.log")).read())
+        self.assertNotIn("<remote.sh>", self.lab.ssh_calls())        # only the "true" tries reached any node
+        self.assertEqual([x for x in os.listdir(os.path.join(self.lab.v4root, "root")) if x.endswith((".gpg", ".part"))], [])
+        # recorded (as the one-time command does after the check), the same command goes on
+        self.lab.known_hosts(self.lab.v4root)
+        rc, out = self.lab.export("--passphrase-file", self.pf)
+        self.assertEqual(rc, 0, out)
+
+    def test_a_known_key_works_and_every_call_checks_it(self):
+        f, _ = self.export()
+        self.assertTrue(f)
+        t = open(os.path.join(SRC, "migrate.sh")).read()
+        self.assertIn("-o StrictHostKeyChecking=yes -o UpdateHostKeys=no", t)
+        self.assertNotIn("accept-new", t)
+        self.assertEqual(len(re.findall(r'"\$MIG_SSH"', t)), 1)       # every SSH call goes through rsh()
+
+    def test_a_changed_key_is_refused_and_left_as_recorded(self):
+        self.lab.known_hosts(self.lab.v4root, keys={"idx-4a": "AAAAC3other-key"})
+        before = self.kh(self.lab.v4root)
+        self.asked()
+        rc, out = self.lab.export("--passphrase-file", self.pf)
+        self.assertEqual(rc, 2, out)
+        self.assertIn("Not started: the SSH host key of idx-4a (192.0.2.21) changed: it is not the key root recorded for that "
+                      "address. Nothing was copied. The tool never replaces a recorded key", out)
+        self.assertIn("sudo ssh-keygen -R ADDRESS", out)
+        self.assertNotIn("asked again", out)
+        self.assertEqual(self.kh(self.lab.v4root), before)
+        self.assertNotIn("systemctl stop", open(os.path.join(self.lab.v4root, "fake", "calls.log")).read())
+
+    def test_the_import_checks_the_5x_nodes_keys_too(self):
+        f, _ = self.export()
+        self.lab.known_hosts(self.lab.v5root, skip=("worker-5",))
+        rc, out = self.lab.import_(f, "--passphrase-file", self.pf)
+        self.assertEqual(rc, 3, out)
+        answer_all(self.lab)
+        rc, out = self.lab.import_(f, "--passphrase-file", self.pf)
+        self.assertEqual(rc, 2, out)
+        self.assertIn("Not started: root on this machine has no SSH host key recorded for worker-5 (198.51.100.11), so the tool "
+                      "does not connect to it. Nothing was loaded.", out)
+        self.assertIn("sudo ssh -p 22 -i %s root@198.51.100.11 true" % self.lab.key, out)
+        self.assertNotIn("agents", self.v5())
+
+    def test_the_guide_says_how_to_record_and_check_a_key(self):
+        from cases import guide
+        g = guide("clusterized")
+        self.assertIn("sudo ssh -p PORT -i KEY USER@ADDRESS true", g)
+        self.assertIn("ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub", g)
+        self.assertIn("record each node's host key there; do the same on the Wazuh 5.0.0 master", g)
+        self.assertIn("It never records, removes or replaces a key itself.", g)

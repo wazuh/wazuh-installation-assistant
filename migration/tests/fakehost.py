@@ -421,7 +421,7 @@ elif cmd == "run":
         if str(reg[i][2]).startswith("5"):       # E20: on 5.x already (upgraded by hand): as the real preflight, never asked
             st["agents"][i] = {"name": reg[i][0], "state": "already-target"}
         elif i in names:                          # E20: an agent that uses a name the 5.x certificate lacks (the real words)
-            st["agents"][i] = {"name": reg[i][0], "state": "skipped", "reason": "change its manager address to 198.51.100.25 and "
+            st["agents"][i] = {"name": reg[i][0], "state": "skipped", "reason": "change its manager address to 198.51.100.28 and "
                                "run again with --agents-moved %s (%s is not in the certificate)" % (i, names[i])}
         elif i in os.environ.get("FAKE_NEVER", "").split():     # E15: registered on 4.x, never connected
             st["agents"][i] = {"name": reg[i][0], "state": "skipped", "reason": "no version on record (the agent never reported to this manager); nothing to upgrade from"}
@@ -446,7 +446,7 @@ elif cmd == "run":
 elif cmd == "trust-audit":       # as the real one: every agent Wazuh 5.0.0 lists on 5.x (E20: one upgraded by hand too)
     for i in sorted(reg):
         if str(reg[i][2]).startswith("5") and i in w["v5"].get("connected", []):
-            print("%s %s 5.0.0 trust verification_mode=full" % (i, reg[i][0]))
+            print("%s %s 5.0.0 trust verification_mode=full, CA set, dials manager" % (i, reg[i][0]))
     if many:
         never_lines("trust audit: the agents that never connected", ["%s never-%s None never_connected 4.x agent: verifies nothing by design" % (i, i) for i in many])
 ''',

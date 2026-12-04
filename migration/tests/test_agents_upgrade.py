@@ -139,7 +139,12 @@ class Agent000(_ScreensLab):
         self.assertIn("Wazuh 5.0.0 does not watch its own machine as 4.x did (agent 000). To keep watching it, install a Wazuh agent on it.", out)
         rep = open(self.home5("report.md")).read()
         self.assertIn("## Wazuh 4.x watched its own machine (agent 000)", rep)
-        self.assertIn("<command>df -P</command>", rep)               # the fixture's own localfile, not in the 4.x package's
+        # the fixture's own localfile, not in the 4.x package's: listed, its command line not written (it can hold a
+        # password), in both copies of the report
+        self.assertRegex(rep, r"<command>COPY FROM \S+ /var/ossec/etc/ossec\.conf: /ossec_config\[\d+\]/localfile\[\d+\]/command</command>")
+        sec5 = open(self.home5(os.path.join("reports", "import-section.md"))).read()
+        for t in (rep, sec5):
+            self.assertNotIn("df -P", t)
         sec = rep.split("## Wazuh 4.x watched its own machine (agent 000)")[1].split("\n## ")[0]
         self.assertNotIn("<location>/var/ossec/logs/active-responses.log</location>", sec)   # one the package sets
 
@@ -161,8 +166,8 @@ class HandUpgradeAndWaitCounts(unittest.TestCase):
     def test_an_agent_upgraded_by_hand_shows_what_it_dials_now(self):
         FU = helpers.load(os.path.join(SRC, "fleet-upgrade.py"), "b10_fu", extra_path=SRC)
         self.assertEqual(FU.dialed_on_target(["mgr2.acme.lab"], None), ([], ["mgr2.acme.lab"]))
-        self.assertEqual(FU.dialed_on_target(["mgr2.acme.lab"], ["198.51.100.23"]), (["198.51.100.23"], ["mgr2.acme.lab"]))
-        self.assertEqual(FU.dialed_on_target(["198.51.100.23"], ["198.51.100.23"]), (["198.51.100.23"], None))
+        self.assertEqual(FU.dialed_on_target(["mgr2.acme.lab"], ["198.51.100.26"]), (["198.51.100.26"], ["mgr2.acme.lab"]))
+        self.assertEqual(FU.dialed_on_target(["198.51.100.26"], ["198.51.100.26"]), (["198.51.100.26"], None))
         st = {"agents": {"004": {"name": "acme-w-02", "state": "already-target", "dialed": ["mgr2.acme.lab"], "step": 0,
                                  "requests": [], "evidence": {}}}, "events": []}
         plan = {"target": "v5.0.0", "poll_interval": 900, "task_ttl": 3600,
@@ -407,7 +412,7 @@ class ReportJsonRefreshed(unittest.TestCase):
         rj, tr = os.path.join(d, "report.json"), os.path.join(d, "trust-audit.txt")
         json.dump({"agents": {"002": {"name": "acme-m-01", "state": "upgraded", "dialed": ["198.51.100.17"]},
                               "003": {"name": "acme-w-01", "state": "skipped", "dialed": ["mgr2.acme.lab"]}}, "totals": {}}, open(rj, "w"))
-        open(tr, "w").write("002 acme-m-01              v5.0.0    active        verification_mode=full, CA /var/ossec/etc/certs/root-ca.pem, "
+        open(tr, "w").write("002 acme-m-01              v5.0.0    active        verification_mode=full, CA set, "
                             "dials 198.51.100.16\n003 acme-w-01              v4.14.11  active        4.x agent: verifies nothing by design "
                             "(legacy channel)\n0 agent(s) on Wazuh 5.0.0 accept any manager certificate\n")
         R.cmd_fleet_refresh(rj, tr)
@@ -592,7 +597,7 @@ class AgentAddresses(unittest.TestCase):
     of another host was moved: requested with no option. One that dials a name pointed to 5.x keeps dialling it: the
     certificate must carry it, said in plain words, and --agents-moved is not offered as the way for that."""
 
-    def preflight(self, dialed, status="active", allow=False, local="198.51.100.7", moved=None):
+    def preflight(self, dialed, status="active", allow=False, local="198.51.100.7", moved=None, old=None):
         mf = {"version": "v5.0.0", "nodes": {"node01": {
             "type": "master", "ip": "198.51.100.7", "poll_interval": 900, "task_manager": {},
             "remote": {"legacy": {"enabled": True}, "https": {"bind_addr": "0.0.0.0", "port": 1517, "verification_mode": "none"}},
@@ -605,7 +610,7 @@ class AgentAddresses(unittest.TestCase):
         a = types.SimpleNamespace(target="v5.0.0", poll_interval=None, wpk_repo="repo", step_wpk_repo=None, agents=None, groups=None,
                                   package_type=None, step_version=None, include_stale=False, include_disconnected=status != "active",
                                   allow_cert_mismatch=allow, listener_host="h", api="https://localhost:55000", canary_key="platform",
-                                  batch_size=50, macos_anchor_placed=False, node_address=None, moved=moved)
+                                  batch_size=50, macos_anchor_placed=False, node_address=None, moved=moved, old_managers=set(old or ()))
         with mock.patch.dict(os.environ, {"FLEET_LOCAL_ADDRESSES": local}), \
                 mock.patch.object(FU_4, "manager_facts", lambda api: mf), mock.patch.object(FU_4, "fleet", lambda api, *x: agents), \
                 mock.patch.object(FU_4, "repo_has", lambda *x, **k: (True, "")), mock.patch.object(FU_4, "probe_listener", lambda *x: (True, "ok", "TLSv1.3")), \
@@ -617,8 +622,8 @@ class AgentAddresses(unittest.TestCase):
         reaches it too, and a Windows agent then upgraded and was cut off. It is asked only when named (--agents-moved),
         and the line says what to do in plain words."""
         e = self.preflight("203.0.113.40")
-        self.assertEqual(e["skip"], FU_4.CERT_WORDS % ("203.0.113.40", "203.0.113.40", "003"))
-        self.assertIn('add 203.0.113.40 to the certificate (migration guide, "The address your agents dial is not in the '
+        self.assertEqual(e["skip"], FU_4.CERT_WORDS % ("203.0.113.40", "198.51.100.7", "003", "203.0.113.40"))
+        self.assertIn('add it to the certificate instead (migration guide, "The address your agents dial is not in the '
                       'certificate"), then run again', e["skip"])
         e = self.preflight("203.0.113.40", moved="003")
         self.assertIsNone(e["skip"])
@@ -636,9 +641,10 @@ class AgentAddresses(unittest.TestCase):
         self.assertNotIn("aborts", " ".join(e["warn"]))
 
     def test_the_to_do_line_ends_with_the_command(self):
-        t = REPORT.todo_agent("003", "ag2", FU_4.CERT_WORDS % ("203.0.113.40", "203.0.113.40", "003"), "./wazuh-migrate.sh")
-        self.assertTrue(t.startswith("003 (ag2): it reaches the manager at 203.0.113.40, which the Wazuh 5.0.0 certificate"), t)
-        self.assertTrue(t.endswith("run: sudo ./wazuh-migrate.sh import --upgrade-agents --agents-moved 003"), t)
+        t = REPORT.todo_agent("003", "ag2", FU_4.CERT_WORDS % ("203.0.113.40", "198.51.100.7", "003", "203.0.113.40"), "./wazuh-migrate.sh")
+        self.assertTrue(t.startswith("003 (ag2): on Wazuh 4.x it reached the manager at 203.0.113.40, which the Wazuh 5.0.0 certificate"), t)
+        self.assertIn("change its manager address to 198.51.100.7 (if you have not already), then run: "
+                      "sudo ./wazuh-migrate.sh import --upgrade-agents --agents-moved 003;", t)
 
     def test_a_name_pointed_to_5x_must_be_in_the_certificate_and_says_how(self):
         e = self.preflight("mgr2.acme.example")
@@ -908,9 +914,9 @@ class AgentsOnAName(unittest.TestCase):
 
     def preflight(self, dials_now, allow=False):
         mf = {"version": "v5.0.0", "nodes": {"node01": {
-            "type": "master", "ip": "198.51.100.22", "poll_interval": 900, "task_manager": {},
+            "type": "master", "ip": "198.51.100.24", "poll_interval": 900, "task_manager": {},
             "remote": {"legacy": {"enabled": True}, "https": {"bind_addr": "0.0.0.0", "port": 1517, "verification_mode": "none"}},
-            "tls": {"available": True, "listener": {"sans": ["127.0.0.1", "198.51.100.22", "::1", "ip-198-51-100-22", "localhost"],
+            "tls": {"available": True, "listener": {"sans": ["127.0.0.1", "198.51.100.24", "::1", "ip-198-51-100-24", "localhost"],
                                                     "seconds_until_expiry": 10 ** 9},
                     "ca_bundle": {"chain_valid": True, "matches_active_leaf": True}}}}}
         ka = time.strftime("%Y-%m-%dT%H:%M:%S+00:00", time.gmtime())
@@ -925,7 +931,7 @@ class AgentsOnAName(unittest.TestCase):
         class Api:   # As the real 5.x, GET /agents/{id}/config/... answers 404 (dials_now is not used)
             def call(self, method, path, *x, **k):
                 return 404, {"title": "Not Found", "detail": "404: Not Found"}
-        with mock.patch.dict(os.environ, {"FLEET_LOCAL_ADDRESSES": "198.51.100.22"}), \
+        with mock.patch.dict(os.environ, {"FLEET_LOCAL_ADDRESSES": "198.51.100.24"}), \
                 mock.patch.object(FU_5, "manager_facts", lambda api: mf), mock.patch.object(FU_5, "fleet", lambda api, *x: agents), \
                 mock.patch.object(FU_5, "repo_has", lambda *x, **k: (True, "")), mock.patch.object(FU_5, "probe_listener", lambda *x: (True, "ok", "TLSv1.3")), \
                 mock.patch.object(FU_5, "socket", types.SimpleNamespace(getaddrinfo=lambda *x: [], create_connection=None, gethostname=lambda: "n")):
@@ -933,7 +939,7 @@ class AgentsOnAName(unittest.TestCase):
 
     def test_the_line_leads_with_the_address_change_and_names_no_loopback(self):
         e = self.preflight(None)
-        self.assertIn("change its manager address to 198.51.100.22", e["skip"])     # the plain words
+        self.assertIn("change its manager address to 198.51.100.24", e["skip"])     # the plain words
         self.assertIn("--agents-moved", e["skip"])
         for x in ("127.0.0.1", "::1", "localhost", "add the name to"):
             self.assertNotIn(x, e["skip"])
@@ -1693,6 +1699,84 @@ class AgentConfPythonAndShell(unittest.TestCase):
             shutil.rmtree(d, ignore_errors=True)
 
 
+class BackupsAreNewRootOnlyFiles(unittest.TestCase):
+    """The import's backup of authd.pass / rbac.db and the agent helper's backup of ossec.conf were made with the live
+    file's mode (shutil.copy2, cp -p: a set-user-ID bit the service account set came along), and the agent helper wrote
+    through a fixed temporary name (ossec.conf.5x.tmp), which a link put there in advance redirected. Now: a new file of
+    its own name, mode 0600, never through a link; the converted file keeps its owner and permission bits only."""
+
+    def setUp(self):
+        self.d = tempfile.mkdtemp(prefix="b37-backup-")
+        self.addCleanup(shutil.rmtree, self.d, True)
+
+    def conf(self, home):
+        os.makedirs(os.path.join(home, "etc"), exist_ok=True)
+        p = os.path.join(home, "etc", "ossec.conf")
+        open(p, "w").write(SAMPLE)
+        os.chmod(p, 0o4664)
+        return p
+
+    def agentd(self, home, rc):
+        os.makedirs(os.path.join(home, "bin"), exist_ok=True)
+        a = os.path.join(home, "bin", "wazuh-agentd")
+        open(a, "w").write("#!/bin/sh\necho checked\nexit %d\n" % rc)
+        os.chmod(a, 0o755)
+
+    def backups(self, home):
+        return [os.path.join(home, "etc", n) for n in os.listdir(os.path.join(home, "etc")) if ".4x-backup-" in n]
+
+    def test_the_import_backup_is_root_only_and_never_through_a_link(self):
+        I = helpers.load(os.path.join(SRC, "identity_stage.py"), "b37_identity_backup", extra_path=SRC)
+        live = os.path.join(self.d, "authd.pass")
+        open(live, "w").write("x")
+        os.chmod(live, 0o4644)
+        elsewhere = os.path.join(self.d, "elsewhere")
+        open(elsewhere, "w").write("keep")
+        os.symlink(elsewhere, live + ".pre-migration")      # put there in advance
+        b = I.root_backup(live, live + ".pre-migration")
+        self.assertNotEqual(b, live + ".pre-migration")
+        self.assertEqual(open(elsewhere).read(), "keep")
+        self.assertEqual((open(b).read(), os.lstat(b).st_mode & 0o7777), ("x", 0o600))
+        self.assertEqual(os.lstat(I.root_backup(live, os.path.join(self.d, "authd.pass.new"))).st_mode & 0o7777, 0o600)
+        src = open(os.path.join(SRC, "identity_stage.py")).read()
+        self.assertNotIn("shutil.copy2(dst, backup)", src)
+
+    def test_the_agent_helper_python(self):
+        home = os.path.join(self.d, "py")
+        p = self.conf(home)
+        elsewhere = os.path.join(self.d, "elsewhere")
+        open(elsewhere, "w").write("keep")
+        os.symlink(elsewhere, p + ".5x.tmp")
+        r = subprocess.run(["python3", os.path.join(SRC, "agent", "agent-conf-5x.py"), "--home", home, "--file", p, "--assume-5x"],
+                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        self.assertEqual(r.returncode, 0, r.stdout)
+        self.assertEqual(open(elsewhere).read(), "keep")
+        self.assertNotIn("<client>", open(p).read())
+        self.assertEqual(os.stat(p).st_mode & 0o7777, 0o664)
+        [b] = self.backups(home)
+        self.assertEqual((open(b).read(), os.stat(b).st_mode & 0o7777), (SAMPLE, 0o600))
+        # a failed check puts the old text back, with the file's own permission bits, not the backup's
+        home = os.path.join(self.d, "py2")
+        p = self.conf(home)
+        self.agentd(home, 1)
+        r = subprocess.run(["python3", os.path.join(SRC, "agent", "agent-conf-5x.py"), "--home", home, "--file", p, "--assume-5x"],
+                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        self.assertEqual(r.returncode, 3, r.stdout)
+        self.assertEqual((open(p).read(), os.stat(p).st_mode & 0o7777), (SAMPLE, 0o664))
+        self.assertEqual([n for n in os.listdir(os.path.join(home, "etc")) if ".5x.tmp" in n], [])
+
+    def test_the_agent_helper_shell(self):
+        home = os.path.join(self.d, "sh")
+        p = self.conf(home)
+        self.agentd(home, 1)
+        r = subprocess.run(["sh", os.path.join(SRC, "agent", "agent-conf-5x.sh"), "--home", home, "--file", p, "--assume-5x"],
+                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        self.assertEqual(r.returncode, 3, r.stdout)
+        self.assertEqual((open(p).read(), os.stat(p).st_mode & 0o777), (SAMPLE, 0o664))   # written into its own inode
+        [b] = self.backups(home)
+        self.assertEqual((open(b).read(), os.stat(b).st_mode & 0o7777), (SAMPLE, 0o600))
+
+
 class ADisconnectedAgentsLineIsPlain(_ScreensLab):
     """A disconnected agent's "To do later" line gave the planner's own words ("agent is disconnected: a task waits at most
     task_ttl (3600s) and then expires; re-run when it is back") and no command; the report's line had no sudo."""
@@ -2155,3 +2239,259 @@ class NeverConnectedLinesInTheUpgradeTool(unittest.TestCase):
         """guard: the tool run by hand"""
         out = self.run_(lambda: FU.print_preflight(self.plan()), None)
         self.assertGreater(len(out), self.N)
+
+
+class TheAgentsAddressesAreCheckedWhereTheyEnter(unittest.TestCase):
+    """A manager address from the export file's facts, or one an agent reports for itself (its indexed configuration,
+    its <client> answer), went unchecked into the "To do later" line, where the tool turned part of it into a command
+    (`... --agents-moved 001;<commands> #`), and into name lookups and the trust audit. One check where each source
+    enters: an IP address or a host name, else left out, the agent named and not the value."""
+    BAD = "mgr4 and run again with --agents-moved 001;id #"
+    BREAK = "192.0.2.9\n001 web-01                 Wazuh v5.0.0 active        verification_mode=full, CA /x, dials 192.0.2.10"
+
+    def fu(self):
+        return helpers.load(os.path.join(SRC, "fleet-upgrade.py"), "b37_fleet_upgrade_addr", extra_path=SRC)
+
+    def test_unit_the_one_address_check(self):
+        F = self.fu()
+        for good in ("192.0.2.10", "2001:db8::1", "[2001:db8::1]", "mgr-4_a.example.lab", "manager", "a" * 253):
+            self.assertTrue(F.valid_address(good), good)
+        for bad in (self.BAD, self.BREAK, "a" * 254, "", "-x", "[192.0.2.10]", "[mgr4]", "mgr4;id", "mgr 4", "mgr4\t", None, 7, ["x"]):
+            self.assertFalse(F.valid_address(bad), repr(bad))
+
+    def test_the_carried_facts_are_checked_at_load(self):
+        F = self.fu()
+        facts = {"001": {"name": "web-01", "dialed": [self.BAD, "192.0.2.10"]}, "002": {"name": "db-01", "dialed": [self.BREAK]},
+                 "003": {"name": "ok-01", "dialed": ["[2001:db8::1]", "mgr_4.example"]}, "004;id #": {"dialed": ["192.0.2.4"]}}
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            out = F.checked_facts(json.loads(json.dumps(facts)))
+        self.assertEqual(out["001"]["dialed"], ["192.0.2.10"])
+        self.assertEqual(out["002"]["dialed"], [])                 # no address on record
+        self.assertEqual(out["003"]["dialed"], ["[2001:db8::1]", "mgr_4.example"])
+        self.assertEqual(sorted(out), ["001", "002", "003"])
+        said = buf.getvalue()
+        self.assertIn("agent 001: a manager address in the export file's facts is neither an IP address nor a host name: it is left out", said)
+        self.assertIn("agent 002: ", said)
+        self.assertIn("1 agent entry of the export file's facts has no agent ID: left out", said)
+        self.assertNotIn("id #", said)
+        self.assertNotIn("mgr4", said)
+        self.assertEqual(len(said.splitlines()), 3, said)
+        src = open(os.path.join(SRC, "fleet-upgrade.py")).read()
+        self.assertIn("facts = checked_facts(doc.get(\"agents\", {}))", src)
+
+    def test_an_agents_own_report_is_checked(self):
+        F = self.fu()
+        hits = [{"_source": {"wazuh": {"agent": {"id": "001", "configuration": {"content": {"agent": {"agent": {
+                    "ssl": {"verification_mode": "full", "certificate_authorities": ["/etc/x and run again with --agents-moved 001;id #"]},
+                    "manager": [{"address": "192.0.2.10"}]}}}}}}, "state": {"modified_at": "2026-12-04T00:00:00Z"}}},
+                {"_source": {"wazuh": {"agent": {"id": "002", "configuration": {"content": {"agent": {"agent": {
+                    "ssl": {"verification_mode": "none and run again with --agents-moved 002;id #"},
+                    "manager": [{"address": self.BREAK}, {"address": self.BAD}]}}}}}}}},
+                {"_source": {"wazuh": {"agent": {"id": "003", "configuration": {"content": {"agent": {"agent": {
+                    "ssl": {"verification_mode": "certificate"}, "manager": {"address": "[2001:db8::1]"}}}}}}}}}]
+
+        class Answer(io.BytesIO):
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+        idx = F.Indexer("https://192.0.2.1:9200", "admin", "x", insecure=True)
+        buf = io.StringIO()
+        with mock.patch.object(F.urllib.request, "urlopen", lambda *a, **k: Answer(json.dumps({"hits": {"hits": hits}}).encode())), \
+                contextlib.redirect_stdout(buf):
+            m = idx.tls_modes()
+        self.assertEqual((m["001"]["mode"], m["001"]["ca"], m["001"]["dials"]), ("full", True, ["192.0.2.10"]))
+        self.assertEqual((m["002"]["mode"], m["002"]["ca"], m["002"]["dials"]), ("unknown", False, []))
+        self.assertEqual((m["003"]["mode"], m["003"]["dials"]), ("certificate", ["[2001:db8::1]"]))
+        self.assertEqual(buf.getvalue(), "agent 002: a manager address in its own report (wazuh-agent-config) is neither an IP "
+                                         "address nor a host name: it is left out\n")
+        # the trust audit: one line per agent, nothing of what they reported but the checked addresses
+        agents = [{"id": i, "name": n, "version": "Wazuh v5.0.0", "status": "active"} for i, n in (("001", "web-01"), ("002", "db-01"))]
+        nodes = {"node01": {"ip": "192.0.2.10", "tls": {"listener": {"sans": ["192.0.2.10"]}}}}
+        audit = io.StringIO()
+        with mock.patch.object(F, "INDEXER", types.SimpleNamespace(tls_modes=lambda: m)), \
+                mock.patch.object(F, "manager_facts", lambda api: {"nodes": nodes}), mock.patch.object(F, "fleet", lambda api, *x: agents), \
+                contextlib.redirect_stdout(audit):
+            F.trust_audit(None)
+        a = audit.getvalue()
+        self.assertEqual([l[:4] for l in a.splitlines() if re.match(r"^\d{3,} ", l)], ["001 ", "002 "], a)
+        self.assertIn("verification_mode=full, CA set, dials 192.0.2.10", a)
+        self.assertIn("verification_mode=unknown, CA none, dials ?  <-- a manager address it reports is neither an IP address nor "
+                      "a host name (left out)  <-- reports no verification_mode Wazuh 5.0.0 documents", a)
+        for t in ("--agents-moved", "id #", "/etc/x"):
+            self.assertNotIn(t, a)
+
+    def test_the_address_an_agent_answers_is_checked(self):
+        F = self.fu()
+        api = types.SimpleNamespace(call=lambda *a, **k: (200, {"data": {"affected_items": [{"client": {"server": [
+            {"address": self.BAD}, {"address": "mgr5.example"}]}}]}}))
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            self.assertEqual(F.dials_now(api, "004"), ["mgr5.example"])
+        self.assertIn("agent 004: a manager address in its own answer", buf.getvalue())
+        self.assertNotIn("id #", buf.getvalue())
+
+    def test_the_to_do_line_takes_no_command_from_the_text(self):
+        """As the security review ran it: a reason built from an address that got in, through the gate and the report"""
+        R = helpers.load(os.path.join(SRC, "report.py"), "b37_report_addr", extra_path=SRC)
+        F = self.fu()
+        t = R.todo_agent("001", "web-01", F.NAME_WORDS % ("192.0.2.10", "001", self.BAD) + "; it stays on 4.x until then", "./wazuh-migrate.sh")
+        self.assertNotIn(";id", t)
+        self.assertEqual(re.findall(r"--agents-moved (\S+)", t), ["001"] * t.count("--agents-moved"))
+        # an agent on a valid name the certificate lacks still gets both ways
+        t = R.todo_agent("003", "w-01", F.NAME_WORDS % ("192.0.2.10", "003", "mgr_2.acme.lab") + "; it stays on 4.x until then", "./wazuh-migrate.sh")
+        self.assertIn("change its manager address to 192.0.2.10, then run: sudo ./wazuh-migrate.sh import --upgrade-agents --agents-moved 003; "
+                      "or, with nothing to change on the agent, add mgr_2.acme.lab to the Wazuh 5.0.0 certificate", t)
+
+    def test_the_import_keeps_the_facts_checked(self):
+        sh = helpers.Shell(os.path.join(SRC, "migrate.sh"), stop_marker="###### main\n")
+        self.addCleanup(sh.close)
+        lib = open(sh.lib).read()
+        open(sh.lib, "w").write("set -- __step\n" + lib)
+        new = sh.write("preflight/fleet-facts.json", {"agents": {"001": {"name": "web-01", "dialed": [self.BAD]},
+                                                                "002": {"name": "db-01", "dialed": ["192.0.2.20"]}}})
+        kept = os.path.join(sh.tmp, "kept.json")
+        rc, out = sh.run('facts_keep "%s" "%s"' % (new, kept))
+        self.assertEqual(rc, 0, out)
+        k = json.load(open(kept))["agents"]
+        self.assertEqual((k["001"]["dialed"], k["002"]["dialed"]), ([], ["192.0.2.20"]))
+        self.assertIn("agent 001: a manager address in the export file's facts is neither an IP address nor a host name", out)
+        self.assertNotIn("id #", out)
+
+    def test_the_gate_is_not_confirmed_by_text_an_agent_put_in(self):
+        """The gate took "upgraded with trust proven" from the words "verification_mode=full" anywhere in the audit line,
+        so an agent name or an unknown mode holding them passed. Now only the audit's own verdict field counts."""
+        import subprocess
+        lines = {"001": "001 verification_mode=full     Wazuh v5.0.0 active        NO configuration report in wazuh-agent-config: unknown",
+                 "002": "002 web-02                     Wazuh v5.0.0 active        verification_mode=full_or_anything, CA set, dials 192.0.2.10",
+                 "003": "003 web-03                     Wazuh v5.0.0 active        verification_mode=full, CA set, dials 192.0.2.10  "
+                        "<-- a manager address it reports is neither an IP address nor a host name (left out)",
+                 "004": "004 web-04                     Wazuh v5.0.0 active        verification_mode=full, CA set, dials 192.0.2.10"}
+        st = {"agents": {i: {"name": "web-%s" % i, "state": "upgraded"} for i in lines}}
+        d = tempfile.mkdtemp(prefix="b37-gate-")
+        self.addCleanup(shutil.rmtree, d, True)
+        src = open(os.path.join(SRC, "migrate.sh")).read()
+        py = re.search(r"ag_gate\(\) \{.*?<<'EOF'\n(.*?)\nEOF\n", src, re.S).group(1)
+        for n, c in (("st", json.dumps(st)), ("trust", "".join(l + "\n" for l in lines.values())), ("facts", "{}"), ("pre", ""), ("nv", "")):
+            open(os.path.join(d, n), "w").write(c)
+        r = subprocess.run([sys.executable, "-I", "-", *(os.path.join(d, n) for n in ("st", "trust", "facts")), "./wazuh-migrate.sh",
+                            os.path.join(d, "pre"), os.path.join(d, "nv")], input=py, capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("1 upgraded with trust proven", r.stdout)
+        self.assertIn("failed or unproven ['001', '002', '003']", r.stdout)
+
+
+class CommandLinesAreNotInTheReport(unittest.TestCase):
+    """The import's report repeated each 4.x <localfile><command> in clear (a monitored command line can hold a
+    password), for the master and every worker. The value is masked with its place: the manager, the file, the block."""
+
+    def test_master_and_worker_blocks_are_masked(self):
+        R = helpers.load(os.path.join(SRC, "report.py"), "b37_report_mask", extra_path=SRC)
+        b = tempfile.mkdtemp(prefix="b37-mask-")
+        self.addCleanup(shutil.rmtree, b, True)
+        conf = ("<ossec_config><global><jsonout_output>yes</jsonout_output></global></ossec_config>\n<ossec_config>"
+                "<localfile><log_format>syslog</log_format><location>/var/log/x.log</location></localfile>"
+                "<localfile><log_format>command</log_format><command>mysqladmin -u mon -pS3cretMonPass status</command>"
+                "<frequency>360</frequency></localfile>"
+                "<localfile><log_format>full_command</log_format><command>curl -u u:FullCmdSecret http://x</command></localfile>"
+                "</ossec_config>")
+        for d in (os.path.join(b, "v4", "config"), os.path.join(b, "nodes", "worker-1", "v4", "config")):
+            os.makedirs(os.path.join(d, "stock"))
+            open(os.path.join(d, "ossec.conf"), "w").write(conf)
+            open(os.path.join(d, "stock", "ossec.conf"), "w").write("<ossec_config></ossec_config>")
+        open(os.path.join(b, "FORMAT.json"), "w").write(json.dumps({"source": {"nodes": [{"name": "master-1", "role": "master"}]}}))
+        watched, lines = R.monitoring_section(b)
+        text = "\n".join(lines)
+        self.assertTrue(watched)
+        for secret in ("S3cretMonPass", "FullCmdSecret", "mysqladmin", "curl -u"):
+            self.assertNotIn(secret, text)
+        for who in ("master-1", "worker-1"):
+            for n in (2, 3):
+                self.assertIn("<command>COPY FROM %s /var/ossec/etc/ossec.conf: /ossec_config[2]/localfile[%d]/command</command>" % (who, n), text)
+        self.assertIn("<location>/var/log/x.log</location>", text)            # the rest stays as it was
+        self.assertIn("<frequency>360</frequency>", text)
+        self.assertIn("copy it from /var/ossec/etc/ossec.conf of worker-1", text)
+
+
+class TheOld4xAddressIsNeverOfferedForTheCertificate(unittest.TestCase):
+    """On a cluster of new hosts the agents were re-pointed as the import's To do said, and the upgrade then refused each
+    one with "add 198.51.100.25 to the certificate" first: the Wazuh 4.x master's own address, which does not reach Wazuh
+    5.0.0. The re-point advice comes first, and an address of the Wazuh 4.x managers is never offered for the certificate."""
+
+    preflight = AgentAddresses.preflight
+
+    def test_an_old_manager_address_gets_the_re_point_advice_only(self):
+        e = self.preflight("203.0.113.40", old={"203.0.113.40"})
+        self.assertTrue(e["skip"].startswith("on Wazuh 4.x it reached the Wazuh 4.x manager at 203.0.113.40"), e["skip"])
+        self.assertIn("change its manager address to 198.51.100.7", e["skip"])
+        self.assertTrue(e["skip"].endswith("then run again with --agents-moved 003"), e["skip"])
+        self.assertNotIn("add 203.0.113.40", e["skip"])
+        self.assertNotIn("to the certificate", e["skip"])
+        t = REPORT.todo_agent("003", "ag2", e["skip"], "./wazuh-migrate.sh")
+        self.assertTrue(t.endswith("then run: sudo ./wazuh-migrate.sh import --upgrade-agents --agents-moved 003"), t)
+        self.assertNotIn("certificate", t.split(":", 1)[1].replace("certificate does not carry", ""))
+
+    def test_another_address_gets_the_re_point_advice_first(self):
+        e = self.preflight("203.0.113.40")
+        s = e["skip"]
+        self.assertIn("change its manager address to 198.51.100.7", s)
+        self.assertLess(s.index("change its manager address"), s.index("add it to the certificate"), s)
+        # the certificate is offered only for an address that now leads to this Wazuh 5.0.0 deployment
+        self.assertIn("only if 203.0.113.40 now leads to this Wazuh 5.0.0 deployment", s)
+        self.assertNotIn("add 203.0.113.40 to the certificate", s)
+
+    def test_the_old_addresses_come_from_the_export_file(self):
+        F = helpers.load(os.path.join(SRC, "fleet-upgrade.py"), "b37_fu_old4", extra_path=SRC)
+        doc = {"agents": {}, "managers4": ["198.51.100.25", "wazuh-1.acme.lab", "bad name;id", 7, "FE80::1"]}
+        self.assertEqual(F.old_managers(doc), {"198.51.100.25", "wazuh-1.acme.lab", "fe80::1"})
+        self.assertEqual(F.old_managers({"agents": {}}), set())
+        self.assertEqual(F.old_managers({"managers4": "198.51.100.25"}), set())
+
+    def test_the_import_records_the_4x_managers_addresses(self):
+        sh = helpers.Shell(os.path.join(SRC, "migrate.sh"), stop_marker="###### main\n")
+        self.addCleanup(sh.close)
+        lib = open(sh.lib).read()
+        open(sh.lib, "w").write("set -- __step\n" + lib)
+        new = sh.write("preflight/fleet-facts.json", {"agents": {"002": {"name": "db-01", "dialed": ["198.51.100.25"]}}})
+        fmt = sh.write("FORMAT.json", {"source": {"deployment": "cluster", "nodes": [
+            {"name": "wazuh-1", "role": "master", "address": "198.51.100.25"},
+            {"name": "wazuh-2", "role": "worker", "address": "198.51.100.20"},
+            {"name": "node-1", "role": "indexer", "address": "198.51.100.19"}]}})
+        kept = os.path.join(sh.tmp, "kept.json")
+        rc, out = sh.run('facts_keep "%s" "%s" "%s"' % (new, kept, fmt))
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(json.load(open(kept))["managers4"], ["198.51.100.20", "198.51.100.25"])
+        # an all-in-one file names the 4.x machine's own addresses
+        fmt1 = sh.write("FORMAT1.json", {"source": {"deployment": "all-in-one", "addresses": ["192.0.2.5", "10.0.0.5"]}})
+        rc, out = sh.run('facts_keep "%s" "%s" "%s"' % (new, kept, fmt1))
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(json.load(open(kept))["managers4"], ["10.0.0.5", "192.0.2.5"])
+
+    def test_the_export_writes_the_4x_machines_addresses(self):
+        t = open(os.path.join(SRC, "migrate.sh")).read()
+        body = t[t.index("ex_format() {"):t.index("run_export() {")]
+        self.assertIn("$(host_ips)", body)
+        self.assertIn('src["addresses"]', body)
+        self.assertIn('facts_keep "$BUNDLE_DIR/preflight/fleet-facts.json" "$IMPORT_HOME/preflight/fleet-facts.json" "$BUNDLE_DIR/FORMAT.json"', t)
+        f = open(os.path.join(SRC, "fleet-upgrade.py")).read()
+        self.assertIn("a.old_managers = old_managers(", f)
+
+    def test_the_guide_shows_the_lines_as_printed(self):
+        g = guide("upgrade-agents")
+        one = REPORT.todo_agent("002", "acme-win-01", FU_4.CERT_WORDS % ("203.0.113.40", "10.0.0.5", "002", "203.0.113.40"), "./wazuh-migrate.sh")
+        two = REPORT.todo_agent("003", "acme-w-01", FU_4.OLD4_WORDS % ("192.0.2.20", "192.0.2.21", "003"), "./wazuh-migrate.sh")
+        self.assertIn(" " + one + " ", g)
+        self.assertIn(" " + two + " ", g)
+        self.assertIn("First choice: change the agent's manager address", g)
+
+
+class TheGuideNamesTheReloadAfterTheUpgrade(unittest.TestCase):
+    """After an agent's upgrade the group pass made it reload ("Agent is reloading due to shared configuration
+    changes") and events written in those seconds never arrived; the guide named the reload at first connection only."""
+
+    def test_the_guide_says_the_upgraded_agent_reloads_once(self):
+        g = guide("upgrade-agents")
+        self.assertIn("After an agent upgrades, the tool sets its groups' files for Wazuh 5.0.0, so the agent reloads its "
+                      "settings once, and the events it sends in those few seconds can be lost.", g)

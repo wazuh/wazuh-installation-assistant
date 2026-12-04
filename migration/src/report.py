@@ -237,13 +237,32 @@ def canon(e):
                                   "".join(kids), e.tag)
 
 
-def pretty(e, ind="  "):
-    """An element as XML text a person can paste into an agent's ossec.conf."""
+def pretty(e, ind="  ", place=None, who="the 4.x manager"):
+    """An element as XML text a person can paste into an agent's ossec.conf. With `place` (the element's place in the
+    4.x ossec.conf, such as /ossec_config[1]/localfile[3]), the text of a <command> child is not written: a command line
+    can hold a password. A mask naming its place in the 4.x ossec.conf stands for it (command_mask)."""
     a = "".join(' %s="%s"' % kv for kv in e.attrib.items())
     t = (e.text or "").strip()
+    if place is not None and e.tag == "command":
+        t = command_mask(place, who)
     if not len(e):
         return "%s<%s%s>%s</%s>" % (ind, e.tag, a, t, e.tag)
-    return "\n".join(["%s<%s%s>" % (ind, e.tag, a)] + [pretty(c, ind + "  ") for c in e] + ["%s</%s>" % (ind, e.tag)])
+    return "\n".join(["%s<%s%s>" % (ind, e.tag, a)] + [pretty(c, ind + "  ", None if place is None else "%s/%s" % (place, c.tag), who) for c in e]
+                     + ["%s</%s>" % (ind, e.tag)])
+
+
+def command_mask(place, who="the 4.x manager"):
+    """What the report writes for the value of a 4.x <command>: where to copy it from (the manager, the file, the block)."""
+    return "COPY FROM %s /var/ossec/etc/ossec.conf: %s" % (who, place)
+
+
+def localfile_places(r):
+    """{id(localfile element): its place in the 4.x ossec.conf, /ossec_config[n]/localfile[m]} (r: conf_root)."""
+    out = {}
+    for n, oc in enumerate(r.findall("ossec_config"), 1):
+        for m, e in enumerate(oc.findall("localfile"), 1):
+            out[id(e)] = "/ossec_config[%d]/localfile[%d]" % (n, m)
+    return out
 
 
 def watched(conf):
@@ -276,7 +295,7 @@ def package_log(e):
     return (kids.get("log_format"), kids.get("location")) in PACKAGE_LOGS
 
 
-def own_settings(conf, stock):
+def own_settings(conf, stock, who="the 4.x manager"):
     """[(section, XML)] of the 4.x manager's own monitoring that differs from what the 4.x package sets: a localfile the
     package does not have, and each child of syscheck, rootcheck or sca that differs."""
     r, s = conf_root(conf), conf_root(stock)
@@ -284,9 +303,10 @@ def own_settings(conf, stock):
         return []
     out = []
     base = {canon(e) for e in (s.iter("localfile") if s is not None else [])}
+    places = localfile_places(r)
     for e in r.iter("localfile"):
         if canon(e) not in base and not package_log(e):
-            out.append(("localfile", pretty(e)))
+            out.append(("localfile", pretty(e, place=places.get(id(e), "/ossec_config/localfile"), who=who)))
     for tag in ("syscheck", "rootcheck", "sca"):
         sk = {}
         for e in (s.iter(tag) if s is not None else []):
@@ -335,7 +355,7 @@ def monitoring_section(bundle):
              "guide, \"The manager's own machine (agent 000)\"). The alerts agent 000 raised on Wazuh 4.x stay in the old alerts.", ""]
     any_own = False
     for name, conf, stock in mans:
-        own = own_settings(conf, stock)
+        own = own_settings(conf, stock, name)
         if own:
             any_own = True
             lines += ["Settings of %s that differ from what the Wazuh 4.x package sets (put them in that agent's ossec.conf, "
@@ -343,6 +363,11 @@ def monitoring_section(bundle):
             for _, x in own:
                 lines.append(x)
             lines += ["```", ""]
+            if any("<command>COPY FROM " in x for _, x in own):
+                lines += ["The value of each <command> is not written here, as a command line can hold a password: copy it "
+                          "from /var/ossec/etc/ossec.conf of %s (on the same machine, from the copy you kept before Wazuh "
+                          "4.x was removed), at the place named: /ossec_config[1]/localfile[2]/command is the <command> of "
+                          "the second <localfile> of the first <ossec_config>." % name, ""]
     if not any_own:
         lines += ["The 4.x manager used the settings the Wazuh 4.x package sets for these: a new agent's own defaults are "
                   "close to them.", ""]
@@ -575,12 +600,13 @@ def own_rule_items(d, home):
 
 
 def recipe_todo(rv, own, home):
-    """The rules and decoders Wazuh 5.0.0 cannot express, to set up by hand: one item, its count the number of names it
-    lists, without those that have an item of their own. [] when none is left to name."""
+    """The rules and decoders Wazuh 5.0.0 cannot express, to set up by hand: one item, its count every one of them, as the
+    ruleset report counts them. A rule that has an item of its own (left out, refused) is counted and said to be named
+    above, never listed as if it were another; the count is the number of names the item gives. [] when none."""
     items = []
     for x in rv.get("recipe_items") or []:
         x = str(x)
-        if x and x not in own and x not in items:
+        if x and x not in items:
             items.append(x)
     if rv.get("recipe_items"):
         n = len(items)
@@ -591,8 +617,19 @@ def recipe_todo(rv, own, home):
             n = 0
     if not n:
         return []
+    main, above = [x for x in items if x not in own], [x for x in items if x in own]
+    named = named_items(main)
+    if above:
+        named = " (%s%s named above)" % (named[2:-1] + ", and " if named else "", named_items(above)[2:-1])
     return ["%d of your rules cannot be written as Wazuh 5.0.0 rules%s: set %s up by hand with the written steps in %s.%s" % (
-        n, named_items(items), "it" if n == 1 else "them", os.path.join(home, "reports", "recipes"), decoders_unread(items))]
+        n, named, "it" if n == 1 else "them", os.path.join(home, "reports", "recipes"), decoders_unread(main))]
+
+
+def recipe_place(item, home):
+    """Where the written steps of one rule are: its own file in import/reports/recipes when there, else the folder."""
+    d = os.path.join(home or "", "reports", "recipes")
+    f = os.path.join(d, str(item).replace(" ", "-") + ".md")
+    return f if os.path.isfile(f) else d
 
 
 def decoders_unread(items):
@@ -659,11 +696,13 @@ def rules_left_by(d):
     return on
 
 
-def rules_left(d):
+def rules_left(d, recipes=(), home=""):
     """The custom rules the import left out (they build on a 4.x stock rule or decoder Wazuh 5.0.0 does not have): one
     line per custom rule (the rules that build on the same stock items share it), the stock items named in short. One
-    rule with <if_level> builds on some 200 stock rules: one line per stock item buried the rest of the list."""
+    rule with <if_level> builds on some 200 stock rules: one line per stock item buried the rest of the list. A rule the
+    ruleset tool wrote steps for (recipes: "rule 100806") is named with them, never "set it up again" alone."""
     on = rules_left_by(d)
+    recipes = {str(x) for x in recipes or []}
     by = {}
     for r, keys in sorted(on.items()):
         by.setdefault(tuple(keys), []).append(r)
@@ -677,9 +716,16 @@ def rules_left(d):
             kinds = sorted({k.split(":", 1)[0] for k in keys})
             what = "%d Wazuh 4.x stock %s (%s and %d more)" % (len(what), " and ".join(x + "s" for x in kinds),
                                                                ", ".join(what[:3]), len(what) - 3)
-        out.append("%s%s %s not migrated: %s on %s, which Wazuh 5.0.0 does not have. Set %s up again in Wazuh 5.0.0 if you "
-                   "need %s." % (names[:1].upper(), names[1:], "was" if one else "were", "it builds" if one else "they build",
-                                 what, "it" if one else "them", "it" if one else "them"))
+        written = [r for r in used if r in recipes]
+        if written and len(written) == len(used):
+            todo = "Set %s up by hand with the written steps in %s." % ("it" if one else "them", ", ".join(
+                sorted({recipe_place(r, home) for r in written})))
+        else:
+            todo = "Set %s up again in Wazuh 5.0.0 if you need %s.%s" % ("it" if one else "them", "it" if one else "them", (
+                " The written steps for %s are in %s." % (", ".join(written), ", ".join(sorted({recipe_place(r, home) for r in written}))))
+                if written else "")
+        out.append("%s%s %s not migrated: %s on %s, which Wazuh 5.0.0 does not have. %s" % (
+            names[:1].upper(), names[1:], "was" if one else "were", "it builds" if one else "they build", what, todo))
     return out
 
 
@@ -736,7 +782,7 @@ def agent_addresses(ip, here=(), cert=None, facts=None, nets=None):
     certificate carries and that are on the network the agents' connections came from (the address Wazuh 4.x saw each
     agent at), else either of them (several: all, the person picks), else this machine's first address. A VirtualBox NAT
     address (10.0.2.15 on the OVA) is never offered when another one is known: the agents cannot reach it. nets: this
-    machine's addresses with their prefix ("198.51.100.27/24"; WM_HOST_NETS)."""
+    machine's addresses with their prefix ("198.51.100.30/24"; WM_HOST_NETS)."""
     import ipaddress
     addrs = []
     for a in [ip] + list(here or []):
@@ -832,7 +878,7 @@ def old_machines_todo(fmt, here):
 
 def agents_todo(cmd, cluster, nodes_file, ip, state, facts_path, here=(), cert=None):
     now = jload(os.path.join(state, "agents.now"))
-    alt = ""     # the other way to point them, with its own command
+    alt, repointed = "", []     # the other way to point them, with its own command; a cluster's agents to name
     facts = (jload(facts_path, {}) or {}).get("agents", {})
     if not cluster:     # the address(es) to offer: one the agents can reach, never a NAT-only one when another is known
         own = [ip] + [h for h in here if is_address(h)]
@@ -849,6 +895,11 @@ def agents_todo(cmd, cluster, nodes_file, ip, state, facts_path, here=(), cert=N
         by_node = node_words(m, {i: f for i, f in facts.items() if i in pending}, jload(os.path.join(state, "match.json"), {}) or {})
         if by_node:
             where = by_node
+        # an agent whose 4.x address is not a Wazuh 5.0.0 manager's is re-pointed by the person, which the tool cannot see:
+        # it is upgraded only when named (--agents-moved), as on an all-in-one; the IDs are the tool's own (digits only)
+        addrs5 = {str(n.get("address") or "").lower() for n in m} | {str(h).lower() for h in here}
+        repointed = sorted(i for i in pending if re.match(r"^\d+$", str(i)) and
+                           any(str(d).lower() not in addrs5 for d in (facts.get(i) or {}).get("dialed") or []))
     else:
         where = "this machine%s" % (" (%s)" % ip_inside if ip_inside else "")
         # the address the agents use, when it is not this machine's own (an Elastic IP, a NAT or load balancer address, a
@@ -863,6 +914,7 @@ def agents_todo(cmd, cluster, nodes_file, ip, state, facts_path, here=(), cert=N
             alt = "; or change it on each agent to %s, then run: sudo %s import --upgrade-agents --agents-moved %s" % (
                 ip_words or "this machine's address", cmd, ",".join(moved))
     up = "sudo %s import --upgrade-agents" % cmd
+    point_up = "%s --agents-moved %s" % (up, ",".join(repointed)) if cluster and repointed else up
     out = []
     same = not cluster and same_address([i for i in pending if (facts.get(i) or {}).get("status") == "active"] if now is None
                                         else pending, facts, here)
@@ -870,7 +922,7 @@ def agents_todo(cmd, cluster, nodes_file, ip, state, facts_path, here=(), cert=N
         if same:
             return ["Your agents already use the address of %s: nothing to change on them. Once they show as connected, "
                     "run: %s" % (where, up)] + windows_line(facts, {}, up)
-        return ["Point your agents to %s; once they show as connected, run: %s%s" % (where, up, alt)] + windows_line(facts, {}, up)
+        return ["Point your agents to %s; once they show as connected, run: %s%s" % (where, point_up, alt)] + windows_line(facts, {}, up)
     n4 = len(now.get("on4", [])) + len(now.get("back") or [])
     nd = len(now.get("disconnected", [])) + len(on4x)
     if now.get("off5"):
@@ -884,10 +936,10 @@ def agents_todo(cmd, cluster, nodes_file, ip, state, facts_path, here=(), cert=N
             "s" if n4 and nd == 1 else "", where, "it" if n4 and nd == 1 else "them",
             "it shows as" if n4 and nd == 1 else "they show as", up, " (it upgrades the connected ones too)" if n4 else ""))
     elif nd and not n4:
-        out.append("Point your agents to %s, then run: %s%s" % (where, up, alt))
+        out.append("Point your agents to %s, then run: %s%s" % (where, point_up, alt))
     elif nd and n4:
         out.append("Point the %d agent%s not connected yet to %s, then run: %s (it upgrades the connected ones too)%s" % (
-            nd, "" if nd == 1 else "s", where, up, alt))
+            nd, "" if nd == 1 else "s", where, point_up, alt))
     elif n4:
         out.append("Upgrade your agents to Wazuh 5.0.0: %s" % up)
     w = windows_line(facts, now, up)
@@ -933,7 +985,7 @@ def windows_line(facts, now, up):
     return []
 
 
-def ruleset_notes_todo(home, cmd, infile, flow):
+def ruleset_notes_todo(home, cmd, infile, flow, not_loaded=()):
     """What the person's rules do differently on Wazuh 5.0.0 (mig_helper ruleset-notes, import/ruleset-notes.json): the
     rules that can still give a finding together with another rule for the same event, the cluster's managers that
     alerted from different levels, and the decoder fields whose values are not kept, each with what to do. The
@@ -943,7 +995,7 @@ def ruleset_notes_todo(home, cmd, infile, flow):
         return []
     rep = os.path.join(home, "reports", "ruleset-report.md")
     out = []
-    sh, pos = n.get("shadowed") or {}, n.get("possible") or []
+    sh, pos = n.get("shadowed") or {}, [p for p in n.get("possible") or [] if str(p) not in set(not_loaded)]
     if sh or pos:
         said = "; ".join("the events of rule %s also give a finding of rule %s" % (r, " and ".join(o)) for r, o in sorted(sh.items()))
         if pos:
@@ -1311,12 +1363,15 @@ def cmd_import_end(summary_path, *kept):
         # B11 (E23-cluster-deb D5): "New events are not archived" asks nothing of the person: the report's "What was
         # loaded" says it (the settings line), not the To do list
     if "ruleset" in loaded:
-        todo += rules_left(dec)
-        todo += rules_refused(home)
         hints = dec.get("ruleset-hints") if isinstance(dec.get("ruleset-hints"), dict) else {}
         rv = hints.get("review") if isinstance(hints.get("review"), dict) else {}
-        todo += recipe_todo(rv, own_rule_items(dec, home), home)
-        todo += ruleset_notes_todo(home, cmd, env("IN_FILE") or "FILE", env("MIGRATION_DECISIONS"))
+        todo += rules_left(dec, rv.get("recipe_items"), home)
+        todo += rules_refused(home)
+        own = own_rule_items(dec, home)
+        todo += recipe_todo(rv, own, home)
+        # a rule that is not on Wazuh 5.0.0 (left out, refused, written steps) gives no finding with another one
+        todo += ruleset_notes_todo(home, cmd, env("IN_FILE") or "FILE", env("MIGRATION_DECISIONS"),
+                                   not_loaded={str(x)[5:] for x in set(own) | set(rv.get("recipe_items") or []) if str(x).startswith("rule ")})
         n, _ = note_of("ruleset")
         if n and "not active" in (n.get("summary") or ""):
             todo.append("Your rules are loaded but not switched on: some did not give the same alerts as on Wazuh 4.x. Read %s, "
@@ -1465,18 +1520,25 @@ def todo_agent(i, name, words, cmd):
     its manager address changed, or the name added to the certificate (nothing changed on the agent, no restart)."""
     who = "%s%s" % (i, " (%s)" % name if name else "")
     up = "sudo %s import --upgrade-agents" % cmd
+    # a command on the line is built from the tool's own values only: this agent's ID, never a word of the text (which
+    # can hold an address the agent reported)
+    moved = "%s --agents-moved %s" % (up, i) if re.match(r"^\d+$", str(i)) else up
     m = NAME_LEFT.match(words)
     if m:
-        return ("%s uses the name %s: change its manager address to %s, then run: %s --agents-moved %s; or, with nothing to "
+        return ("%s uses the name %s: change its manager address to %s, then run: %s; or, with nothing to "
                 "change on the agent, add %s to the Wazuh 5.0.0 certificate "
                 "(migration guide, \"The address your agents dial is not in the certificate\"), then run: %s" % (
-                    who, m.group(3), m.group(1), up, m.group(2), m.group(3), up))
+                    who, m.group(3), m.group(1), moved, m.group(3), up))
     w = re.sub(r"is not (?:in the Wazuh 5\.0\.0 certificate|one the Wazuh 5\.0\.0 certificate carries)", "is not one Wazuh 5.0.0 accepts", words)
     w = re.sub(r"\(([^()]*?) is not in the certificate\)", r"(it uses the name \1)", w)
     w = w.replace("point it at an address in the Wazuh 5.0.0 certificate", "point it at the manager's IP address")
     w = re.sub(r";\s*it stays on 4\.x until then$", "", w)
-    w = re.sub(r",?\s*\b(?:then|and) run again with --agents-moved (\S+)", r", then run: %s --agents-moved \1" % up, w)
-    w = re.sub(r"\brun again with --agents-moved (\S+)", r"run: %s --agents-moved \1" % up, w)
+    # the ";" that ends the tool's own words after the agent's ID stays (the next way follows it); anything else after
+    # the option is dropped with it
+    end = lambda m: m.group(2) if re.match(r"^\d+$", m.group(1)) else ""
+    w = re.sub(r",?\s*\b(?:then|and) run again with --agents-moved (\S+?)(;?)(?=\s|$)", lambda m: ", then run: %s%s" % (moved, end(m)), w)
+    w = re.sub(r"\brun again with --agents-moved (\S+?)(;?)(?=\s|$)", lambda m: "run: %s%s" % (moved, end(m)), w)
+    w = re.sub(r"(the certificate\"\)), then run again$", lambda m: "%s, then run: %s" % (m.group(1), up), w)
     # B12 (E25-aio-same G2): an agent still opening its session ("pending"): plain words and the command at the end
     w = re.sub(r"agent is pending after \d+s of waiting \(.*?\): run the agents? (?:phase|upgrade) again once it is active",
                "it was still connecting to Wazuh 5.0.0; in a few minutes, run: %s" % up, w)

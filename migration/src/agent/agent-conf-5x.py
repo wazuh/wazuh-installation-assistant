@@ -38,6 +38,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 
 KEEP_IN_AGENT = ("config-profile", "notify_time", "auto_restart")
@@ -168,6 +169,41 @@ def convert(text, endpoint=None, policy=None, https_port=None):
     return new, report
 
 
+def new_file(prefix, data, mode=0o600):
+    """Writes data to a new file named prefix + random letters (created here, never a name already there, never
+    through a link), with a fixed mode; returns its name."""
+    fd, name = tempfile.mkstemp(prefix=os.path.basename(prefix), dir=os.path.dirname(prefix) or ".")
+    try:
+        os.fchmod(fd, mode)
+        with os.fdopen(fd, "wb") as fh:
+            fd = None
+            fh.write(data)
+            fh.flush()
+            os.fsync(fh.fileno())
+    except BaseException:
+        if fd is not None:
+            os.close(fd)
+        os.unlink(name)
+        raise
+    return name
+
+
+def write_like(path, data, st):
+    """Replaces path with data, keeping its owner, group and permission bits (never set-user or set-group ID): written
+    to a new file of random name first, then moved in place."""
+    tmp = new_file(path + ".5x.tmp-", data)
+    try:
+        try:
+            os.chown(tmp, st.st_uid, st.st_gid)
+        except (AttributeError, PermissionError):
+            pass
+        os.chmod(tmp, st.st_mode & 0o777)
+        os.replace(tmp, path)
+    except BaseException:
+        os.unlink(tmp)
+        raise
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--home", default="/var/ossec", help="agent installation directory")
@@ -201,25 +237,16 @@ def main():
         rep["written"] = a.out
         print(json.dumps(rep, indent=1) if a.json else f"written to {a.out}: {rep}")
         sys.exit(0)
-    backup = f"{path}.4x-backup-{time.strftime('%Y%m%d%H%M%S')}"
-    shutil.copy2(path, backup)
     st = os.stat(path)
-    tmp = path + ".5x.tmp"
-    with open(tmp, "w") as fh:
-        fh.write(new)
-    os.chmod(tmp, st.st_mode)
-    try:
-        os.chown(tmp, st.st_uid, st.st_gid)
-    except (AttributeError, PermissionError):
-        pass
-    os.replace(tmp, path)
+    backup = new_file(path + ".4x-backup-" + time.strftime('%Y%m%d%H%M%S') + "-", open(path, "rb").read())
+    write_like(path, new.encode(), st)
     rep["backup"] = backup
     agentd = os.path.join(a.home, "bin", "wazuh-agentd")
     if os.path.exists(agentd):
         r = subprocess.run([agentd, "-t"], capture_output=True, text=True)
         rep["validation"] = {"rc": r.returncode, "output": (r.stdout + r.stderr).strip()[-600:]}
         if r.returncode != 0:
-            shutil.copy2(backup, path)
+            write_like(path, open(backup, "rb").read(), st)
             rep["restored"] = True
             print(json.dumps(rep, indent=1))
             sys.exit(3)

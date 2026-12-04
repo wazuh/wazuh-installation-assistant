@@ -122,7 +122,9 @@ bash wazuh-migrate.sh --self-test
 
 `--self-test` extracts the file to a temporary folder, checks the payload sha256, the fingerprints of the tool and of
 the ruleset tool, the identity tool's sha256, and that every bash and Python file parses. It changes nothing and ends
-with `self-test passed`.
+with `self-test passed`. It finds a damaged or cut copy, not a changed one: the values it compares with are lines of
+the launcher, in the same file, and the launcher lines themselves are checked by nothing. A published file is checked
+against its `.sha512` (the `checksum` input below) before it is run.
 
 The same source tree gives the same file, byte for byte, whatever the builder's umask.
 

@@ -32,13 +32,15 @@ CLUSTER_KEY5 = "5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a"
 SSH = r'''#!/usr/bin/env python3
 # the fake ssh of the cluster tests: -i KEY -p PORT -o ... USER@ADDRESS COMMAND...
 import hashlib, json, os, sys
-a = sys.argv[1:]; key = port = None
+a = sys.argv[1:]; key = port = None; opts = {}
 while a and a[0].startswith("-"):
     o = a.pop(0)
     if o in ("-i", "-p", "-o"):
         v = a.pop(0)
         key = v if o == "-i" else key
         port = v if o == "-p" else port
+        if o == "-o":
+            opts[v.partition("=")[0].lower()] = v.partition("=")[2]
 dest = a.pop(0); cmd = " ".join(a)
 user, _, addr = dest.rpartition("@")
 m = json.load(open(os.environ["FAKE_SSH_MAP"]))
@@ -48,6 +50,27 @@ with open(m["log"], "a") as f:   # the command as the node gets it, the script s
 n = m["nodes"].get(addr)
 if n is None or n.get("down"):
     sys.stderr.write("ssh: connect to host %s port %s: Connection timed out\n" % (addr, port or 22)); sys.exit(255)
+# the node's host key against the caller's known_hosts ($HOME/.ssh/known_hosts), as ssh checks it: "ADDRESS" on port 22,
+# "[ADDRESS]:PORT" on another port; accept-new (or no option) records a key it does not know, "yes" refuses it
+host = addr if str(port or 22) == "22" else "[%s]:%s" % (addr, port)
+hk = n.get("hostkey") or "AAAAC3fake-" + n["name"]
+kh = os.path.join(os.environ.get("HOME", "/nonexistent"), ".ssh", "known_hosts")
+try:
+    rec = [l.split() for l in open(kh) if l.strip() and not l.startswith("#")]
+except OSError:
+    rec = []
+have = [r[2] for r in rec if len(r) >= 3 and host in r[0].split(",")]
+if have and hk not in have:
+    sys.stderr.write("@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@\n@    WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!     @\n"
+                     "@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@\nHost key for %s has changed and you have requested "
+                     "strict checking.\nHost key verification failed.\n" % host); sys.exit(255)
+if not have:
+    if opts.get("stricthostkeychecking", "ask").lower() in ("yes", "ask", "true"):
+        sys.stderr.write("No ED25519 host key is known for %s and you have requested strict checking.\nHost key verification failed.\n" % host)
+        sys.exit(255)
+    os.makedirs(os.path.dirname(kh), exist_ok=True)
+    with open(kh, "a") as f:
+        f.write("%s ssh-ed25519 %s\n" % (host, hk))
 try:
     k = hashlib.sha256(open(key, "rb").read()).hexdigest()
 except (OSError, TypeError):
@@ -106,6 +129,17 @@ class ClusterLab(fakehost.Lab):
         self.ssh_log = os.path.join(self.tmp, "ssh.log")
         open(self.ssh_log, "w").close()
         self.write_map()
+        for side in (self.v4root, self.v5root):     # root on each master has every node's host key recorded (the guide's step)
+            self.known_hosts(side)
+
+    def known_hosts(self, root, skip=(), keys=None):
+        """root's known_hosts on a master: every node's host key, but the nodes named in skip; keys: other keys by node."""
+        lines = []
+        for side, ns in (("4", self.n4), ("5", self.n5)):
+            for name, (role, addr) in ns.items():
+                if name not in skip and not (side == "5" and role == "dashboard"):
+                    lines.append("%s ssh-ed25519 %s\n" % (addr, (keys or {}).get(name) or "AAAAC3fake-" + name))
+        return write(os.path.join(root, "root", ".ssh", "known_hosts"), "".join(lines), 0o644)
 
     # -------------------------------------------------------------------------------------------- the 4.x cluster
     def build_cluster4(self):

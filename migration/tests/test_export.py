@@ -14,6 +14,8 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import textwrap
+import time
 import types
 import unittest
 import unittest.mock
@@ -1083,10 +1085,13 @@ class ExportWithoutInstallFiles(_Lab_2):
             open(os.path.join(d, "home", h, "wazuh-install-files.tar"), "w").write("x")
             os.chmod(os.path.join(d, "home", h, "wazuh-install-files.tar"), 0o600)
         out = io.StringIO()
-        with mock.patch.dict(os.environ, {"WM_ROOT": d}), contextlib.redirect_stdout(out):
+        copies = os.path.join(d, "copies")
+        with mock.patch.dict(os.environ, {"WM_ROOT": d, "WM_INPUT_COPIES": copies}), contextlib.redirect_stdout(out):
             rc = nf.cmd_inputs(dec, "V4_INSTALL_FILES_TAR=/root/wazuh-install-files.tar")
         self.assertEqual(rc, 0, out.getvalue())
-        self.assertIn("V4_INSTALL_FILES_TAR=" + os.path.join(d, "home", "alice", "wazuh-install-files.tar"), out.getvalue())
+        # the tool reads its private copy of the home file; the screen names the home file it was taken from
+        self.assertIn("V4_INSTALL_FILES_TAR=" + os.path.join(copies, "V4_INSTALL_FILES_TAR", "wazuh-install-files.tar"), out.getvalue())
+        self.assertIn("taken from " + os.path.join(d, "home", "alice", "wazuh-install-files.tar"), out.getvalue())
         self.assertIn("also found: " + os.path.join(d, "home", "bob", "wazuh-install", "wazuh-install-files.tar"), out.getvalue())
 
     def test_a_question_left_open_about_the_file_is_dropped_once_it_is_there(self):
@@ -1284,8 +1289,9 @@ class TheClusterIndexerIsChecked(unittest.TestCase):
         rc, out = self.run_("idx4 GET /_cluster/health")
         self.assertIn("HELPER idx4-get /_cluster/health", out)
         self.assertNotIn("CURL", out)
-        rc, out = self.run_("idx4 GET /_cluster/health", ca=False)     # no CA here (yet): as before
-        self.assertIn("CURL -sS -k", out)
+        rc, out = self.run_("idx4 GET /_cluster/health", ca=False)     # no CA here (yet): still the helper, never curl -k
+        self.assertIn("HELPER idx4-get /_cluster/health", out)
+        self.assertNotIn("CURL", out)
 
     def test_the_copy_checks_the_certificate(self):
         stub = os.path.join(self.sh.tmp, "dump.py")
@@ -1527,7 +1533,7 @@ class NoInputCopyIsLeft(_ScreensLab):
     def setUp(self):
         super().setUp()
         tar = os.path.join(self.lab.v4root, "root", "wazuh-install-files.tar")
-        os.chmod(tar, 0o606)          # others can change it: the tool uses a copy only it can change
+        os.chmod(tar, 0o600)          # the tool always reads it into a copy only it can read
         self.inputs = os.path.join(self.lab.home(self.lab.v4root), "inputs")
 
     def left(self):
@@ -1537,7 +1543,8 @@ class NoInputCopyIsLeft(_ScreensLab):
         rc, out = self.lab.export("--passphrase-file", self.pf)
         self.assertEqual(rc, 0, out)
         log = "".join(open(os.path.join(r, x)).read() for r, _, fs in os.walk(self.lab.home(self.lab.v4root)) for x in fs if x.startswith("run-"))
-        self.assertIn("so the tool uses a copy of it that only root can change", log)      # a copy was made and used
+        # the tar is always read into a private copy (CodeOthersCanChangeIsNotRun): it was used, no password asked
+        self.assertNotIn("Password of", out)
         self.assertEqual(self.left(), [])
         text = open(os.path.join(SRC, "migrate.sh")).read()
         fn = text[text.index("sweep_bundle() {"):text.index("\n}", text.index("sweep_bundle() {"))]
@@ -1594,14 +1601,18 @@ class CodeOthersCanChangeIsNotRun(unittest.TestCase):
         self.assertIn("The tool runs it as root", q)
 
     def test_the_installation_files_are_still_copied(self):
-        """guard: a data file"""
+        """A data file is always read into a private copy; one that others can change is refused (another user could
+        change it before the copy, as for code), with the way past"""
         tar = os.path.join(self.d, "wazuh-install-files.tar")
         open(tar, "w").write("x")
-        os.chmod(tar, 0o666)
+        os.chmod(tar, 0o600)
         rc, out, _ = self.run_inputs("V4_INSTALL_FILES_TAR!=" + tar)
         self.assertEqual(rc, 0, out)
         self.assertIn("V4_INSTALL_FILES_TAR=" + self.copies, out)
-        self.assertIn("uses a copy of it that only root can change", out)
+        os.chmod(tar, 0o666)
+        rc, out, q = self.run_inputs("V4_INSTALL_FILES_TAR!=" + tar)
+        self.assertEqual(rc, 3, out)
+        self.assertIn("its group or others can write it", q)
 
 
 class RedIndicesAndAStoppedDashboardAreFoundBeforeTheStop(_ScreensLab):
@@ -1744,3 +1755,351 @@ class TheGuideSaysWhatTheExportChecksAndLeaves(unittest.TestCase):
     def test_what_is_not_carried(self):
         t = guide("before-you-start")
         self.assertIn("the dashboard's Advanced settings (Dashboards Management > Advanced settings", t)
+
+
+class CarriedNamesKeepTheListOneForOne(unittest.TestCase):
+    """A carried name holding a line break (a rule file, a group folder) split its line in MANIFEST.sha256: the import
+    refused the whole file after Wazuh 4.x was stopped, or, with a name shaped as a second line, passed with a file the
+    list does not name. Now the export refuses such names before the stop, naming them escaped; the seal refuses them
+    too; the import refuses such a member and checks that the files opened and the list agree one for one."""
+    setUp, fmt, run_ef, seal, raw_seal, open_ = (EncryptedFile.setUp, EncryptedFile.fmt, EncryptedFile.run_ef, EncryptedFile.seal,
+                                                 EncryptedFile.raw_seal, EncryptedFile.open_)
+    RULE = "ruleset-src/etc/rules/m1"
+
+    def members(self, extra, lines=None):
+        x = b"x\n"
+        h = __import__("hashlib").sha256(x).hexdigest()
+        lines = lines if lines is not None else ["%s  ./%s" % (h, self.RULE)] * 2
+        return [("FORMAT.json", open(os.path.join(self.b, "FORMAT.json"), "rb").read()),
+                ("MANIFEST.sha256", ("\n".join(lines) + "\n").encode()), (self.RULE, x)] + [(n, x) for n in extra], h
+
+    def test_the_seal_refuses_a_name_with_a_line_break(self):
+        d = os.path.join(self.b, "ruleset-src", "etc", "rules")
+        os.makedirs(d)
+        open(os.path.join(d, "m1\nx.xml"), "w").write("<group/>")
+        out = os.path.join(self.t, "o.gpg")
+        rc, o = self.run_ef("seal", "--bundle", self.b, "--out", out, "--passphrase-file", self.pf)
+        self.assertEqual(rc, 2, o)
+        self.assertIn("ruleset-src/etc/rules/m1\\nx.xml", o)
+        self.assertFalse(os.path.exists(out))
+
+    def test_a_name_shaped_as_a_second_line_is_refused(self):
+        m, h = self.members([self.RULE + "\n%s  ./ruleset-src/etc/rules" % ("0" * 64)])
+        m[-1] = (self.RULE + "\n%s  ./ruleset-src/etc/rules/m1" % h, b"x\n")     # the review's shape: both lines match
+        rc, o, into = self.open_(self.raw_seal(m, os.path.join(self.t, "n.gpg")))
+        self.assertEqual(rc, 2, o)
+        self.assertIn("unsafe entry", o)
+        self.assertNotIn("\n" + h, o)
+        self.assertEqual(os.listdir(into), [])
+
+    def test_a_file_the_list_does_not_name_is_refused(self):
+        m, h = self.members(["ruleset-src/etc/rules/extra.xml"], ["%s  ./%s" % ("0" * 0 + __import__("hashlib").sha256(b"x\n").hexdigest(), self.RULE)])
+        rc, o, into = self.open_(self.raw_seal(m, os.path.join(self.t, "e.gpg")))
+        self.assertEqual(rc, 2, o)
+        self.assertIn("not in the list ruleset-src/etc/rules/extra.xml", o)
+        self.assertEqual(os.listdir(into), [])
+
+    def test_a_list_naming_one_file_twice_is_refused(self):
+        m, h = self.members([])
+        rc, o, into = self.open_(self.raw_seal(m, os.path.join(self.t, "d.gpg")))
+        self.assertEqual(rc, 2, o)
+        self.assertIn("a line that is not one file", o)
+
+    def test_an_ordinary_file_still_opens_with_only(self):
+        d = os.path.join(self.b, "ruleset-src", "etc", "rules")
+        os.makedirs(d)
+        open(os.path.join(d, "local_rules.xml"), "w").write("<group/>")
+        f = self.seal()
+        for only in ([], ["--only", "ruleset"], ["--only", "agents"]):
+            rc, o, into = self.open_(f, None, *only)
+            self.assertEqual(rc, 0, (only, o))
+
+    def test_the_export_refuses_before_wazuh_4x_is_stopped(self):
+        sh = helpers.Shell(os.path.join(SRC, "migrate.sh"), stop_marker="###### main\n")
+        self.addCleanup(sh.close)
+        lib = open(sh.lib).read()
+        open(sh.lib, "w").write("set -- __step\n" + lib)
+        v4 = os.path.join(sh.root, "var", "ossec")
+        os.makedirs(os.path.join(v4, "etc", "rules"))
+        os.makedirs(os.path.join(v4, "etc", "shared", "web\nx"))
+        open(os.path.join(v4, "etc", "rules", "local_rules.xml"), "w").write("<group/>")
+        logs = os.path.join(sh.tmp, "logs")
+        rc, out = sh.run('LOGS=%s; mkdir -p "$LOGS"; PARTS_SEL="ruleset"; ( ex_names ) && echo RULESET-OK; '
+                         'PARTS_SEL="agents"; ( ex_names ); echo "rc=$?"' % logs)
+        self.assertIn("RULESET-OK", out)
+        self.assertIn("rc=2", out)
+        self.assertIn("1 name(s) hold a control character (such as a line break)", out)
+        self.assertIn("/etc/shared/web\\nx", out)
+        body = open(os.path.join(SRC, "migrate.sh")).read()
+        # with the other checks, before any step runs (the stop is the first step that changes Wazuh 4.x)
+        self.assertIn('( ex_out_check ) >> "$RUNLOG" 2>&1 || { local rc=$?; say_refusal "$RUNLOG"; exit "$rc"; }\n'
+                      '  ( ex_names ) >> "$RUNLOG" 2>&1 || { local rc=$?; say_refusal "$RUNLOG"; exit "$rc"; }', body)
+
+
+class FolderNamesAreNeverRun(unittest.TestCase):
+    """The export printed the path of the installation files unchanged in a note, and the shell ran every line of the
+    helper's output that was not a note with eval: a folder name with a line break ran its second line as root. The
+    helper's output is data now (NAME=value split in the shell, only the names asked for), paths with a control
+    character are passed over (found) or refused (given, answered), notes are printed escaped, and a file in a user's
+    home is taken only when it is a regular file of root."""
+
+    def setUp(self):
+        self.nf = helpers.load(os.path.join(SRC, "next_flow.py"), "next_flow_b37_inputs")
+        self.d = tempfile.mkdtemp(prefix="b37-inputs-")
+        self.addCleanup(shutil.rmtree, self.d, True)
+        self.marker = os.path.join(self.d, "marker")
+
+    def tar(self, folder, mode=0o600):
+        os.makedirs(folder, exist_ok=True)
+        p = os.path.join(folder, "wazuh-install-files.tar")
+        open(p, "w").write("x")
+        os.chmod(p, mode)
+        return p
+
+    def inputs(self, pair, cwd=None):
+        dec = os.path.join(self.d, "decisions.json")
+        out, here = io.StringIO(), os.getcwd()
+        try:
+            if cwd:
+                os.chdir(cwd)
+            with mock.patch.dict(os.environ, {"WM_ROOT": self.d, "WM_INPUT_COPIES": os.path.join(self.d, "copies")}), \
+                    contextlib.redirect_stdout(out):
+                rc = self.nf.cmd_inputs(dec, pair)
+        finally:
+            os.chdir(here)
+        e = self.nf.flow_entry(self.nf.load(dec), "inputs", pair.split("=")[0].rstrip("!")) if os.path.exists(dec) else None
+        return rc, out.getvalue(), (e or {}).get("question", "")
+
+    def shell(self, cwd):
+        """inputs_or_ask as the export runs it, started in `cwd` (the tool's own function, cut from migrate.sh)"""
+        sh = helpers.Shell(os.path.join(SRC, "migrate.sh"), stop_marker="###### main\n")
+        self.addCleanup(sh.close)
+        lib = open(sh.lib).read()
+        open(sh.lib, "w").write("set -- __step\n" + lib)
+        home = os.path.join(self.d, "home-wm")
+        code = ('declare -A NX_GIVEN=(); questions_or_stop() { echo QUESTION; exit 3; }; cd "$W" || exit 9\n'
+                'inputs_or_ask V4_INSTALL_FILES_TAR; echo "rc=$? V4=[$V4_INSTALL_FILES_TAR]"')
+        return sh.run(code, env={"W": cwd, "WAZUH_MIGRATE_HOME": home, "MIGRATION_DECISIONS": os.path.join(home, "decisions.json"),
+                                 "V4_INSTALL_FILES_TAR": "/nonexistent/wazuh-install-files.tar", "WM_ROOT": self.d,
+                                 "STATE": os.path.join(self.d, "s"), "LOGS": os.path.join(self.d, "l"), "RESULTS": os.path.join(self.d, "r")})
+
+    def test_a_line_break_in_the_folder_the_export_runs_in_runs_nothing(self):
+        w = os.path.join(self.d, "a") + "\nx;touch %s;#" % self.marker
+        self.tar(w, 0o666)
+        rc, out = self.shell(w)
+        self.assertFalse(os.path.exists(self.marker), out)
+        self.assertEqual(out.strip().splitlines()[-1], "QUESTION", out)      # not taken: passed over, so asked
+
+    def test_a_line_break_in_a_home_folder_runs_nothing(self):
+        self.tar(os.path.join(self.d, "home", "eve", "wazuh-install") + "\nx;touch marker;#", 0o644)   # run in self.d
+        rc, out = self.shell(self.d)
+        self.assertFalse(os.path.exists(self.marker), out)
+        rc, out, q = self.inputs("V4_INSTALL_FILES_TAR=/nonexistent/wazuh-install-files.tar", cwd=self.d)
+        self.assertEqual(rc, 3, out)
+        self.assertNotIn("V4_INSTALL_FILES_TAR=", out)
+
+    def test_an_ordinary_folder_still_gives_the_file(self):
+        """guard: the file found where the export runs (a name with a blank and quotes) is taken, through the copy"""
+        w = os.path.join(self.d, "wazuh 'install'")
+        self.tar(w)
+        rc, out = self.shell(w)
+        self.assertIn("rc=0 V4=[%s]" % os.path.join(self.d, "home-wm", "inputs", "V4_INSTALL_FILES_TAR", "wazuh-install-files.tar"), out)
+
+    def test_a_given_or_answered_path_with_a_control_character_is_refused(self):
+        t = self.tar(os.path.join(self.d, "b") + "\nc")
+        rc, out, q = self.inputs("V4_INSTALL_FILES_TAR!=" + t)
+        self.assertEqual(rc, 3, out)
+        self.assertEqual(out, "")
+        self.assertIn("The path %s holds a control character (such as a line break), which the tool does not take" %
+                      t.replace("\n", "\\n"), q)
+        self.assertNotIn("\n", q)
+
+    def test_a_home_file_is_taken_only_when_it_is_roots(self):
+        alice = self.tar(os.path.join(self.d, "home", "alice"))
+        os.makedirs(os.path.join(self.d, "home", "bob"))
+        os.symlink(alice, os.path.join(self.d, "home", "bob", "wazuh-install-files.tar"))   # a link: never taken
+        os.remove(alice)
+        real = self.tar(os.path.join(self.d, "elsewhere"))
+        os.symlink(real, alice)
+        rc, out, q = self.inputs("V4_INSTALL_FILES_TAR=/nonexistent/wazuh-install-files.tar", cwd=self.d)
+        self.assertEqual(rc, 3, out)
+        self.assertIn("passed over, as not files of root: %s, %s" % (alice, os.path.join(self.d, "home", "bob", "wazuh-install-files.tar")), q)
+        carol = self.tar(os.path.join(self.d, "home", "carol", "wazuh-install"))
+        rc, out, q = self.inputs("V4_INSTALL_FILES_TAR=/nonexistent/wazuh-install-files.tar", cwd=self.d)
+        self.assertEqual(rc, 0, out)
+        self.assertIn("V4_INSTALL_FILES_TAR=%s\n" % os.path.join(self.d, "copies", "V4_INSTALL_FILES_TAR", "wazuh-install-files.tar"), out)
+        self.assertIn("taken from %s" % carol, out)
+        self.assertIn("The 4.x installation files: passed over %s, %s: not a file of root that only root can change" % (
+            alice, os.path.join(self.d, "home", "bob", "wazuh-install-files.tar")), out)
+        self.assertNotIn("also found", out)
+
+    def test_another_users_file_in_a_home_is_passed_over(self):
+        self.tar(os.path.join(self.d, "home", "dave"))
+        with mock.patch.object(self.nf.os, "geteuid", lambda: 4242):       # the file is not this "root"'s
+            rc, out, q = self.inputs("V4_INSTALL_FILES_TAR=/nonexistent/wazuh-install-files.tar", cwd=self.d)
+        self.assertEqual(rc, 3, out)
+        self.assertIn("passed over, as not files of root: %s" % os.path.join(self.d, "home", "dave", "wazuh-install-files.tar"), q)
+
+    def test_the_file_is_read_once_without_following_a_link(self):
+        """Whatever route chose it, the installation files are opened once with no link followed, checked on that open
+        file and copied; the run reads the copy, never the path again (a link switched later changes nothing)."""
+        real = self.tar(os.path.join(self.d, "real"))
+        open(real, "w").write("the real one")
+        link = os.path.join(self.d, "given", "wazuh-install-files.tar")
+        os.makedirs(os.path.dirname(link))
+        os.symlink(real, link)
+        rc, out, q = self.inputs("V4_INSTALL_FILES_TAR!=" + link)
+        self.assertEqual(rc, 3, out)
+        self.assertIn("The tool does not take the one at %s: it is a symbolic link" % link, q)
+        rc, out, q = self.inputs("V4_INSTALL_FILES_TAR!=" + real)
+        self.assertEqual(rc, 0, out)
+        cp = os.path.join(self.d, "copies", "V4_INSTALL_FILES_TAR", "wazuh-install-files.tar")
+        self.assertEqual(out, "V4_INSTALL_FILES_TAR=%s\n" % cp)
+        self.assertEqual((open(cp).read(), os.stat(cp).st_mode & 0o777), ("the real one", 0o600))
+        open(real, "w").write("changed after the check")
+        self.assertEqual(open(cp).read(), "the real one")
+        os.chmod(real, 0o666)                          # others can write it: refused when given, passed over when found
+        rc, out, q = self.inputs("V4_INSTALL_FILES_TAR!=" + real)
+        self.assertIn("its group or others can write it", q)
+        rc, out, q = self.inputs("V4_INSTALL_FILES_TAR=/nonexistent/x.tar", cwd=os.path.dirname(real))
+        self.assertEqual(rc, 3, out)
+        self.assertIn("passed over, as not files of root: %s" % real, q)
+
+    def test_the_helper_output_is_never_run(self):
+        src = open(os.path.join(SRC, "migrate.sh")).read()
+        body = src[src.index("inputs_or_ask() {"):src.index("###### main")]
+        self.assertNotIn("eval", body)
+        self.assertIn("printf -v \"$n\" '%s' \"${kv#*=}\"", body)
+
+
+class TheCleanupIsNotCutShort(unittest.TestCase):
+    """The cleanup at the end of an export or an import wrote a line first and deleted after: with the output piped to a
+    reader that had gone, the first write ended the shell, and a second Ctrl-C during the sweep ended it too, leaving
+    the work folder (with the copy of the 4.x agent registry), the input copies, the indexer credentials. The signals
+    are ignored from the cleanup's first line, the deletions come first and the lines last."""
+
+    def setUp(self):
+        self.sh = helpers.Shell(os.path.join(SRC, "migrate.sh"), stop_marker="###### main\n")
+        self.addCleanup(self.sh.close)
+        lib = open(self.sh.lib).read()
+        open(self.sh.lib, "w").write("set -- __step\n" + lib)
+        t = self.sh.tmp
+        self.home, self.ih = os.path.join(t, "wm"), os.path.join(t, "wm", "import")
+        self.left = {"inputs": os.path.join(self.home, "inputs", "V4_INSTALL_FILES_TAR", "wazuh-install-files.tar"),
+                     "work": os.path.join(t, "work", "identity-source", "client.keys"),
+                     "idx5": os.path.join(self.ih, "work", "idx5", "admin-key.pem"),
+                     "bundle": os.path.join(self.ih, "file", "manifest.json")}
+        for p in self.left.values():
+            os.makedirs(os.path.dirname(p), exist_ok=True)
+            open(p, "w").write("x")
+        os.makedirs(os.path.join(t, "state"))
+        open(os.path.join(t, "state", "stopped4"), "w").close()
+
+    def start(self, which, out):
+        # the sweep stands in for the real one: a line, then a wait, as a long sweep does
+        code = textwrap.dedent('''
+            set -Eeuo pipefail
+            sweep_bundle() { echo "searching" > "$WM_SWEEP_STATUS"; sleep 3; rm -rf "$BUNDLE_DIR"; }
+            STATE=%(t)s/state; RUNLOG=%(t)s/run.log; NX_QUIET=0; CLUSTER=0; IMPORT_HOME=%(ih)s; WAZUH_MIGRATE_HOME=%(home)s
+            BUNDLE_DIR=%(ih)s/file; WORK_DIR=%(t)s/work; IDXETC=%(ih)s/work/idx5; WM_PROGRESS_S=1
+            stop_line4() { echo "Wazuh 4.x is stopped: sudo systemctl start wazuh-manager"; }
+            trap %(which)s EXIT
+            exit 1
+        ''') % {"t": self.sh.tmp, "ih": self.ih, "home": self.home, "which": which}
+        full = "source %s\n%s" % (self.sh.lib, code)
+        return subprocess.Popen(["bash", "-c", full], stdout=out, stderr=subprocess.STDOUT, start_new_session=True,
+                                env=dict(os.environ, PATH=self.sh.bin + ":" + os.environ["PATH"], PYTHONDONTWRITEBYTECODE="1"))
+
+    def remains(self):
+        return sorted(k for k, p in self.left.items() if os.path.exists(p))
+
+    def test_a_pipe_whose_reader_is_gone(self):
+        for which, gone in (("export_cleanup", ["inputs", "work"]), ("import_cleanup", ["inputs", "idx5"])):
+            self.setUp()
+            p = self.start(which, subprocess.PIPE)
+            p.stdout.close()                     # the reader went away (a Ctrl-C took `| tee` with it)
+            p.wait(timeout=60)
+            self.assertEqual([k for k in gone if k in self.remains()], [], which)
+
+    def test_a_second_ctrl_c_during_the_sweep(self):
+        import signal
+        for which, gone in (("export_cleanup", ["inputs", "work", "bundle"]), ("import_cleanup", ["inputs", "idx5", "bundle"])):
+            self.setUp()
+            with open(os.path.join(self.sh.tmp, "out.txt"), "w") as out:
+                p = self.start(which, out)
+                time.sleep(1.5)
+                os.killpg(p.pid, signal.SIGINT)        # Ctrl-C reaches every process of the run
+                p.wait(timeout=60)
+            self.assertEqual([k for k in gone if k in self.remains()], [], which)
+            self.assertEqual(p.returncode, 1, which)
+
+
+
+class EveryCleanupStepRunsAndFailuresAreSaid(TheCleanupIsNotCutShort):
+    """A failed deletion was silent (the input copies, a worker's copy of the tool) and a secret the export's sweep found
+    was not said; the import's temporary copies that can hold a secret (an agent.conf checked, a securityconfig) went to
+    the system's temporary folder. Now every step runs, what is left is named after all of them, and those copies are
+    in the import's private folder, overwritten and deleted at the finish."""
+
+    def run_(self, which, extra):
+        code = textwrap.dedent('''
+            set -Eeuo pipefail
+            STATE=%(t)s/state; RUNLOG=%(t)s/run.log; NX_QUIET=0; CLUSTER=0; IMPORT_HOME=%(ih)s; WAZUH_MIGRATE_HOME=%(home)s
+            BUNDLE_DIR=%(ih)s/file; WORK_DIR=%(t)s/work; IDXETC=%(ih)s/work/idx5; WM_PROGRESS_S=1; MIG_SECRET_TMP=%(ih)s/work/private-tmp
+            stop_line4() { echo "Wazuh 4.x is stopped"; }
+            %(extra)s
+            trap %(which)s EXIT
+            exit 0
+        ''') % {"t": self.sh.tmp, "ih": self.ih, "home": self.home, "which": which, "extra": extra}
+        p = subprocess.run(["bash", "-c", "source %s\n%s" % (self.sh.lib, code)], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                           env=dict(os.environ, PATH=self.sh.bin + ":" + os.environ["PATH"], PYTHONDONTWRITEBYTECODE="1"), timeout=60)
+        return p.returncode, p.stdout.decode(errors="replace")
+
+    test_a_pipe_whose_reader_is_gone = test_a_second_ctrl_c_during_the_sweep = None
+
+    def test_an_input_copy_left_is_named_after_every_step(self):
+        d = os.path.dirname(self.left["inputs"])
+        os.chmod(d, 0o500)                       # its file cannot be deleted
+        self.addCleanup(os.chmod, d, 0o700)
+        for which in ("export_cleanup", "import_cleanup"):
+            rc, out = self.run_(which, 'sweep_bundle() { rm -rf "$BUNDLE_DIR"; }')
+            self.assertEqual(rc, 1, (which, out))
+            self.assertIn("Problem: could not delete: %s/inputs; delete it as root" % self.home, out)
+            self.assertNotIn("bundle", self.remains(), which)        # the steps after it still ran
+
+    def test_a_secret_the_export_sweep_found_is_said(self):
+        rc, out = self.run_("export_cleanup", 'sweep_bundle() { rm -rf "$BUNDLE_DIR"; return 1; }')
+        self.assertEqual(rc, 1, out)
+        self.assertIn("Problem: a copy of a secret was found after the export", out)
+
+    def test_the_private_copies_and_a_workers_tool_folder(self):
+        priv = os.path.join(self.ih, "work", "private-tmp", "g5-conf-x", "agent.conf")
+        os.makedirs(os.path.dirname(priv))
+        open(priv, "w").write("<secret_key>x</secret_key>")
+        open(os.path.join(self.ih, "pushed.worker-2"), "w").close()
+        rc, out = self.run_("import_cleanup", 'sweep_bundle() { rm -rf "$BUNDLE_DIR"; }; cl_clean_nodes() { return 1; }')
+        self.assertFalse(os.path.exists(os.path.dirname(os.path.dirname(priv))))
+        self.assertEqual(rc, 1, out)
+        self.assertIn("could not delete: the tool's folder on worker-2 (/root/wazuh-migrate/node)", out)
+
+    def test_the_group_check_copy_is_in_the_private_folder(self):
+        I = helpers.load(os.path.join(SRC, "identity_stage.py"), "b37_identity_tmp", extra_path=SRC)
+        priv = os.path.join(self.ih, "work", "private-tmp")
+        seen = os.path.join(self.sh.tmp, "seen")
+        verify = os.path.join(self.sh.bin, "verify-agent-conf")
+        open(verify, "w").write("#!/bin/sh\necho \"$2\" > %s\ncp \"$2\" %s.copy\n" % (seen, seen))
+        os.chmod(verify, 0o755)
+        m = {"agents": [{"id": 1, "name": "web-01", "key": "a" * 64, "groups": ["web"]}],
+             "groups": [{"name": "web", "agent_conf": "<agent_config><wodle name=\"aws-s3\"><secret_key>x</secret_key></wodle></agent_config>"}]}
+        args = types.SimpleNamespace(with_password=False, with_rbac=False)
+        with unittest.mock.patch.object(I, "VERIFY_CONF", verify), unittest.mock.patch.object(I, "read_api_yaml_limit", lambda: (300, None)), \
+                unittest.mock.patch.dict(os.environ, {"MIG_SECRET_TMP": priv}):
+            I.preflight(self.sh.tmp, args, quiet=True, views=(m, {"001": ["web"]}, {"001": m["agents"][0]}))
+        self.assertTrue(open(seen).read().startswith(priv + "/g5-conf-"), open(seen).read())
+        self.assertIn("secret_key", open(seen + ".copy").read())
+        self.assertEqual(os.listdir(priv), [])
+        self.assertEqual(os.stat(priv).st_mode & 0o777, 0o700)
+        src = open(os.path.join(SRC, "indexer_stage.py")).read()
+        self.assertIn('env = dict(os.environ, TMPDIR=os.environ["MIG_SECRET_TMP"])', src)
+        self.assertIn("shred -u {tmp}", src)
+        self.assertIn('chmod 700 "$IMPORT_HOME/groups4"', open(os.path.join(SRC, "migrate.sh")).read())

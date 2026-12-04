@@ -82,16 +82,27 @@ writes the same answers into the same file.
   command line. Keep the export file as safe as the 4.x machine itself.
 - Choose a passphrase of at least 12 characters (a few words work well) and keep it: the file cannot be opened
   without it.
-- The import asks the passphrase on every run: the file's content is never kept unencrypted between runs.
+- The import asks the passphrase on every run: the file's content is not kept unencrypted between runs, except the copy
+  of the 4.x group files named below.
 - The passphrase is never written to disk, to a log, to the command line or to the environment.
 - For unattended runs, `--passphrase-file FILE` reads it from the first line of a file. The file must belong to the
   user running the tool (root) and must not be readable by anyone else (`chmod 600`). Any other file is refused.
 
-Nothing unencrypted that holds a secret stays on disk after an export or an import, whether it finished or failed:
+After an export or an import, whether it finished or failed:
 
-- The copy the file is made from, and the file's decrypted content at import, are overwritten with zeros (written to
-  disk file by file) and deleted.
+- The copy the file is made from, the file's decrypted content at import, the tool's private copies of the files you
+  gave it (such as `wazuh-install-files.tar`), and the temporary copies the import makes while it checks the groups'
+  files and loads the indexer's security settings are overwritten with zeros (written to disk file by file) and
+  deleted. On a cluster, the copy of the security settings is made on the indexer node, in a folder only root can
+  read, and is overwritten and deleted as soon as the indexer has read it.
+- The export's work folder (with its copy of the 4.x agent registry) is deleted, not overwritten.
 - The tool's folder is searched for every secret value afterwards.
+- If one of these deletions fails, the others still run, and the last line names what is left, for you to delete as
+  root. On a cluster this includes the tool's folder on a worker it could not reach (`/root/wazuh-migrate/node`).
+- The import keeps a copy of the 4.x group files in `/root/wazuh-migrate/import/groups4/`, readable by root only, for
+  the last step of `--upgrade-agents`. The group files can hold secrets (for example, a key in a module's settings).
+  The tool does not delete this folder. Once your agents are upgraded, delete it:
+  `sudo rm -rf /root/wazuh-migrate/import/groups4`.
 - The copies the import keeps of the files Wazuh 5.0.0 installed (`/root/wazuh-migrate/import/settings-installed/`, the
   base of later imports) hold no secret: the cluster key in them is masked, and read again from the running manager
   when they are used.
@@ -118,8 +129,9 @@ Nothing unencrypted that holds a secret stays on disk after an export or an impo
   [The agents come in last](import.md#the-agents-come-in-last).
 - **A later `--only` run says "Import finished, except your agents"**: an earlier run stopped at the agents. Load them
   with `sudo ./wazuh-migrate.sh import FILE --only agents`. `--upgrade-agents` refuses until they are loaded.
-- **"the embedded tool does not match its sha256 ... the file is damaged or was changed"**: get `wazuh-migrate.sh`
-  again, and check it with `sudo ./wazuh-migrate.sh --self-test`.
+- **"the embedded tool does not match its sha256 ... the file is damaged or incomplete"**: get `wazuh-migrate.sh`
+  again, check it against its published checksum ([Check the tool](before-you-start.md#check-the-tool)), then with
+  `sudo ./wazuh-migrate.sh --self-test`.
 - **"this machine's Python cannot compute the ... hash the tool needs"**: the machine refuses a hash the tool uses (FIPS
   mode). The run stopped before it changed anything. Report it to Wazuh support with that line.
 - **"The settings of ... could not be converted"**: a setting of yours the converter cannot finish although every

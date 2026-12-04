@@ -1010,6 +1010,97 @@ class EveryManagersAlertLevelIsKept(_Ruleset):
         self.assertNotIn("alerted from different levels", out)
 
 
+class TheLowerLevelCopyHoldsNoSecret(unittest.TestCase):
+    """E38: a worker whose log_alert_level is lower than the master's made the import copy the whole 4.x etc folder to
+    give the ruleset tool that level; the copy's ossec.conf kept the cluster key and the integration's hook_url outside
+    the file's content, and the import ended with exit 1 ("a copy of a secret was found"). The copy's secrets are now
+    masked: the level and the rules stay."""
+    KEY, HOOK = "2123456789abcdef0123456789abcdef", "https://hooks.example.com/services/e38hooksecretvalue"
+
+    def test_no_secret_left_outside_the_file(self):
+        sh = helpers.Shell(os.path.join(SRC, "migrate.sh"), stop_marker="###### main\n")
+        self.addCleanup(sh.close)
+        lib = open(sh.lib).read()
+        open(sh.lib, "w").write("set -- __step\n" + lib)
+        etc = os.path.join(sh.bundle, "ruleset-src", "etc")
+        os.makedirs(os.path.join(etc, "rules"))
+        open(os.path.join(etc, "rules", "local_rules.xml"), "w").write('<group name="local,"><rule id="100200" level="3"><match>x</match></rule></group>\n')
+        open(os.path.join(etc, "ossec.conf"), "w").write(
+            "<ossec_config>\n  <cluster>\n    <key>%s</key>\n    <node_name>wazuh-1</node_name>\n  </cluster>\n"
+            "  <integration>\n    <name>slack</name>\n    <hook_url>%s</hook_url>\n    <rule_id>100200</rule_id>\n  </integration>\n"
+            "  <ruleset>\n    <rule_dir>etc/rules</rule_dir>\n  </ruleset>\n  <alerts>\n    <log_alert_level>3</log_alert_level>\n  </alerts>\n"
+            "</ossec_config>\n" % (self.KEY, self.HOOK))
+        d = os.path.join(sh.bundle, "nodes", "wazuh-2", "v4", "config")
+        os.makedirs(d)
+        open(os.path.join(d, "ossec.conf"), "w").write("<ossec_config>\n  <alerts>\n    <log_alert_level>1</log_alert_level>\n  </alerts>\n</ossec_config>\n")
+        work = os.path.join(sh.tmp, "import", "work")
+        rc, out = sh.run('ruleset_source "$BUNDLE_DIR/ruleset-src" %s/ruleset-migration; echo "rc=$?"' % work)
+        self.assertIn("rc=0", out)
+        src = out.strip().splitlines()[-2]
+        self.assertEqual(src, os.path.join(work, "ruleset-source"))
+        conf = open(os.path.join(src, "ossec.conf")).read()
+        self.assertIn("<log_alert_level>1</log_alert_level>", conf)
+        self.assertIn("<rule_id>100200</rule_id>", conf)
+        self.assertTrue(os.path.isfile(os.path.join(src, "rules", "local_rules.xml")))
+        for r, _, fs in os.walk(work):
+            for f in fs:
+                t = open(os.path.join(r, f), errors="replace").read()
+                self.assertNotIn(self.KEY, t, f)
+                self.assertNotIn(self.HOOK, t, f)
+
+
+class TheScreenAndTheReportsAgreePerRule(unittest.TestCase):
+    """E38: rule 100806 (an <if_level> rule left out) had written steps (reports/recipes/rule-100806.md, counted in the
+    ruleset report's "To set up by hand 2") but its To do item said only "set it up again", the "cannot be written"
+    item counted 1, and the "can do the same" item listed 100203, 100300 and 100806, none of them loaded. Now a rule
+    with written steps is named with them, the count takes every such rule, and only a rule the build wrote is listed
+    as one that can give a finding with another."""
+
+    def setUp(self):
+        self.home = tempfile.mkdtemp(prefix="b37-e38-")
+        self.addCleanup(shutil.rmtree, self.home, True)
+        os.makedirs(os.path.join(self.home, "reports", "recipes"))
+        for r in ("100806", "100203"):
+            open(os.path.join(self.home, "reports", "recipes", "rule-%s.md" % r), "w").write("steps\n")
+        self.dec = {"ruleset": {"stock": dict(
+            [("rule:%d" % (1000 + k), {"leave_out": True, "used_by": ["rule:100806"]}) for k in range(909)] +
+            [("rule:5716", {"leave_out": True, "used_by": ["rule:100300"]})])}}
+        self.rv = {"recipe": 2, "recipe_items": ["rule 100806", "rule 100203"]}
+
+    def test_a_rule_left_out_with_written_steps_is_named_with_them(self):
+        R = cases.REPORT
+        lines = R.rules_left(self.dec, self.rv["recipe_items"], self.home)
+        l806 = [l for l in lines if l.startswith("Rule 100806 ")][0]
+        self.assertTrue(l806.endswith("Set it up by hand with the written steps in %s." % os.path.join(self.home, "reports", "recipes", "rule-100806.md")), l806)
+        l300 = [l for l in lines if l.startswith("Rule 100300 ")][0]
+        self.assertTrue(l300.endswith("Set it up again in Wazuh 5.0.0 if you need it."), l300)
+
+    def test_the_count_takes_every_rule_with_written_steps(self):
+        R = cases.REPORT
+        line = R.recipe_todo(self.rv, R.own_rule_items(self.dec, self.home), self.home)[0]
+        self.assertTrue(line.startswith("2 of your rules cannot be written as Wazuh 5.0.0 rules (rule 100203, and rule 100806 named above): "
+                                        "set them up by hand"), line)
+
+    def test_can_do_the_same_lists_only_rules_the_build_wrote(self):
+        M = helpers.load(os.path.join(SRC, "mig_helper.py"), "b37_helper_notes", extra_path=SRC)
+        rw = os.path.join(self.home, "rw")
+        os.makedirs(rw)
+        sh = [{"code": "RM-R-SHADOWING"}]
+        json.dump({"items": [{"kind": "rule", "ref": "rule:100806", "state": "RECIPE", "codes": sh},
+                             {"kind": "rule", "ref": "rule:100203", "state": "RECIPE", "codes": sh},
+                             {"kind": "rule", "ref": "rule:100300", "state": "DECISION", "codes": sh},
+                             {"kind": "rule", "ref": "rule:100801", "state": "AUTO", "codes": sh}]}, open(os.path.join(rw, "report.json"), "w"))
+        self.assertEqual(M.ruleset_notes(rw)["possible"], ["100801"])
+        # and the To do line, from a notes file of an earlier build that still names them
+        json.dump({"possible": ["100203", "100300", "100806", "100801"]}, open(os.path.join(self.home, "ruleset-notes.json"), "w"))
+        R = cases.REPORT
+        own = R.own_rule_items(self.dec, self.home)
+        out = R.ruleset_notes_todo(self.home, "./wazuh-migrate.sh", "FILE", "", not_loaded={x[5:] for x in own | set(self.rv["recipe_items"])})
+        self.assertIn("rule 100801 can do the same", out[0])
+        for r in ("100203", "100300", "100806"):
+            self.assertNotIn(r, out[0])
+
+
 class TheRulesToSetUpByHandAreCountedAsListed(unittest.TestCase):
     """Experience Quality: one "To do later" item said 25 rules but listed 28 names, and 4 of them also had items of
     their own. The count is now the number of names the item lists, and a rule with its own item is not listed again."""
@@ -1027,19 +1118,21 @@ class TheRulesToSetUpByHandAreCountedAsListed(unittest.TestCase):
         self.assertEqual(len(own), 4)
         line = cases.REPORT.recipe_todo(rv, cases.REPORT.own_rule_items(dec, ""), "/root/wazuh-migrate/import")
         self.assertEqual(len(line), 1)
-        m = re.match(r"^(\d+) of your rules cannot be written as Wazuh 5\.0\.0 rules \(rules ([0-9, ]+)\): set them up by hand", line[0])
+        m = re.match(r"^(\d+) of your rules cannot be written as Wazuh 5\.0\.0 rules \(rules ([0-9, ]+), and rules", line[0])
         self.assertTrue(m, line[0])
         listed = m.group(2).split(", ")
-        self.assertEqual(int(m.group(1)), len(listed))
         self.assertEqual(len(listed), 24)
         for k in range(4):
             self.assertNotIn(str(100300 + k), listed)
+        # B37 (E38): the count takes every rule with written steps; those with their own item are said to be named above
+        self.assertEqual(int(m.group(1)), 28)
+        self.assertIn(", and rules 100300, 100301, 100302, 100303 named above): set them up by hand", line[0])
 
     def test_decoders_are_counted_and_named_too(self):
         """a decoder the ruleset tool names counts like a rule"""
         rv, dec = self.case(extra=["decoder mig-json"])
         line = cases.REPORT.recipe_todo(rv, cases.REPORT.own_rule_items(dec, ""), "/root/wazuh-migrate/import")[0]
-        self.assertTrue(line.startswith("25 of your rules cannot be written as Wazuh 5.0.0 rules ("), line)
+        self.assertTrue(line.startswith("29 of your rules cannot be written as Wazuh 5.0.0 rules ("), line)
         self.assertIn("decoder mig-json", line)
 
     def test_a_refused_rule_has_its_own_item_too(self):
@@ -1048,11 +1141,14 @@ class TheRulesToSetUpByHandAreCountedAsListed(unittest.TestCase):
         json.dump({"local_rules.xml": {"rules": ["100310", "100311"], "message": "too big"}}, open(os.path.join(d, "ruleset-set-aside.json"), "w"))
         rv, dec = self.case()
         line = cases.REPORT.recipe_todo(rv, cases.REPORT.own_rule_items(dec, d), d)[0]
-        self.assertTrue(line.startswith("22 of your rules"), line)
-        self.assertNotIn("100310", line)
+        self.assertTrue(line.startswith("28 of your rules"), line)
+        self.assertIn("rules 100300, 100301, 100302, 100303, 100310, 100311 named above", line)
 
     def test_nothing_left_to_name_gives_no_item(self):
-        """a grouped item whose names all have items of their own is not given"""
+        """B37 (E38): a rule whose only other item is its own is still counted, as the ruleset report counts it, and said
+        to be named above (it was left out of the count, so the screen said 1 where the report said 2)"""
         rv = {"recipe": 1, "recipe_items": ["rule 100300"]}
         dec = {"ruleset": {"stock": {"rule:5700": {"leave_out": True, "used_by": ["rule:100300"]}}}}
-        self.assertEqual(cases.REPORT.recipe_todo(rv, cases.REPORT.own_rule_items(dec, ""), ""), [])
+        self.assertEqual(cases.REPORT.recipe_todo(rv, cases.REPORT.own_rule_items(dec, ""), ""),
+                         ["1 of your rules cannot be written as Wazuh 5.0.0 rules (rule 100300 named above): set it up by hand with "
+                          "the written steps in reports/recipes."])

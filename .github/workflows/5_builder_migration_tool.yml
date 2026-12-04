@@ -223,7 +223,8 @@ jobs:
       - name: Build packages checksum
         if: ${{ inputs.checksum == true }}
         run: |
-          sha512sum ${{ github.workspace }}/${{ env.WAZUH_VERSION }}/${{ env.WAZUH_MIGRATE_NAME }} > ${{ github.workspace }}/${{ env.WAZUH_VERSION }}/${{ env.WAZUH_MIGRATE_NAME }}.sha512
+          # the bare file name in the checksum line, so that `sha512sum -c` works wherever both files are downloaded
+          cd ${{ github.workspace }}/${{ env.WAZUH_VERSION }} && sha512sum ${{ env.WAZUH_MIGRATE_NAME }} > ${{ env.WAZUH_MIGRATE_NAME }}.sha512
 
       - name: Upload files to S3
         run: |

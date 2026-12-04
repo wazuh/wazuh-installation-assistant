@@ -39,7 +39,6 @@ import glob
 import json
 import os
 import re
-import shlex
 import shutil
 import sys
 import tarfile
@@ -60,14 +59,36 @@ def load(path):
         return {}
 
 
+def excl_tmp(path, suffix=".tmp"):
+    """A new temporary file beside path whose name nobody can guess (path.<random><suffix>), created by this call
+    alone: O_EXCL, and a symbolic link placed there is never followed (O_NOFOLLOW). Returns (fd open for writing, its
+    path). As identity_stage.excl_tmp (this file runs on its own), but the file
+    is created 0600 and set so on the open descriptor (fchmod), whatever the umask: only root reads what it holds."""
+    for _ in range(100):
+        tmp = "%s.%s%s" % (path, os.urandom(8).hex(), suffix)
+        try:
+            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o600)
+        except FileExistsError:
+            continue
+        os.fchmod(fd, 0o600)
+        return fd, tmp
+    raise FileExistsError("no free temporary name beside %s" % path)
+
+
 def save(path, d):
     os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
-    tmp = path + ".tmp"
-    with open(tmp, "w") as f:
-        json.dump(d, f, indent=1, sort_keys=True)
-        f.write("\n")
-    os.chmod(tmp, 0o600)
-    os.replace(tmp, path)
+    fd, tmp = excl_tmp(path)        # never a fixed name: a link placed there is not followed; 0600 from the start
+    try:
+        with os.fdopen(fd, "w") as f:
+            json.dump(d, f, indent=1, sort_keys=True)
+            f.write("\n")
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
 
 
 def flow_entries(d, section):
@@ -373,6 +394,9 @@ PLAIN = {"V4_INSTALL_FILES_TAR": "The 4.x installation files", "IDENTITY_TOOL": 
 # the inputs that are code the tool runs as root: never copied from a place another user can change (they could change
 # it before the copy is made); refused, with the way past. A data file (the installation files) is copied.
 RUN_AS_ROOT = ("IDENTITY_TOOL", "RMIG_DIR")
+# the inputs that are data the run trusts (passwords, the indexer's CA): always read once, no link followed, from a file
+# of root, into a copy only root can read (data_copy)
+DATA_COPIED = ("V4_INSTALL_FILES_TAR",)
 
 
 def private_copy(name, kind, src, copies):
@@ -428,6 +452,57 @@ def private_copy(name, kind, src, copies):
     return dest, True
 
 
+def data_copy(name, src, copies):
+    """The installation files (passwords, certificates, the trust anchor of the indexer), whatever route chose them,
+    opened once without following a link (O_NOFOLLOW), checked on that open file (a regular file of root, or of the
+    user running the tool in the tests, that its group and others cannot write) and copied from it into
+    <copies>/<name>/, folders 700 and file 600: every later read uses that copy, never the path again. Returns (path of
+    the copy, None), or (None, why) in plain words."""
+    import stat
+    if not copies:
+        return None, "no private folder for a copy"
+    try:
+        fd = os.open(src, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
+    except OSError as e:
+        return None, ("it is a symbolic link" if os.path.islink(src) else "it cannot be opened (%s)" % e.strerror)
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            return None, "it is not a regular file"
+        if st.st_uid not in (0, os.geteuid()):
+            return None, "it is owned by another user (uid %d)" % st.st_uid
+        if st.st_mode & 0o022:
+            return None, "its group or others can write it"
+        old_umask = os.umask(0o077)
+        try:
+            os.makedirs(copies, exist_ok=True)
+            os.chmod(copies, 0o700)
+            tmp = tempfile.mkdtemp(prefix=".%s." % name, dir=copies)
+            dest_dir = os.path.join(copies, name)
+            out = os.open(os.path.join(tmp, "wazuh-install-files.tar"), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            with os.fdopen(out, "wb") as w:
+                while True:
+                    b = os.read(fd, 1 << 20)
+                    if not b:
+                        break
+                    w.write(b)
+            if os.path.lexists(dest_dir):
+                shutil.rmtree(dest_dir)
+            os.rename(tmp, dest_dir)
+            # the place the person gave or the tool found, for the lines the person reads (never the private copy's)
+            side = os.path.join(copies, name + ".source")
+            with open(side + ".tmp", "w") as f:
+                f.write(src + "\n")
+            os.replace(side + ".tmp", side)
+        finally:
+            os.umask(old_umask)
+        return os.path.join(dest_dir, "wazuh-install-files.tar"), None
+    except OSError as e:
+        return None, "the copy failed: %s" % e.strerror
+    finally:
+        os.close(fd)
+
+
 def reask(path, section, entry):
     """Write a flow question even when an answer is there: the answer was refused (kept under "refused")."""
     d = load(path)
@@ -457,6 +532,29 @@ def home_places(name):
         return []
     root = os.environ.get("WM_ROOT", "")
     return sorted(set(glob.glob(root + "/home/*/wazuh-install-files.tar") + glob.glob(root + "/home/*/wazuh-install*/wazuh-install-files.tar")))
+
+
+def has_control(p):
+    """True when a path holds a control character (a line break, a tab, an escape): such a path is never used."""
+    return any(ord(ch) < 32 or 127 <= ord(ch) < 160 for ch in p or "")
+
+
+def shown(p):
+    """A path as it is printed: its control characters escaped (a line break as \\n), so a printed line stays one line."""
+    return "".join(ch if not (ord(ch) < 32 or 127 <= ord(ch) < 160) else
+                   {"\n": "\\n", "\t": "\\t", "\r": "\\r"}.get(ch, "\\x%02x" % ord(ch)) for ch in p or "")
+
+
+def root_file(p):
+    """True when p itself (not a link) is a regular file owned by root (or, in the tests, by the user running them): the
+    assistant, run with sudo, writes the installation files as root. A file in a user's home owned by anyone else could
+    have been put there by that user."""
+    import stat
+    try:
+        st = os.lstat(p)
+    except OSError:
+        return False
+    return stat.S_ISREG(st.st_mode) and st.st_uid in (0, os.geteuid())
 
 
 WHERE_USUALLY = {"V4_INSTALL_FILES_TAR": "The 4.x installation assistant writes it in the folder where you ran it, such as "
@@ -529,21 +627,52 @@ def cmd_inputs(path, *pairs):
         explicit = name.endswith("!")
         name = name.rstrip("!")
         kind, what, names = INPUTS[name]
+        e = flow_entry(d, "inputs", name)
+        answered = e.get("path") if e is not None and not flow_open(e) else None
+        # a path given or answered with a control character in it is refused, in plain words; one the tool finds is
+        # passed over (a refusal would let any account stop an honest export with a folder named so)
+        bad = [p_ for p_ in ([given] if explicit else []) + [answered] if p_ and has_control(p_)]
+        if bad:
+            reask(path, "inputs", {"id": name, "fill": ["path"], "path": None,
+                                   "question": "Where is %s? The path %s holds a control character (such as a line break), "
+                                               "which the tool does not take: move it to a path without one and give that "
+                                               "path." % (what, shown(bad[0])),
+                                   "answer": "write the absolute path in \"path\""})
+            rc = 3
+            continue
         if explicit and not os.path.exists(given):
             out.append((name, given))       # set by the person: used as it is (assess says it is missing)
             continue
-        e = flow_entry(d, "inputs", name)
-        answered = e.get("path") if e is not None and not flow_open(e) else None
         homes = [] if explicit else home_places(name)
         cands = [given] if explicit else [given, answered] + [os.path.join(r, n) for r in roots if r for n in names] + homes
         if explicit and answered:
             cands.append(answered)           # an explicit copy refused as unsafe: the answer given since
         val, refused = None, None
+        passed = []
         for c in cands:
             if not c or not (os.path.exists(c) if explicit and c == given else found(kind, c)):
                 continue
+            if has_control(c):
+                continue                     # found, not given: passed over
+            if c in homes and not root_file(c):
+                passed.append(c)             # another user's file (or a link) in a home: named, not taken
+                continue
+            if name in DATA_COPIED and not explicit and c != answered and c != given and not root_file(c):
+                passed.append(c)             # found where the tool looks, not a regular file of root: named, not taken
+                continue
             src_found = c
-            w = unsafe(c)
+            if name in DATA_COPIED:
+                cp, why = data_copy(name, c, copies)
+                if not cp:
+                    if c == given and explicit or c == answered:
+                        refused = refused or (c, why)
+                    else:
+                        passed.append(c)     # found, not acceptable: named, not taken
+                    continue
+                c = cp
+                w = None
+            else:
+                w = unsafe(c)
             if w and name in RUN_AS_ROOT:
                 refused = refused or (c, w, True)
                 continue
@@ -553,14 +682,19 @@ def cmd_inputs(path, *pairs):
                     refused = refused or (c, made)
                     continue
                 if made:
-                    notes.append("%s at %s could be changed by users other than root, so the tool uses a copy of it that only root can change." % (PLAIN[name], c))
+                    notes.append("%s at %s could be changed by users other than root, so the tool uses a copy of it that only root can change." % (PLAIN[name], shown(c)))
                 c = cp
             if src_found in homes:     # not where the tool looks first: said, with the others found
-                more = [h for h in homes if h != src_found]
+                more = [h for h in homes if h != src_found and not has_control(h) and root_file(h)]
                 notes.append("%s: taken from %s (not in the current folder or /root)%s." % (
-                    PLAIN[name], src_found, "; also found: %s" % ", ".join(more) if more else ""))
+                    PLAIN[name], shown(src_found), "; also found: %s" % ", ".join(map(shown, more)) if more else ""))
             val = c
             break
+        if passed:
+            notes.append("%s: passed over %s: not a file of root that only root can change (the installation assistant, "
+                         "run with sudo, writes it as root), so another user could have put it there or change it. To use "
+                         "it, copy it as root into /root (sudo install -m 600 -o root FILE /root/) and give that path"
+                         % (PLAIN[name], ", ".join(map(shown, passed))))
         if val:
             out.append((name, val))
             if e is not None and flow_open(e):
@@ -572,30 +706,33 @@ def cmd_inputs(path, *pairs):
                                                "another user (%s), so the tool does not use it. Make it, and the folders "
                                                "above it, owned by root and writable only by root (for example: sudo chown "
                                                "-R root:root %s; sudo chmod -R go-w %s), or give a copy kept by root, for "
-                                               "example in /root." % (what, refused[0], refused[1], refused[0], refused[0]),
+                                               "example in /root." % (what, shown(refused[0]), shown(refused[1]), shown(refused[0]), shown(refused[0])),
                                    "answer": "write the absolute path in \"path\""})
         elif refused:
             reask(path, "inputs", {"id": name, "fill": ["path"], "path": None,
-                                   "question": "Where is %s? The copy at %s can be changed by another user and the tool "
-                                               "could not make a safe copy of it. Give a copy kept by root, for example "
-                                               "in /root." % (what, refused[0]),
+                                   "question": "Where is %s? The tool does not take the one at %s: %s. Give a copy kept by "
+                                               "root that only root can change, for example: sudo install -m 600 -o root "
+                                               "FILE /root/" % (what, shown(refused[0]), refused[1]),
                                    "answer": "write the absolute path in \"path\""})
         else:
             bad = e.get("path") if e and e.get("path") else None
             # /root is named once: the default place is in /root
             looked = "in the current directory or /root" if not given or os.path.dirname(given) == "/root" else \
-                "at %s nor in the current directory or /root" % given
+                "at %s nor in the current directory or /root" % shown(given)
             ask(path, "inputs", {"id": name, "fill": ["path"], "path": None,
-                                 "question": "Where is %s? It was not found %s%s%s.%s" % (
+                                 "question": "Where is %s? It was not found %s%s%s%s.%s" % (
                                      what, looked, ", nor in the users' homes" if name in WHERE_USUALLY else "",
-                                     (" (the path answered, %s, does not hold it)" % bad) if bad else "",
+                                     (" (the path answered, %s, does not hold it)" % shown(bad)) if bad else "",
+                                     ("; passed over, as not files of root: %s" % ", ".join(map(shown, passed))) if passed else "",
                                      (" " + WHERE_USUALLY[name]) if name in WHERE_USUALLY else ""),
                                  "answer": "write the absolute path in \"path\""})
         rc = 3
     for n in notes:
-        print("NOTE\t%s" % n)
+        print("NOTE\t%s" % shown(n))
     for name, val in out:
-        print("%s=%s" % (name, shlex.quote(val)))
+        if has_control(val):         # never printed as a line of its own: migrate.sh reads one NAME=value per line
+            continue
+        print("%s=%s" % (name, val))     # read by migrate.sh as data (split at the first "="), never run
     return rc
 
 
@@ -753,15 +890,19 @@ def filebeat_hosts(path):
             vals.append(m.group(2).strip().strip("\"'"))
         return vals
 
-    vals = []
+    # The whole file is read: the 4.x installation assistant writes an `output.elasticsearch:` block without hosts at the
+    # top and adds `output.elasticsearch.hosts:` at the end, so a block without hosts does not end the search, and the
+    # dotted key, wherever it is, wins over a block's hosts.
+    dotted, block = None, None
     for n, line in enumerate(lines):
         c = code(line)
         m = re.match(r"^(\s*)output\.elasticsearch\.hosts:(.*)$", c)
         if m:
-            vals = value(n, indent(c), m.group(2))
-            break
+            if dotted is None:
+                dotted = value(n, indent(c), m.group(2))
+            continue
         m = re.match(r"^output\.elasticsearch:\s*$", c)
-        if not m:
+        if not m or block is not None:
             continue
         child = None
         for k in range(n + 1, len(lines)):
@@ -773,9 +914,9 @@ def filebeat_hosts(path):
             child = indent(c2) if child is None else child
             m2 = re.match(r"^\s*hosts:(.*)$", c2)
             if m2 and indent(c2) == child:
-                vals = value(k, child, m2.group(1))
+                block = value(k, child, m2.group(1))
                 break
-        break
+    vals = dotted if dotted is not None else (block or [])
     out = []
     for v in vals:
         v = re.sub(r"^https?://", "", v).rstrip("/")

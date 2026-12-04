@@ -50,12 +50,18 @@ def read_decisions(path):
 
 
 def write_decisions(path, d):
-    tmp = path + ".tmp"
-    with open(tmp, "w") as f:
-        json.dump(d, f, indent=1, sort_keys=True)
-        f.write("\n")
-    os.chmod(tmp, 0o600)
-    os.replace(tmp, path)
+    fd, tmp = excl_tmp(path, mode=0o600)      # never a fixed name: a link placed there is not followed; 0600 from the start
+    try:
+        with os.fdopen(fd, "w") as f:
+            json.dump(d, f, indent=1, sort_keys=True)
+            f.write("\n")
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
 
 
 def open_entries(d):
@@ -784,14 +790,17 @@ def _fsync_path(p):
         pass
 
 
-def excl_tmp(path, suffix=".tmp"):
+def excl_tmp(path, suffix=".tmp", mode=0o666):
     """A new temporary file beside path whose name nobody can guess (path.<random><suffix>), created by this call
     alone: O_EXCL, and a symbolic link placed there is never followed (O_NOFOLLOW). The mode is what open() gives a new
     file. Returns (fd open for writing, its path)."""
     for _ in range(100):
         tmp = "%s.%s%s" % (path, os.urandom(8).hex(), suffix)
         try:
-            return os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o666), tmp
+            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), mode)
+            if mode != 0o666:
+                os.fchmod(fd, mode)      # on the open descriptor, whatever the umask
+            return fd, tmp
         except FileExistsError:
             continue
     raise FileExistsError("no free temporary name beside %s" % path)

@@ -16,8 +16,11 @@ are the ones of [All in one](./all-in-one.md), with these differences:
 
 ## New hosts
 
-1. **Get ready.** Read [Before you start](./before-you-start.md), and check that the 4.x master reaches every other node
-   with SSH (see [SSH](#ssh)).
+1. **Get ready.** Read [Before you start](./before-you-start.md): get `wazuh-migrate.sh` on the 4.x master and on the
+   Wazuh 5.0.0 master, and check it against its published checksum before you run it (see
+   [Check the tool](./before-you-start.md#check-the-tool)). Check that the 4.x master reaches every other node with SSH
+   as root, and record each node's host key there; do the same on the Wazuh 5.0.0 master for its workers and indexer
+   nodes before the import (see [SSH](#ssh)).
 
 2. **Install Wazuh 5.0.0 on the new hosts.** Follow [Clusterized](../installation-assistant-deployments/clusterized.md). If the
    agents will reach the Wazuh manager nodes through a load balancer or a DNS name, add it with `-as|--agent-san` when
@@ -115,7 +118,29 @@ The tool asks once for the SSH user, private key and port this master uses to re
 or a user who can use sudo without a password. It tries the answer on every node at once:
 
 - a key that a node refuses is asked again right away,
-- a node that cannot be reached stops the run, with one line naming it.
+- a node that cannot be reached stops the run, with one line naming it,
+- a node whose host key root has not recorded, or whose host key changed, stops the run before anything is stopped or
+  copied (see below).
+
+The tool connects only to a node whose SSH host key root on this master has already recorded (in
+`/root/.ssh/known_hosts`), for the address the node list shows and the SSH port you answer. It never records, removes or
+replaces a key itself. Record each node's key once, on the master, before the export (on the 4.x master) and before
+the import (on the Wazuh 5.0.0 master), with the same user, key, port and address the tool uses:
+
+```bash
+sudo ssh -p PORT -i KEY USER@ADDRESS true
+```
+
+The first time, `ssh` shows the node's key fingerprint and asks whether to continue connecting. On that node, run the
+command below and check that the fingerprint is the same. Only then answer `yes`:
+
+```bash
+ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub
+```
+
+When a key is missing, the run stops, names each node and gives this command for each one. When a node's key is not the
+one recorded (it changed), the run stops and says so. Find out why before you replace the key: a node installed again
+has a new key, but so does another machine answering for that address.
 
 The answer is kept in the decisions file for the next runs. At export the tool reaches every node; at import, the Wazuh 5.0.0
 workers and one indexer node.

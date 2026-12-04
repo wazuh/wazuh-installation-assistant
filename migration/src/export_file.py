@@ -74,6 +74,38 @@ def say(msg):
     print(msg, flush=True)
 
 
+def has_control(name):
+    """A control character (a line break, a tab, ...): the list of contents holds one name per line"""
+    return any(ord(c) < 32 or 127 <= ord(c) < 160 for c in name)
+
+
+def shown(name):
+    """A name on one visible line: control characters written as escapes"""
+    return "".join(c if not (ord(c) < 32 or 127 <= ord(c) < 160) else
+                   {"\n": "\\n", "\t": "\\t", "\r": "\\r"}.get(c, "\\x%02x" % ord(c)) for c in name)
+
+
+def control_names(roots):
+    """The names under roots (folders and files, links not followed) that hold a control character"""
+    bad = []
+    for r in roots:
+        if not os.path.isdir(r):
+            continue
+        for root, dirs, files in os.walk(r):
+            dirs.sort()
+            for n in sorted(dirs + files):
+                if has_control(n):
+                    bad.append(os.path.join(root, n))
+            dirs[:] = [d for d in dirs if not has_control(d)]
+    return bad
+
+
+def names_refusal(bad):
+    return ("%d name(s) hold a control character (such as a line break), which the export file's list of contents cannot "
+            "hold: %s%s. Rename or remove them, then run the export again" % (
+                len(bad), ", ".join(shown(b) for b in bad[:5]), " and %d more" % (len(bad) - 5) if len(bad) > 5 else ""))
+
+
 class Ticker:
     """A line on standard error at most every WM_PROGRESS_S seconds (60) while a long write or read runs, so the person
     never waits a minute without a word: "progress: <what>: N MB so far"."""
@@ -313,6 +345,9 @@ def gpg_refusal(err):
 
 # ------------------------------------------------------------------------------------------------ seal
 def manifest_lines(bundle):
+    bad = control_names([bundle])
+    if bad:
+        raise Refused(names_refusal([os.path.relpath(x, bundle) for x in bad]))
     out = []
     for root, dirs, files in os.walk(bundle):
         dirs.sort()
@@ -434,8 +469,8 @@ def check_format(fmt):
 
 def safe_member(m):
     n = m.name
-    if n.startswith("/") or n.startswith("\\") or ".." in n.split("/") or not (m.isfile() or m.isdir()):
-        raise Refused("the file holds an unsafe entry (%s): it was not written by wazuh-migrate export" % n[:80])
+    if n.startswith("/") or n.startswith("\\") or ".." in n.split("/") or not (m.isfile() or m.isdir()) or has_control(n):
+        raise Refused("the file holds an unsafe entry (%s): it was not written by wazuh-migrate export" % shown(n[:80]))
     return n.lstrip("./") if n.startswith("./") else n
 
 
@@ -535,15 +570,23 @@ def check_manifest(into, only):
     mp = os.path.join(into, "MANIFEST.sha256")
     if not os.path.isfile(mp):
         raise Refused("the file is damaged or was changed after the export (its list of contents is missing)")
-    want = {}
-    for line in open(mp):
+    want, bad = {}, []
+    for line in open(mp, encoding="utf-8", errors="surrogateescape"):
         line = line.rstrip("\n")
         if not line:
             continue
-        h, _, n = line.partition("  ./")
-        if part_of(n) is None or part_of(n) in only:
-            want[n] = h
-    bad = []
+        h, sep, n = line.partition("  ./")
+        if not sep or not re.match(r"^[0-9a-f]{64}$", h) or not n or n in want or n in ALWAYS or has_control(n):
+            raise Refused("the file is damaged or was changed after the export (its list of contents has a line that is not "
+                          "one file: %s): export again, or copy the file again" % shown(line[:120]))
+        want[n] = h
+    want = {n: h for n, h in want.items() if part_of(n) is None or part_of(n) in only}
+    # one for one: every file opened is named in the list (FORMAT.json and the list itself apart)
+    for root, dirs, files in os.walk(into):
+        for f in files:
+            n = os.path.relpath(os.path.join(root, f), into)
+            if n not in ALWAYS and n not in want:
+                bad.append("not in the list " + shown(n))
     for n, h in sorted(want.items()):
         p = os.path.join(into, n)
         if not os.path.isfile(p):
@@ -556,7 +599,7 @@ def check_manifest(into, only):
         if d.hexdigest() != h:
             bad.append("changed " + n)
     if bad:
-        raise Refused("the file is damaged or was changed after the export (%s)" % ", ".join(bad[:3]))
+        raise Refused("the file is damaged or was changed after the export (%s)" % ", ".join(shown(b) for b in bad[:3]))
 
 
 def wipe(d):
@@ -643,6 +686,8 @@ def main(argv):
     c.add_argument("path")
     st = sub.add_parser("selftest")
     st.add_argument("--work", default=tempfile.gettempdir())
+    cn = sub.add_parser("check-names")
+    cn.add_argument("roots", nargs="*")
     q = sub.add_parser("parse-only")
     q.add_argument("text", nargs="?", default="")
     a = ap.parse_args(argv)
@@ -683,6 +728,11 @@ def main(argv):
             return 0
         if a.cmd == "selftest":
             return selftest(a.work)
+        if a.cmd == "check-names":
+            bad = control_names(a.roots)
+            if bad:
+                raise Refused(names_refusal(bad))
+            return 0
         if a.cmd == "parse-only":
             say(" ".join(parse_only(a.text)))
             return 0

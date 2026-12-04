@@ -676,7 +676,7 @@ class OneQuestionPerDuplicateInCustomerWords(unittest.TestCase):
 
 
 SYSLOG_REMOTE = ("  <remote>\n    <connection>syslog</connection>\n    <port>514</port>\n    <protocol>udp</protocol>\n"
-                 "    <allowed-ips>198.51.100.26/24</allowed-ips>\n  </remote>\n")
+                 "    <allowed-ips>198.51.100.29/24</allowed-ips>\n  </remote>\n")
 LISTENER_ENTRY = "ossec.conf:/ossec_config[1]/remote[2]"
 
 
@@ -1991,3 +1991,34 @@ class NeverConnectedAgentsInACleanedGroupAreSaid(unittest.TestCase):
         """guard"""
         t, _ = self.run_pass(SS, [{"id": "002", "version": "Wazuh v5.0.0", "status": "active", "group": ["default"]}])
         self.assertEqual(json.load(open(os.path.join(t, "w", "never-connected.json"))), {})
+
+
+class StateFilesAreNotWrittenThroughAFixedName(unittest.TestCase):
+    """The decisions file and other state files were written through FILE.tmp: a link placed at that name made a root
+    run write the JSON into the file the link names (created, mode 0600) and put the link in FILE's place. They are
+    written through a random name created by the call alone (no link followed), 0600 from the start, then renamed."""
+
+    def writers(self):
+        nf = helpers.load(os.path.join(helpers.SRC, "next_flow.py"), "b37_nf_tmp")
+        ss = helpers.load(os.path.join(helpers.SRC, "settings_stage.py"), "b37_ss_tmp", extra_path=helpers.SRC)
+        mh = helpers.load(os.path.join(helpers.SRC, "mig_helper.py"), "b37_mh_tmp", extra_path=helpers.SRC)
+        return (("next_flow.save", nf.save), ("settings_stage.write_decisions", ss.write_decisions),
+                ("mig_helper.durable_json", mh.durable_json))
+
+    def test_a_link_at_the_old_name_is_not_followed(self):
+        for what, fn in self.writers():
+            d = tempfile.mkdtemp(prefix="b37-tmp-")
+            self.addCleanup(shutil.rmtree, d, True)
+            path, target = os.path.join(d, "decisions.json"), os.path.join(d, "elsewhere", "planted.json")
+            os.makedirs(os.path.dirname(target))
+            os.symlink(target, path + ".tmp")
+            old = os.umask(0o022)
+            try:
+                fn(path, {"a": 1})
+            finally:
+                os.umask(old)
+            self.assertFalse(os.path.exists(target), what)
+            self.assertFalse(os.path.islink(path), what)
+            self.assertEqual(json.load(open(path)), {"a": 1}, what)
+            self.assertEqual(os.stat(path).st_mode & 0o777, 0o600, what)
+            self.assertEqual(sorted(os.listdir(d)), ["decisions.json", "decisions.json.tmp", "elsewhere"], what)   # nothing else left

@@ -100,30 +100,45 @@ A rule of yours built on a rule Wazuh 4.x ships (with `<if_sid>`, for example) i
 The tool is one file, `wazuh-migrate.sh`. Get it in one of these ways:
 
 - **From a build.** The build workflow publishes it with the installation assistant files, named
-  `wazuh-migrate-<version>-<revision>.sh`. Copy it to the machine and name it `wazuh-migrate.sh`.
+  `wazuh-migrate-<version>-<revision>.sh`, with its checksum beside it, `wazuh-migrate-<version>-<revision>.sh.sha512`.
+  Get both, and keep the published name until you have checked the file against the checksum (see
+  [Check the tool](#check-the-tool)). Do not run the file in any way before that, not even with `--version`.
 - **Build it yourself** from this repository with `bash builder.sh -m`. It writes `wazuh-migrate.sh` at the
   repository root. See [Build the migration tool](../../dev/migration/build.md).
 
-You need the same file on the Wazuh 4.x machine and on the Wazuh 5.0.0 machine. Put it in a folder of root, for example
-`/root`, and let root run it:
+You need the same file on the Wazuh 4.x machine and on the Wazuh 5.0.0 machine. Put it, with its checksum file, in a
+folder of root, for example `/root`.
 
-```
-sudo chmod 700 wazuh-migrate.sh
-```
-
-On the Wazuh AMI you log in as `wazuh-user`, who cannot open `/root`. Put the file in `/home/wazuh-user`, and run the
-same commands there with `sudo`:
-
-```
-sudo chmod 700 wazuh-migrate.sh
-sudo ./wazuh-migrate.sh --version
-```
+On the Wazuh AMI you log in as `wazuh-user`, who cannot open `/root`. Put both files in `/home/wazuh-user`, and run the
+commands below there, with `sudo` where they have it.
 
 A new Wazuh 5.0.0 AMI answers SSH only about six minutes after it starts. Until then, SSH says "Connection refused".
 
 ## Check the tool
 
-Two commands check the file. Neither changes anything.
+First, before you run the file in any way (`--version` included), check it against the checksum published with it.
+The checksum file holds the checksum first, then the place the build wrote the file; this command compares the
+checksum only, with the file's name on this machine:
+
+```
+F=wazuh-migrate-<version>-<revision>.sh
+echo "$(cut -d' ' -f1 "$F.sha512")  $F" | sha512sum -c -
+```
+
+It must say `wazuh-migrate-<version>-<revision>.sh: OK`. If it says `FAILED`, do not run the file: get it again. This
+is the check that the file is the one that was published, launcher lines included. Get the checksum from the same
+place as the file, not from a copy someone sent you. A file you built yourself has no published checksum.
+
+Once it says `OK`, give the file the name this guide uses, and let only root run it:
+
+```
+sudo mv "$F" wazuh-migrate.sh
+sudo chmod 700 wazuh-migrate.sh
+```
+
+A file you built yourself already has that name: run only the second command.
+
+Then two commands check the file itself. Neither changes anything.
 
 ```
 sudo ./wazuh-migrate.sh --version
@@ -146,9 +161,11 @@ tool, for testing: do not use it for your migration (see
 sudo ./wazuh-migrate.sh --self-test
 ```
 
-It checks that the file is complete and unchanged (its checksum and fingerprints) and that every script in it can be
-read. The last line is `self-test passed`. If it says `self-test FAILED`, or that the file "is damaged or was
-changed", get the file again.
+It checks that the file is not damaged or cut short: the tool it carries against the checksum and fingerprints written
+in the same file, and that every script in it can be read. It cannot tell a file that someone changed together with
+those values: that is what the published checksum above is for. The last line is `self-test passed`. If it says
+`self-test FAILED`, or that the file "is damaged or incomplete", get the file again and check it against its published
+checksum.
 
 ## Choose where Wazuh 5.0.0 goes
 

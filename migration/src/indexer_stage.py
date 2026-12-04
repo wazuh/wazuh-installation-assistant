@@ -731,14 +731,21 @@ def import_backends(a, conn, sec, live, state, state_path, rep):
             # is true, even for the admin certificate. securityadmin takes the config as JSON (JSON is YAML).
             doc = json.dumps({"_meta": {"type": "config", "config_version": 2}, "config": c5})
             pre = shlex.split(a.local5) if a.local5 else []
-            # a fresh private directory (mktemp -d, mode 700), never a fixed name another user could prepare
+            # a fresh private directory (mktemp -d, mode 700), never a fixed name another user could prepare. The
+            # authentication domains can hold a secret (a bind password): on this host it is in the run's private
+            # folder, which the finish overwrites and deletes (MIG_SECRET_TMP); on an indexer node, in a private folder
+            # there; either way overwritten and deleted once securityadmin has read it
+            env = None
+            if not pre and os.environ.get("MIG_SECRET_TMP"):
+                os.makedirs(os.environ["MIG_SECRET_TMP"], mode=0o700, exist_ok=True)
+                env = dict(os.environ, TMPDIR=os.environ["MIG_SECRET_TMP"])
             w = subprocess.run(pre + ["sh", "-c", "umask 077; d=$(mktemp -d) && cat > \"$d/config.json\" && echo \"$d/config.json\""],
-                               input=doc, capture_output=True, text=True)
+                               input=doc, capture_output=True, text=True, env=env)
             tmp = shlex.quote((w.stdout or "").strip() or "/nonexistent/config.json")
             cd = a.certs_dir5
             r = subprocess.run(pre + ["sh", "-c", f"JAVA_HOME={a.home}/jdk {a.home}/plugins/opensearch-security/tools/securityadmin.sh "
                                       f"-f {tmp} -t config -cacert {cd}/root-ca.pem -cert {cd}/admin.pem -key {cd}/admin-key.pem "
-                                      f"-icl -nhnv -h {a.securityadmin_host}; rc=$?; rm -rf $(dirname {tmp}); exit $rc"], capture_output=True, text=True)
+                                      f"-icl -nhnv -h {a.securityadmin_host}; rc=$?; shred -u {tmp} 2>/dev/null; rm -rf $(dirname {tmp}); exit $rc"], capture_output=True, text=True)
             code = 200 if r.returncode == 0 and "Done with success" in r.stdout else 500
             how += f"; securityadmin -t config: {'Done with success' if code == 200 else (r.stdout + r.stderr)[-300:]}"
         if code not in (200, 201):

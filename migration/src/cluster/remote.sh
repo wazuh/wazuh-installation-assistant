@@ -50,12 +50,12 @@ case "$op" in
     cj=$( [ -x "$py" ] && cd / && "$py" -B -I -c 'import os, wazuh.core.cluster.utils as u; print(os.path.join(os.path.dirname(u.__file__), "cluster.json"))' 2>/dev/null || true)
     [ -n "$cj" ] && [ -s "$cj" ] || cj=$R/var/ossec/framework/wazuh/core/cluster/cluster.json
     [ ! -s "$cj" ] || f+=("${cj#$R/}")
-    tar -C "$R/" -cf - ${f[@]+"${f[@]}"};;
+    tar -C "$R/" -hcf - ${f[@]+"${f[@]}"};;
   idx-creds)
     d=$R/etc/wazuh-indexer; f=()
     for x in certs/root-ca.pem certs/admin.pem certs/admin-key.pem export/credentials.env; do [ ! -f "$d/$x" ] || f+=("$x"); done
     [ ${#f[@]} -gt 0 ] || { echo "no indexer certificates on this node ($d/certs)" >&2; exit 2; }
-    tar -C "$d" -cf - ${f[@]+"${f[@]}"};;
+    tar -C "$d" -hcf - ${f[@]+"${f[@]}"};;
   stop4)
     [ -f "$R/var/ossec/etc/ossec.conf" ] || { echo "no Wazuh 4.x manager on this node" >&2; exit 2; }
     systemctl stop wazuh-manager || exit 1

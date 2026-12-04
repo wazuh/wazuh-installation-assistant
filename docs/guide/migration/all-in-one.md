@@ -12,7 +12,7 @@ step links the page that explains it.
 Wazuh 4.x stays on its host. The export stops only its Wazuh manager and Filebeat.
 
 1. **Get ready.** Read [Before you start](./before-you-start.md): what each machine needs, the passphrase, and how to
-   get `wazuh-migrate.sh` on both hosts and check it with `--self-test`.
+   get `wazuh-migrate.sh` on both hosts and check it against its published checksum, then with `--self-test`.
 
 2. **Install Wazuh 5.0.0 on the new host.** Follow [All in one](../installation-assistant-deployments/all-in-one.md). If the
    agents will reach the new host through a DNS name, or through an address that is not on its network interfaces, add
