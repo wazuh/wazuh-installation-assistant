@@ -641,6 +641,16 @@ class TheWorkflowsTakeThePinnedRulesetTool(unittest.TestCase):
         self.assertIn("**Ruleset tool pin**", w)
         self.assertIn("override (not the pinned version)", w)
 
+    def test_the_build_runs_no_unit_tests_only_a_smoke_test(self):
+        """The build ran the unit tests on the build machine (as root, where they do not belong); they run on pull
+        requests. The build only checks the file it built."""
+        w = self.wf("5_builder_migration_tool.yml")
+        self.assertNotIn("run_tests.sh", w)
+        self.assertNotIn("unittest", w)
+        self.assertIn("bash wazuh-migrate.sh --self-test", w)
+        self.assertIn("bash wazuh-migrate.sh --version", w)
+        self.assertIn("run_tests.sh", self.wf("5_check_migration_tool.yaml"))
+
     def test_the_pull_request_check(self):
         w = self.wf("5_check_migration_tool.yaml")
         self.assertNotIn("ref: main", w)

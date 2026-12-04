@@ -4,10 +4,10 @@ name: (5.x) Build Migration Tool
 # Builds wazuh-migrate.sh, the Wazuh 4.14.x to Wazuh 5.0.0 migration tool as one file (migration/), with the ruleset tool
 # (rmig, tools/ruleset-migration of wazuh/intelligence-data) embedded at the version migration/src/manifest/builds.json
 # pins ("ruleset_tool"); the build refuses a copy that is not that one. A ruleset tool reference given here overrides it,
-# for testing: the file then says it is not the pinned version. Before the build it runs the ruleset tool's own tests and
-# the migration unit tests: a broken ruleset tool fails the build, not a user's import. The ruleset tool's repository is
-# private: the repository secret GH_CLONE_TOKEN (the token the other workflows clone private repositories with) must be
-# able to read it.
+# for testing: the file then says it is not the pinned version. The unit tests run on pull requests
+# (5_check_migration_tool.yaml); the build only checks the built file (--self-test and --version). The ruleset tool's
+# repository is private: the repository secret GH_CLONE_TOKEN (the token the other workflows clone private repositories
+# with) must be able to read it.
 
 on:
   workflow_dispatch:
@@ -70,7 +70,6 @@ env:
   S3_BUCKET: ${{ vars.AWS_S3_BUCKET }}
   WAZUH_MIGRATE_NAME: "wazuh-migrate"
   RULESET_TOOL_PATH: "rmig-checkout/tools/ruleset-migration"
-  STOCK_RULESET_VERSION: "v4.14.10"
 
 permissions:
   id-token: write
@@ -148,34 +147,15 @@ jobs:
           sparse-checkout: tools/ruleset-migration
           persist-credentials: false
 
-      - name: Checkout the Wazuh 4.x stock ruleset (for the ruleset test cases)
-        uses: actions/checkout@v6
-        with:
-          repository: wazuh/wazuh
-          ref: ${{ env.STOCK_RULESET_VERSION }}
-          path: wazuh-4x
-          sparse-checkout: ruleset
-          persist-credentials: false
-
       - name: Set up Python
         uses: actions/setup-python@v6
         with:
           python-version: '3.12'
 
-      # The identity stage runs on the Wazuh 5.0.0 manager with the manager's own Python, which bundles PyYAML;
-      # the tests that cover it need the same module here.
+      # The build starts the ruleset tool once to check it; the tool needs PyYAML, which the Wazuh 5.0.0 manager's
+      # Python bundles.
       - name: Install PyYAML (bundled with the Wazuh 5.0.0 manager's Python)
         run: python -m pip install --disable-pip-version-check pyyaml
-
-      - name: Run the ruleset migration tool tests
-        working-directory: ${{ env.RULESET_TOOL_PATH }}/tests
-        run: python3 -m unittest discover -s . -q
-
-      - name: Run the migration tool unit tests
-        env:
-          MIG_TEST_RMIG_DIR: ${{ github.workspace }}/${{ env.RULESET_TOOL_PATH }}
-          MIG_TEST_STOCK_RULESET: ${{ github.workspace }}/wazuh-4x/ruleset
-        run: bash migration/tests/run_tests.sh
 
       - name: Configure aws credentials
         uses: aws-actions/configure-aws-credentials@v6
