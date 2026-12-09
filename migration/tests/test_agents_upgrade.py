@@ -2271,6 +2271,9 @@ class TheAgentsAddressesAreCheckedWhereTheyEnter(unittest.TestCase):
             self.assertTrue(F.valid_address(good), good)
         for bad in (self.BAD, self.BREAK, "a" * 254, "", "-x", "[192.0.2.10]", "[mgr4]", "mgr4;id", "mgr 4", "mgr4\t", None, 7, ["x"]):
             self.assertFalse(F.valid_address(bad), repr(bad))
+        # "$" also matches just before a final newline: the whole value is checked, nothing may follow it
+        for bad in ("mgr4\n", "192.0.2.10\n", "2001:db8::1\n", "[2001:db8::1]\n", "mgr-4_a.example.lab\n", "\n", "mgr4\n\n"):
+            self.assertFalse(F.valid_address(bad), repr(bad))
 
     def test_the_carried_facts_are_checked_at_load(self):
         F = self.fu()
@@ -2394,6 +2397,78 @@ class TheAgentsAddressesAreCheckedWhereTheyEnter(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("1 upgraded with trust proven", r.stdout)
         self.assertIn("failed or unproven ['001', '002', '003']", r.stdout)
+
+
+class TheChecksOfOutsideValuesTakeTheWholeValue(unittest.TestCase):
+    """Security review: a value from outside the tool (the export file's facts, an agent's report, a node name, a user, an
+    ID, a path, a version) was checked with re.match and a pattern ending in "$", which also matches just before a final
+    newline, so "mgr4\\n" passed as a host name. Every such check takes the whole value (fullmatch)."""
+
+    def mod(self, f, name):
+        return helpers.load(os.path.join(SRC, f), name, extra_path=SRC)
+
+    def test_addresses(self):
+        FF = self.mod("fleet-facts-4x.py", "b40_fleet_facts")
+        R = self.mod("report.py", "b40_report")
+        C = self.mod(os.path.join("converter", "c4_ext.py"), "b40_c4_ext")
+        for good in ("mgr4", "192.0.2.10", "manager.example.lab"):
+            self.assertTrue(FF.usable_address(good), good)
+            self.assertTrue(R.is_plain_address(good), good)
+            self.assertTrue(C.is_address(good), good)
+        for bad in ("mgr4\n", "192.0.2.10\n", "manager.example.lab\n", "mgr4\n\n"):
+            self.assertFalse(FF.usable_address(bad), repr(bad))
+            self.assertFalse(R.is_plain_address(bad), repr(bad))
+            self.assertFalse(C.is_address(bad), repr(bad))
+        self.assertTrue(C.is_placeholder("MANAGER_IP"))
+        self.assertFalse(C.is_placeholder("MANAGER_IP\n"))
+
+    def test_ids_users_names_and_versions(self):
+        R = self.mod("report.py", "b40_report_2")
+        line = R.todo_agent("001\n", "web-01", "it uses the name mgr4, then run again with --agents-moved 001\n", "./wazuh-migrate.sh")
+        self.assertNotIn("--agents-moved 001", line)             # no command built from an ID that is not only digits
+        self.assertIn("--agents-moved 001", R.todo_agent("001", "web-01", "then run again with --agents-moved 001", "./w"))
+        N = self.mod("next_flow.py", "b40_next_flow")
+        self.assertIn("is not a login name", N.ssh_problem({"user": "root\n", "key": "/nonexistent"}))
+        E = self.mod("export_file.py", "b40_export_file")
+        self.assertEqual(E.owner_ids("1000:1000"), (1000, 1000))
+        with self.assertRaises(E.Refused):
+            E.owner_ids("1000:1000\n")
+        self.assertTrue(E.supported_source("4.14.1")[0])
+        self.assertFalse(E.supported_source("4.14.1\n")[0])
+        self.assertEqual(E.part_of("nodes/w1/v4/config/ossec.conf"), "settings")
+        self.assertIsNone(E.part_of("nodes/w1/v4/config/ossec.conf\n"))
+        H = self.mod("history_load.py", "b40_history_load")
+        self.assertEqual(H.retention_ms("2d"), 2 * 86400000)
+        with self.assertRaises(SystemExit):
+            H.retention_ms("2d\n")
+
+    def test_no_check_of_outside_values_ends_in_dollar_with_match(self):
+        # the checks of values from outside the tool, by the function that holds them: none uses match or search with a
+        # pattern that ends in "$" (the parsing of the tool's own log lines is not a check and is not listed)
+        import ast
+        checks = {"fleet-upgrade.py": ["valid_address"], "fleet-facts-4x.py": ["usable_address"],
+                  "report.py": ["is_plain_address", "agents_todo", "todo_agent"], "next_flow.py": ["names5", "ssh_problem"],
+                  "export_file.py": ["part_of", "owner_ids", "supported_source", "check_manifest"],
+                  "mig_helper.py": ["import_saved_objects", "wpk_guess", "wpk_repo"], "indexer_stage.py": ["import_backends"],
+                  "settings_stage.py": ["explain"], os.path.join("converter", "c4_ext.py"): ["is_placeholder", "is_address"],
+                  "history_load.py": ["retention_ms"], "load_unchanged.py": ["retention"]}
+        compiled = {"HOST_NAME", "PLACEHOLDER", "HOSTNAME", "VERSION_SEGMENT"}
+        bad = []
+        for f, names in checks.items():
+            tree = ast.parse(open(os.path.join(SRC, f)).read())
+            funcs = {n.name: n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef)}
+            for name in names:
+                self.assertIn(name, funcs, "%s: %s" % (f, name))
+                for c in ast.walk(funcs[name]):
+                    if not isinstance(c, ast.Call) or not isinstance(c.func, ast.Attribute):
+                        continue
+                    if c.func.attr in ("match", "search") and isinstance(c.func.value, ast.Name):
+                        if c.func.value.id == "re" and c.args and isinstance(c.args[0], ast.Constant) and \
+                                str(c.args[0].value).endswith("$"):
+                            bad.append("%s %s: re.%s(%r)" % (f, name, c.func.attr, c.args[0].value))
+                        if c.func.value.id in compiled:
+                            bad.append("%s %s: %s.%s" % (f, name, c.func.value.id, c.func.attr))
+        self.assertEqual(bad, [])
 
 
 class CommandLinesAreNotInTheReport(unittest.TestCase):

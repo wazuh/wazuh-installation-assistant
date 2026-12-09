@@ -25,6 +25,46 @@ from cases import (_ScreensLab, _C as _CL, _Lab, _Tmp, ask_module, REDO_LINE, BA
     TOPOLOGY, DOCS, guide)
 
 
+class ApiYamlHostListIsKeptAsInstalled(_ScreensLab):
+    """RC3 (distributed report): a 4.x api.yaml with host as a list (`host: ['0.0.0.0', '::']`) was refused by the
+    settings reader ("Unsupported YAML scalar"), which asked a question about the whole file that no answer closed: every
+    answer was refused and the default run stopped too. A list on one line, or one "- item" per line, is now one value:
+    host keeps the value the Wazuh 5.0.0 install set, as for a single address."""
+
+    def run_with(self, text):
+        p = os.path.join(self.lab.v4root, "var/ossec/api/configuration/api.yaml")
+        open(p, "a").write(text)
+        f, _ = self.export()
+        rc, out = self.lab.import_(f, "--passphrase-file", self.pf, NX_PROMPT="", NX_QUIET="0")
+        self.assertEqual(rc, 0, out[-3000:])
+        self.assertNotIn("api.yaml:/$syntax", out)
+        sr = open(self.home5("reports", "settings-report.md")).read()
+        row = [l for l in sr.splitlines() if l.startswith("| api.yaml") and "host" in l]
+        self.assertTrue(row, sr)
+        return row, sr
+
+    def test_a_list_on_one_line(self):
+        row, _ = self.run_with("\nhost: ['0.0.0.0', '::']\n")
+        # as for a single address: the install's own value stays (api.host-installed)
+        self.assertEqual(row, ["| api.yaml: host | not carried: Wazuh 5.0.0 does this another way | nothing, unless you relied on it |"])
+
+    def test_a_list_one_item_per_line(self):
+        row, _ = self.run_with("\nhost:\n  - 0.0.0.0\n  - '::'\n")
+        # as for a single address: the install's own value stays (api.host-installed)
+        self.assertEqual(row, ["| api.yaml: host | not carried: Wazuh 5.0.0 does this another way | nothing, unless you relied on it |"])
+
+    def test_unit_the_reader(self):
+        C = helpers.load(os.path.join(SRC, "converter", "convert_manager_conf.py"), "b40_cmc", extra_path=os.path.join(SRC, "converter"))
+        self.assertEqual(C.yaml_mapping(b"host: ['0.0.0.0', '::'] # both\nport: 55000\n"),
+                         [(("host",), "['0.0.0.0', '::']", "['0.0.0.0', '::']", 1), (("port",), "55000", "55000", 2)])
+        self.assertEqual(C.yaml_mapping(b"host:\n- 0.0.0.0\n- '::'\nhttps:\n  enabled: yes\n")[0],
+                         (("host",), "[0.0.0.0, '::']", "[0.0.0.0, '::']", 2))
+        for bad in (b"host: [a, [b]]\n", b"host: [a, {b: c}]\n", b"host:\n  - a: b\n", b"host:\n  - a\n  sub: x\n",
+                    b"host: {a: b}\n", b"host: [a\n"):
+            with self.assertRaises(C.InputError, msg=bad):
+                C.yaml_mapping(bad)
+
+
 class StockReferenceByVersion(_Lab):
     def test_the_reference_says_what_it_was_made_for_and_internal_options_are_the_managers_own(self):
         json.dump({"wazuh-manager": "4.14.0-1", "wazuh-indexer": "4.14.0-1", "wazuh-dashboard": "4.14.0-1"},
@@ -996,7 +1036,7 @@ class TheConvertersOwnTests(unittest.TestCase):
                            env=dict(os.environ, PYTHONDONTWRITEBYTECODE="1"), stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         out = p.stdout.decode()
         self.assertEqual(p.returncode, 0, out[-2000:])
-        self.assertIn("Ran 240 tests", out)
+        self.assertIn("Ran 241 tests", out)
 
 
 class PlanAndDecisions(_Tmp):

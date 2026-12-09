@@ -2,8 +2,10 @@
 and the words of the messages."""
 from unittest import mock
 import argparse
+import contextlib
 import fakehost
 import glob
+import hashlib
 import helpers
 import importlib.util
 import io
@@ -2342,12 +2344,64 @@ class TheToolIsCheckedAsAUserWithSudo(unittest.TestCase):
         sec = t[t.index("## Check the tool"):t.index("## Choose where Wazuh 5.0.0 goes")]
         lines = [l.strip() for b in re.findall(r"```\n(.*?)```", sec, re.S) for l in b.splitlines() if l.strip()]
         cmds = [l for l in lines if not l.startswith(("wazuh-migrate.sh ", "ruleset tool ", "identity tool "))]
-        self.assertEqual(cmds, ["F=/root/wazuh-migrate-<version>-<revision>.sh",
+        self.assertEqual(cmds, ["F=/root/wazuh-migrate-5.0.0.sh",
                                 'echo "$(sudo cut -d\' \' -f1 "$F.sha512")  $F" | sudo sha512sum -c -',
                                 'sudo mv "$F" /root/wazuh-migrate.sh', "sudo chmod 700 /root/wazuh-migrate.sh",
                                 "sudo /root/wazuh-migrate.sh --version", "sudo /root/wazuh-migrate.sh --self-test"])
-        self.assertIn("It must say `/root/wazuh-migrate-<version>-<revision>.sh: OK`", sec)
+        self.assertIn("It must say `/root/wazuh-migrate-5.0.0.sh: OK`", sec)
         self.assertIn("open a root shell there first\n(`sudo -i` starts in `/root`), or give the full path instead", sec)
+
+
+class TheToolIsDownloadedAndCheckedAsPublished(unittest.TestCase):
+    """Security review: "Get the tool" said the file is published as wazuh-migrate-<version>-<revision>.sh with its
+    checksum beside it. The release renames it and puts the checksum in another folder of packages.wazuh.com. The guide
+    gives both addresses, and "Check the tool" checks the downloaded name; the checksum file still names the file as the
+    build wrote it (the pre-release name), so the check compares the checksum only."""
+
+    FILE = "https://packages.wazuh.com/production/5.x/installation-assistant/wazuh-migrate-5.0.0.sh"
+    SUM = "https://packages.wazuh.com/production/5.x/checksums/wazuh/5.0.0/wazuh-migrate-5.0.0.sh.sha512"
+
+    def section(self, name, end):
+        t = open(os.path.join(_DOCS, "guide", "migration", "before-you-start.md")).read()
+        return t[t.index(name):t.index(end)]
+
+    def test_get_the_tool_gives_both_published_addresses(self):
+        sec = self.section("## Get the tool", "## Check the tool")
+        self.assertIn("sudo curl -fsS -o /root/wazuh-migrate-5.0.0.sh %s\n" % self.FILE, sec)
+        self.assertIn("sudo curl -fsS -o /root/wazuh-migrate-5.0.0.sh.sha512 %s\n" % self.SUM, sec)
+        for page in glob.glob(os.path.join(_DOCS, "guide", "migration", "*.md")):
+            t = open(page).read()
+            self.assertNotIn("<revision>", t, page)
+            self.assertNotIn("checksum beside", t, page)
+
+    def test_the_guides_commands_on_the_renamed_file(self):
+        sec = self.section("## Check the tool", "## Choose where Wazuh 5.0.0 goes")
+        lines = [l.strip() for b in re.findall(r"```\n(.*?)```", sec, re.S) for l in b.splitlines() if l.strip()]
+        f_line = next(l for l in lines if l.startswith("F="))
+        check = next(l for l in lines if "sha512sum -c" in l)
+        self.assertEqual(f_line, "F=/root/wazuh-migrate-5.0.0.sh")
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        tool = os.path.join(d, "wazuh-migrate-5.0.0.sh")
+        open(tool, "wb").write(b"#!/usr/bin/env bash\necho the tool\n")
+        digest = hashlib.sha512(open(tool, "rb").read()).hexdigest()
+        # as the build writes it: the checksum, then the place it wrote the file, under its pre-release name
+        open(tool + ".sha512", "w").write("%s  /build/out/wazuh-migrate-5.0.0-rc3.sh\n" % digest)
+
+        def run():
+            script = "%s\n%s\n" % (f_line.replace("/root", d), check.replace("sudo ", ""))
+            return subprocess.run(["bash", "-c", script], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                  universal_newlines=True)
+        r = run()
+        self.assertEqual((r.returncode, r.stdout), (0, "%s: OK\n" % tool))
+        # sha512sum -c on the checksum file as it is looks for the pre-release name: why the guide does not use it
+        r2 = subprocess.run(["sha512sum", "-c", tool + ".sha512"], cwd=d, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                            universal_newlines=True)
+        self.assertNotEqual(r2.returncode, 0, r2.stdout)
+        open(tool, "ab").write(b"echo changed\n")       # a changed file
+        r = run()
+        self.assertNotEqual(r.returncode, 0, r.stdout)
+        self.assertIn("%s: FAILED" % tool, r.stdout)
 
 
 class TheGuideIsTrueToTheSecurityFixes(unittest.TestCase):
@@ -2686,3 +2740,134 @@ class TheBuildDoesNotClaimToRunTheTests(unittest.TestCase):
         for t in texts:
             self.assertNotRegex(" ".join(t.split()), r"(?i)build workflow runs (the|this|its|the same) [^.]*tests|tests before (each|every) build|"
                                                      r"Runs the (ruleset tool's own|migration tool's unit) tests")
+
+
+class ACarriedNameCannotAddALineToTheReport(unittest.TestCase):
+    """Security review: report.md's "What the tool decided for you" and "Notes" are the run log's lines that start with
+    "decided by the tool:", "The tool took the recommended answer:" or "WARN". A name carried from the export file (a
+    group folder, an agent, a user or role, a rule file, a saved object, an index, a node, a setting, a decision ID) was
+    printed as it was, so "x\\ndecided by the tool: ..." added a forged item. Every step's line now goes through one
+    helper (oneline.py) that writes control characters and line breaks as escapes, on one line."""
+
+    PREFIXES = ("decided by the tool: forged item", "The tool took the recommended answer: forged item", "WARN forged note")
+    BREAKS = ("\n", "\r", "\r\n", "\x1b[2K\r", "\x0b", "\x0c", "\x1c", "\x85", " ", " ")
+    # each kind of carried name, the module that prints it, how it prints, and one of its lines (%s: the name)
+    KINDS = [
+        ("group name", "settings_stage.py", "print", "settings plan: group %s, manager pass: 0 question(s) open"),
+        ("settings key and value", "settings_stage.py", "print", "decided by the tool: remote > %s set to the installed value."),
+        ("decision ID", "settings_stage.py", "print", "  open: settings / %s: which value?"),
+        ("agent name", "identity_stage.py", "log", "enrolled again: agent 001 (%s) cannot keep its 4.x ID"),
+        ("agent's own report", "fleet-upgrade.py", "log", "agent 001 reports the manager %s"),
+        ("user or role name", "indexer_stage.py", "print", "  carried          internalusers/%s: added"),
+        ("rule, decoder or list file", "mig_helper.py", "print", "  rule 100100 (%s): a decision"),
+        ("saved object title, ID or type", "mig_helper.py", "print", "dashboards: %s left out: it reads data not migrated"),
+        ("index name", "load_unchanged.py", "log", "%s: made by an earlier import: this file adds to it"),
+        ("index name", "history_load.py", "out", "  mapping: 4.x daily indices disagree on %s"),
+        ("index name", "dump.py", "log", "1 closed index(es) opened for the copy: %s"),
+        ("node name", "next_flow.py", "print", "a question is open: which Wazuh 4.x settings go to %s"),
+        ("file name in the export", "export_file.py", "print", "not copied: %s"),
+        ("To do line", "report.py", "print", "Set up rule 100100 by hand: %s (report.md, item 3)"),
+        ("setting row", os.path.join("converter", "convert_manager_conf.py"), "print", "row: %s"),
+    ]
+
+    def mods(self):
+        if not hasattr(self.__class__, "_m"):
+            self.__class__._m = {}
+        return self.__class__._m
+
+    def mod(self, f):
+        m = self.mods()
+        if f not in m:
+            extra = os.path.dirname(os.path.join(SRC, f))
+            m[f] = helpers.load(os.path.join(SRC, f), "b40_one_" + re.sub(r"\W", "_", f), extra_path=extra)
+        return m[f]
+
+    def printed(self, f, how, text):
+        M = self.mod(f)
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            getattr(M, how)(text)
+        return out.getvalue() + err.getvalue()
+
+    def test_a_rule_description_in_the_ruleset_review_adds_nothing(self):
+        M, R = self.mod("mig_helper.py"), self.mod("report.py")
+        for p in self.PREFIXES:
+            block = "Review before activate\n- rule 100100: Web attack\n" + p + "\n  " + p + "\n- rule 100101: ok"
+            lines = M.review_lines(block)
+            self.assertEqual(len(lines), 5)
+            self.assertEqual(lines[0], "Review before activate")
+            with tempfile.TemporaryDirectory() as d:
+                log = os.path.join(d, "run.log")
+                open(log, "w").write("".join("[2026-12-09T10:00:00Z] %s\n" % l for l in lines))
+                for rx in (R.DECIDED, R.TOOK, R.WARN):
+                    self.assertEqual(R.log_lines(log, rx), [], (p, rx.pattern))
+
+    def test_every_kind_of_carried_name_stays_on_its_line(self):
+        R = self.mod("report.py")
+        logs = []
+        for kind, f, how, line in self.KINDS:
+            clean = self.printed(f, how, line % "web-group")
+            for p in self.PREFIXES:
+                for b in self.BREAKS:
+                    name = "web-group" + b + p
+                    got = self.printed(f, how, line % name)
+                    self.assertEqual(len(got.splitlines()), 1, (kind, f, repr(got)))
+                    self.assertEqual(got.count("\n"), 1, (kind, f, repr(got)))
+                    self.assertNotIn("\x1b", got, (kind, f))
+                    logs.append((kind, f, clean, got))
+        # report.md's decisions and Notes read the run log: the forged names add nothing to them
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        for kind, f, clean, got in logs:
+            a, b = os.path.join(d, "clean.log"), os.path.join(d, "forged.log")
+            open(a, "w").write("[2026-12-09T10:00:00Z] " + clean)
+            open(b, "w").write("[2026-12-09T10:00:00Z] " + got)
+            for rx in (R.DECIDED, R.TOOK, R.WARN):
+                n_clean, n_forged = len(R.log_lines(a, rx)), len(R.log_lines(b, rx))
+                self.assertEqual(n_forged, n_clean, (kind, f, rx.pattern, got))
+
+    def test_the_helper(self):
+        O = self.mod("oneline.py")
+        for p in self.PREFIXES:
+            for b in self.BREAKS:
+                v = O.vis("x" + b + p)
+                self.assertEqual(len(v.splitlines()), 1, repr(v))
+                self.assertTrue(v.startswith("x\\"), v)
+        self.assertEqual(O.vis("a\tb"), "a\\tb")
+        self.assertEqual(O.vis("a\tb", keep_tab=True), "a\tb")
+        self.assertEqual(O.vis("plain é ñ"), "plain é ñ")
+        # the shell's lines: the same helper, run as a script
+        out = subprocess.run([sys.executable, "-I", os.path.join(SRC, "oneline.py"), "agent-01\ndecided by the tool: x"],
+                             stdout=subprocess.PIPE, universal_newlines=True).stdout
+        self.assertEqual(out, "agent-01\\ndecided by the tool: x\n")
+
+    def test_the_print_sites_go_through_the_helper(self):
+        bound = ["settings_stage.py", "indexer_stage.py", "next_flow.py", "load_unchanged.py", "history_load.py", "dump.py",
+                 "export_file.py", "report.py", "mig_helper.py", os.path.join("converter", "convert_manager_conf.py"),
+                 os.path.join("converter", "clean_agent_conf.py"), os.path.join("converter", "cluster_check.py"),
+                 os.path.join("converter", "extract_ranges.py")]
+        for f in bound:
+            t = open(os.path.join(SRC, f)).read()
+            self.assertRegex(t, r"(?m)^from oneline import vis, print1 as print\b", f)
+            self.assertNotRegex(t, r"(?m)^def (vis|print1)\(", f)              # one helper, not one per script
+        logged = {"identity_stage.py": 'vis(msg)), flush=True)', "fleet-upgrade.py": '{vis(msg)}',
+                  "load_unchanged.py": 'load: %s\\n" % (datetime.datetime.now().strftime("%H:%M:%S"), vis(msg))',
+                  "dump.py": 'dump: %s\\n" % (datetime.datetime.now().strftime("%H:%M:%S"), vis(msg))',
+                  "ask_terminal.py": 'The tool took the recommended answer: %s\\n" % vis(line)'}
+        for f, s in logged.items():
+            self.assertIn(s, open(os.path.join(SRC, f)).read(), f)
+        # the known sites: each is in a script whose print is the helper's
+        sites = {"settings_stage.py": ['print("settings plan: group %s, %s pass', 'print("decided by the tool: %s." % line)',
+                                       'print("group %s: kept as the pre-upgrade pass left it'],
+                 "indexer_stage.py": ['print(f"  {outcome:16} {kind}/{name}: {why}")'],
+                 "next_flow.py": ['print("a question is open: which Wazuh 4.x settings go to %s"'],
+                 "mig_helper.py": ['print("  %s (%s): %s" % (str(it.get("ref")']}
+        for f, ss in sites.items():
+            t = open(os.path.join(SRC, f)).read()
+            for s in ss:
+                self.assertIn(s, t, f)
+        sh = open(os.path.join(SRC, "migrate.sh")).read()
+        self.assertIn('vis1() { # vis1 TEXT...', sh)
+        for s in ('Dashboards not loaded: $(vis1 "${why:-', 'own Wazuh agent ($(vis1 "$id"), $(vis1 "$name")) holds',
+                  'own Wazuh agent ($(vis1 "$name")) is not enrolled again'):
+            self.assertIn(s, sh)

@@ -1659,6 +1659,87 @@ class ArchivesLoadKeepsMonthsAndTypes(unittest.TestCase):
         self.assertEqual(body["mappings"]["properties"]["data"]["properties"]["port"]["type"], "keyword")
 
 
+class ArchivesValueOneDayObjectAnother(unittest.TestCase):
+    """RC3 (all-in-one and distributed reports): two 4.x archive days of one month, data.event a keyword one day and an
+    object another. The month's mapping got a type and sub-fields at once, which Wazuh 5.0.0 refuses
+    (mapper_parsing_exception), and the archives stopped. The field is mapped as an object that is not indexed: both
+    documents load, the value stays in each one (shown in Discover), and the import says the field is not searchable."""
+    LU = LOAD_UNCHANGED
+    setUp = ArchivesLoad.setUp
+
+    def bundle(self, shapes):
+        b = history_bundle(os.path.join(self.t, "b"), {n: ["x%d" % i] for i, n in enumerate(shapes)}, "arch-vo")
+        for n, shape in shapes.items():
+            p = os.path.join(b, "indices", n + ".json")
+            e = json.load(open(p))
+            e["mappings"]["properties"]["data"] = {"properties": {"event": shape, "port": {"type": "long"}}}
+            json.dump(e, open(p, "w"))
+        return b
+
+    def load(self, b):
+        puts, orig = [], self.mem.handle
+
+        def handle(m, p, body):
+            if m == "PUT" and "/" not in p.strip("/"):
+                puts.append((p.strip("/"), body))
+                ev = (((body or {}).get("mappings") or {}).get("properties") or {}).get("data", {}).get("properties", {}).get("event", {})
+                if "type" in ev and ev.get("type") != "object" and "properties" in ev:
+                    # what OpenSearch answers for a field with a type and sub-fields at once
+                    return 400, {"error": {"type": "mapper_parsing_exception",
+                                           "reason": "Mapping definition for [event] has unsupported parameters:  [properties]"}}
+            return orig(m, p, body)
+        self.mem.handle = handle
+        argv = ["load_unchanged.py", "--bundle", b, "--url", "https://x:9200", "--user", "admin", "--password-env", "LOADER_PW",
+                "--state-dir", os.path.join(self.t, "s"), "--rollup", "month", "--rename", "wazuh-archives-4.x-=wazuh-legacy-4x-archives-",
+                "--retention", "30d", "--retention-policy", "wazuh-legacy-4x-archives-retention", "--add"]
+        err, out = io.StringIO(), io.StringIO()
+        with mock.patch.object(sys, "argv", argv), mock.patch.dict(os.environ, {"LOADER_PW": "x"}), mock.patch.object(self.LU, "Client", self.Client), \
+                mock.patch.object(self.LU, "ISM_POLL_S", 0.01, create=True), contextlib.redirect_stderr(err), contextlib.redirect_stdout(out):
+            try:
+                self.LU.main()
+                rc = 0
+            except SystemExit as e:
+                rc = e.code if isinstance(e.code, int) else 1
+        return rc, out.getvalue(), err.getvalue(), dict(puts)
+
+    def test_keyword_one_day_object_another(self):
+        for first, second in (({"type": "keyword"}, {"properties": {"type": {"type": "keyword"}, "action": {"type": "keyword"}}}),
+                              ({"properties": {"type": {"type": "keyword"}}}, {"type": "keyword"}),
+                              ({"type": "object", "properties": {"type": {"type": "keyword"}}}, {"type": "long"})):
+            self.setUp()
+            b = self.bundle({"wazuh-archives-4.x-2026.11.01": first, "wazuh-archives-4.x-2026.11.02": second})
+            rc, out, err, puts = self.load(b)
+            self.assertEqual(rc, 0, err)
+            body = puts["wazuh-legacy-4x-archives-2026.11"]
+            self.assertEqual(body["mappings"]["properties"]["data"]["properties"]["event"], {"type": "object", "enabled": False})
+            self.assertEqual(body["mappings"]["properties"]["data"]["properties"]["port"], {"type": "long"})   # the rest as it was
+            self.assertEqual(len(self.mem.idx["wazuh-legacy-4x-archives-2026.11"]["docs"]), 2)
+            self.assertIn("UNSEARCHABLE wazuh-legacy-4x-archives-2026.11 data.event\n", out)
+            self.assertIn("data.event: a value one day, an object another -> kept in the documents, not searchable", err)
+
+    def test_three_days_say_it_once(self):
+        b = self.bundle({"wazuh-archives-4.x-2026.11.01": {"type": "keyword"},
+                         "wazuh-archives-4.x-2026.11.02": {"properties": {"type": {"type": "keyword"}}},
+                         "wazuh-archives-4.x-2026.11.03": {"type": "long"}})
+        rc, out, err, puts = self.load(b)
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(out.count("UNSEARCHABLE "), 1, out)
+        self.assertEqual(puts["wazuh-legacy-4x-archives-2026.11"]["mappings"]["properties"]["data"]["properties"]["event"],
+                         {"type": "object", "enabled": False})
+
+    def test_the_import_says_it_in_plain_words(self):
+        sh = helpers.Shell(os.path.join(SRC, "migrate.sh"), stop_marker="###### main\n")
+        self.addCleanup(sh.close)
+        lib = open(sh.lib).read()
+        open(sh.lib, "w").write("set -- __step\n" + lib)
+        f = os.path.join(sh.tmp, "u")
+        open(f, "w").write("UNSEARCHABLE wazuh-legacy-4x-archives-2026.11 data.event\n")
+        rc, out = sh.run('unsearchable_words %s; echo; unsearchable_words %s.none; echo "[end]"' % (f, f))
+        self.assertIn("; the field kept in the events and shown in Discover, but not searchable: data.event was a value on "
+                      "some days and an object on others, which one index cannot map both ways\n[end]", out)
+        self.assertNotIn("UNSEARCHABLE", out)
+
+
 class ABrokenCharacterNeverStopsTheAlerts(_LoaderBundle):
     """One alert with a broken Unicode character (a lone surrogate, which dump.py keeps as \\uXXXX) stopped the old
     alerts load on every run: UnicodeEncodeError, "surrogates not allowed"."""

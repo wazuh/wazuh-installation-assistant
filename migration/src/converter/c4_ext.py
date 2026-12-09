@@ -41,7 +41,7 @@ def owned(tags):
 
 
 def is_placeholder(value):
-    return bool(value) and bool(PLACEHOLDER.match(value))
+    return bool(value) and bool(PLACEHOLDER.fullmatch(value))
 
 
 def is_address(value):
@@ -51,7 +51,7 @@ def is_address(value):
         ipaddress.ip_address(value)
         return True
     except ValueError:
-        return bool(HOSTNAME.match(value)) and '_' not in value
+        return bool(HOSTNAME.fullmatch(value)) and '_' not in value
 
 
 def tls13_list(value):

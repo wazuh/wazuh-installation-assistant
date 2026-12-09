@@ -1012,7 +1012,8 @@ class EveryManagersAlertLevelIsKept(_Ruleset):
     def test_the_masters_level_alone_is_the_ruleset_tools(self):
         sh, out, tele, _ = self.run_levels(4, {"worker-1": 5})
         self.assertIn("rule:200110", tele)                            # below 4 on every manager: events, no finding
-        self.assertFalse(os.path.exists(os.path.join(sh.bundle, "ruleset-source")))
+        copy = open(os.path.join(sh.bundle, "ruleset-source", "ossec.conf")).read()   # always the masked copy
+        self.assertIn("<log_alert_level>4<", copy)                    # the master's level, not lowered
         self.assertNotIn("alerted from different levels", out)
 
 
@@ -1217,6 +1218,230 @@ class CommandLinesStayOutOfTheWorkFiles(_ScreensLab):
         self.assertIn("a Wazuh 4.x <command>, masked", v)
 
 
+class APlainCommandStaysOutOfTheRulesetToolsFiles(_ScreensLab):
+    """RC3 (all-in-one and distributed reports, a tester's import): "Problem: a copy of a secret was found" still ended an
+    all-in-one import. The ruleset tool read the file's ossec.conf as it was (only a cluster whose workers alerted from
+    another level got a masked copy), wrote what it read into work/inventory.json, and kept a <command> that is only a
+    script path as it was. The ruleset tool now always reads a masked copy of the file's etc."""
+
+    CMD = "/usr/local/bin/lab-disk-usage.sh"
+    EXTRA = ("\n<ossec_config>\n  <localfile>\n    <log_format>full_command</log_format>\n    <command>%s</command>\n"
+             "    <alias>lab-disk-usage</alias>\n    <frequency>3600</frequency>\n  </localfile>\n</ossec_config>\n")
+
+    def test_the_import_ends_without_the_problem_line(self):
+        m = os.path.join(self.lab.v4root, "var/ossec/etc/ossec.conf")
+        open(m, "a").write(self.EXTRA % self.CMD)
+        f, _ = self.export()
+        rc, out = self.lab.import_(f, "--passphrase-file", self.pf, NX_PROMPT="", NX_QUIET="0")
+        self.assertEqual(rc, 0, out)
+        self.assertNotIn("a copy of a secret was found", out)
+        cmds = open(self.home5("logs", "rmig-commands.log")).read()
+        srcs = re.findall(r" rmig (?:migrate|build) .*?--source (\S+)", cmds)
+        self.assertTrue(srcs, cmds)
+        for s_ in srcs:                       # the masked copy, never the file's own etc
+            self.assertTrue(s_.endswith("/work/ruleset-source"), s_)
+        conf = open(os.path.join(self.home5("work"), "ruleset-source", "ossec.conf")).read()
+        self.assertNotIn(self.CMD, conf)
+        self.assertIn("<command>***</command>", conf)
+
+    def test_the_ruleset_tools_own_files_with_the_real_tool(self):
+        if not cases.RMIG or not cases.STOCK_2:
+            self.skipTest("needs MIG_TEST_RMIG_DIR and MIG_TEST_STOCK_RULESET")
+        sh = helpers.Shell(os.path.join(SRC, "migrate.sh"), stop_marker="###### main\n")
+        self.addCleanup(sh.close)
+        lib = open(sh.lib).read()
+        open(sh.lib, "w").write("set -- __step\n" + lib)
+        cases.custom_etc(os.path.join(sh.bundle, "ruleset-src"))
+        os.symlink(cases.STOCK_2, os.path.join(sh.bundle, "ruleset-src", "ruleset"))
+        conf = os.path.join(sh.bundle, "ruleset-src", "etc", "ossec.conf")
+        open(conf, "a").write(self.EXTRA % self.CMD)
+        os.makedirs(os.path.join(sh.bundle, "v4", "config"), exist_ok=True)
+        shutil.copy(conf, os.path.join(sh.bundle, "v4", "config", "ossec.conf"))     # what the end check reads
+        rc, out = sh.run('MIGRATION_DECISIONS=$BUNDLE_DIR/decisions.json; w=$BUNDLE_DIR/../work/ruleset-build; '
+                         'ruleset_build "$w" 5.0; echo "rc=$?"; verify_masked "$w"; '
+                         'grep -rl -F -- %s "$w" "$(dirname "$w")/ruleset-source" || echo "no file holds it"' % self.CMD,
+                         env={"RMIG_DIR": cases.RMIG, "LOGS": os.path.join(sh.tmp, "logs"), "STATE": os.path.join(sh.tmp, "state"),
+                              "RESULTS": os.path.join(sh.tmp, "results")}, timeout=180)
+        self.assertIn("no file holds it", out, out[-3000:])
+        inv = os.path.join(sh.tmp, "work", "ruleset-build", "work", "inventory.json")
+        self.assertTrue(os.path.isfile(inv), out[-3000:])
+        sys.path.insert(0, SRC)
+        import bundle_secrets
+        vals = bundle_secrets.carried_values(sh.bundle)
+        self.assertTrue([k for k, v in vals.items() if v == self.CMD], vals.keys())   # the end check counts it
+        self.assertEqual(list(bundle_secrets.scan_file(inv, {k: v.encode() for k, v in vals.items()})), [])
+        self.assertNotIn("alerted from different levels", out)     # an all-in-one: one level
+
+
+class TheRuleCheckReadsTheAlertsOneLineAtATime(unittest.TestCase):
+    """RC3 (8 GB all-in-one): the rule check ran out of memory. The export copied today's alerts twice (alerts.json and
+    its dated twin, one file on Wazuh 4.x), and the import gave the ruleset tool's verification every alert file, which it
+    reads whole into memory to keep 20 alerts per rule. A helper now reads the files one line at a time and writes one
+    small file with, per rule, the alerts the verification picks, each alert once; the export copies today's file once."""
+
+    def setUp(self):
+        self.t = tempfile.mkdtemp(prefix="b40-samples-")
+        self.addCleanup(shutil.rmtree, self.t, True)
+
+    def alert(self, rid, ts, aid, **kw):
+        a = {"timestamp": ts, "id": aid, "rule": {"id": rid, "level": 5}, "location": "/var/log/x", "full_log": "line %s %s" % (rid, aid)}
+        a.update(kw)
+        return json.dumps(a)
+
+    def fixture(self):
+        """alerts.json and its twin, a rotated .gz, a JSON list file: more than 20 alerts per rule, timestamps out of
+        order, ties, alerts with no full_log and syscheck alerts, lines that are not JSON, a rule with no usable alert"""
+        lines = []
+        for k in range(60):
+            lines.append(self.alert("100100", "2026-12-0%dT10:%02d:00.000+0000" % (1 + k % 7, (k * 37) % 60), "17%04d.%d" % (k, k)))
+        for k in range(25):
+            lines.append(self.alert("100101", "2026-12-05T10:00:00.000+0000", "same", full_log="tie %d" % k))   # ties: file order decides
+        for k in range(5):
+            lines.append(self.alert("100102", "2026-12-05T10:00:0%d.000+0000" % k, "n%d" % k))
+        lines.append(self.alert("100103", "2026-12-05T10:00:00.000+0000", "s1", syscheck={"path": "/etc/x"}))
+        lines.append(self.alert("100103", "2026-12-05T10:00:00.000+0000", "s2", full_log=""))
+        lines.append(self.alert("5501", "2026-12-05T10:00:00.000+0000", "stock"))
+        lines.append("not json at all")
+        lines.append(json.dumps({"rule": {"id": "100100"}, "id": "x y", "timestamp": "2026-12-01T00:00:00Z", "full_log": "p q"}))
+        a = os.path.join(self.t, "alerts.json")
+        open(a, "w").write("\n".join(lines[:70]) + "\n")
+        twin = os.path.join(self.t, "2026_Dec_ossec-alerts-09.json")
+        shutil.copy(a, twin)
+        gz = os.path.join(self.t, "2026_Dec_ossec-alerts-01.json.gz")
+        with gzip.open(gz, "wt") as g:
+            g.write("\n".join(lines[70:]) + "\n")
+        arr = os.path.join(self.t, "array.json")
+        open(arr, "w").write("  " + json.dumps([json.loads(self.alert("100102", "2026-12-04T00:00:00.000+0000", "arr%d" % k)) for k in range(3)]))
+        work = os.path.join(self.t, "w")
+        os.makedirs(os.path.join(work, "work"))
+        items = [{"kind": "rule", "ref": "rule:%s" % r, "uid": r} for r in ("100100", "100101", "100102", "100103", "100104")]
+        json.dump({"items": items}, open(os.path.join(work, "work", "plan.json"), "w"))
+        return a, twin, gz, arr, work
+
+    def helper(self, out, work, *files):
+        p = subprocess.run([sys.executable, "-I", os.path.join(SRC, "mig_helper.py"), "ruleset-samples", out, work] + list(files),
+                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True)
+        self.assertEqual(p.returncode, 0, p.stdout)
+        return p.stdout
+
+    def rmig_samples(self, files, wanted):
+        sys.path.insert(0, cases.RMIG)
+        try:
+            from rmig.verify import Verify, DEFAULT_LIMIT
+        finally:
+            sys.path.remove(cases.RMIG)
+        v = Verify.__new__(Verify)
+        v.alert_files, v.samples_dir, v.limit = list(files), None, DEFAULT_LIMIT
+        v.rules, v.silencers = {r: {} for r in wanted}, {}
+        got = v.samples()
+        return got, {r: sorted(set(x)) for r, x in v.skipped.items()}, DEFAULT_LIMIT
+
+    def test_the_same_picks_as_the_ruleset_tool_each_alert_once(self):
+        if not cases.RMIG:
+            self.skipTest("needs MIG_TEST_RMIG_DIR")
+        a, twin, gz, arr, work = self.fixture()
+        wanted = ["100100", "100101", "100102", "100103", "100104"]
+        out = os.path.join(self.t, ".verify-samples.json")
+        said = self.helper(out, work, a, twin, gz, arr)
+        self.assertIn("kept for", said)
+        theirs, skipped, limit = self.rmig_samples([a, gz, arr], wanted)       # the ruleset tool, today's alerts once
+        mine, my_skipped, _ = self.rmig_samples([out], wanted)                 # the ruleset tool on the helper's file
+        self.assertEqual(limit, 20)
+        self.assertEqual(mine, theirs)
+        self.assertEqual(my_skipped.get("100103"), skipped.get("100103"))     # why a rule has no sample, kept
+        self.assertEqual([len(mine[r]) for r in wanted], [20, 20, 5 + 3, 0, 0])
+        # each alert once, though today's file came twice; the stock rule's alert is not kept
+        lines = [l for l in open(out) if l.strip()]
+        self.assertEqual(len(lines), len(set(lines)))
+        kept = [json.loads(l) for l in lines]
+        self.assertNotIn("5501", {x["rule"]["id"] for x in kept})
+        # what the ruleset tool would pick from the twin: the same alert twice
+        dup, _, _ = self.rmig_samples([a, twin, gz, arr], wanted)
+        self.assertNotEqual(dup["100100"], theirs["100100"])
+
+    def test_without_a_plan_every_rule_is_kept(self):
+        a, twin, gz, arr, work = self.fixture()
+        os.remove(os.path.join(work, "work", "plan.json"))
+        out = os.path.join(self.t, "s.json")
+        self.helper(out, work, a, gz)
+        rules = {json.loads(l)["rule"]["id"] for l in open(out) if l.strip()}
+        self.assertIn("5501", rules)
+
+    def test_memory_does_not_grow_with_the_alerts(self):
+        work = os.path.join(self.t, "w")
+        os.makedirs(os.path.join(work, "work"))
+        json.dump({"items": [{"kind": "rule", "ref": "rule:%d" % (100100 + k)} for k in range(50)]},
+                  open(os.path.join(work, "work", "plan.json"), "w"))
+
+        def make(path, mb):
+            pad = "x" * 900
+            with open(path, "w") as f:
+                n = 0
+                while f.tell() < mb * 1024 * 1024:
+                    f.write(self.alert(str(100100 + n % 50), "2026-12-0%dT%02d:%02d:%02d.000+0000" % (1 + n % 7, n % 24, n % 60, n % 59),
+                                       "%d.%d" % (n, n), full_log="line %d %s" % (n, pad)) + "\n")
+                    n += 1
+
+        def rss(path):
+            code = ("import resource, subprocess, sys; subprocess.run([sys.executable, '-I', %r, 'ruleset-samples', %r, %r, %r],"
+                    " stdout=subprocess.DEVNULL, check=True); print(resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss)"
+                    % (os.path.join(SRC, "mig_helper.py"), os.path.join(self.t, "o.json"), work, path))
+            return int(subprocess.run([sys.executable, "-c", code], stdout=subprocess.PIPE, check=True, universal_newlines=True).stdout) // 1024
+        small, big = os.path.join(self.t, "small.json"), os.path.join(self.t, "big.json")
+        make(small, 5)
+        make(big, 50)
+        r_small, r_big = rss(small), rss(big)
+        # the ruleset tool reads a 50 MB file whole (about 350 MB of memory); the helper stays near Python's own size
+        self.assertLess(r_big, 80, (r_small, r_big))
+        self.assertLess(r_big - r_small, 15, (r_small, r_big))
+        self.assertEqual(sum(1 for _ in open(os.path.join(self.t, "o.json"))), 50 * 20)
+
+    def test_the_import_hands_the_verification_one_small_file(self):
+        sh = helpers.Shell(os.path.join(SRC, "migrate.sh"), stop_marker="###### main\n")
+        self.addCleanup(sh.close)
+        lib = open(sh.lib).read()
+        open(sh.lib, "w").write("set -- __step\n" + lib)
+        a, twin, gz, arr, work = self.fixture()
+        al = os.path.join(sh.bundle, "v4", "alerts")
+        os.makedirs(al)
+        for f in (a, twin, gz):                       # an export of an earlier build: alerts.json and its twin
+            shutil.copy(f, al)
+        logs = os.path.join(sh.tmp, "logs")
+        rc, out = sh.run('ruleset_samples %s' % work, env={"LOGS": logs, "STATE": os.path.join(sh.tmp, "state"),
+                                                         "RESULTS": os.path.join(sh.tmp, "results")})
+        s = os.path.join(sh.bundle, "v4", "alerts", ".verify-samples.json")
+        self.assertEqual(out.strip(), "--alerts %s" % s, out)
+        kept = [l for l in open(s) if l.strip()]
+        self.assertEqual(len(kept), len(set(kept)))
+        self.assertIn("ruleset-samples: ", open(os.path.join(logs, "ruleset-samples.log")).read())
+
+
+class TheExportCopiesTodaysAlertsOnce(_ScreensLab):
+    """RC3: Wazuh 4.x keeps alerts.json as a hard link of today's ossec-alerts-DD.json; the export copied both. Once now,
+    and the import's verification gets the one small file of picks."""
+
+    def test_today_once_and_one_file_for_the_verification(self):
+        al = os.path.join(self.lab.v4root, "var/ossec/logs/alerts")
+        day = time.strftime("%d")
+        dd = os.path.join(al, time.strftime("%Y"), time.strftime("%b"))
+        os.makedirs(dd, exist_ok=True)
+        os.link(os.path.join(al, "alerts.json"), os.path.join(dd, "ossec-alerts-%s.json" % day))   # as Wazuh 4.x keeps it
+        with gzip.open(os.path.join(dd, "ossec-alerts-01.json.gz"), "wt") as g:
+            for i in range(1000):
+                g.write(json.dumps({"rule": {"id": "5501"}, "id": str(i), "full_log": "x" * 200}) + "\n")
+        f, out = self.export()
+        m = re.search(r"alert samples: (\d+) file\(s\)", out)
+        self.assertIsNotNone(m, out)
+        self.assertEqual(int(m.group(1)), 2, out)         # alerts.json and the rotated file; today's twin not again
+        rc, out = self.lab.import_(f, "--passphrase-file", self.pf, NX_PROMPT="", NX_QUIET="0")
+        self.assertEqual(rc, 0, out)
+        cmds = open(os.path.join(self.lab.home(self.lab.v5root), "import", "logs", "rmig-commands.log")).read()
+        v = [l for l in cmds.splitlines() if " rmig verify " in l]
+        self.assertTrue(v, cmds)
+        self.assertRegex(v[0], r"--alerts \S+/v4/alerts/\.verify-samples\.json( |$)")
+        self.assertNotIn("ossec-alerts-", v[0])
+
+
 class OneRefusedRuleIsLeftOutAlone(_ScreensLab):
     """RC3: Wazuh 5.0.0 refused the rule converted from 4.x rule 100301 ("Sigma condition has 168 logical operators, more
     than the 128 allowed"), and the ruleset tool set its whole integration aside: every rule that came with it stayed out.
@@ -1340,8 +1565,14 @@ class RulesLeftOffAreSwitchedOnWithOneCommand(_ScreensLab):
         cmd = "sudo %s import --rules-on" % os.path.join(SRC, "migrate.sh")
         rep = open(self.home5("report.md")).read()
         self.assertIn("Switch your rules on: they are loaded but off, because some did not give the same alerts as on Wazuh 4.x. "
+                      "Until they are on, Wazuh 5.0.0 does not store the events that only your own decoders read. "
                       "Read %s first, then run: %s" % (self.home5("reports", "ruleset-report.md"), cmd), rep)
-        self.assertRegex(self.short(), r"(?m)^Switch your rules on when ready: %s \(report\.md, item \d+\)$" % re.escape(cmd))
+        m = re.search(r"(?m)^Switch your rules on when ready: %s \(report\.md, item (\d+)\)$" % re.escape(cmd), self.short())
+        self.assertTrue(m, self.short())
+        # the screen's line points to the report's item, which says what is not stored meanwhile
+        item = re.search(r"(?m)^%s\. (.*)$" % m.group(1), rep.split("## To do later", 1)[-1])
+        self.assertTrue(item and "does not store the events that only your own decoders read" in item.group(1), rep)
+        self.assertLessEqual(len("Switch your rules on when ready: sudo ./wazuh-migrate.sh import --rules-on (report.md, item 99)"), 110)
         self.assertIn("To switch them on, run: %s." % cmd, open(self.home5("reports", "ruleset-report.md")).read())
         self.assertNotIn("python3 -m rmig", out + rep)
         # the second import of the same file: the rules are unchanged and still off, and it says so

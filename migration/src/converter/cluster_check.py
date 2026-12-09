@@ -7,6 +7,9 @@ printed, only whether it is equal."""
 import sys, ipaddress, re
 import xml.etree.ElementTree as ET
 from pathlib import Path
+import os
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from oneline import vis, print1 as print  # noqa: E402  one visible line per message (oneline.py)
 def load(p):
     p = Path(p); p = p / 'wazuh-manager.conf' if p.is_dir() else p
     c = ET.parse(p).getroot().find('cluster')

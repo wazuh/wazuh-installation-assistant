@@ -114,9 +114,15 @@ A rule of yours built on a rule Wazuh 4.x ships (with `<if_sid>`, for example) i
 
 The tool is one file, `wazuh-migrate.sh`. Get it in one of these ways:
 
-- **From a build.** The build workflow publishes it with the installation assistant files, named
-  `wazuh-migrate-<version>-<revision>.sh`, with its checksum beside it, `wazuh-migrate-<version>-<revision>.sh.sha512`.
-  Get both, and keep the published name until you have checked the file against the checksum (see
+- **Download it.** The file is published on packages.wazuh.com, and its checksum in another folder there. Download
+  both, as your user, into `/root`:
+
+  ```
+  sudo curl -fsS -o /root/wazuh-migrate-5.0.0.sh https://packages.wazuh.com/production/5.x/installation-assistant/wazuh-migrate-5.0.0.sh
+  sudo curl -fsS -o /root/wazuh-migrate-5.0.0.sh.sha512 https://packages.wazuh.com/production/5.x/checksums/wazuh/5.0.0/wazuh-migrate-5.0.0.sh.sha512
+  ```
+
+  Keep the name `wazuh-migrate-5.0.0.sh` until you have checked the file against the checksum (see
   [Check the tool](#check-the-tool)). Do not run the file in any way before that, not even with `--version`.
 - **Build it yourself** from this repository with `bash builder.sh -m`. It writes `wazuh-migrate.sh` at the
   repository root. See [Build the migration tool](../../dev/migration/build.md).
@@ -131,18 +137,18 @@ A new Wazuh 5.0.0 AMI answers SSH only about six minutes after it starts. Until 
 
 ## Check the tool
 
-First, before you run the file in any way (`--version` included), check it against the checksum published with it.
-The checksum file holds the checksum first, then the place the build wrote the file; this command compares the
-checksum only, with the file's name on this machine. As your user, with `sudo` (only root can open `/root`):
+First, before you run the file in any way (`--version` included), check it against its published checksum. The
+checksum file holds the checksum first, then the name the build gave the file (for example `wazuh-migrate-5.0.0-rc3.sh`,
+not the name you downloaded); this command compares the checksum only, with the file's name on this machine. As your user, with `sudo` (only root can open `/root`):
 
 ```
-F=/root/wazuh-migrate-<version>-<revision>.sh
+F=/root/wazuh-migrate-5.0.0.sh
 echo "$(sudo cut -d' ' -f1 "$F.sha512")  $F" | sudo sha512sum -c -
 ```
 
-It must say `/root/wazuh-migrate-<version>-<revision>.sh: OK`. If it says `FAILED`, do not run the file: get it again. This
-is the check that the file is the one that was published, launcher lines included. Get the checksum from the same
-place as the file, not from a copy someone sent you. A file you built yourself has no published checksum.
+It must say `/root/wazuh-migrate-5.0.0.sh: OK`. If it says `FAILED`, do not run the file: get it again. This
+is the check that the file is the one that was published, launcher lines included. Get the checksum from
+packages.wazuh.com, as above, not from a copy someone sent you. A file you built yourself has no published checksum.
 
 Once it says `OK`, give the file the name this guide uses, and let only root run it:
 

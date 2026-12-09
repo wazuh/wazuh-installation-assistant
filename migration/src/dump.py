@@ -36,6 +36,8 @@ import ssl
 import sys
 import time
 import urllib.parse
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from oneline import vis, print1 as print  # noqa: E402  one visible line per message (oneline.py)
 
 FORMAT = 1
 DROP_SETTINGS = {"uuid", "creation_date", "provided_name", "version", "resize", "routing", "history",
@@ -43,7 +45,7 @@ DROP_SETTINGS = {"uuid", "creation_date", "provided_name", "version", "resize", 
 
 
 def log(msg):
-    sys.stderr.write("%s dump: %s\n" % (datetime.datetime.now().strftime("%H:%M:%S"), msg))
+    sys.stderr.write("%s dump: %s\n" % (datetime.datetime.now().strftime("%H:%M:%S"), vis(msg)))
     sys.stderr.flush()
 
 

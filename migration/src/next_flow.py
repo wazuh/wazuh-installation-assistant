@@ -45,6 +45,8 @@ import sys
 import tarfile
 import tempfile
 import time
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from oneline import vis, print1 as print  # noqa: E402  one visible line per message (oneline.py)
 
 FLOW_SECTIONS = ("inputs", "ssh-access", "agent-packages", "dashboard-address", "node-match", "ruleset-activate", "history-roles")
 SETTINGS_ANSWERS = ("keep", "replace", "omit")
@@ -1034,7 +1036,7 @@ def names5(install_tar):
         for n in (parse_config_yml(conf).get(role) or []) if conf else []:
             ip = n.get("ip")
             for x in (ip if isinstance(ip, list) else [ip]):
-                if x and n.get("name") and re.match(r"^[A-Za-z0-9_.-]+$", str(n["name"])):
+                if x and n.get("name") and re.fullmatch(r"[A-Za-z0-9_.-]+", str(n["name"])):
                     names.setdefault(str(x), str(n["name"]))
     return names
 
@@ -1194,7 +1196,7 @@ SSH_QUESTION = ("Which SSH user and private key does this host use to reach the 
 
 def ssh_problem(e):
     """What is wrong with an SSH answer that can be seen on this host (the key file), or None."""
-    if not re.match(r"^[a-z_][a-z0-9_-]*$", str(e.get("user") or "")):
+    if not re.fullmatch(r"[a-z_][a-z0-9_-]*", str(e.get("user") or "")):
         return "the user %r is not a login name (lower-case letters, digits, _ and -)" % e.get("user")
     try:
         if not 1 <= int(e.get("port") or 22) <= 65535:

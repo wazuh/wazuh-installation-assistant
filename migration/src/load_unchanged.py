@@ -40,13 +40,15 @@ import threading
 import time
 import urllib.parse
 import base64
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from oneline import vis, print1 as print  # noqa: E402  one visible line per message (oneline.py)
 
 
 RETRY = {"requests": 0, "slept": 0.0}
 
 
 def log(msg):
-    sys.stderr.write("%s load: %s\n" % (datetime.datetime.now().strftime("%H:%M:%S"), msg))
+    sys.stderr.write("%s load: %s\n" % (datetime.datetime.now().strftime("%H:%M:%S"), vis(msg)))
     sys.stderr.flush()
 
 
@@ -209,6 +211,17 @@ def load_file(conn, bundle, entry, target_index, args, state, tid_stats):
 DAILY = re.compile(r"\d{4}\.\d{2}\.\d{2}$")
 MONTHLY = re.compile(r"(\d{4})\.(\d{2})$")
 WIDENED = {"type": "keyword", "meta": {"widened_by_migration": "true"}}
+UNINDEXED = {"type": "object", "enabled": False}     # kept in _source, shown, not indexed (Wazuh 5.0.0 takes any value)
+
+
+def is_leaf(m):
+    """a field mapping with a type of its own (keyword, long, date, ...): not an object"""
+    return "type" in m and m.get("type") not in ("object", "nested")
+
+
+def has_fields(m):
+    """a field mapping with sub-fields: an object"""
+    return "properties" in m or m.get("type") in ("object", "nested")
 
 
 def _day_end_ms(index):
@@ -354,7 +367,7 @@ def retention(c, a, targets):
     to every target that has none yet."""
     import re
     keep_all = a.retention == "none"     # Wazuh 4.x deleted none: every month is kept, no age deletes it
-    mm = re.match(r"^([1-9][0-9]*)d$", a.retention)
+    mm = re.fullmatch(r"([1-9][0-9]*)d", a.retention)
     if not mm and not keep_all:
         sys.exit("--retention must be a whole number of days, at least 1 (400d), or none: %r" % a.retention)
     want_age = None if keep_all else a.retention
@@ -383,7 +396,7 @@ def retention(c, a, targets):
     a.unchecked = 0
     # E16-aio-same: every index of this kind on the indexer follows the retention this run sets, those an earlier file
     # loaded too (ISM keeps the policy version an index was attached with until change_policy moves it)
-    m = re.match(r"^(.*-)\d{4}\.\d{2}(\.\d{2})?$", targets[0]) if targets else None
+    m = re.fullmatch(r"(.*-)\d{4}\.\d{2}(\.\d{2})?", targets[0]) if targets else None
     if m:
         prefix = m.group(1)
         _, rows = c.request("GET", "/_cat/indices/%s*?format=json&h=index&expand_wildcards=all" % q(prefix), ok=(200, 404))
@@ -570,6 +583,16 @@ def main():
         for k, v in src.items():
             if k not in dst:
                 dst[k] = json.loads(json.dumps(v))
+            elif isinstance(v, dict) and isinstance(dst[k], dict) and k != "properties" and (
+                    dst[k] == UNINDEXED or v == UNINDEXED or is_leaf(dst[k]) and has_fields(v) or has_fields(dst[k]) and is_leaf(v)):
+                # 4.x maps data.* per day, so one field can be a value one day and an object another: no mapping takes
+                # both, and Wazuh 5.0.0 refuses a field with a type and sub-fields at once (the archives stopped). The
+                # field is kept in each document as it is, visible, but not searchable
+                if dst[k] != UNINDEXED:
+                    field = ".".join(x for x in (path + "." + k)[len(t) + 1:].split(".") if x != "properties")
+                    print("UNSEARCHABLE %s %s" % (t, field), flush=True)
+                    log("mapping: %s %s: a value one day, an object another -> kept in the documents, not searchable" % (t, field))
+                dst[k] = dict(UNINDEXED)
             elif isinstance(v, dict) and isinstance(dst[k], dict):
                 if k == "properties" or "properties" in v or "properties" in dst[k]:
                     merge_props(dst[k], v, path + "." + k)

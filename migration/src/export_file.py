@@ -45,6 +45,8 @@ import sys
 import time
 import tarfile
 import tempfile
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from oneline import vis, print1 as print  # noqa: E402  one visible line per message (oneline.py)
 
 FORMAT_NAME = "wazuh-migrate-export"
 FORMAT_VERSION = 1          # an all-in-one's export
@@ -126,7 +128,7 @@ class Ticker:
 
     def run(self):
         while not self.stop.wait(self.every):
-            sys.stderr.write("progress: %s: %s so far\n" % (self.what, human(self.n)))
+            sys.stderr.write("progress: %s: %s so far\n" % (vis(self.what), human(self.n)))
             sys.stderr.flush()
 
     def close(self):
@@ -158,7 +160,7 @@ class Counting:
 def part_of(name):
     """The part a bundle path belongs to, or None (FORMAT.json, MANIFEST.sha256, unknown). A cluster's per-node path
     nodes/<node>/<path> belongs to the part of <path> (nodes/worker-1/v4/config/ossec.conf: settings)."""
-    m = re.match(r"^nodes/[^/]+/(.+)$", name)
+    m = re.fullmatch(r"nodes/[^/]+/(.+)", name)
     if m:
         return part_of(m.group(1))
     for p, paths in PARTS.items():
@@ -375,7 +377,7 @@ def owner_ids(text):
     """--owner UID:GID: the user the export file is given to (the one who ran sudo), as two numbers; None when not given."""
     if not text:
         return None
-    m = re.match(r"^([0-9]+):([0-9]+)$", text)
+    m = re.fullmatch(r"([0-9]+):([0-9]+)", text)
     if not m:
         raise Refused("--owner takes UID:GID (two numbers)")
     return int(m.group(1)), int(m.group(2))
@@ -562,7 +564,7 @@ def supported_source(version):
         series = m.get("source_series") or series
     except (OSError, ValueError):
         pass
-    return bool(re.match(r"^v?%s\.\d+(?:[-.].*)?$" % re.escape(series), str(version or ""))), series
+    return bool(re.fullmatch(r"v?%s\.\d+(?:[-.].*)?" % re.escape(series), str(version or ""))), series
 
 
 def check_format(fmt):
@@ -688,7 +690,7 @@ def check_manifest(into, only):
         if not line:
             continue
         h, sep, n = line.partition("  ./")
-        if not sep or not re.match(r"^[0-9a-f]{64}$", h) or not n or n in want or n in ALWAYS or has_control(n):
+        if not sep or not re.fullmatch(r"[0-9a-f]{64}", h) or not n or n in want or n in ALWAYS or has_control(n):
             raise Refused("the file is damaged or was changed after the export (its list of contents has a line that is not "
                           "one file: %s): export again, or copy the file again" % shown(line[:120]))
         want[n] = h

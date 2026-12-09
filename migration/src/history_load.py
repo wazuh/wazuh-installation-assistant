@@ -43,6 +43,8 @@ import urllib.parse
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from loader_map import LoaderMapper, MAP_SHA256
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from oneline import vis, print1 as print  # noqa: E402  one visible line per message (oneline.py)
 
 MAIN_PREFIX = "wazuh-legacy-4x-alerts-"
 CLOUD_PREFIX = "wazuh-legacy-4x-cloud-"
@@ -296,7 +298,7 @@ def retention_ms(r):
     # minutes (the policy applies to them too). "none": no age deletes a month (None)
     if keeps_all(r):
         return None
-    m = re.match(r"^([1-9][0-9]*)d$", r or "")
+    m = re.fullmatch(r"([1-9][0-9]*)d", r or "")
     if not m:
         raise SystemExit("ERROR --retention must be a whole number of days, at least 1 (400d), or none: %r" % r)
     return int(m.group(1)) * 86400000

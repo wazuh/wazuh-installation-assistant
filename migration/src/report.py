@@ -30,6 +30,8 @@ import re
 import sys
 import time
 import xml.etree.ElementTree as ET
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from oneline import vis, print1 as print  # noqa: E402  one visible line per message (oneline.py)
 
 NAMES = {"agents": "Agents", "users": "Users", "settings": "Settings", "ruleset": "Your rules", "dashboards": "Dashboards",
          "alerts": "Old alerts", "archives": "Archives"}
@@ -376,7 +378,8 @@ def monitoring_section(bundle):
 
 def cmd_monitoring(bundle):
     w, lines = monitoring_section(bundle)
-    print("\n".join(lines) if w else "the 4.x manager did not watch its own machine")
+    for line in ("\n".join(lines) if w else "the 4.x manager did not watch its own machine").split("\n"):
+        print(line)
     return 0
 
 
@@ -925,7 +928,7 @@ def agents_todo(cmd, cluster, nodes_file, ip, state, facts_path, here=(), cert=N
         # an agent whose 4.x address is not a Wazuh 5.0.0 manager's is re-pointed by the person, which the tool cannot see:
         # it is upgraded only when named (--agents-moved), as on an all-in-one; the IDs are the tool's own (digits only)
         addrs5 = {str(n.get("address") or "").lower() for n in m} | {str(h).lower() for h in here}
-        repointed = sorted(i for i in pending if re.match(r"^\d+$", str(i)) and
+        repointed = sorted(i for i in pending if re.fullmatch(r"\d+", str(i)) and
                            any(str(d).lower() not in addrs5 for d in (facts.get(i) or {}).get("dialed") or []))
     else:
         where = "this machine%s" % (" (%s)" % ip_inside if ip_inside else "")
@@ -944,7 +947,7 @@ def agents_todo(cmd, cluster, nodes_file, ip, state, facts_path, here=(), cert=N
     point_up = "%s --agents-moved %s" % (up, ",".join(repointed)) if cluster and repointed else up
     old4 = sorted({str(d) for i in pending for d in (facts.get(i) or {}).get("dialed") or [] if is_plain_address(d)})
     POINT.update(old=old4, new=("" if cluster else ip_words), where=where, up=up, cluster=cluster,
-                 moved=",".join(sorted(i for i in pending if re.match(r"^\d+$", str(i)) and (
+                 moved=",".join(sorted(i for i in pending if re.fullmatch(r"\d+", str(i)) and (
                      not (facts.get(i) or {}).get("dialed") or set(map(str, facts[i]["dialed"])) - set(own) - set(here))))
                  if not cluster else ",".join(repointed))
     out = []
@@ -1087,7 +1090,7 @@ def is_plain_address(x):
     dots, hyphens and underscores (the agents' own reports are checked where they enter; this keeps the report's lines
     to the same set)."""
     x = str(x or "")
-    return bool(x) and len(x) <= 253 and (is_address(x) or bool(re.match(r"^[A-Za-z0-9][A-Za-z0-9._-]*$", x)))
+    return bool(x) and len(x) <= 253 and (is_address(x) or bool(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", x)))
 
 
 POINT_GUIDE = "migration guide, \"Pointing the Wazuh agents to Wazuh 5.0\""
@@ -1386,8 +1389,9 @@ def rules_off_todo(home, cmd):
     on): one line, kept by every later import until then, with the one command that switches them on."""
     if not home or not os.path.exists(os.path.join(home, "ruleset.off")):
         return []
-    return ["Switch your rules on: they are loaded but off, because some did not give the same alerts as on Wazuh 4.x. Read %s "
-            "first, then run: sudo %s import --rules-on" % (os.path.join(home, "reports", "ruleset-report.md"), cmd)]
+    return ["Switch your rules on: they are loaded but off, because some did not give the same alerts as on Wazuh 4.x. Until "
+            "they are on, Wazuh 5.0.0 does not store the events that only your own decoders read. Read %s first, then run: "
+            "sudo %s import --rules-on" % (os.path.join(home, "reports", "ruleset-report.md"), cmd)]
 
 
 def roles_todo(home):
@@ -1781,7 +1785,7 @@ def todo_agent(i, name, words, cmd):
     up = "sudo %s import --upgrade-agents" % cmd
     # a command on the line is built from the tool's own values only: this agent's ID, never a word of the text (which
     # can hold an address the agent reported)
-    moved = "%s --agents-moved %s" % (up, i) if re.match(r"^\d+$", str(i)) else up
+    moved = "%s --agents-moved %s" % (up, i) if re.fullmatch(r"\d+", str(i)) else up
     m = NAME_LEFT.match(words)
     if m:
         return ("%s uses the name %s: change its manager address to %s, then run: %s; or, with nothing to "
@@ -1794,7 +1798,7 @@ def todo_agent(i, name, words, cmd):
     w = re.sub(r";\s*it stays on 4\.x until then$", "", w)
     # the ";" that ends the tool's own words after the agent's ID stays (the next way follows it); anything else after
     # the option is dropped with it
-    end = lambda m: m.group(2) if re.match(r"^\d+$", m.group(1)) else ""
+    end = lambda m: m.group(2) if re.fullmatch(r"\d+", m.group(1)) else ""
     w = re.sub(r",?\s*\b(?:then|and) run again with --agents-moved (\S+?)(;?)(?=\s|$)", lambda m: ", then run: %s%s" % (moved, end(m)), w)
     w = re.sub(r"\brun again with --agents-moved (\S+?)(;?)(?=\s|$)", lambda m: "run: %s%s" % (moved, end(m)), w)
     w = re.sub(r"(certificate\"\)), then run again$", lambda m: "%s, then run: %s" % (m.group(1), up), w)

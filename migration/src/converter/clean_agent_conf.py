@@ -7,6 +7,9 @@ import sys
 
 from migration_common import (CARRY, DROP, NONE, DECIDE, UNKNOWN, GROUPS, UPGRADE, InputError,
                               Report, load_decisions, options, parse_xml, write_run)
+import os
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from oneline import vis, print1 as print  # noqa: E402  one visible line per message (oneline.py)
 
 TOP_REMOVED = set('labels client_buffer integration email_alerts reports syslog_output agentless database_output alerts command ruleset rule_test agent-key-polling fluent-forward'.split())
 SYSCHECK_REMOVED = set('scan_on_start alert_new_files auto_ignore database prefilter_cmd allow_remote_prefilter_cmd remove_old_diff'.split())

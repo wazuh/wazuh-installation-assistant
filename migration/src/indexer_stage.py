@@ -38,6 +38,8 @@ import subprocess
 import sys
 import time
 import urllib.parse
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from oneline import vis, print1 as print  # noqa: E402  one visible line per message (oneline.py)
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 TYPES = ["config", "internalusers", "roles", "rolesmapping", "actiongroups", "tenants", "nodesdn", "allowlist", "audit"]
@@ -709,7 +711,7 @@ def import_backends(a, conn, sec, live, state, state_path, rep):
             c5["dynamic"].setdefault(part, {})[name] = dom
             state[key] = digest(dom)
             changed = True
-            files = sorted({v for v in json.dumps(dom).split('"') if re.match(r"^/[\w./-]+\.(pem|crt|key|jks|p12|xml)$", v)})
+            files = sorted({v for v in json.dumps(dom).split('"') if re.fullmatch(r"/[\w./-]+\.(pem|crt|key|jks|p12|xml)", v)})
             rep.add("config", f"{part}/{name}", "carried",
                     f"{typ or http_type} domain added to the 5.0 security config"
                     + (" (replaces the disabled 5.0 template of the same name)" if have is not None else "")

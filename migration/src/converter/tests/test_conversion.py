@@ -361,10 +361,18 @@ class APITests(unittest.TestCase):
         self.assertNotIn(b'secret', r.files()['report.json'])
 
     def test_yaml_complex_syntax_refused(self):
-        for data in (b'a: [x, y]', b'a: &ref yes', b'a: |\n  secret', b'a:\n\tkey: x', b'a: x\na: y', b'a:\n  - list', b'a: "unterminated', b'a: {x: y}', b'  a: yes'):
+        for data in (b'a: [x, [y]]', b'a: [x, y', b'a: &ref yes', b'a: |\n  secret', b'a:\n\tkey: x', b'a: x\na: y',
+                     b'a:\n  - b: c', b'a:\n  - [x]', b'a:\n  - x\n  b: y', b'a: "unterminated', b'a: {x: y}', b'  a: yes'):
             r = Report()
             self.assertIsNone(manager.convert_api(data, r), data)
             self.assertEqual(r.rows[0]['rule'], 'api.syntax')
+
+    def test_yaml_plain_lists_are_read(self):
+        # a list of plain values, on one line or one item per line, is read like any other value
+        for data in (b'a: [x, y]', b'a:\n  - x\n  - y\n'):
+            r = Report()
+            self.assertIsNotNone(manager.convert_api(data, r), data)
+            self.assertNotIn('api.syntax', [x['rule'] for x in r.rows])
 
     def test_commented_api_template_is_inert(self):
         r = Report()

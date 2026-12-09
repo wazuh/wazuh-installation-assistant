@@ -1221,7 +1221,10 @@ PY
   local a="$BUNDLE_DIR/v4/alerts"; rm -rf "$a"; mkdir -p "$a"
   { [ ! -f $V4/logs/alerts/alerts.json ] || echo $V4/logs/alerts/alerts.json
     find $V4/logs/alerts -mindepth 2 -type f \( -name 'ossec-alerts-*.json' -o -name 'ossec-alerts-*.json.gz' \) -mtime -8 2>/dev/null | sort | tail -n 14; } \
-    | while IFS= read -r f; do [ -n "$f" ] || continue; cp -f "$f" "$a/$(echo "${f#$V4/logs/alerts/}" | tr / _)"; done
+    | while IFS= read -r f; do [ -n "$f" ] || continue
+        # Wazuh 4.x keeps alerts.json as a hard link of today's ossec-alerts-DD.json: the same alerts once, not twice
+        [ "$f" = "$V4/logs/alerts/alerts.json" ] || [ ! "$f" -ef "$V4/logs/alerts/alerts.json" ] || continue
+        cp -f "$f" "$a/$(echo "${f#$V4/logs/alerts/}" | tr / _)"; done
   echo "custom content: $n file(s); alert samples: $(ls "$a" | wc -l) file(s), $(du -sh "$a" | cut -f1)"
   part_note ruleset 1 "$n file(s) of your own rules, decoders and lists"
 }
@@ -2409,6 +2412,8 @@ im_restart() { # the restart of the converted settings; the saved installed file
 
 # --- ruleset
 rmig_limits() { local t; for t in $RMIG_ENGINE_LIMITS; do printf -- '--engine-limit %s ' "$t"; done; }
+vis1() { # vis1 TEXT...: a value carried from the export file or reported by an agent, as one visible line (oneline.py)
+  python3 -I "$HERE/oneline.py" "$@"; }
 rmig() { # the command line goes first in the step's log and in rmig-commands.log (no secret on it: the password is in the environment)
   echo "# rmig $*"; printf '[%s] rmig %s\n' "$(ts)" "$*" >> "$LOGS/rmig-commands.log" 2>/dev/null || true
   ( cd "$RMIG_DIR" && WAZUH_INDEXER_URL=https://$(idxhost):9200 WAZUH_INDEXER_USER=admin WAZUH_INDEXER_PASSWORD="$(idx5pw 2>/dev/null || true)" python3 -m rmig "$@" ); }
@@ -2421,18 +2426,21 @@ rmig_dialect_installed() { [ -n "$RMIG_ENGINE_HELPERS" ] && { echo "$RMIG_ENGINE
   dialect_for_stage "$($V5/bin/wazuh-manager-control info 2>/dev/null | sed -n 's/^WAZUH_REVISION="\(.*\)"/\1/p')"; }
 RWORK() { echo "$IMPORT_HOME/work/ruleset-migration"; }    # what rmig applied and activated (kept: rollback, activate later)
 RBUILD() { echo "$IMPORT_HOME/work/ruleset-build"; }       # this import's build (its report stays readable after the import)
-ruleset_source() { # ruleset_source <ruleset-src> <workdir>: the folder the ruleset tool reads (--source). It takes the
-  # level a rule must reach to give a finding from <alerts><log_alert_level> of that folder's ossec.conf, as Wazuh 4.x
-  # did. A cluster's workers can have another level in their own ossec.conf (the settings part carries it): the rules are
-  # one set for the whole cluster, so they take the lowest (a rule that alerted on any manager keeps its findings), from
-  # a copy whose ossec.conf ends with it. The levels go to alert-levels.json beside the workdir (the reports read them).
+ruleset_source() { # ruleset_source <ruleset-src> <workdir>: the folder the ruleset tool reads (--source), always a copy
+  # of the file's etc whose ossec.conf is masked: the ruleset tool writes what it reads of ossec.conf into its work files
+  # (work/inventory.json), and a <command> that is only a script path stayed there as it was, which the check at the
+  # end of the import finds as a copy of a secret. The masked copy holds no 4.x secret (the cluster key, the
+  # integrations' hook_url, every <command>), and the rules and levels stay. The ruleset tool takes the level a rule
+  # must reach to give a finding from <alerts><log_alert_level> of that ossec.conf, as Wazuh 4.x did. A cluster's workers
+  # can have another level in their own ossec.conf (the settings part carries it): the rules are one set for the whole
+  # cluster, so they take the lowest (a rule that alerted on any manager keeps its findings), which the copy's ossec.conf
+  # ends with. The levels go to alert-levels.json beside the workdir (the reports read them).
   local s=$1 w=$2 low c
   c="$(dirname "$w")/ruleset-source"; rm -rf "$c"
   low=$(python3 "$HELPER" alert-levels "$s/etc/ossec.conf" "$BUNDLE_DIR/nodes" "$(dirname "$w")/alert-levels.json") || low=""
-  [ -n "$low" ] || { echo "$s/etc"; return 0; }
-  # the copy's ossec.conf holds the 4.x secrets (the cluster key, the integrations' hook_url): masked, so that no copy of
-  # them stays outside the file's content (the sweep at the end looks for them)
-  cp -a "$s/etc" "$c" && python3 "$HELPER" conf-mask "$c/ossec.conf" && python3 "$HELPER" alert-level-set "$c/ossec.conf" "$low" && echo "$c"; }
+  cp -a "$s/etc" "$c" && python3 "$HELPER" conf-mask "$c/ossec.conf" || return 1
+  [ -z "$low" ] || python3 "$HELPER" alert-level-set "$c/ossec.conf" "$low" || return 1
+  echo "$c"; }
 ruleset_build() { # ruleset_build <workdir> <engine helper dialect>: rmig migrate, the person's answers, plan, build.
   # Exit codes as rmig: 0 done, 1 done with questions open, 2 stopped. The step stays open (exit 3) while a question is.
   local w="$1" s="$BUNDLE_DIR/ruleset-src" rc=0 dl="$2" answered=0 fd src
@@ -2440,7 +2448,8 @@ ruleset_build() { # ruleset_build <workdir> <engine helper dialect>: rmig migrat
   rm -rf "$w"; mkdir -p "$(dirname "$w")"
   src=$(ruleset_source "$s" "$w") || { echo "the ruleset tool's source could not be prepared in $(dirname "$w")"; return 1; }
   echo "engine helper names: $dl; findings criterion: ${RMIG_FINDINGS:-all}"
-  [ "$src" = "$s/etc" ] || echo "the Wazuh 4.x managers alerted from different levels: your rules take the lowest, $(sed -n 's/.*"used": *\([0-9]*\).*/\1/p' "$(dirname "$w")/alert-levels.json" | head -n1) (ossec.conf of $src)"
+  python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); sys.exit(0 if d["used"] < d["master"] else 1)' "$(dirname "$w")/alert-levels.json" 2>/dev/null \
+    && echo "the Wazuh 4.x managers alerted from different levels: your rules take the lowest, $(sed -n 's/.*"used": *\([0-9]*\).*/\1/p' "$(dirname "$w")/alert-levels.json" | head -n1) (ossec.conf of $src)"
   rmig migrate --source "$src" --stock-dir "$s/ruleset" --workdir "$w" --engine-helpers "$dl" $fd > "$LOGS/rmig-1-migrate.log" 2>&1 || rc=$?
   tail -n 4 "$LOGS/rmig-1-migrate.log"; echo "rmig migrate exit $rc (0 done, 1 questions open in decisions.json, 2 stopped: nothing written)"
   [ "$rc" -le 1 ] || return 1
@@ -2506,8 +2515,16 @@ plain_verify() { python3 -I -c 'import sys; sys.path.insert(0, sys.argv[2]); imp
 ruleset_clean() { local s; s=$(cat "$STATE/ruleset.verify_summary" 2>/dev/null || true)
   [ "$(cat "$STATE/ruleset.verify_rc" 2>/dev/null || echo 9)" = 0 ] || return 1
   grep -q -E 'NOT_REPRODUCED 0, .*NOT_SILENCED 0, NO_SAMPLE 0' <<<"$s"; }
-ruleset_samples() { # rmig verify's samples: the 4.x alerts the file carries (and RMIG_SAMPLES)
-  local f a=""; for f in "$BUNDLE_DIR"/v4/alerts/*; do if [ -f "$f" ]; then a+="$f "; fi; done
+ruleset_samples() { # ruleset_samples <workdir>: rmig verify's samples (and RMIG_SAMPLES). rmig verify reads every alert it
+  # is given into memory, and a week of busy alerts ran an 8 GB all-in-one out of memory: the 4.x alerts the file carries
+  # are read one line at a time and only the alerts the verification picks (20 per rule, each alert once) go to one
+  # file, kept inside the file's content (v4/alerts, deleted at the end with it): it can hold a command line
+  local f a="" s="$BUNDLE_DIR/v4/alerts/.verify-samples.json"
+  for f in "$BUNDLE_DIR"/v4/alerts/*; do if [ -f "$f" ]; then a+="$f "; fi; done
+  if [ -n "$a" ]; then
+    if python3 "$HELPER" ruleset-samples "$s" "$1" $a >> "$LOGS/ruleset-samples.log" 2>&1; then a="$s"
+    else echo "the alert samples could not be reduced (see $LOGS/ruleset-samples.log): every file goes to the verification" >&2; fi
+  fi
   echo "${a:+--alerts $a}${RMIG_SAMPLES:+ --samples $RMIG_SAMPLES}"; }
 im_ruleset() { # load the rules (not active yet), verify with the 4.x alerts
   unchanged ruleset && { echo skip > "$STATE/ruleset.skip"; return 0; }
@@ -2537,7 +2554,7 @@ im_ruleset() { # load the rules (not active yet), verify with the 4.x alerts
   done
   python3 "$HELPER" ruleset-refused-copy "$w" "$IMPORT_HOME/ruleset-refused-rules.json"   # the rules left out alone: said
   python3 "$HELPER" ruleset-set-aside "$w" "$IMPORT_HOME/ruleset-set-aside.json"   # rules Wazuh 5.0.0 refused: said, never "loaded"
-  rc=0; rmig verify --workdir "$w" --ca $ca $(ruleset_samples) > "$LOGS/rmig-6-verify.log" 2>&1 || rc=$?
+  rc=0; rmig verify --workdir "$w" --ca $ca $(ruleset_samples "$w") > "$LOGS/rmig-6-verify.log" 2>&1 || rc=$?
   verify_masked "$w"
   tail -n 4 "$LOGS/rmig-6-verify.log"; echo "rmig verify exit $rc (0 = every rule reproduced, 1 = at least one was not)"
   echo "$rc" > "$STATE/ruleset.verify_rc"
@@ -2584,7 +2601,7 @@ rmig_activate() { # rmig_activate <workdir> <ca> [--force]: 0 activated; 3 rmig 
     tail -n 3 "$LOGS/rmig-7b-rollback-replace.log"; [ "$rc" = 0 ] || return 1
     rmig apply --workdir "$w" --ca $ca $(rmig_limits) > "$LOGS/rmig-7c-apply-replace.log" 2>&1 || rc=$?; tail -n 2 "$LOGS/rmig-7c-apply-replace.log"
     if [ "$rc" != 0 ]; then python3 "$HELPER" rmig-outcome apply "$LOGS/rmig-7c-apply-replace.log" "$rc" || return 1; fi
-    rc=0; rmig verify --workdir "$w" --ca $ca $(ruleset_samples) > "$LOGS/rmig-7d-verify-replace.log" 2>&1 || rc=$?; verify_masked "$w"; tail -n 2 "$LOGS/rmig-7d-verify-replace.log"
+    rc=0; rmig verify --workdir "$w" --ca $ca $(ruleset_samples "$w") > "$LOGS/rmig-7d-verify-replace.log" 2>&1 || rc=$?; verify_masked "$w"; tail -n 2 "$LOGS/rmig-7d-verify-replace.log"
     [ "$rc" -le 1 ] || return 1
     rc=0; rmig activate --workdir "$w" --ca $ca --yes $(rmig_limits) "$@" > "$LOGS/rmig-7-activate.log" 2>&1 || rc=$?
     tail -n 4 "$LOGS/rmig-7-activate.log"
@@ -2791,6 +2808,24 @@ foreign_words() { # foreign_words <file with "FOREIGN <index> <policy>" lines>: 
   local n; n=$(grep -c '^FOREIGN ' "$1" 2>/dev/null) || n=0; [ "$n" -gt 0 ] || return 0
   if [ "$n" = 1 ]; then printf '; 1 month keeps a retention rule someone set on Wazuh 5.0.0 (%s): left as it is' "$(awk '{print $3; exit}' "$1")"
   else printf '; %s months keep a retention rule someone set on Wazuh 5.0.0: left as they are' "$n"; fi; }
+unsearchable_words() { # unsearchable_words <file with "UNSEARCHABLE <index> <field>" lines>: fields kept but not searchable
+  # (a value one day and an object another in the Wazuh 4.x daily indices of one month: no mapping takes both)
+  python3 -I - "$1" "$HERE" <<'PY' 2>/dev/null || true
+import sys
+sys.path.insert(0, sys.argv[2])
+from oneline import vis
+try:
+    rows = [l.split(None, 2)[1:] for l in open(sys.argv[1]) if l.startswith("UNSEARCHABLE ") and len(l.split()) >= 3]
+except OSError:
+    rows = []
+fields = sorted({vis(f.strip()) for _, f in rows})
+if fields:
+    print("; %s kept in the events and shown in Discover, but not searchable: %s %s a value on some days and an object on "
+          "others, which one index cannot map both ways" % (
+              "the field" if len(fields) == 1 else "%d fields" % len(fields), ", ".join(fields[:10]) + (" and more" if len(fields) > 10 else ""),
+              "was" if len(fields) == 1 else "were"), end="")
+PY
+}
 oldest_words() { # oldest_words <file with "OLDEST <date> <month>">: "; the oldest month, <month>, is deleted on <date>"
   local d m; read -r _ d m < "$1" 2>/dev/null || return 0; [ -n "$m" ] || return 0
   if [[ "$d" > "$(date -u +%Y-%m-%d)" ]]; then printf '; the oldest month, %s, is deleted on %s' "${m/./-}" "$d"
@@ -2859,6 +2894,7 @@ im_archives() { # the 4.x archives, unchanged, in monthly indices wazuh-legacy-4
   grep -h '^OLDEST ' "$STATE/archives.load.out" | tail -n1 > "$STATE/archives.oldest" || true
   grep -h '^FOREIGN ' "$STATE/archives.load.out" | sort -u > "$STATE/archives.foreign" || true
   grep -h -E '^(LATER|UNCHECKED) ' "$STATE/archives.load.out" | sort -u > "$STATE/archives.later" || true
+  grep -h '^UNSEARCHABLE ' "$STATE/archives.load.out" | sort -u > "$STATE/archives.unsearchable" || true
   local n; n=$(python3 -I -c 'import json,sys; m=json.load(open(sys.argv[1])); print(sum(e["docs_expected"] for e in m["indices"].values()))' "$BUNDLE_DIR/archives/manifest.json")
   echo "$ret" > "$STATE/archives.retention"
   # E15: the archives' index pattern, as the alerts' (the 4.x archives keep the 4.x time field "timestamp")
@@ -2867,7 +2903,7 @@ im_archives() { # the 4.x archives, unchanged, in monthly indices wazuh-legacy-4
   case "$why" in "set explicitly"*) span+=", as you set it";; esac
   # Wazuh 4.x deleted none: every month loaded and kept, as there
   [ "$ret" != none ] || span="every month kept, as on Wazuh 4.x, which deleted none (to delete them after a time, run the same command again with --archives-retention, for example --archives-retention 365d)"
-  loaded archives "$n archived event(s), $span$(oldest_words "$STATE/archives.oldest")$(later_words "$STATE/archives.later")$(foreign_words "$STATE/archives.foreign")$(soon_words "$STATE/archives.oldest" --archives-retention)"
+  loaded archives "$n archived event(s), $span$(oldest_words "$STATE/archives.oldest")$(later_words "$STATE/archives.later")$(foreign_words "$STATE/archives.foreign")$(unsearchable_words "$STATE/archives.unsearchable")$(soon_words "$STATE/archives.oldest" --archives-retention)"
 }
 im_dashboards() {
   local code
@@ -2884,7 +2920,7 @@ im_dashboards() {
   code=$(MIG_SO_LEDGER="$IMPORT_HOME/saved-objects-ledger.json" MIG_IDX5_PASSWORD="$( [ "$CLUSTER" = 1 ] && idx5pw || true)" python3 "$HELPER" import-saved-objects "$BUNDLE_DIR/dashboard/saved-objects.ndjson" 2>&1) || {
     echo "$code"
     local why; why=$(sed -n 's/^import-saved-objects: problem: //p' <<<"$code" | tail -n1)
-    echo "WARN  Dashboards not loaded: ${why:-the Wazuh 5.0.0 dashboard did not take them}. The old alerts and archives are loaded all the same."
+    echo "WARN  Dashboards not loaded: $(vis1 "${why:-the Wazuh 5.0.0 dashboard did not take them}"). The old alerts and archives are loaded all the same."
     part_note dashboards 0 "${why:-the Wazuh 5.0.0 dashboard did not take them}; your old alerts and archives are loaded all the same: run the same import again with --only dashboards"
     : > "$STATE/dashboards.failed"; return 0; }
   rm -f "$STATE/dashboards.failed"
@@ -2929,7 +2965,7 @@ local_agent_out() {
   [ -n "${id:-}" ] || return 0
   python3 -I -c 'import json,sys; ids={"%03d" % int(a["id"]) for a in json.load(open(sys.argv[1])).get("agents", [])}; sys.exit(0 if sys.argv[2] in ids else 1)' \
     "$BUNDLE_DIR/identity/manifest.json" "$id" 2>/dev/null || return 0
-  echo "decided by the tool: this machine's own Wazuh agent ($id, $name) holds an ID one of your agents needs: it is stopped and removed now, and enrolled again with a new ID once your agents are in"
+  echo "decided by the tool: this machine's own Wazuh agent ($(vis1 "$id"), $(vis1 "$name")) holds an ID one of your agents needs: it is stopped and removed now, and enrolled again with a new ID once your agents are in"
   # the short screen's one line for it (the log and the report keep the line above)
   echo "screen: This machine's own Wazuh agent ($name, ID $id) holds an ID your agents need: the import removes it now and enrolls it again with a new ID after your agents."
   systemctl stop wazuh-agent 2>/dev/null || true
@@ -2968,7 +3004,7 @@ local_agent_back() { # this machine's own agent, enrolled again with a one-time 
     # said on the short screen too: a rerun after a stop says it here, not only the run that removed it
     echo "screen: This machine's own Wazuh agent ($name, ID $id before) is enrolled again with a new ID: the agent named $name with the next free ID is this machine's own, not one of yours."
   else
-    echo "WARNING: this machine's own Wazuh agent ($name) is not enrolled again: run sudo /var/wazuh-manager/bin/wazuh-manager-authd --create-enrollment-token --address 127.0.0.1 --embed-ca --max-uses 1 > /var/ossec/etc/enrollment_token, then sudo systemctl start wazuh-agent"
+    echo "WARNING: this machine's own Wazuh agent ($(vis1 "$name")) is not enrolled again: run sudo /var/wazuh-manager/bin/wazuh-manager-authd --create-enrollment-token --address 127.0.0.1 --embed-ca --max-uses 1 > /var/ossec/etc/enrollment_token, then sudo systemctl start wazuh-agent"
     echo "screen: This machine's own Wazuh agent ($name) is not enrolled again: run sudo /var/wazuh-manager/bin/wazuh-manager-authd --create-enrollment-token --address 127.0.0.1 --embed-ca --max-uses 1 > /var/ossec/etc/enrollment_token, then sudo systemctl start wazuh-agent"
   fi; }
 patterns_again() { # the old alerts' and archives' patterns an earlier run could not make (the dashboard did not answer

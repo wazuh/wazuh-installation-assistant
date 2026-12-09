@@ -58,6 +58,8 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from oneline import vis  # noqa: E402  one visible line per message (oneline.py)
 
 HOME = "/var/wazuh-manager"
 CONF = "/etc/wazuh-manager"
@@ -78,7 +80,7 @@ T0 = time.time()
 
 
 def log(msg):
-    print("%s +%6.0fs %s" % (time.strftime("%H:%M:%S"), time.time() - T0, msg), flush=True)
+    print("%s +%6.0fs %s" % (time.strftime("%H:%M:%S"), time.time() - T0, vis(msg)), flush=True)
 
 
 # --------------------------------------------------------------------------- durable files

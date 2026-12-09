@@ -29,6 +29,8 @@ import shutil
 import subprocess
 import sys
 import tempfile
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from oneline import vis, print1 as print  # noqa: E402  one visible line per message (oneline.py)
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 CONV = os.path.join(HERE, "converter")
@@ -136,15 +138,15 @@ def explain(d, v4, stock):
             src = q.get("file") or (i.split(":", 1)[0] if ":" in i else "")
             q["path_4x"] = V4_PATHS.get(src, "/var/ossec/etc/" + src if src else None)
             key = (q.get("option") or i).rsplit("/", 1)[-1]
-            if src.endswith("internal_options.conf") and re.match(r"^[a-z_]+\.[a-z_0-9]+$", key):
+            if src.endswith("internal_options.conf") and re.fullmatch(r"[a-z_]+\.[a-z_0-9]+", key):
                 what, std = internal_facts(os.path.join(stock or "", "internal_options.conf"), key)
                 _, mine = internal_facts(os.path.join(v4 or "", src), key)
                 if what:
                     q["what"] = re.sub(r"\s*\[[-0-9.]+\]", "", what)
-                if mine is not None and re.match(r"^-?[0-9]+$", mine):
+                if mine is not None and re.fullmatch(r"-?[0-9]+", mine):
                     q["value_4x"] = mine
                 m = re.search(r"from (-?[0-9]+) to (-?[0-9]+)", q.get("allowed") or "")
-                if std is not None and re.match(r"^-?[0-9]+$", std) and m and int(m.group(1)) <= int(std) <= int(m.group(2)):
+                if std is not None and re.fullmatch(r"-?[0-9]+", std) and m and int(m.group(1)) <= int(std) <= int(m.group(2)):
                     q["recommended"] = std
                     q["recommended_why"] = "the 4.x default"
 

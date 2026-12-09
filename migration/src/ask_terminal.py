@@ -22,6 +22,8 @@ import re
 import socket
 import sys
 import time
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from oneline import vis  # noqa: E402  one visible line per message (oneline.py)
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 
@@ -759,7 +761,7 @@ def run(command, files, inp=None, out=None, auto=False, can_ask=True):
                 title = "%s (%s)" % (q.name, title)
             line = "%s%s: %s" % (title, " (%s)" % q.where if q.where else "", label)
             if getattr(out, "log", None):
-                out.log.write("The tool took the recommended answer: %s\n" % line)
+                out.log.write("The tool took the recommended answer: %s\n" % vis(line))
                 out.log.flush()
             if c["result"] == STOP:
                 for g in files:

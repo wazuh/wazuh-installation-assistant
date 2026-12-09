@@ -38,6 +38,8 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from oneline import vis  # noqa: E402  one visible line per message (oneline.py)
 
 TOOL_VERSION = "0.10-e3"        # an agent 'pending' right after the opening is waited for. 0.9-e2: E2 fold: certificate preflight per node. 0.8-merge: 0.7-a5 (over MAC1's 0.6-mac1 over AG1) + 0.6-a6 (over AG1)
 
@@ -108,7 +110,7 @@ def vtuple(v):
 
 
 def log(msg):
-    print(f"{iso(now())} {msg}", flush=True)
+    print(f"{iso(now())} {vis(msg)}", flush=True)
 
 
 # ---- agents that never connected ---------------------------------------------------------------------
@@ -667,7 +669,7 @@ def valid_address(addr):
         return False
     if addr.startswith("[") or addr.endswith("]"):
         return addr.startswith("[") and addr.endswith("]") and ":" in addr and is_ip(addr)
-    return is_ip(addr) or bool(HOST_NAME.match(addr))
+    return is_ip(addr) or bool(HOST_NAME.fullmatch(addr))
 
 
 def plain_field(v, n=64):

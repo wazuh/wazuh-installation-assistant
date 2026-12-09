@@ -4,6 +4,9 @@ whose module and option are string literals. Output: JSON {"module.option": {"mi
 Usage: extract_ranges.py <wazuh-src-root> <out.json>"""
 import json, re, sys
 from pathlib import Path
+import os
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from oneline import vis, print1 as print  # noqa: E402  one visible line per message (oneline.py)
 root, out = Path(sys.argv[1]), sys.argv[2]
 CONST = {'INT_MAX': 2147483647, 'INT_MIN': -2147483648, 'UINT_MAX': 4294967295}
 call = re.compile(r'getDefine_Int(_default)?\s*\(\s*"([A-Za-z0-9_]+)"\s*,\s*"([A-Za-z0-9_]+)"\s*,\s*((?:[^,()]|\([^()]*\))+?)\s*,\s*((?:[^,()]|\([^()]*\))+?)\s*(?:,\s*((?:[^,()]|\([^()]*\))+?)\s*)?\)', re.S)

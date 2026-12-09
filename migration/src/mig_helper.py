@@ -15,6 +15,7 @@ Wazuh 5.0.0 side (import)
   ruleset-set-aside             the rules Wazuh 5.0.0 refused at the apply
   ruleset-limits, ruleset-refused-rule   one rule Wazuh 5.0.0 refuses is left out alone, before or at the apply
   mask-commands                 the 4.x <command> values masked in the ruleset tool's verification files
+  ruleset-samples               the 4.x alerts the verification picks, read one line at a time, in one small file
 Clusters (B2)
   cluster-nodes 4|5 <out>       the managers of the cluster this master runs, from its Server API
   dash-probe <url>              exit 0 when a dashboard answers there
@@ -28,6 +29,8 @@ Credentials come from the environment, never from the command line:
   V4_API_PASSWORD, V4_INDEXER_ADMIN_PASSWORD (4.x);  the Wazuh 5.0.0 ones are read from the export/credentials.env files.
 """
 import base64, glob, gzip, shutil, hashlib, json, os, re, socket, sqlite3, ssl, subprocess, sys, time, urllib.error, urllib.parse, urllib.request
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from oneline import vis, print1 as print  # noqa: E402  one visible line per message (oneline.py)
 
 CTX = ssl.create_default_context()
 CTX.check_hostname = False
@@ -162,7 +165,7 @@ def merged_sums(shared):
     """{group: md5 of its merged.mg} as JSON, for the groups of a 4.x shared folder that have one."""
     print(json.dumps({g: md5_hex(open(os.path.join(shared, g, "merged.mg"), "rb").read())
                       for g in sorted(os.listdir(shared)) if os.path.isfile(os.path.join(shared, g, "merged.mg"))},
-                     indent=1, sort_keys=True))
+                     sort_keys=True))
     return 0
 
 
@@ -333,14 +336,6 @@ def pattern_kind(text):
     return None
 
 
-def vis(text):
-    """Text as one visible line: control characters (a line break, a carriage return, an escape) written as \\n, \\r,
-    \\xNN. A title, an ID or a type carried from the 4.x dashboard is printed this way, so it cannot start a line of its
-    own that reads as one of the tool's (a decision, a note)."""
-    return "".join(c if not (ord(c) < 32 or 127 <= ord(c) < 160) else {"\n": "\\n", "\r": "\\r", "\t": "\\t"}.get(c, "\\x%02x" % ord(c))
-                   for c in str(text))
-
-
 def say1(*parts):
     """print, as one visible line (vis)"""
     print(vis(" ".join(str(p) for p in parts)), flush=False)
@@ -421,7 +416,7 @@ def import_saved_objects(ndjson):
             if o.get("type") in IMPORTED_TYPES:
                 objs.append(o)
             else:
-                t = o.get("type") if isinstance(o.get("type"), str) and re.match(r"^[A-Za-z0-9_.-]{1,64}$", o.get("type")) else "of another kind"
+                t = o.get("type") if isinstance(o.get("type"), str) and re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", o.get("type")) else "of another kind"
                 other[t] = other.get(t, 0) + 1
     # before the references are followed: a reference to an object of another type (not sent) is dropped from the object
     # that names it, never forwarded dangling
@@ -1563,7 +1558,8 @@ def ruleset_review_show(rwork, flow=""):
     reports = os.path.join(os.path.dirname(os.path.abspath(flow)), "reports") if flow else None
     recipes = publish_recipes(rwork, reports) if reports else None
     print("---- the ruleset tool's review (%s) ----" % rep)
-    print(review_customer("\n".join(block).strip(), rwork, recipes) or "(the ruleset report has no \"Review before activate\" block: the ruleset tool is older than the one this tool needs)")
+    for line in review_lines(review_customer("\n".join(block).strip(), rwork, recipes) or "(the ruleset report has no \"Review before activate\" block: the ruleset tool is older than the one this tool needs)"):
+        print(line)
     k = ruleset_kinds(rwork)
     if k["covered"]:
         print("left out because stock 5.0 covers them (not built, not \"rules not active\" at the finish):")
@@ -1618,6 +1614,16 @@ def ruleset_review_ask(flow, rwork, own_file=""):
           "again. Nothing is answered for you."
           % (os.path.join(rwork, "report.md"), where, run_again()))
     return 3
+
+
+# report.md takes the run log's lines that start with these as the tool's own decisions and notes
+TOOL_LINE = re.compile(r"^\s*(decided by the tool:|The tool took the recommended answer:|WARN\b)")
+
+
+def review_lines(text):
+    """The lines of the ruleset tool's review block, as printed. The block quotes the 4.x rules' own text (a description
+    can hold a line break), so a line that would read as one of the tool's decisions or notes is printed quoted."""
+    return [("> " + l) if TOOL_LINE.match(l) else l for l in text.split("\n")]
 
 
 def ruleset_review(action, *args):
@@ -2029,6 +2035,115 @@ def ruleset_refused_copy(work, out):
     return 0
 
 
+VERIFY_LIMIT = 20     # alerts per rule the ruleset tool's verification takes (rmig verify: DEFAULT_LIMIT, no --limit given)
+
+
+def _plan_rule_ids(workdir):
+    """The 4.x rule ids of the ruleset tool's plan (work/plan.json, items of kind "rule", ref "rule:<id>"): the rules its
+    verification looks for. None when there is no readable plan (then every rule id is kept)."""
+    try:
+        items = json.load(open(os.path.join(workdir, "work", "plan.json"))).get("items")
+    except (OSError, ValueError, AttributeError):
+        return None
+    if not isinstance(items, list):
+        return None
+    return {str(it.get("ref", "")).partition(":")[2] for it in items if isinstance(it, dict) and it.get("kind") == "rule"}
+
+
+def _alert_lines(path, problems):
+    """The alerts of one 4.x alerts file (.json or .json.gz), one at a time: (alert, its text). As the ruleset tool reads
+    them (rmig verify/alerts.py read_alerts): a file that starts with "[" is a JSON list when it parses as one; otherwise
+    one JSON object per line, lines split as str.splitlines splits them, a line that is not JSON counted in problems.
+    Only a JSON list is read whole; a file of lines is read one line at a time, so memory does not grow with the file."""
+    opener = gzip.open if path.endswith(".gz") else open
+    with opener(path, "rt", encoding="utf-8", errors="replace") as fh:
+        head = ""
+        while True:
+            c = fh.read(1)
+            if not c or not c.isspace():
+                head = c
+                break
+    if head == "[":
+        with opener(path, "rt", encoding="utf-8", errors="replace") as fh:
+            text = fh.read()
+        try:
+            data = json.loads(text.lstrip())
+        except ValueError:
+            data = None
+        if isinstance(data, list):
+            for a in data:
+                if isinstance(a, dict):
+                    yield a, json.dumps(a)
+            return
+        del text
+    with opener(path, "rt", encoding="utf-8", errors="replace") as fh:
+        for raw in fh:
+            for line in raw.splitlines():
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    a = json.loads(line)
+                except ValueError:
+                    problems[0] += 1
+                    continue
+                if isinstance(a, dict):
+                    yield a, line
+
+
+def ruleset_samples(out, workdir, *files):
+    """ruleset-samples OUT WORKDIR FILE...: the 4.x alerts the ruleset tool's verification would pick, in one small file.
+    rmig verify reads every alert of every file into memory and then keeps, per rule, the first 20 by (timestamp, id);
+    with a week of busy alerts that ran an 8 GB all-in-one out of memory. This reads the files one line at a time and
+    keeps, per rule id of the plan, the same alerts in the same order, each alert once (an export of an earlier build
+    carries today's alerts twice: alerts.json and its dated twin). An alert the verification cannot replay (no full_log,
+    a syscheck alert) is kept once per rule and reason, so the verification still says why a rule had no sample."""
+    import bisect
+    wanted = _plan_rule_ids(workdir)
+    kept, skipped, seq, problems, read = {}, {}, 0, [0], 0
+    for p in files:
+        try:
+            for a, line in _alert_lines(p, problems):
+                read += 1
+                rule = a.get("rule")
+                rid = str(((rule if isinstance(rule, dict) else {}).get("id")) or "")
+                if wanted is not None and rid not in wanted:
+                    continue
+                if a.get("syscheck") is not None:
+                    why = "syscheck"
+                elif not isinstance(a.get("full_log"), str) or not a.get("full_log"):
+                    why = "full_log"
+                else:
+                    why = None
+                if why:
+                    skipped.setdefault((rid, why), line)
+                    continue
+                key = (str(a.get("timestamp") or ""), str(a.get("id") or ""))
+                k = kept.setdefault(rid, [])
+                if len(k) >= VERIFY_LIMIT and key >= k[-1][0]:
+                    continue               # after the 20 kept (a tie keeps the one read first, as a stable sort does)
+                if any(x[2] == line for x in k):
+                    continue               # the same alert again
+                seq += 1
+                bisect.insort(k, (key, seq, line))
+                del k[VERIFY_LIMIT:]
+        except OSError as e:
+            print("ruleset-samples: cannot read %s: %s" % (p, e), file=sys.stderr)
+            return 1
+    lines = [line for (rid, why), line in sorted(skipped.items())]
+    for rid in sorted(kept):
+        lines.extend(x[2] for x in kept[rid])
+    fd, tmp = excl_tmp(out)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        f.write("".join(l + "\n" for l in lines))
+    os.replace(tmp, out)
+    print("ruleset-samples: %d alert(s) read in %d file(s); %d kept for %d rule(s)%s%s" % (
+        read, len(files), sum(len(v) for v in kept.values()), len(kept),
+        "" if wanted is None else " of the %d in the plan" % len(wanted),
+        "; %d line(s) not JSON" % problems[0] if problems[0] else ""))
+    return 0
+
+
 def mask_commands(bundle, *files):
     """mask-commands BUNDLE FILE...: every 4.x <command> value the file carried (a <localfile> or command wodle command
     line, which can hold a password; bundle_secrets.carried_values) replaced in these files, as written and as JSON writes
@@ -2383,7 +2498,7 @@ def wpk_repo(manifest):
     fleet step uses it when WPK_REPO is not set; a published release has no manifest and keeps the manager's default."""
     bases = set()
     for line in open(manifest, errors="replace"):
-        m = re.match(r'^\s*wazuh_wpk_[A-Za-z0-9_]+:\s*"?([^"\s]+)"?\s*$', line)
+        m = re.fullmatch(r'\s*wazuh_wpk_[A-Za-z0-9_]+:\s*"?([^"\s]+)"?\s*', line)
         if m:
             u = m.group(1)
             k = min([u.find(p) for p in ("/linux/", "/windows/", "/macos/") if u.find(p) > 0] or [-1])
@@ -2415,7 +2530,7 @@ def wpk_guess(manifest):
     manager's default is used there); else exit 1."""
     bases = set()
     for line in open(manifest, errors="replace"):
-        m = re.match(r'^\s*wazuh_[A-Za-z0-9_]+:\s*"?(https?://[^"\s]+)"?\s*$', line)
+        m = re.fullmatch(r'\s*wazuh_[A-Za-z0-9_]+:\s*"?(https?://[^"\s]+)"?\s*', line)
         if not m:
             continue
         u = m.group(1)
@@ -2424,7 +2539,7 @@ def wpk_guess(manifest):
             print("wpk-guess: an address without a folder: %s" % u, file=sys.stderr)
             return 1
         segs = u[host_end + 1:].split("/")[:-1]          # the folders, without the file name
-        k = next((i for i, x in enumerate(segs) if VERSION_SEGMENT.match(x)), None)
+        k = next((i for i, x in enumerate(segs) if VERSION_SEGMENT.fullmatch(x)), None)
         if k is not None:
             bases.add(u[:host_end + 1] + "/".join(segs[:k + 1]) + "/")
             continue
@@ -2681,7 +2796,7 @@ if __name__ == "__main__":
     cmd, args = (sys.argv[1] if len(sys.argv) > 1 else ""), sys.argv[2:]
     fn = {"export-saved-objects": export_saved_objects,
           "import-saved-objects": import_saved_objects, "feed-status": feed_status, "feed-wait": feed_wait, "sync-seen": sync_seen, "group-versions": group_versions, "retention-4x": retention_4x, "source-version": source_version,
-          "decisions-section": decisions_section, "wpk-repo": wpk_repo, "wpk-guess": wpk_guess, "repo-norm": repo_norm_cmd, "task-manager-repo": task_manager_repo, "rmig-check": rmig_check, "ruleset-review": ruleset_review, "ruleset-answers-differ": ruleset_answers_differ, "ruleset-open": ruleset_open, "ruleset-merge": ruleset_merge, "ruleset-hints": ruleset_hints, "rmig-outcome": rmig_outcome, "ruleset-set-aside": ruleset_set_aside, "ruleset-limits": ruleset_limits, "ruleset-refused-rule": ruleset_refused_rule, "ruleset-refused-copy": ruleset_refused_copy, "mask-commands": mask_commands, "cluster-nodes": cluster_nodes, "dash-probe": dash_probe, "dash4-probe": dash4_probe, "login-check": login_check, "idx4-get": idx4_get, "agent-delete5": agent_delete5, "bundle-settle": bundle_settle, "hash-check": hash_check, "merged-sums": merged_sums, "index-pattern": index_pattern, "strip-stock-examples": stock_examples, "agents-state": agents_state, "ruleset-notes": cmd_ruleset_notes, "alert-levels": cmd_alert_levels, "alert-level-set": alert_level_set, "node-extract": node_extract, "conf-mask": conf_mask, }.get(cmd)
+          "decisions-section": decisions_section, "wpk-repo": wpk_repo, "wpk-guess": wpk_guess, "repo-norm": repo_norm_cmd, "task-manager-repo": task_manager_repo, "rmig-check": rmig_check, "ruleset-review": ruleset_review, "ruleset-answers-differ": ruleset_answers_differ, "ruleset-open": ruleset_open, "ruleset-merge": ruleset_merge, "ruleset-hints": ruleset_hints, "rmig-outcome": rmig_outcome, "ruleset-set-aside": ruleset_set_aside, "ruleset-limits": ruleset_limits, "ruleset-refused-rule": ruleset_refused_rule, "ruleset-refused-copy": ruleset_refused_copy, "mask-commands": mask_commands, "ruleset-samples": ruleset_samples, "cluster-nodes": cluster_nodes, "dash-probe": dash_probe, "dash4-probe": dash4_probe, "login-check": login_check, "idx4-get": idx4_get, "agent-delete5": agent_delete5, "bundle-settle": bundle_settle, "hash-check": hash_check, "merged-sums": merged_sums, "index-pattern": index_pattern, "strip-stock-examples": stock_examples, "agents-state": agents_state, "ruleset-notes": cmd_ruleset_notes, "alert-levels": cmd_alert_levels, "alert-level-set": alert_level_set, "node-extract": node_extract, "conf-mask": conf_mask, }.get(cmd)
     if not fn:
         sys.exit(__doc__)
     sys.exit(fn(*args) or 0)

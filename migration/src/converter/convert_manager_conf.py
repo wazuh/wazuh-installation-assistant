@@ -15,6 +15,9 @@ from urllib.parse import urlsplit
 from migration_common import (CARRY, CHANGE, DROP, NONE, DECIDE, UNKNOWN, GUIDE, InputError,
                               Node, Report, load_decisions, options, parse_xml, write_run, xml_bytes)
 import c4_ext
+import os
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from oneline import vis, print1 as print  # noqa: E402  one visible line per message (oneline.py)
 
 # run context. base = installed 5.0 files (c4_ext.Base), stock = stock 4.x files (c4_ext.Stock),
 # ranges = 5.0 internal-option ranges (c4_ext.Ranges), standalone = the 4.x <cluster> was disabled.
@@ -649,19 +652,71 @@ def c4_internal(key, value):
                                              'Replace with a value in range or omit.%s' % (daemon, lo, hi, daemon, renamed)), target
 
 
+def _yaml_value(value):
+    """A value as written after "key: " or "- ": its comment stripped (a "#" after a blank, outside quotes), and whether
+    a quote is left open."""
+    quote, escaped, end = None, False, len(value)
+    for i, char in enumerate(value):
+        if escaped:
+            escaped = False
+        elif char == '\\' and quote == '"':
+            escaped = True
+        elif char == quote:
+            quote = None
+        elif char in ('"', "'") and quote is None:
+            quote = char
+        elif char == '#' and quote is None and (i == 0 or value[i - 1].isspace()):
+            end = i
+            break
+    return value[:end].rstrip(), quote
+
+
+def _flow_list(value):
+    """A list written on one line, ['0.0.0.0', '::'], of plain or quoted items (no nested list or mapping): True."""
+    if not (value.startswith('[') and value.endswith(']')):
+        return False
+    inner = re.sub(r"'(?:[^']|'')*'|\"(?:[^\"\\\\]|\\\\.)*\"", '', value[1:-1])
+    return not re.search(r'[\[\]{}&*!|>]', inner)
+
+
 def yaml_mapping(data):
-    """Conservative YAML subset: block mappings and single-line scalar values.
+    """Conservative YAML subset: block mappings, single-line scalar values, and lists of plain or quoted items (on one
+    line, ['0.0.0.0', '::'], or one "- item" per line under the key). A list is kept as one value, written as a list
+    on one line: the checks that follow treat it as the value of its key (host keeps the installed value; a key the 5.0
+    schema types as a list is asked about, and can be omitted).
 
     Anything requiring a full YAML implementation is refused rather than misparsed.
     """
     text = data.decode('utf-8')
-    stack, found, paths = [(-1, ())], [], set()
+    stack, found, paths, leaves = [(-1, ())], [], set(), set()
+    opened, seq = None, None     # the key just read with no value; a block list being read under it
+
+    def end_seq():
+        if seq is not None:
+            literal = '[' + ', '.join(seq[2]) + ']'
+            found.append((seq[0], literal, literal, seq[3]))
+            leaves.add(seq[0])
+
     for line, raw in enumerate(text.splitlines(), 1):
         if not raw.strip() or raw.lstrip().startswith('#'):
             continue
+        item = re.fullmatch(r'( *)- +(.*)', raw)
+        if item and '\t' not in raw:
+            indent = len(item[1])
+            if seq is None and opened is not None and indent >= opened[0]:
+                seq = [opened[1], indent, [], line]
+            if seq is not None and indent == seq[1]:
+                v, quote = _yaml_value(item[2])
+                if quote or not v or v[0] in '-|>{[&*!' or (': ' in v and v[0] not in '"\'') or v.endswith(':'):
+                    raise InputError('Unsupported YAML list item at line %d; normalize a working copy.' % line)
+                seq[2].append(v)
+                opened = None
+                continue
         m = re.fullmatch(r'( *)([A-Za-z_][A-Za-z0-9_-]*):(?: +(.*))?', raw)
         if not m:
             raise InputError('Unsupported YAML syntax at line %d; use simple block mappings on a copy.' % line)
+        end_seq()
+        seq, opened = None, None
         indent, key, value = len(m[1]), m[2], m[3]
         while stack[-1][0] >= indent:
             stack.pop()
@@ -670,25 +725,18 @@ def yaml_mapping(data):
         path = stack[-1][1] + (key,)
         if path in paths:
             raise InputError('Duplicate YAML mapping key; reconcile a working copy.')
+        if any(path[:k] in leaves for k in range(1, len(path))):
+            raise InputError('Unsupported YAML syntax at line %d; use simple block mappings on a copy.' % line)
         paths.add(path)
         if value is None or value.startswith('#'):
             stack.append((indent, path))
+            opened = (indent, path)
             continue
-        # Strip a comment only outside quotes; refuse multiline/flow/tags/aliases.
-        quote, escaped, end = None, False, len(value)
-        for i, char in enumerate(value):
-            if escaped:
-                escaped = False
-            elif char == '\\' and quote == '"':
-                escaped = True
-            elif char == quote:
-                quote = None
-            elif char in ('"', "'") and quote is None:
-                quote = char
-            elif char == '#' and quote is None and (i == 0 or value[i - 1].isspace()):
-                end = i
-                break
-        value = value[:end].rstrip()
+        # Strip a comment only outside quotes; refuse multiline/flow mappings/tags/aliases.
+        value, quote = _yaml_value(value)
+        if not quote and value and _flow_list(value) and '\t' not in raw:
+            found.append((path, value, value, line))
+            continue
         if quote or not value or value[0] in '|>{[&*!' or '\t' in raw:
             raise InputError('Unsupported YAML scalar at line %d; normalize a working copy.' % line)
         if value.startswith('"'):
@@ -707,6 +755,7 @@ def yaml_mapping(data):
                 raise InputError('Ambiguous YAML scalar; quote it on a copy.')
             scalar = value
         found.append((path, scalar, value, line))
+    end_seq()
     # Include empty mappings, which are still explicit options.
     containers = paths - {p for p, _, _, _ in found}
     for p in sorted(containers):
