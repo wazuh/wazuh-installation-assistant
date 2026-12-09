@@ -150,12 +150,12 @@ After an export or an import, whether it finished or failed:
 - **The export asks for the Wazuh 4.x passwords**: it found no `wazuh-install-files.tar`. Type them, or run it in the
   folder that holds the file, or give its place: `sudo V4_INSTALL_FILES_TAR=/path ./wazuh-migrate.sh export`. See
   [The installation files](export.md#the-installation-files).
-- **The tool stops at once and names "Deployment types"**: it runs on a Docker host or inside a container. Wazuh in
+- **The tool stops at once and names "Migrating Docker and Kubernetes deployments"**: it runs on a Docker host or inside a container. Wazuh in
   Docker or Kubernetes is migrated with their own guides: see [Deployment types](deployments.md).
 - **The import refuses to start and says that the agent upgrade is running**: a `--upgrade-agents` run is still
   waiting for agents. Let it end, or stop it with Ctrl-C.
 - **Agents show as disconnected after the import**: point the address they use to Wazuh 5.0.0 (see
-  [Point your agents to Wazuh 5.0.0](upgrade-agents.md#point-your-agents-to-wazuh-500)).
+  [Pointing the Wazuh agents to Wazuh 5.0](upgrade-agents.md#pointing-the-wazuh-agents-to-wazuh-50)).
 - **The import says it found no export file, or several**: give the file with its folder,
   `sudo ./wazuh-migrate.sh import /home/ubuntu/wazuh-export-wazuh-aio-20261130-102355.tar.gz.gpg`. Without a file name
   it looks in the folder it runs in, in `/root` and in the users' homes; in a terminal it asks which of several files to

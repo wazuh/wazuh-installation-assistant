@@ -652,6 +652,17 @@ if cmd == "migrate":
     import glob, re
     ids = sorted({"rule-" + x for f in glob.glob(os.path.join(arg("--source") or "", "rules", "*.xml")) for x in re.findall(r'rule id="(\d+)"', open(f).read())})
     json.dump(ids or ["rule-100100", "rule-100101"], open(os.path.join(w, "out", "local-ids.json"), "w"))
+    big, refuse = os.environ.get("FAKE_RMIG_BIG"), os.environ.get("FAKE_RMIG_APPLY_REFUSE")
+    if big or refuse:   # the build's rule files, as the real one writes them; one rule over Wazuh 5.0.0's 128 operators
+        rd = os.path.join(w, "out", "integrations", "wazuh4-local", "rules")
+        os.makedirs(rd, exist_ok=True)
+        for rid in ("100100", "100101"):
+            cond = " and ".join(["sel%d" % k for k in range(169 if rid == big else 3)])
+            json.dump({"local_id": "rule-" + rid, "source": {"id": rid}, "resource": {"metadata": {"title": "local rule %s" % rid},
+                       "detection": {"condition": cond}}}, open(os.path.join(rd, "%s.json" % rid), "w"))
+        os.makedirs(os.path.join(w, "out", "detectors"), exist_ok=True)
+        json.dump({"name": "wazuh4-local-1", "rules": ["rule-100100", "rule-100101"]}, open(os.path.join(w, "out", "detectors", "wazuh4-local-1.json"), "w"))
+        open(os.path.join(w, "out", "mapping.csv"), "w").write("rule_id_4x,local_id\n100100,rule-100100\n100101,rule-100101\n")
     print("migrate: 2 rules, 1 decoder, 1 list"); sys.exit(0)
 if cmd in ("plan", "build"):
     print("%s: done" % cmd); sys.exit(0)
@@ -668,6 +679,10 @@ def save_server(v):
     json.dump(v, open(SERVER, "w"), indent=1)
 def local_ids():
     """The rules of this build, by local id (deterministic: the same 4.x rule gives the same local id)."""
+    import glob
+    files = sorted(glob.glob(os.path.join(w, "out", "integrations", "*", "rules", "*.json")))
+    if files or os.path.isdir(os.path.join(w, "out", "integrations")):
+        return [json.load(open(f))["local_id"] for f in files]
     p = os.path.join(w, "out", "local-ids.json")
     return json.load(open(p)) if os.path.isfile(p) else ["rule-100100", "rule-100101"]
 def state():
@@ -680,6 +695,18 @@ def save_state(d):
 DET = "wazuh4-local-1"
 if cmd == "apply":
     v, st, lids = server(), state(), local_ids()
+    import glob, re
+    rf = os.environ.get("FAKE_RMIG_APPLY_REFUSE")
+    for f in glob.glob(os.path.join(w, "out", "integrations", "*", "rules", "*.json")):   # as Wazuh 5.0.0: over 128 operators
+        n = len(re.findall(r"\b(and|or|not)\b", json.load(open(f))["resource"]["detection"]["condition"], re.I))
+        if n > 128:
+            rf = json.load(open(f))["source"]["id"]
+    if rf and "rule-" + rf in lids and "--dry-run" not in a:   # Wazuh 5.0.0 refuses one rule: its integration is set aside
+        msg = "create rule local rule %s: Sigma condition has 168 logical operators, more than the 128 allowed" % rf
+        print("apply: the engine refused wazuh4-local; setting it aside: %s" % msg)
+        st.setdefault("set_aside", {})["wazuh4-local"] = {"message": msg, "when": "2026-12-08T00:00:00Z"}
+        save_state(st); print("apply: set aside: 1"); sys.exit(1)
+    st.pop("set_aside", None)      # as the real one: an integration promoted is no longer set aside
     for lid in lids:   # create or update in draft: a local id the state knows, still in draft, is updated in place
         sid = st["resources"].get(lid)
         if sid and sid in v["draft"]:
@@ -708,12 +735,31 @@ if cmd == "apply":
         print("apply: the engine refused %s; setting it aside: %s" % (key, msg)); print("apply: set aside: 1"); sys.exit(1)
     save_server(v); save_state(st); print("apply: ok"); sys.exit(0)
 if cmd == "verify":
+    if "--alerts" in a and not os.environ.get("FAKE_RMIG_SHADOW"):   # as the real one: each sample alert's location is kept
+        evs = []
+        for f in a[a.index("--alerts") + 1:]:
+            if f.startswith("--"):
+                break
+            try:
+                lines = open(f, errors="replace").read().splitlines()
+            except OSError:
+                continue
+            for l in lines:
+                try:
+                    al = json.loads(l)
+                except ValueError:
+                    continue
+                if isinstance(al, dict) and al.get("location"):
+                    evs.append({"source": "alert", "location": al["location"], "event": al.get("full_log", "")})
+        json.dump({"version": 1, "rules": [{"rule_id_4x": "100100", "result": "REPRODUCED", "events": evs[:20]}]},
+                  open(os.path.join(w, "verification.json"), "w"))
     if os.environ.get("FAKE_RMIG_SHADOW"):      # B28: the child's old events also gave the parent's finding
         json.dump({"version": 1, "rules": [
             {"rule_id_4x": "100100", "result": "REPRODUCED", "shadowing": []},
             {"rule_id_4x": "100101", "result": "REPRODUCED", "shadowing": ["100100"], "codes": ["RM-R-SHADOWING"]}]},
             open(os.path.join(w, "verification.json"), "w"))
-    print("verify: REPRODUCED %s, NOT_REPRODUCED 0, NOT_SILENCED 0, NO_SAMPLE %s" % (os.environ.get("FAKE_RMIG_REPRODUCED", "2"), os.environ.get("FAKE_RMIG_NO_SAMPLE", "0"))); sys.exit(0)
+    nr = os.environ.get("FAKE_RMIG_NOT_REPRODUCED", "0")
+    print("verify: REPRODUCED %s, NOT_REPRODUCED %s, NOT_SILENCED 0, NO_SAMPLE %s" % (os.environ.get("FAKE_RMIG_REPRODUCED", "2"), nr, os.environ.get("FAKE_RMIG_NO_SAMPLE", "0"))); sys.exit(1 if nr != "0" else 0)
 if cmd == "activate":
     d = json.load(open(os.path.join(w, "decisions.json")))
     if d.get("review") != "accepted":

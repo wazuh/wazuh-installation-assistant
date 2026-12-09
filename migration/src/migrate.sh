@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
 # wazuh-migrate: migrates a Wazuh 4.14.x deployment to Wazuh 5.0.0 (to Wazuh 5.0.0 only): export, then import.
-# Guide: "Migration from 4.x" in the Wazuh 5.0.0 documentation. Run every command as root.
+# Guide: "Migration guide" in the Wazuh 5.0.0 documentation. Run every command as root.
 #
 # Usage:
 #   sudo ./migrate.sh export [OPTIONS]: on the Wazuh 4.x all-in-one, or the 4.x cluster's master
 #   sudo ./migrate.sh import [FILE] [OPTIONS]: on the Wazuh 5.0.0 all-in-one, or the 5.0.0 cluster's master (without
 #        FILE, it finds the export file in this folder, in /root or in a user's home)
 #   sudo ./migrate.sh import --upgrade-agents [OPTIONS]: on the same machine, once your agents are connected to it
+#   sudo ./migrate.sh import --rules-on: on the same machine, switch on the rules an import loaded but left off
 #
 # Options:
 #   --only PARTS               only these parts: agents,users,settings,ruleset,dashboards,alerts,archives
@@ -25,7 +26,7 @@
 #   --self-test                check wazuh-migrate.sh for damage (the one-file tool only)
 #   -h, --help                 this help
 #
-# Variables go after sudo: sudo NAME=VALUE ./migrate.sh ... (the names: guide, "Command line options").
+# Variables go after sudo: sudo NAME=VALUE ... (guide, "Migration tool reference" > "Environment variables").
 # Exit codes: 0 done, 1 failed, 2 refused (nothing changed), 3 a question is open, 4 stopped part-way or some agents
 # stay on Wazuh 4.x, 130 stopped with Ctrl-C.
 #
@@ -102,7 +103,7 @@ print("export format %s; ruleset tool (rmig) %s; identity tool %s at %s" % (m.ge
 # ------------------------------------------------------------------------------------------------ arguments
 RUN_ARGS=("$@")   # the command as the person ran it: the "run the same command again" lines repeat it whole
 CMD="${1:-}"; [ $# -eq 0 ] || shift
-ONLY="${ONLY:-}"; OUT_FILE="${OUT_FILE:-}"; IN_FILE="${IN_FILE:-}"; PASSFILE="${PASSFILE:-}"; UPGRADE="${UPGRADE:-0}"
+ONLY="${ONLY:-}"; OUT_FILE="${OUT_FILE:-}"; IN_FILE="${IN_FILE:-}"; PASSFILE="${PASSFILE:-}"; UPGRADE="${UPGRADE:-0}"; RULES_ON="${RULES_ON:-0}"
 NX_PROMPT="${NX_PROMPT:-}"; NX_QUIET="${NX_QUIET:-}"
 case "$CMD" in
   --version) version; exit 0;;
@@ -113,6 +114,7 @@ case "$CMD" in
       --passphrase-file) PASSFILE="${2:-}"; shift;; --passphrase-file=*) PASSFILE="${1#*=}";;
       --decisions) MIGRATION_DECISIONS="${2:-}"; shift;; --decisions=*) MIGRATION_DECISIONS="${1#*=}";;
       --upgrade-agents) UPGRADE=1;;
+      --rules-on) RULES_ON=1;;
       # E17-cluster-rpm P1: the agents the person moved, by ID (what a 4.x agent dials cannot be read on Wazuh 5.0.0)
       --agents-moved) if [[ "${2:-}" =~ ^[0-9]+(,[0-9]+)*$ ]]; then AGENTS_MOVED="${AGENTS_MOVED:+$AGENTS_MOVED,}$2"; shift; else AGENTS_MOVED_BARE=1; fi;;
       --agents-moved=*) AGENTS_MOVED="${AGENTS_MOVED:+$AGENTS_MOVED,}${1#*=}";;
@@ -156,7 +158,7 @@ if [ -z "$NX_PROMPT" ]; then NX_PROMPT=auto; fi
 if [ -z "$NX_QUIET" ]; then if [ -t 1 ]; then NX_QUIET=1; else NX_QUIET=0; fi; fi
 export WAZUH_MIGRATE_HOME WM_ROOT V4_INSTALL_FILES_TAR IDENTITY_TOOL RMIG_DIR RMIG_FINDINGS RMIG_ENGINE_LIMITS RMIG_DECISIONS \
        RMIG_ENGINE_HELPERS RMIG_SAMPLES HISTORY_RETENTION ARCHIVES_RETENTION ACCEPT_ROLE_LOSS IDENTITY_LIMIT_MODE HISTORY_PROCS \
-       WPK_REPO FEED_WAIT_MAX FORCE_BUILDS FLEET_ARGS AGENTS_MOVED AGENTS_MOVED_BARE NODE_ADDRESSES WORK_DIR MIGRATION_DECISIONS ONLY OUT_FILE IN_FILE PASSFILE UPGRADE NX_PROMPT NX_QUIET \
+       WPK_REPO FEED_WAIT_MAX FORCE_BUILDS FLEET_ARGS AGENTS_MOVED AGENTS_MOVED_BARE NODE_ADDRESSES WORK_DIR MIGRATION_DECISIONS ONLY OUT_FILE IN_FILE PASSFILE UPGRADE RULES_ON NX_PROMPT NX_QUIET \
        DASHBOARD4_URL DASHBOARD5_URL MIG_SSH IDXETC PACKAGES_GIVEN
 
 # ------------------------------------------------------------------------------------------------ the steps
@@ -186,7 +188,7 @@ host_nets() { ip -o addr show scope global 2>/dev/null | awk '{print $4}' | past
 in_container() {
   { [ -e "$R/.dockerenv" ] || [ -e "$R/run/.containerenv" ] || [ -d "$R/var/run/secrets/kubernetes.io" ] \
     || { [ -z "$R" ] && [ -n "${KUBERNETES_SERVICE_HOST:-}" ]; }; } && [ ! -d "$R/run/systemd/system" ]; }
-NOT_HERE="Wazuh in Docker or Kubernetes is not migrated with this tool: see the migration guide, \"Deployment types\""
+NOT_HERE="Wazuh in Docker or Kubernetes is not migrated with this tool: see the migration guide, \"Migrating Docker and Kubernetes deployments\""
 container_check() { # before anything else runs (the image may have no python3): one plain line, nothing changed
   in_container || return 0
   echo "Not started: this machine is a container. The tool runs where Wazuh is installed from packages and runs as system services. $NOT_HERE. Nothing was changed."
@@ -459,7 +461,7 @@ cl_reach() { # cl_reach "<name role address lines>": the answered SSH access wor
       for x in ${changed[@]+"${changed[@]}"}; do ca=${x##*(}; ca=${ca%)}     # each node's own address and the answered port, filled in
         if [ "$hp" = 22 ]; then ca=$(printf %q "$ca"); elif [[ "$ca" =~ ^[A-Za-z0-9.:_-]+$ ]]; then ca="'[$ca]:$hp'"; else ca=$(printf %q "[$ca]:$hp"); fi
         rm+="${rm:+; }sudo ssh-keygen -R $ca"; done
-      say "Not started: the SSH host key of $(printf '%s, ' ${changed[@]+"${changed[@]}"} | sed 's/, $//') changed: it is not the key root recorded for that address. $NOTHING The tool never replaces a recorded key: find out why it changed (the node installed again, or another machine answering for its address). Only if the new key is right, remove the old one yourself ($rm), record the new one as for a new node (migration guide, \"SSH\"), then run the $CMD again: $(rerun_cmd)"
+      say "Not started: the SSH host key of $(printf '%s, ' ${changed[@]+"${changed[@]}"} | sed 's/, $//') changed: it is not the key root recorded for that address. $NOTHING The tool never replaces a recorded key: find out why it changed (the node installed again, or another machine answering for its address). Only if the new key is right, remove the old one yourself ($rm), record the new one as for a new node (migration guide, \"Distributed deployment\"), then run the $CMD again: $(rerun_cmd)"
       exit 2; fi
     [ ${#unknown[@]} -eq 0 ] || hostkey_first ${unknown[@]+"${unknown[@]}"}
     [ ${#bad[@]} -eq 0 ] && { python3 "$HERE/next_flow.py" ssh-worked "$MIGRATION_DECISIONS" >> "$RUNLOG" 2>&1 || true; return 0; }
@@ -1429,7 +1431,7 @@ installed_check() { # installed_check <export|import>: before anything is writte
   exit 2; }
 py_check() { # the first Python step needs 3.8 (a 3.6 one stopped with a traceback): checked first, in bash, nothing changed
   local v; v=$(python3 -I -c 'import sys; print("%d.%d" % sys.version_info[:2]); sys.exit(sys.version_info < (3, 8))' 2>/dev/null) && return 0
-  echo "Not started: the tool needs Python 3.8 or later, and $([ -n "$v" ] && echo "the python3 of this machine is $v" || echo "this machine has no python3") (wazuh-migrate.sh also looks for python3.8 to python3.13 and for the Wazuh manager's own Python, and found none it can use). Install a Python 3.8 or later package of this system (migration guide, \"Before you start\"), then run the same command again. Nothing was changed."
+  echo "Not started: the tool needs Python 3.8 or later, and $([ -n "$v" ] && echo "the python3 of this machine is $v" || echo "this machine has no python3") (wazuh-migrate.sh also looks for python3.8 to python3.13 and for the Wazuh manager's own Python, and found none it can use). Install a Python 3.8 or later package of this system (migration guide, \"Requirements\"), then run the same command again. Nothing was changed."
   exit 2; }
 cmd_export() {
   # as root first, before any other check (a run without sudo was told "not installed" on a 4.x machine's twin), and
@@ -1440,6 +1442,7 @@ cmd_export() {
   py_check
   [ -z "$IN_FILE" ] || refuse "export takes no file name; use -o FILE for where to write it"
   [ "$UPGRADE" = 0 ] || refuse "--upgrade-agents belongs to import"
+  [ "$RULES_ON" = 0 ] || refuse "--rules-on belongs to import"
   PARTS_SEL=$(python3 "$HERE/export_file.py" parse-only "$ONLY" 2>&1) || refuse "${PARTS_SEL#REFUSED: }"
   EXPORT_ID=$(date -u +%Y%m%d-%H%M%S)
   local W="$WAZUH_MIGRATE_HOME/export-$EXPORT_ID"
@@ -2144,12 +2147,12 @@ pl_settings() { # asked against the installed Wazuh 5.0.0 files: the questions c
   settings_plan "$BUNDLE_DIR/settings/base-installed" "$BUNDLE_DIR/settings/plan" "$v4"
 }
 archives_dropped() { # archives_dropped <4.x settings dir>: one plain sentence when 4.x kept every event (logall, logall_json)
-  # and Wazuh 5.0.0 has no such setting (E15-cluster: said only in the report)
+  # (E15-cluster: said only in the report): Wazuh 5.0.0 keeps raw events instead, off by default; the To do list says how
   grep -q -E '<logall(_json)?>[[:space:]]*yes[[:space:]]*</logall' "$1/ossec.conf" 2>/dev/null || return 0
   local old="the old archives are loaded with the archives part"
   python3 -I -c 'import json,sys; sys.exit(0 if (json.load(open(sys.argv[1]))["parts"].get("archives") or {}).get("carried") else 1)' "$BUNDLE_DIR/FORMAT.json" 2>/dev/null \
     || old="the old archives were written to files on Wazuh 4.x but not indexed, so they are not in the file"
-  echo "; Wazuh 4.x kept a copy of every event (archives); Wazuh 5.0.0 has no setting for that, so new events are not archived ($old)"; }
+  echo "; Wazuh 4.x kept a copy of every event (archives); Wazuh 5.0.0 keeps them as raw events instead, which are off by default and not switched on by the import, so new events are not kept for now (see To do later) ($old)"; }
 report_applied() { # report_applied <converter report.md> <copy> [<4.x settings folder>]: the copy a person reads once the settings are applied
   # (E15-cluster: it began "Status: candidate_requires_lab_validation ... No runtime validation was run" over settings
   # Wazuh 5.0.0 had checked and was running)
@@ -2214,6 +2217,10 @@ LAST = re.compile(r"Set in more than one <([\w-]+)> section: this is the last va
 def todo(a, c, i=""):
     """(what happened, what to do) in plain words, never contradicting each other; the converter's own notes stay in the
     run's files"""
+    if re.search(r"/global(\[\d+\])?/logall(_json)?(\[\d+\])?$", i):
+        # RC3: "Wazuh 5.0.0 has no such setting" was not true: it keeps raw events instead, off by default
+        return ("not carried: Wazuh 5.0.0 keeps every event as raw events instead (wazuh-events-raw-v5), off by default; "
+                "the import does not switch them on", "to keep every event, switch raw events on (see To do later in report.md)")
     if i == "api.yaml:/port" and PORT4 and PORT4 != PORT5:
         return ("not carried: Wazuh 5.0.0 keeps the value its install wrote",
                 "scripts or integrations that called the Wazuh 4.x Server API on port %s now use port %s: change them" % (PORT4, PORT5))
@@ -2489,7 +2496,12 @@ aside_words() { # "; except ..." for the ruleset line: the rules Wazuh 5.0.0 ref
 try: d=json.load(open(sys.argv[1]))
 except (OSError, ValueError): d={}
 n=sum(max(len(v.get("rules") or []), 1) for v in d.values())
-if d: print("; except %s rule(s) of %s, which Wazuh 5.0.0 refused (see To do later)" % (n, ", ".join(sorted(d))), end="")' "$IMPORT_HOME/ruleset-set-aside.json" 2>/dev/null || true; }
+if d: print("; except %s rule(s) of %s, which Wazuh 5.0.0 refused (see To do later)" % (n, ", ".join(sorted(d))), end="")' "$IMPORT_HOME/ruleset-set-aside.json" 2>/dev/null || true
+  python3 -I -c 'import json,sys
+try: r=[x for x in json.load(open(sys.argv[1])) if isinstance(x, dict)]
+except (OSError, ValueError, TypeError): r=[]
+if len(r) == 1: print("; rule %s left out, which Wazuh 5.0.0 refuses: %s (see To do later)" % (r[0].get("id"), r[0].get("why")), end="")
+elif r: print("; %d rules left out, which Wazuh 5.0.0 refuses: %s (see To do later)" % (len(r), ", ".join(str(x.get("id")) for x in r[:10]) + (" and more" if len(r) > 10 else "")), end="")' "$IMPORT_HOME/ruleset-refused-rules.json" 2>/dev/null || true; }
 plain_verify() { python3 -I -c 'import sys; sys.path.insert(0, sys.argv[2]); import ask_terminal; print(ask_terminal.plain_verify(sys.argv[1]))' "$1" "$HERE"; }
 ruleset_clean() { local s; s=$(cat "$STATE/ruleset.verify_summary" 2>/dev/null || true)
   [ "$(cat "$STATE/ruleset.verify_rc" 2>/dev/null || echo 9)" = 0 ] || return 1
@@ -2510,12 +2522,23 @@ im_ruleset() { # load the rules (not active yet), verify with the 4.x alerts
     [ ! -f "$w/work/mapping-applied.csv" ] || cp -p "$w/work/mapping-applied.csv" "$w.new/work/"
     echo "your rules of an earlier import: kept and updated in place"; fi
   rm -rf "$w"; mv "$w.new" "$w"
+  # RC3: one rule Wazuh 5.0.0 refuses made the ruleset tool set its whole integration aside (142 of 152 rules out). A rule
+  # over Wazuh 5.0.0's limits is left out alone before the apply; one it refuses at the apply is left out alone and the
+  # apply runs again; the rest of the integration is loaded and checked as usual
+  python3 "$HELPER" ruleset-limits "$w"
   rmig apply --workdir "$w" --ca $ca --dry-run $(rmig_limits) > "$LOGS/rmig-4-apply-dry-run.log" 2>&1 || true
-  rmig apply --workdir "$w" --ca $ca $(rmig_limits) > "$LOGS/rmig-5-apply.log" 2>&1 || rc=$?; tail -n 3 "$LOGS/rmig-5-apply.log"; echo "rmig apply exit $rc"
-  if [ "$rc" != 0 ]; then local orc=0; python3 "$HELPER" rmig-outcome apply "$LOGS/rmig-5-apply.log" "$rc" || orc=$?
-    { [ "$rc" = 1 ] && [ "$orc" = 0 ]; } || return 1; fi
+  ruleset_apply "$w" "$ca" "$LOGS/rmig-5-apply.log" || return 1
+  local k=1 orc
+  while [ "$k" -le 5 ]; do
+    orc=0; python3 "$HELPER" ruleset-refused-rule "$w" || orc=$?
+    [ "$orc" = 10 ] || break
+    ruleset_apply "$w" "$ca" "$LOGS/rmig-5-apply-again-$k.log" || return 1
+    k=$((k + 1))
+  done
+  python3 "$HELPER" ruleset-refused-copy "$w" "$IMPORT_HOME/ruleset-refused-rules.json"   # the rules left out alone: said
   python3 "$HELPER" ruleset-set-aside "$w" "$IMPORT_HOME/ruleset-set-aside.json"   # rules Wazuh 5.0.0 refused: said, never "loaded"
   rc=0; rmig verify --workdir "$w" --ca $ca $(ruleset_samples) > "$LOGS/rmig-6-verify.log" 2>&1 || rc=$?
+  verify_masked "$w"
   tail -n 4 "$LOGS/rmig-6-verify.log"; echo "rmig verify exit $rc (0 = every rule reproduced, 1 = at least one was not)"
   echo "$rc" > "$STATE/ruleset.verify_rc"
   grep -E '^verify: REPRODUCED' "$LOGS/rmig-6-verify.log" | tail -n1 > "$STATE/ruleset.verify_summary" || true
@@ -2534,6 +2557,16 @@ if s and n:
 PY
   [ "$rc" -le 1 ] || return 1
 }
+ruleset_apply() { # ruleset_apply <workdir> <ca> <log>: rmig apply; 0 done (an integration set aside included), 1 stopped
+  local rc=0 orc=0
+  rmig apply --workdir "$1" --ca $2 $(rmig_limits) > "$3" 2>&1 || rc=$?; tail -n 3 "$3"; echo "rmig apply exit $rc"
+  [ "$rc" != 0 ] || return 0
+  python3 "$HELPER" rmig-outcome apply "$3" "$rc" || orc=$?
+  [ "$rc" = 1 ] && [ "$orc" = 0 ]; }
+verify_masked() { # verify_masked <workdir>: the ruleset tool's verification copies each 4.x sample alert's location, and the
+  # location of a command's output is the command line, which can hold a password: masked in the work folder's reports
+  # (verification.json and the others beside it; the check at the end of the import looks for every 4.x <command>)
+  local f; for f in "$1"/*.json "$1"/*.md; do [ ! -f "$f" ] || python3 "$HELPER" mask-commands "$BUNDLE_DIR" "$f" || true; done; }
 rules_switched() { # B12 (E24-events): when this run switched the person's rules on (the sync wait reads it); not when Wazuh 5.0.0
   # already had them as they are (nothing for the manager to synchronize)
   grep -q 'already match' "$LOGS/rmig-7-activate.log" 2>/dev/null || echo "$1" > "$STATE/ruleset.switched"; }
@@ -2551,7 +2584,7 @@ rmig_activate() { # rmig_activate <workdir> <ca> [--force]: 0 activated; 3 rmig 
     tail -n 3 "$LOGS/rmig-7b-rollback-replace.log"; [ "$rc" = 0 ] || return 1
     rmig apply --workdir "$w" --ca $ca $(rmig_limits) > "$LOGS/rmig-7c-apply-replace.log" 2>&1 || rc=$?; tail -n 2 "$LOGS/rmig-7c-apply-replace.log"
     if [ "$rc" != 0 ]; then python3 "$HELPER" rmig-outcome apply "$LOGS/rmig-7c-apply-replace.log" "$rc" || return 1; fi
-    rc=0; rmig verify --workdir "$w" --ca $ca $(ruleset_samples) > "$LOGS/rmig-7d-verify-replace.log" 2>&1 || rc=$?; tail -n 2 "$LOGS/rmig-7d-verify-replace.log"
+    rc=0; rmig verify --workdir "$w" --ca $ca $(ruleset_samples) > "$LOGS/rmig-7d-verify-replace.log" 2>&1 || rc=$?; verify_masked "$w"; tail -n 2 "$LOGS/rmig-7d-verify-replace.log"
     [ "$rc" -le 1 ] || return 1
     rc=0; rmig activate --workdir "$w" --ca $ca --yes $(rmig_limits) "$@" > "$LOGS/rmig-7-activate.log" 2>&1 || rc=$?
     tail -n 4 "$LOGS/rmig-7-activate.log"
@@ -2565,14 +2598,18 @@ rmig_activate() { # rmig_activate <workdir> <ca> [--force]: 0 activated; 3 rmig 
   [ "$orc" = 0 ] && return 1; return "$orc"
 }
 im_ruleset_activate() { # verified cleanly: the tool activates; otherwise the person decides (the tool proposes)
-  [ ! -e "$STATE/ruleset.skip" ] || { echo "your rules are unchanged since an earlier import"; return 0; }
+  if [ -e "$STATE/ruleset.skip" ]; then
+    # RC3: rules an earlier import left off stay off, and are said to be off, until they are switched on (with
+    # --rules-on, or by answering "activate" in the decisions file and running the import again)
+    if rules_off_now_on; then rules_on_now || return $?; return 0; fi
+    echo "your rules are unchanged since an earlier import$([ ! -e "$IMPORT_HOME/ruleset.off" ] || echo "; they are still not switched on: sudo $ME import --rules-on")"; return 0; fi
   local w ca=${IDX5_CA:-$IDXETC/certs/root-ca.pem} ans sum
   w=$(RWORK); sum=$(cat "$STATE/ruleset.verify_summary" 2>/dev/null || echo "no summary")
   # V1-matrix: with no rule migrated, "converted ... and active" and "reproduced every checked alert" said what did not happen
   local nmig; nmig=$(python3 -I -c 'import json,sys; sys.path.insert(0, sys.argv[2]); import mig_helper as M; print(M.review_summary(sys.argv[1]).get("migrate", "?"))' "$w" "$HERE" 2>/dev/null || echo "?")
   if [ "$nmig" = 0 ]; then
     rmig_activate "$w" "$ca" --force > /dev/null 2>&1 || true   # the tool's base content only, kept consistent
-    rm -f "$STATE/ruleset.switched"                              # no rule of the person's to wait for
+    rm -f "$STATE/ruleset.switched" "$IMPORT_HOME/ruleset.off"   # no rule of the person's to wait for
     echo "no rule of yours needed migrating: nothing to switch on"
     part_digest ruleset > "$IMPORT_HOME/ruleset.digest"
     loaded ruleset "no rule of yours needed migrating (Wazuh 5.0.0 covers them, or they are examples the package ships): nothing to switch on"
@@ -2601,16 +2638,73 @@ print("earlier" if a and calendar.timegm(time.strptime(a, "%Y-%m-%dT%H:%M:%SZ"))
     case "$ans" in
       activate) rmig_activate "$w" "$ca" --force || return $?
         if [ "$when" = earlier ]; then echo "your rules: activated, $chose on an earlier import"; else echo "your rules: activated, $chose"; fi;;
-      *) local rd="$RMIG_DIR"
-        if [ -n "${WM_RMIG_DIR:-}" ] && [ "$RMIG_DIR" = "$WM_RMIG_DIR" ]; then   # the file's own copy is removed at exit
-          rd="$IMPORT_HOME/ruleset-tool"; rm -rf "$rd"; cp -a "$RMIG_DIR" "$rd"; fi
-        echo "your rules: loaded but not active, $chose (to activate them later: cd $rd && python3 -m rmig activate --workdir $w)"; ruleset_reports "$w" off; loaded ruleset "loaded but not active ($chose); checked against your old alerts: $(plain_verify "$sum")$(aside_words)"; part_digest ruleset > "$IMPORT_HOME/ruleset.digest"; return 0;;
+      *) rm -rf "$IMPORT_HOME/ruleset-tool"   # an earlier tool kept a copy to switch them on by hand: --rules-on does it
+        : > "$IMPORT_HOME/ruleset.off"   # kept until they are switched on: every later import says they are off
+        echo "your rules: loaded but not active, $chose (to switch them on later: sudo $ME import --rules-on)"; ruleset_reports "$w" off; loaded ruleset "loaded but not active ($chose); checked against your old alerts: $(plain_verify "$sum")$(aside_words)"; part_digest ruleset > "$IMPORT_HOME/ruleset.digest"; return 0;;
     esac
   fi
-  part_digest ruleset > "$IMPORT_HOME/ruleset.digest"
+  part_digest ruleset > "$IMPORT_HOME/ruleset.digest"; rm -f "$IMPORT_HOME/ruleset.off"
   loaded ruleset "converted, checked against your old alerts ($(plain_verify "$sum")) and active$(aside_words)"
   ruleset_reports "$w" on
 }
+rules_off_now_on() { # 0 when an earlier import left the rules off and the answer to "switch them on?" is now "activate"
+  [ -e "$IMPORT_HOME/ruleset.off" ] && [ "$(python3 "$HERE/next_flow.py" answer "$MIGRATION_DECISIONS" ruleset-activate activate 2>/dev/null || true)" = activate ]; }
+rules_on_now() { # the rules an earlier import loaded and left off, switched on now (import --rules-on, or the answer changed
+  # to "activate"): the same activation the import runs, with no file, no question and no credential to type
+  local w ca=${IDX5_CA:-$IDXETC/certs/root-ca.pem}
+  w=$(RWORK)
+  [ -s "$w/work/state.json" ] || { echo "no rules of yours are loaded on this machine"; return 1; }
+  rmig_activate "$w" "$ca" --force || return $?
+  python3 -I - "$MIGRATION_DECISIONS" "$HERE" <<'PY' || true
+import sys, time
+sys.path.insert(0, sys.argv[2])
+import next_flow as N
+d = N.load(sys.argv[1])
+e = [x for x in N.flow_entries(d, "ruleset-activate") if isinstance(x, dict) and x.get("id") == "activate"]
+if e:
+    e[-1].update(action="activate", decided_by="person", answered=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()))
+    N.save(sys.argv[1], d)
+PY
+  python3 -I - "$IMPORT_HOME/imported.json" <<'PY' || true
+import json, os, sys
+p = sys.argv[1]
+try:
+    d = json.load(open(p))
+except (OSError, ValueError):
+    sys.exit(0)
+e = d.get("ruleset")
+if isinstance(e, dict) and "not active" in (e.get("summary") or ""):
+    e["summary"] = "switched on after the import; before: " + e["summary"].replace("not active", "not active then")
+    json.dump(d, open(p + ".tmp", "w"), indent=1)
+    os.replace(p + ".tmp", p)
+PY
+  rm -f "$IMPORT_HOME/ruleset.off"
+  ruleset_reports "$w" on
+  echo "your rules: switched on"; }
+cmd_rules_on() { # import --rules-on: the rules an earlier import loaded but left off, switched on
+  [ -z "$IN_FILE" ] || refuse "--rules-on takes no file: it switches on the rules an earlier import loaded"
+  if [ ! -s "$(RWORK)/work/state.json" ]; then
+    echo "Not started: no rules of yours are loaded on this machine, so there is nothing to switch on. Load them first:" \
+         "sudo $ME import FILE --only ruleset (FILE: your export file). Nothing was changed."; exit 2; fi
+  LOGS="$IMPORT_HOME/logs"; JOURNAL="$IMPORT_HOME/journal.ndjson"; STATE="$IMPORT_HOME/state/rules-on"; RESULTS="$IMPORT_HOME/results"
+  mkdir -p "$LOGS" "$STATE" "$RESULTS"; local n=1; while [ -e "$(printf '%s/run-%02d.log' "$LOGS" "$n")" ]; do n=$((n + 1)); done
+  RUNLOG=$(printf '%s/run-%02d.log' "$LOGS" "$n"); : > "$RUNLOG"; chmod 600 "$RUNLOG"
+  BUNDLE_DIR="$IMPORT_HOME/file"; PARTNOTES="$IMPORT_HOME/parts.$n"; PARTS_SEL=""
+  export LOGS JOURNAL STATE RESULTS RUNLOG BUNDLE_DIR PARTNOTES PARTS_SEL
+  NOTHING="Your rules were not switched on."
+  run_lock "$IMPORT_HOME" "rules-on"
+  ( im_check ) >> "$RUNLOG" 2>&1 || { local rc=$?; say_refusal "$RUNLOG"; exit "$rc"; }
+  [ "$(cat "$IMPORT_HOME/deployment" 2>/dev/null)" != cluster ] || CLUSTER=1
+  export CLUSTER NOTHING
+  if [ "$CLUSTER" = 1 ]; then trap 'rc_=$?; trap - ERR; cl_clean_nodes 2>/dev/null || true; cl_wipe_creds; exit $rc_' EXIT; cl_setup5 upgrade; fi
+  local rc=0; ( rules_on_now ) >> "$RUNLOG" 2>&1 || rc=$?
+  rm -f "$IMPORT_HOME/state/run.pid"
+  if [ "$rc" = 0 ]; then
+    say "Your rules are switched on. Wazuh 5.0.0 uses them within about 2 minutes."
+    say "Details: $IMPORT_HOME/reports/ruleset-report.md"; exit 0; fi
+  say "Your rules were not switched on: Wazuh 5.0.0 refused it. Its answer is in $LOGS/rmig-7-activate.log (and in $RUNLOG)."
+  say "Read it, correct what it names, then run the same command again: sudo $ME import --rules-on"
+  exit 1; }
 ruleset_reports() { # ruleset_reports <work> [pending|on|off]: E17-cluster-deb C8, the copy a person reads in plain words
   # (import/reports/ruleset-report.md), the ruleset tool's own report beside it (ruleset-report-full.md). E20-aio-same:
   # the written steps for the rules to set up by hand beside them too (import/reports/recipes), the one folder the
@@ -2619,7 +2713,7 @@ ruleset_reports() { # ruleset_reports <work> [pending|on|off]: E17-cluster-deb C
   [ -s "$w/report.md" ] || return 0
   mkdir -p "$IMPORT_HOME/reports"; cp -f "$w/report.md" "$IMPORT_HOME/reports/ruleset-report-full.md"
   if [ -d "$w/out/recipes" ]; then rm -rf "$IMPORT_HOME/reports/recipes"; cp -a "$w/out/recipes" "$IMPORT_HOME/reports/recipes"; fi
-  python3 -I -c 'import sys; sys.path.insert(0, sys.argv[1]); import mig_helper as m; print(m.person_report(sys.argv[2], sys.argv[3], sys.argv[4] or None))' "$HERE" "$w" "$MIGRATION_DECISIONS" "$act" > /dev/null 2>&1 || true
+  WM_SELF_CMD="$ME" python3 -I -c 'import sys; sys.path.insert(0, sys.argv[1]); import mig_helper as m; print(m.person_report(sys.argv[2], sys.argv[3], sys.argv[4] or None))' "$HERE" "$w" "$MIGRATION_DECISIONS" "$act" > /dev/null 2>&1 || true
   if [ -s "$w/report-for-you.md" ]; then sed -e "s|$w/report.md|$IMPORT_HOME/reports/ruleset-report-full.md|" -e "s|$w/out/recipes|$IMPORT_HOME/reports/recipes|" "$w/report-for-you.md" > "$IMPORT_HOME/reports/ruleset-report.md"
   else cp -f "$w/report.md" "$IMPORT_HOME/reports/ruleset-report.md"; fi
   # the Wazuh 5.0.0 field names a decoder field can be mapped to, where the person finds them (the ruleset tool's copy is
@@ -2925,6 +3019,7 @@ run_import() { # the parts, in the order they depend on each other (a child of t
   ! part_on settings || part_end import settings
   if part_on ruleset; then
     step ruleset.apply "ruleset: load and check against your old alerts" im_ruleset
+    ! { done_ ruleset.activate && rules_off_now_on; } || rm -f "$STATE/ruleset.activate" "$STATE/ruleset.sync"   # asked on since
     step ruleset.activate "ruleset: activate" im_ruleset_activate
     part_end import ruleset
     ! part_on agents || step ruleset.sync "ruleset: wait until the manager uses your rules" im_ruleset_sync
@@ -3126,7 +3221,9 @@ cmd_import() {
   installed_check import
   py_check
   [ -z "$OUT_FILE" ] || refuse "import takes no -o; give the export file: $ME import FILE"
+  [ "$UPGRADE" = 0 ] || [ "$RULES_ON" = 0 ] || refuse "run --rules-on and --upgrade-agents one at a time"
   if [ "$UPGRADE" = 1 ]; then cmd_upgrade_agents; fi
+  if [ "$RULES_ON" = 1 ]; then cmd_rules_on; fi
   im_find_file
   IN_GIVEN="$IN_FILE"; export IN_GIVEN    # E17-aio-same S3: the file as the person gave it, for the commands said
   IN_FILE=$(readlink -m "$IN_FILE"); export IN_FILE
@@ -3220,7 +3317,7 @@ PY
   local kept=() k
   for k in $V5ETC/authd.pass.pre-migration* $V5/api/configuration/security/rbac.db.pre-migration $V5/api/configuration/security/rbac.db.before-import-*; do [ ! -e "$k" ] || { chmod 600 "$k" 2>/dev/null || true; chown root:root "$k" 2>/dev/null || true; kept+=("${k#$R}"); }; done
   rm -f "$STATE/todo-short.txt"
-  WM_TOOL_FP="$(tool_fingerprint)" WM_SELF_CMD="$ME" WM_HOST_IP="$(host_ip)" WM_REMOTED_PEM="$V5ETC/certs/remoted.pem" python3 "$HERE/report.py" import-end "$STATE/summary.txt" ${kept[@]+"${kept[@]}"} > "$STATE/todo.txt" 2>> "$RUNLOG" || true
+  WM_TOOL_FP="$(tool_fingerprint)" WM_SELF_CMD="$ME" WM_HOST_IP="$(host_ip)" WM_IDX_HOST="$(idxhost 2>/dev/null || true)" WM_REMOTED_PEM="$V5ETC/certs/remoted.pem" python3 "$HERE/report.py" import-end "$STATE/summary.txt" ${kept[@]+"${kept[@]}"} > "$STATE/todo.txt" 2>> "$RUNLOG" || true
   # the decrypted copy of the file goes before the last lines (its lines belong to the long output)
   cp -f "$BUNDLE_DIR/FORMAT.json" "$STATE/format.json" 2>/dev/null || true   # what the file holds (no secret), for the lines below
   local secret=0; swept || secret=1
@@ -3569,7 +3666,7 @@ cmd_upgrade_agents() {
   grep -h '^not active, still on 4.x' "$RESULTS/agents.gate.log" 2>/dev/null | sed 's/^/   /' | detail_lines || true
   # E20 (decision of 2026-11-29): the agents that use a name may also be upgraded by hand later, without this tool: one line
   local byhand; byhand=$(sed -nE 's/^agent ([0-9]+) +[^ ]* +change its manager address .*/\1/p' "$RESULTS/agents.gate.log" 2>/dev/null | paste -sd ',' | sed 's/,/, /g') || byhand=""
-  [ -z "$byhand" ] || detail "   You can also upgrade $byhand by hand later, without this tool (migration guide, \"Upgrade an agent by hand\")."
+  [ -z "$byhand" ] || detail "   You can also upgrade $byhand by hand later, without this tool (migration guide, \"Upgrading a Wazuh agent manually\")."
   WM_SELF_CMD="$ME" python3 "$HERE/report.py" upgrade-end "$RESULTS/agents.gate.log" "$RESULTS/agents.never-connected.log" > "$STATE/todo.raw" 2>> "$RUNLOG" || true
   sed -n 's/^TODO\t//p' "$STATE/todo.raw" > "$STATE/todo.txt"; sed -n 's/^SHORT\t//p' "$STATE/todo.raw" > "$STATE/todo-short.txt"
   # E14 gap 5: the count is the gate's, and a run that upgraded no agent says so and exits 1
@@ -3616,7 +3713,7 @@ wpk_stop() { # wpk_stop <list> <rc>: E19-aio-same A1, E19-cluster-deb E1: the li
   else say "Not started: $f, $w, names more than one place for the agent upgrade packages."; fi
   if [ "$rc" = 1 ] && g=$(python3 "$HELPER" wpk-guess "$f" 2>> "$RUNLOG"); then
     say "   A development build keeps them next to its other packages, so most likely in $g. To use that: sudo $ME import --upgrade-agents --packages $g$m"
-  else say "   Give their web address: sudo $ME import --upgrade-agents --packages URL$m (migration guide, \"Agent upgrade packages\")."; fi
+  else say "   Give their web address: sudo $ME import --upgrade-agents --packages URL$m (migration guide, \"Migration tool reference\" > \"Options\")."; fi
   exit 2; }
 packages_answer() { python3 "$HERE/next_flow.py" answer "$MIGRATION_DECISIONS" agent-packages packages 2>/dev/null \
   | python3 -I -c 'import json,sys; print(json.load(sys.stdin).get("location") or "")' 2>/dev/null || true; }

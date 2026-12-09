@@ -480,15 +480,15 @@ class TheRunUsesTheEmbeddedRulesetTool(unittest.TestCase):
         self.assertIn('WM_RMIG_COMMIT="%s"' % _COMMIT, launcher)
 
     def test_version_from_the_source_tree(self):
-        rc, v = _run(["bash", os.path.join(SRC, "migrate.sh"), "--version"], {"WM_RMIG_COMMIT": _COMMIT, "WM_RMIG_VERSION": "1.0.0",
+        rc, v = _run(["bash", os.path.join(SRC, "migrate.sh"), "--version"], {"WM_RMIG_COMMIT": _COMMIT, "WM_RMIG_VERSION": "1.0.1",
                                                                                "WM_RMIG_PIN": "pinned"})
         self.assertEqual(rc, 0, v)
-        self.assertIn("ruleset tool (rmig) 1.0.0 at commit %s, the pinned version;" % _COMMIT, v)
+        self.assertIn("ruleset tool (rmig) 1.0.1 at commit %s, the pinned version;" % _COMMIT, v)
         rc, v = _run(["bash", os.path.join(SRC, "migrate.sh"), "--version"], {"WM_RMIG_COMMIT": _COMMIT, "WM_RMIG_VERSION": "0.1.0",
                                                                                "WM_RMIG_PIN": "override"})
-        self.assertIn("ruleset tool (rmig) 0.1.0 at commit %s, NOT the pinned version 1.0.0 (tag rmig-v1.0.0, commit " % _COMMIT, v)
+        self.assertIn("ruleset tool (rmig) 0.1.0 at commit %s, NOT the pinned version 1.0.1 (tag rmig-v1.0.1, commit " % _COMMIT, v)
         rc, v = _run(["bash", os.path.join(SRC, "migrate.sh"), "--version"], {"WM_RMIG_COMMIT": None})
-        self.assertIn("ruleset tool (rmig) not carried (run from the source tree; the build pins 1.0.0 (tag rmig-v1.0.0, commit ", v)
+        self.assertIn("ruleset tool (rmig) not carried (run from the source tree; the build pins 1.0.1 (tag rmig-v1.0.1, commit ", v)
 
     def test_the_check_names_the_embedded_commit(self):
         t = _tmpdir(self)
@@ -512,8 +512,8 @@ class TheManifestPinsTheRulesetTool(unittest.TestCase):
         m = json.load(open(os.path.join(SRC, "manifest", "builds.json")))
         r = m["ruleset_tool"]
         self.assertEqual((r["repository"], r["path"]), ("wazuh/intelligence-data", "tools/ruleset-migration"))
-        self.assertEqual((r["version"], r["tag"]), ("1.0.0", "rmig-v1.0.0"))
-        self.assertEqual(r["commit"], "e196b9abb40e3bd2ef5e23e91ae6926f2b99b903")
+        self.assertEqual((r["version"], r["tag"]), ("1.0.1", "rmig-v1.0.1"))
+        self.assertEqual(r["commit"], "444827a1eda0f3fc8b6d5a655b8505633ad02bc8")
         self.assertRegex(r["fingerprint"], r"^[0-9a-f]{16}$")
         self.assertNotIn("no commit is pinned", json.dumps(r))
         self.assertIn("validated by QA", r["embedded"])
@@ -855,7 +855,7 @@ echo "PY=$(readlink "$(command -v python3)")"
         self.assertEqual(rc, 1, out)
         self.assertIn("self-test FAILED: this machine has no Python 3.8 or later to run the tool (the file itself is whole: "
                       "its sha256 matches). Install a Python 3.8 or later package of this system: migration guide, "
-                      "\"Before you start\"", out)
+                      "\"Requirements\"", out)
         self.assertNotIn("does not parse", out)
         self.assertNotIn("SyntaxError", out)
 

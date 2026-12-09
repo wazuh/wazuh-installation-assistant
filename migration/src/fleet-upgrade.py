@@ -792,14 +792,14 @@ CERT_WORDS = ("on Wazuh 4.x it reached the manager at %s, which the Wazuh 5.0.0 
               "would fail while it dials that address (a Windows agent would upgrade and then not connect): change its manager "
               "address to %s (if you have not already), then run again with --agents-moved %s; only if %s now leads to this "
               "Wazuh 5.0.0 deployment (an address moved here, such as an Elastic IP), add it to the certificate instead "
-              "(migration guide, \"The address your agents dial is not in the certificate\"), then run again")
+              "(migration guide, \"Adding an address to the Wazuh manager certificate\"), then run again")
 OLD4_WORDS = ("on Wazuh 4.x it reached the Wazuh 4.x manager at %s, which is not a host of this Wazuh 5.0.0 deployment: change "
               "its manager address to %s (if you have not already), then run again with --agents-moved %s")
 
 
 STEP_WORDS = ("agent is below 4.14: it needs a 4.14 package first, and the manager takes every agent package from your package "
               "location (%s), which has no 4.14 package for %s/%s: upgrade it to 4.14 by hand first "
-              "(migration guide, \"Upgrade an agent by hand\"), or add the 4.14 packages to that location, then run again")
+              "(migration guide, \"Upgrading a Wazuh agent manually\"), or add the 4.14 packages to that location, then run again")
 UNRESOLVED_WORDS = ("it uses the name %s, which this Wazuh 5.0.0 master cannot resolve, so the tool cannot tell which manager it "
                     "reaches: make the Wazuh 5.0.0 master resolve %s (DNS, or its hosts file) to the node the agent uses, then run again "
                     "(or say which node it reaches: run again with --node-address NODE=the name, NODE being that Wazuh 5.0.0 node's name)")
@@ -1038,7 +1038,7 @@ def preflight(api, a, facts_4x):
                     elif why == "here":
                         e["skip"] = ("it reaches this manager at %s, which the Wazuh 5.0.0 certificate does not carry, so its upgrade "
                                      "would fail: add that address to the Wazuh 5.0.0 certificate (migration guide, "
-                                     "\"Agents that reach the manager by a name\"), then run again" % addr)
+                                     "\"Adding an address to the Wazuh manager certificate\"), then run again" % addr)
                         e["skip_detail"] = msg
                     else:
                         # E14-old A: in plain words, with what to do (the address is the one the agent used on 4.x)

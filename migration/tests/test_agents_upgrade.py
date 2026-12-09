@@ -117,9 +117,9 @@ class UpgradeScreen(_ScreensLab):
         # The action first, each way with its command (the certificate too, nothing changed on the agent)
         self.assertRegex(open(self.home5("report.md")).read(), r"(?m)001 \(web-01\) uses the name mgr2\.acme\.lab: change its manager address to \S+, "
                                        r"then run: sudo \S+ import --upgrade-agents --agents-moved 001; or, with nothing to change "
-                                       r"on the agent, add mgr2\.acme\.lab to the Wazuh 5\.0\.0 certificate \(migration guide, \"The "
-                                       r"address your agents dial is not in the certificate\"\), then run: sudo \S+ import --upgrade-agents$")
-        self.assertEqual(lines[i + 3], '  You can also upgrade 001 by hand, without this tool (migration guide, "Upgrade an agent by hand").')
+                                       r"on the agent, add mgr2\.acme\.lab to the Wazuh 5\.0\.0 certificate \(migration guide, \"Adding "
+                                       r"an address to the Wazuh manager certificate\"\), then run: sudo \S+ import --upgrade-agents$")
+        self.assertEqual(lines[i + 3], '  You can also upgrade 001 by hand, without this tool (migration guide, "Upgrading a Wazuh agent manually").')
         self.assertEqual(lines[i + 4], "Details: %s" % self.home5("report.md"))
         self.assertEqual(len(lines), i + 5)
         self.assertNotIn("Agents:", out)
@@ -213,7 +213,7 @@ class HandUpgradeAndWaitCounts(unittest.TestCase):
     def test_the_guide_says_what_the_fold_changed(self):
         t = guide()
         self.assertRegex(t, r"It stops the\s+Wazuh 4\.x manager and\s+Filebeat")
-        self.assertTrue(guide("agent-000").startswith("# The manager's own machine (agent 000)"))
+        self.assertTrue(guide("agent-000").startswith("# Monitoring the Wazuh manager host"))
         self.assertIn("run the import with `--ask`", t)
         self.assertIn("all of them on a Linux agent, part of them on a Windows agent", t)      # what a 4.x agent kept is lost at its first connection
 
@@ -392,8 +392,8 @@ class TheAgentLinesEndWithTheCommand(unittest.TestCase):
         # the other way too, which changes nothing on the agent (no restart)
         self.assertEqual(t, "003 (acme-w-01) uses the name mgr2.acme.lab: change its manager address to 198.51.100.16, then run: "
                             "sudo ./wazuh-migrate.sh import --upgrade-agents --agents-moved 003; or, with nothing to change on "
-                            "the agent, add mgr2.acme.lab to the Wazuh 5.0.0 certificate (migration guide, \"The address your "
-                            "agents dial is not in the certificate\"), then run: sudo ./wazuh-migrate.sh import --upgrade-agents")
+                            "the agent, add mgr2.acme.lab to the Wazuh 5.0.0 certificate (migration guide, \"Adding an address "
+                            "to the Wazuh manager certificate\"), then run: sudo ./wazuh-migrate.sh import --upgrade-agents")
         for words in ("not upgraded, still on Wazuh 4.x: it did not check in before the request ran out; run the upgrade again once it is connected",
                       "not connected, still on 4.x: its upgrade waits for it to connect (run again once it is back)",
                       "not upgraded, still on Wazuh 4.x: its installer stopped; most often the address it uses for the manager is not in the "
@@ -555,7 +555,7 @@ class TheWindowsToDoLine(_ScreensLab):
         f, _ = self.export()
         rc, out = self.lab.import_(f, "--passphrase-file", self.pf, **SHORT)
         self.assertEqual(rc, 0, out)
-        self.assertRegex(out, r"(?m)^  \d\. Windows event logs are not analysed until your Windows agents are upgraded "
+        self.assertRegex(out, r"(?m)^  \d\. Upgrade your Windows Wazuh agents: Wazuh 5\.0 doesn't analyze their event logs until then "
                               r"\(report\.md, item \d\)$")                                          # J1: the short screen
         self.assertRegex(open(self.home5("report.md")).read(), r"(?m)Windows event logs from your Windows agents are not analysed "
                          r"until those agents are upgraded \(sudo \S+ import --upgrade-agents\)\. An upgraded agent cannot go "
@@ -627,7 +627,7 @@ class AgentAddresses(unittest.TestCase):
         and the line says what to do in plain words."""
         e = self.preflight("203.0.113.40")
         self.assertEqual(e["skip"], FU_4.CERT_WORDS % ("203.0.113.40", "198.51.100.7", "003", "203.0.113.40"))
-        self.assertIn('add it to the certificate instead (migration guide, "The address your agents dial is not in the '
+        self.assertIn('add it to the certificate instead (migration guide, "Adding an address to the Wazuh manager '
                       'certificate"), then run again', e["skip"])
         e = self.preflight("203.0.113.40", moved="003")
         self.assertIsNone(e["skip"])
@@ -1110,7 +1110,7 @@ class PlainAgentWords(_Lab):
         self.lab.set_world(lambda w: w["v5"].__setitem__("connected", ["001", "002"]))
         rc, out = self.lab.import_("--upgrade-agents", "--quiet", FAKE_UPGRADE_FAIL="002", FAKE_NEVER="003")
         # Each agent's line is in the report (and the long output); the short screen has the failed one in its list
-        self.assertIn('  1. 002 (db-01): not upgraded, still on Wazuh 4.x (report.md, "Agent upgrade", item 1)', out)   # J1
+        self.assertIn('  1. 002 (db-01): not upgraded, still on Wazuh 4.14 (report.md, "Agent upgrade", item 1)', out)   # J1
         out += open(os.path.join(self.lab.home(self.lab.v5root), "import", "report.md")).read()
         self.assertIn("001 (web-01): upgraded to Wazuh 5.0.0 and connected securely to your manager", out)    # the plain words
         self.assertIn("002 (db-01): not upgraded, still on Wazuh 4.x: its installer stopped; most often the address", out)
@@ -1283,7 +1283,7 @@ class AFailedAgentSaysWhatToDoNext(_Upgrade):
         self.connect("001", "002")
         rc, scr = self.upgrade(FAKE_UPGRADE_FAIL="002")
         # J1: the short screen gives the first words and where the rest is
-        self.assertIn('  1. 002 (db-01): not upgraded, still on Wazuh 4.x (report.md, "Agent upgrade", item 1)\n', scr)
+        self.assertIn('  1. 002 (db-01): not upgraded, still on Wazuh 4.14 (report.md, "Agent upgrade", item 1)\n', scr)
         rc, out = self.upgrade_long(FAKE_UPGRADE_FAIL="002")
         self.assertEqual(rc, 1, out)
         # the long output's To do list, with the whole command
@@ -1492,7 +1492,7 @@ class NameAgentsMayBeUpgradedByHand(_Upgrade):
         # The short screen: the agent in the To do list, then the by-hand line once
         rc, scr = self.upgrade(FAKE_NAME_AGENTS="002:mgr2.acme.lab")
         self.assertEqual(rc, 4, scr)     # some agents stay on Wazuh 4.x: a partial upgrade exits 4
-        self.assertEqual(scr.count('\n  You can also upgrade 002 by hand, without this tool (migration guide, "Upgrade an agent by hand").\n'), 1, scr)
+        self.assertEqual(scr.count('\n  You can also upgrade 002 by hand, without this tool (migration guide, "Upgrading a Wazuh agent manually").\n'), 1, scr)
         # J1: the short screen gives the line's first words and where the rest is
         self.assertIn('To do later:\n  1. 002 (db-01) uses the name mgr2.acme.lab (report.md, "Agent upgrade", item 1)\n'
                       '  You can also upgrade 002 by hand', scr)
@@ -1507,7 +1507,7 @@ class NameAgentsMayBeUpgradedByHand(_Upgrade):
         self.assertEqual(len(k), 1, out)
         self.assertLess(len(lines[k[0]].strip()), 180, lines[k[0]])
         self.assertTrue(lines[k[0]].endswith("; it stays on 4.x until then"), lines[k[0]])
-        h = [i for i, l in enumerate(lines) if l == "   You can also upgrade 002 by hand later, without this tool (migration guide, \"Upgrade an agent by hand\")."]
+        h = [i for i, l in enumerate(lines) if l == "   You can also upgrade 002 by hand later, without this tool (migration guide, \"Upgrading a Wazuh agent manually\")."]
         self.assertEqual(len(h), 1, out)
         self.assertGreater(h[0], k[0], out)          # right after the agents' lines
         # each agent's line, or the one line for the agents that never connected
@@ -1799,7 +1799,7 @@ class ADisconnectedAgentsLineIsPlain(_ScreensLab):
         lines = screen_lines(out)
         todo = [l for l in lines if re.match(r"^  \d+\. 002 ", l)]
         self.assertEqual(len(todo), 1, out)
-        self.assertRegex(todo[0], r'^  \d+\. 002 \(db-01\): not connected to Wazuh 5\.0\.0 now, still on Wazuh 4\.x \(report\.md, '
+        self.assertRegex(todo[0], r'^  \d+\. 002 \(db-01\): not connected to Wazuh 5\.0 now, still on Wazuh 4\.14 \(report\.md, '
                                   r'"Agent upgrade", item \d+\)$')                                     # J1: short
         rep = open(self.home5("report.md")).read()
         self.assertRegex(rep, r"(?m)002 \(db-01\): not connected to Wazuh 5\.0\.0 now, still on Wazuh 4\.x; once it is "
@@ -1859,7 +1859,7 @@ class TheStepTo414WithYourOwnPackageLocation(unittest.TestCase):
         self.assertFalse([x for x in e["steps"] if x["version"].startswith("v4.14")], e["steps"])
         self.assertIn("agent is below 4.14: it needs a 4.14 package first, and the manager takes every agent package from your "
                       "package location (%s), which has no 4.14 package for ubuntu/x86_64" % self.REPO, e["skip"])
-        self.assertIn('upgrade it to 4.14 by hand first (migration guide, "Upgrade an agent by hand")', e["skip"])
+        self.assertIn('upgrade it to 4.14 by hand first (migration guide, "Upgrading a Wazuh agent manually")', e["skip"])
 
     def test_with_the_published_packages_the_414_step_is_as_before(self):
         """guard"""
@@ -1942,7 +1942,7 @@ class AnAgentWhoseAddressTheCertificateCarriesIsNotToldToMove(_Upgrade):
     def test_the_last_line_names_port_1517(self):
         self.connect("001", "002")
         rc, scr = self.upgrade(FAKE_UPGRADE_FAIL="002", FAKE_FAIL_DIALED="wazuh-lb.lab")
-        self.assertIn('\n  1. 002 (db-01): not upgraded, still on Wazuh 4.x (report.md, "Agent upgrade", item 1)\n', scr)  # J1: short
+        self.assertIn('\n  1. 002 (db-01): not upgraded, still on Wazuh 4.14 (report.md, "Agent upgrade", item 1)\n', scr)  # J1: short
         rc, out = self.upgrade_long(FAKE_UPGRADE_FAIL="002", FAKE_FAIL_DIALED="wazuh-lb.lab")     # the whole line
         line = next(l for l in out.splitlines() if "  1. 002 (db-01)" in l)        # the long output stamps each line
         self.assertIn("not upgraded, still on Wazuh 4.x: its installer stopped; the address it uses for the manager "
@@ -2012,7 +2012,7 @@ class ALargeFleetEndsWithItsVerdicts(_ScreensLab):
         self.assertEqual(lines[i + 2], '  1. 001 (web-01) uses the name mgr2.acme.lab (report.md, "Agent upgrade", item 1)')   # J1
         self.assertNotIn("STEP STOPPED", open(os.path.join(self.home5(), "results", "agents.groups_post.log")).read())
         # the pass removed default's Wazuh 4.x-only files although 6,000 agents that never connected are in it: said once
-        said = [l for l in lines if "The Wazuh 4.x-only files of the group default were removed" in l]
+        said = [l for l in lines if "The Wazuh 4.14-only files of the group default were removed" in l]
         self.assertEqual(len(said), 1, out)
         self.assertIn("(default: 6,000 agents that never connected,", open(self.home5("report.md")).read())   # J1: the whole line
 

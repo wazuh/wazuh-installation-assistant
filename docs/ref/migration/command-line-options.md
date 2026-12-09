@@ -1,12 +1,13 @@
-# Migration tool command line options
+# Migration tool reference
 
 The migration tool is one file, `wazuh-migrate.sh`. Run it as root. The guide is
-[Migration from 4.x](../../guide/migration/migration.md).
+[Migration guide](../../guide/migration/migration.md).
 
 ```
 wazuh-migrate.sh export [--only PARTS] [-o FILE] [--passphrase-file FILE] [OPTIONS]
 wazuh-migrate.sh import [FILE] [--only PARTS] [--passphrase-file FILE] [--alerts-retention TIME] [--archives-retention TIME] [OPTIONS]
 wazuh-migrate.sh import --upgrade-agents [--packages LOCATION] [--agents-moved ID,ID] [--node-address NODE=ADDR] [OPTIONS]
+wazuh-migrate.sh import --rules-on
 wazuh-migrate.sh --version | --self-test | --help
 ```
 
@@ -16,7 +17,8 @@ wazuh-migrate.sh --version | --self-test | --help
 | - | - | - |
 | `export` | The Wazuh 4.x all-in-one, or the master of a 4.x cluster. | Stops the Wazuh 4.x manager and Filebeat (every manager of a cluster) and leaves them stopped. Writes one encrypted file with every part, or the parts named. See [Export from Wazuh 4.x](../../guide/migration/export.md). |
 | `import [FILE]` | The Wazuh 5.0.0 all-in-one, or the master of a Wazuh 5.0.0 cluster. | Loads the file. Without FILE, or with a bare file name that is not in the current folder, it takes the export file (`wazuh-export-*.tar.gz.gpg`) it finds in the current folder, in `/root` or in a user's home, and says which; when it finds several, it lists them newest first and asks which one (without a terminal it stops and lists them). Takes its recommended answer for each question and asks only what it cannot guess. Ends with one "To do later" list. A newer export of the same 4.x adds what is new and duplicates nothing. See [Import into Wazuh 5.0.0](../../guide/migration/import.md). |
-| `import --upgrade-agents` | The same machine as the import. | A separate run, once your agents are connected to Wazuh 5.0.0: upgrades them in waves (the agents of every manager, the Windows agents first) and reports each one. Until then the 4.x agents keep working against Wazuh 5.0.0. First point your agents to Wazuh 5.0.0: see [Point your agents to Wazuh 5.0.0](../../guide/migration/upgrade-agents.md#point-your-agents-to-wazuh-500). See [Upgrade the agents](../../guide/migration/upgrade-agents.md). |
+| `import --upgrade-agents` | The same machine as the import. | A separate run, once your agents are connected to Wazuh 5.0.0: upgrades them in waves (the agents of every manager, the Windows agents first) and reports each one. Until then the 4.x agents keep working against Wazuh 5.0.0. First point your agents to Wazuh 5.0.0: see [Pointing the Wazuh agents to Wazuh 5.0](../../guide/migration/upgrade-agents.md#pointing-the-wazuh-agents-to-wazuh-50). See [Upgrade the agents](../../guide/migration/upgrade-agents.md). |
+| `import --rules-on` | The same machine as the import. | Switches on your rules that an import loaded but left off (some did not give the same alerts as on Wazuh 4.x; the import's To do list says so). It takes no file and asks for no password. Run it once you have read `/root/wazuh-migrate/import/reports/ruleset-report.md`. Answering `"activate"` in the decisions file and running the import again does the same. |
 
 ## Options
 
@@ -29,7 +31,7 @@ wazuh-migrate.sh --version | --self-test | --help
 | `--archives-retention TIME` | import | The same, for the old archives. |
 | `--upgrade-agents` | import | Upgrade the agents instead of importing a file. Exit code 1 when no agent was upgraded, or one failed; 4 when some agents stay on Wazuh 4.x. |
 | `--packages LOCATION` | import | Where the Wazuh 5.0.0 agent upgrade packages are, for a Wazuh 5.0.0 that is not a published release, or your own copy of the published ones: a URL, or the `artifact_urls.yaml` it was installed with (a development build has them in the `wpk/` folder next to its other packages). An `artifact_urls.yaml` in the current folder or in `/root` is found by itself. The import sets it before the agents come in; set later, it restarts each manager once. Kept for later runs. See [Agent upgrade packages](../../guide/migration/upgrade-agents.md#agent-upgrade-packages). |
-| `--agents-moved ID,ID` | import `--upgrade-agents` | An agent whose manager address you changed (by name or IP address) needs `--agents-moved` with its ID (the address is `<client><server><address>` in the agent's `ossec.conf`): the tool cannot see the change, so only the agents you name are asked. Agents that reach Wazuh 5.0.0 at the same address as on 4.x need nothing, when the Wazuh 5.0.0 certificate carries that address. An agent on a name the certificate does not carry: change its manager address and name it here, add the name to the certificate, or upgrade it by hand. See [Agents that reach the manager by a name](../../guide/migration/upgrade-agents.md#agents-that-reach-the-manager-by-a-name) and [The address your agents dial is not in the certificate](../../guide/migration/upgrade-agents.md#the-address-your-agents-dial-is-not-in-the-certificate). |
+| `--agents-moved ID,ID` | import `--upgrade-agents` | An agent whose manager address you changed (by name or IP address) needs `--agents-moved` with its ID (the address is `<client><server><address>` in the agent's `ossec.conf`): the tool cannot see the change, so only the agents you name are asked. Agents that reach Wazuh 5.0.0 at the same address as on 4.x need nothing, when the Wazuh 5.0.0 certificate carries that address. An agent on a name the certificate does not carry: change its manager address and name it here, add the name to the certificate, or upgrade it by hand. See [Agents that reach the manager by a name](../../guide/migration/upgrade-agents.md#agents-that-reach-the-manager-by-a-name) and [Adding an address to the Wazuh manager certificate](../../guide/migration/upgrade-agents.md#adding-an-address-to-the-wazuh-manager-certificate). |
 | `--node-address NODE=ADDR` | import `--upgrade-agents` | On a cluster: ADDR, a name or address the Wazuh 5.0.0 master cannot resolve, reaches only the Wazuh 5.0.0 manager node NODE (a name per node, or a NAT address). An agent that dials it is checked against that node's certificate only. Give it once per node, for example `--node-address worker-1=wazuh-worker.example.com`. The agent upgrade says when it needs it. |
 | `--ask`, `--prompt` | export, import | Ask every question at the terminal, one at a time, with the recommended answer on Enter. By default the tool takes that answer by itself and asks only what it cannot guess. |
 | `--no-prompt` | export, import | Ask no question at the terminal: open questions go into the decisions file and the run stops with exit code 3. Run the same command again after answering. |

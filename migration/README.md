@@ -10,12 +10,12 @@ Rehearse the migration on a copy first: see "Rehearse first" in the migration gu
 
 The documentation is in the repository's `docs/` (an mdBook):
 
-- User guide: [Migration from 4.x](../docs/guide/migration/migration.md): the deployments it covers
+- User guide: [Migration guide](../docs/guide/migration/migration.md): the deployments it covers
   ([Deployment types](../docs/guide/migration/deployments.md): the installation assistant and Ansible; Docker and
   Kubernetes have their own guides), before you start, export,
   install Wazuh 5.0.0, import, upgrade the agents (with the tool or by hand), agent 000, clusters, exporting again, old
   alerts, troubleshooting and exit codes.
-- Reference: [Migration tool command line options](../docs/ref/migration/command-line-options.md).
+- Reference: [Migration tool reference](../docs/ref/migration/command-line-options.md).
 - Development: [Build the migration tool](../docs/dev/migration/build.md) (with `builder.sh -m` or the
   `Build Migration Tool` workflow) and [Run the migration tool tests](../docs/dev/migration/run-tests.md).
 

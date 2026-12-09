@@ -1,7 +1,7 @@
 # All in one
 
 Migrate an all-in-one deployment (every Wazuh 4.x component on one machine) to Wazuh 5.0.0 with the migration tool. Read
-[Migration from 4.x](./migration.md) first: it says what is carried and the differences between the two paths. Each
+[Migration guide](./migration.md) first: it says what is carried and the differences between the two paths. Each
 step links the page that explains it.
 
 > [!NOTE]
@@ -65,7 +65,7 @@ Wazuh 4.x stays on its host. The export stops only its Wazuh manager and Filebea
    and restart it, which drops the events the agent kept. Either way, each agent reloads its settings once on its first
    connection, and can lose the events it kept then (see
    [The agents come in last](./import.md#the-agents-come-in-last)). The file, the line and the restart on Linux,
-   Windows and macOS are in [Point your agents to Wazuh 5.0.0](./upgrade-agents.md#point-your-agents-to-wazuh-500);
+   Windows and macOS are in [Pointing the Wazuh agents to Wazuh 5.0](./upgrade-agents.md#pointing-the-wazuh-agents-to-wazuh-50);
    the import's report has the same with your addresses filled in.
 
 7. **Upgrade the agents**, once they show as connected and you no longer need the rollback:
@@ -155,7 +155,7 @@ On the same host, 4.x is removed before Wazuh 5.0.0 is installed. Before you cho
 
 - **The "To do later" list.** Each line says what to do. The details are in `/root/wazuh-migrate/import/report.md`.
 - **Agent 000.** Wazuh 5.0.0 has no agent `000`: to keep watching the host of the Wazuh manager, install a Wazuh 5.0.0 agent on
-  it. See [The manager's own machine (agent 000)](./agent-000.md).
+  it. See [Monitoring the Wazuh manager host](./agent-000.md).
 - **Rootcheck files of the `default` group.** If the 4.x agents log `No rootcheck_files file`, copy the `*.txt` files of
   the 4.x `default` group (`/var/ossec/etc/shared/default/` on a 4.x host you kept) to
   `/etc/wazuh-manager/shared/default/` on Wazuh 5.0.0, with owner `wazuh-manager:wazuh-manager` and mode `0660`. A change to a

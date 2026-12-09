@@ -56,7 +56,7 @@ Some cases run the real ruleset migration tool on the Wazuh 4.14.10 stock rulese
 variable to set, when these are not given:
 
 - `MIG_TEST_RMIG_DIR`: a copy of `tools/ruleset-migration` (with `rmig/` inside), at the version the build manifest
-  pins (its tag, for example `rmig-v1.0.0`). It is in a private repository: see
+  pins (its tag, for example `rmig-v1.0.1`). It is in a private repository: see
   [Build the migration tool](build.md#where-the-ruleset-tool-comes-from).
 - `MIG_TEST_STOCK_RULESET`: the 4.14.10 stock ruleset, a folder with `rules/` and `decoders/`. The `ruleset/` folder
   of `wazuh/wazuh` at the tag `v4.14.10` is one.
@@ -77,5 +77,5 @@ draft, as the other checks). When the repository secret `GH_CLONE_TOKEN` is avai
 ruleset tool at the pinned version, so the ruleset cases run, and builds and checks `wazuh-migrate.sh`. On pull requests from forks the
 secret is not available: those cases are skipped and the summary says so.
 
-The build workflow runs the same tests before every build: see
+The build workflow runs no tests: it checks only the file it builds (`--self-test` and `--version`). See
 [Build the migration tool](build.md#build-it-with-the-workflow).

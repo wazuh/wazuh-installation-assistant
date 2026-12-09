@@ -198,7 +198,7 @@ case "${1:-}" in
     d=$(mktemp -d); trap 'rm -rf "$d"' EXIT
     wm_extract "$d" || exit 1
     echo "payload: sha256 $WM_PAYLOAD_SHA256 matches; unpacked with $WM_UNPACKED"
-    py=$(wm_py) || { echo "self-test FAILED: this machine has no Python 3.8 or later to run the tool (the file itself is whole: its sha256 matches). Install a Python 3.8 or later package of this system: migration guide, \"Before you start\"" >&2; exit 1; }
+    py=$(wm_py) || { echo "self-test FAILED: this machine has no Python 3.8 or later to run the tool (the file itself is whole: its sha256 matches). Install a Python 3.8 or later package of this system: migration guide, \"Requirements\"" >&2; exit 1; }
     echo "python: $py ($("$py" -I -c 'import platform; print(platform.python_version())'))"
     fp=$(wm_fp "$d/src")
     [ "$fp" = "$WM_TOOL_FINGERPRINT" ] || { echo "self-test FAILED: the extracted tool's fingerprint is $fp, not $WM_TOOL_FINGERPRINT" >&2; exit 1; }

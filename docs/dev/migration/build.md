@@ -25,7 +25,7 @@ It writes `wazuh-migrate.sh` at the repository root. Its last line names the too
 size, the identity tool, and the ruleset tool's version, commit and content fingerprint, for example:
 
 ```
-built /path/to/wazuh-migrate.sh: tool fingerprint b8c216b32bfbba37, payload sha256 80f8ac7f4795c958, 1,2M; identity tool embedded: ...; ruleset tool wazuh/intelligence-data tools/ruleset-migration 1.0.0 at commit e196b9abb40e3bd2ef5e23e91ae6926f2b99b903 (tag rmig-v1.0.0, the pinned version), content fingerprint d8bde300a1a6faf7, embedded
+built /path/to/wazuh-migrate.sh: tool fingerprint b8c216b32bfbba37, payload sha256 80f8ac7f4795c958, 1,2M; identity tool embedded: ...; ruleset tool wazuh/intelligence-data tools/ruleset-migration 1.0.1 at commit 444827a1eda0f3fc8b6d5a655b8505633ad02bc8 (tag rmig-v1.0.1, the pinned version), content fingerprint 88906a2ab65d767a, embedded
 ```
 
 The build needs bash, Python 3, coreutils, git and curl, and network access to GitHub. The identity tool is
@@ -140,11 +140,10 @@ It runs, in this order:
 1. Checks out this repository at the reference given.
 2. Checks out `tools/ruleset-migration` of `wazuh/intelligence-data` at the pinned tag (or at the ruleset tool
    reference given), with the repository secret `GH_CLONE_TOKEN`. The token is not kept in the checkout.
-3. Checks out the Wazuh 4.14.10 stock ruleset (`ruleset/` of `wazuh/wazuh`), for the ruleset test cases.
-4. Runs the ruleset tool's own tests. A broken ruleset tool fails the build here, not in a user's import.
-5. Runs the migration tool's unit tests, with the ruleset tool and the stock ruleset.
-6. Builds the file (`bash builder.sh -m`, with the ruleset tool just tested), and runs `--self-test` and `--version`.
-7. Uploads `wazuh-migrate-<suffix>.sh` (and its `.sha512` when asked) to S3, and writes a summary with the ruleset tool
+3. Builds the file (`bash builder.sh -m`), and runs `--self-test` and `--version` on it. The build runs no tests:
+   the migration tool's tests run on pull requests ([Run the tests](run-tests.md#on-pull-requests)), and the ruleset
+   tool's own tests are run when its pin moves ([Move the pin](#move-the-pin)).
+4. Uploads `wazuh-migrate-<suffix>.sh` (and its `.sha512` when asked) to S3, and writes a summary with the ruleset tool
    version and commit, whether it is the pinned version or an override, and the `--version` output.
 
 ### Build parameters

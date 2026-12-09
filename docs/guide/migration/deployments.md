@@ -7,17 +7,17 @@ which kinds of deployment that covers, and what to do for each one.
 | Deployment | Migrated with the tool | Read |
 | - | - | - |
 | Installation assistant, all in one | Yes. Tested. | [All in one](./all-in-one.md) |
-| Installation assistant, cluster | Yes. Tested. | [Clusterized](./clusterized.md) |
+| Installation assistant, cluster | Yes. Tested. | [Distributed deployment](./clusterized.md) |
 | AMI and OVA | Yes. Tested with the AMI, on a new machine and on the same machine. The OVA in place and on a new VM: the same steps, with the differences below. | [AMI and OVA](#ami-and-ova) |
 | Ansible (`wazuh-ansible`) | Yes. Tested on a cluster, on new hosts. | [Ansible](#ansible) |
-| Docker | No | [Docker and Kubernetes](#docker-and-kubernetes) |
-| Kubernetes | No | [Docker and Kubernetes](#docker-and-kubernetes) |
+| Docker | No | [Migrating Docker and Kubernetes deployments](#migrating-docker-and-kubernetes-deployments) |
+| Kubernetes | No | [Migrating Docker and Kubernetes deployments](#migrating-docker-and-kubernetes-deployments) |
 
 ## Installation assistant
 
 Wazuh 4.x installed with the installation assistant (`wazuh-install.sh`), as an all-in-one machine or as a cluster,
 and Wazuh 5.0.0 installed with its installation assistant. This is the case the guide describes step by step: follow
-[All in one](./all-in-one.md) or [Clusterized](./clusterized.md).
+[All in one](./all-in-one.md) or [Distributed deployment](./clusterized.md).
 
 ## AMI and OVA
 
@@ -61,7 +61,7 @@ one, the run stops at once, says which, and nothing is changed.
    move the DNS name. Your agents reconnect with their IDs and keys within seconds.
 6. **Before you upgrade the agents,** add the Elastic IP (or the DNS name) to the Wazuh 5.0.0 certificate: the AMI's
    certificate carries the machine's own addresses only. See
-   [The address your agents dial is not in the certificate](./upgrade-agents.md#the-address-your-agents-dial-is-not-in-the-certificate).
+   [Adding an address to the Wazuh manager certificate](./upgrade-agents.md#adding-an-address-to-the-wazuh-manager-certificate).
    `--upgrade-agents` names every agent that needs it and upgrades none of them until then.
 7. **A Wazuh 5.0.0 AMI that is not a published release** (nightly or pre-release) has no agent package list, and none
    ships with the AMI: put one in `/root` as `artifact_urls.yaml` **before the import** (step 4). Take it where the build
@@ -103,7 +103,7 @@ Not tested: the AWS Marketplace AMI itself (the test used an AMI built with the 
 ## Ansible
 
 Wazuh 4.x deployed with the `wazuh-ansible` 4.x playbooks, and Wazuh 5.0.0 deployed on new hosts with the
-`wazuh-ansible` 5.0.0 playbooks. The steps are the ones of [Clusterized](./clusterized.md) (or
+`wazuh-ansible` 5.0.0 playbooks. The steps are the ones of [Distributed deployment](./clusterized.md) (or
 [All in one](./all-in-one.md)), with these differences:
 
 1. **Deploy Wazuh 5.0.0 first,** with the 5.0.0 playbooks, from a new clone and a new inventory, as the `wazuh-ansible`
@@ -126,7 +126,7 @@ Wazuh 4.x deployed with the `wazuh-ansible` 4.x playbooks, and Wazuh 5.0.0 deplo
    ansible -i inventory.ini <the other hosts> -m ansible.posix.authorized_key -a "user=<ansible_user> key='<the master's public key>'"
    ```
 
-   Before you run the tool, record each node's host key on that master, as [Clusterized, SSH](./clusterized.md#ssh)
+   Before you run the tool, record each node's host key on that master, as [Distributed deployment, SSH](./clusterized.md#ssh)
    says. When the tool asks for the SSH access, answer the inventory's `ansible_user`, Enter for the key, and the
    inventory's `ansible_port`. On an all-in-one machine there is nothing to do.
 
@@ -165,7 +165,7 @@ Also:
   step 1, nothing else is needed. If it cannot tell the node, it names the agent and asks that the Wazuh 5.0.0 master
   resolve the name (DNS, or its hosts file) to that node; it never sends an agent to another node.
 
-## Docker and Kubernetes
+## Migrating Docker and Kubernetes deployments
 
 The tool does not migrate Wazuh in Docker or Kubernetes: there the services run in containers, and the tool needs
 packages and system services on the machine. Follow the Wazuh 5.0.0 migration guide of your deployment:

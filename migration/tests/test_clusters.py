@@ -567,8 +567,8 @@ class ClusterExportAndImportInATerminal(_C):
                              r"export left it: .*\n\n")     # a migration to new machines: the 4.x ones are said last
         # J1: the short screen: pointing the agents first, the 4.x machines last, each line short
         todo = im[im.index("To do later:"):im.index("Details: ")].splitlines()[1:]
-        self.assertEqual(todo[0], "  1. Point your agents to Wazuh 5.0.0, then upgrade them: see \"Point your agents\" in report.md and the guide")
-        self.assertRegex(todo[-1], r"^  \d\. Remove Wazuh 4\.x from master-4, worker-4\S* .*once Wazuh 5\.0\.0 works as you want \(report\.md, item \d+\)$")
+        self.assertEqual(todo[0], "  1. Point your Wazuh agents to Wazuh 5.0, then upgrade them (guide \"Pointing the Wazuh agents to Wazuh 5.0\")")
+        self.assertRegex(todo[-1], r"^  \d\. Remove Wazuh 4\.14 from master-4, worker-4\S* .*when Wazuh 5\.0 works as you expect \(report\.md, item \d+\)$")
         self.assertTrue(all(len(l) <= 115 for l in todo[:-1]), todo)     # the last one names the 4.x machines
         self.assertRegex(ex, r"Wazuh 4\.x is stopped on each manager \(master-4 \(this machine, [0-9.]+\), worker-4 "
                              r"\([0-9.]+\)\), so nothing arrives after the copy\.")
@@ -1688,5 +1688,7 @@ class HostKeysAreCheckedNeverAccepted(_C):
         g = guide("clusterized")
         self.assertIn("sudo ssh -p PORT -i KEY USER@ADDRESS true", g)
         self.assertIn("ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub", g)
-        self.assertIn("record each node's host key there; do the same on the Wazuh 5.0.0 master", g)
+        self.assertIn("record each node's host key on that master (when the dashboard runs on the master, record the master's own key "
+                      "too)", g)
+        self.assertIn("Before the import, do the same on the Wazuh 5.0.0 master", g)
         self.assertIn("It never records, removes or replaces a key itself.", g)

@@ -3,6 +3,7 @@ and the words of the messages."""
 from unittest import mock
 import argparse
 import fakehost
+import glob
 import helpers
 import importlib.util
 import io
@@ -106,9 +107,9 @@ class ShortScreens(_ScreensLab):
         # J1 (manual test): one short line per item, pointing the agents first, the things not carried in one
         # line with their counts, each saying where its details are (report.md keeps every line whole)
         self.assertEqual(lines[12:15], [
-            "  1. Point your agents to Wazuh 5.0.0, then upgrade them: see \"Point your agents\" in report.md and the guide",
-            "  2. Not carried, set up again if needed: 4 settings (report.md, item 1)",
-            "  3. To watch this machine, install a Wazuh agent on it (guide \"The manager's own machine (agent 000)\")"])
+            "  1. Point your Wazuh agents to Wazuh 5.0, then upgrade them (guide \"Pointing the Wazuh agents to Wazuh 5.0\")",
+            "  2. Set up again, if you need them: 4 settings that the migration doesn't carry (report.md, item 1)",
+            "  3. Install a Wazuh agent on this host to monitor it (guide \"Monitoring the Wazuh manager host\")"])
         self.assertEqual(lines[15], "Details: %s" % self.home5("report.md"))
         self.assertEqual(len(lines), 16)
         for l in lines[12:15]:
@@ -357,7 +358,7 @@ class TheToDoKeepsWhatIsStillOpen(_ScreensLab):
         self.assertEqual(rc, 0, out)
         second = re.search(r"## To do later\n\n(.*?)\n\n", open(self.home5("report.md")).read(), re.S).group(1)
         self.assertEqual(second, first)
-        self.assertIn("Not carried, set up again if needed: 4 settings (report.md, item 1)", out)   # the screen's list too (J1)
+        self.assertIn("Set up again, if you need them: 4 settings that the migration doesn't carry (report.md, item 1)", out)   # the screen's list too (J1)
 
 
 class AnImportThatStoppedAtTheAgentsSaysSo(_ScreensLab):
@@ -414,7 +415,7 @@ class ALaterPartialRunSaysWhatThisFileDidNotLoad(_ScreensLab):
         # and its agents work
         self.assertIn("Import finished, except dashboards: not loaded yet (see To do later).", out)
         self.assertNotIn("Your agents are not loaded yet", out)
-        self.assertRegex(out, r"(?m)^  \d\. This file's agents were not loaded: sudo \S+ import \S+ --only agents$")   # J1
+        self.assertRegex(out, r"(?m)^  \d\. This file's Wazuh agents were not loaded: sudo \S+ import \S+ --only agents$")   # J1
         self.assertNotIn("Not loaded yet", out)                # a later file's --only run is a choice: no line per part
         self.assertNotIn("not loaded yet:", out)
         self.assertIn("Dashboards were not loaded", out)                       # this file's dashboards, with what to do
@@ -564,11 +565,28 @@ class WordsAndSmall(_Lab):
         open(c, "w").write(t.replace("<logall_json>no</logall_json>", "<logall_json>yes</logall_json>"))
         f, _ = self.export()
         rc, out = self.import_(f)      # The long output (the short screen leaves these words to the report)
-        self.assertIn("Wazuh 4.x kept a copy of every event (archives); Wazuh 5.0.0 has no setting for that, so new events are not archived", out)
-        # Nothing to do, so not in the To do list; the report's settings line says it
-        self.assertNotRegex(out, r"  \d\. New events are not archived")
+        # RC3: "Wazuh 5.0.0 has no setting for that" was not true: it keeps raw events instead, off by default
+        self.assertIn("Wazuh 4.x kept a copy of every event (archives); Wazuh 5.0.0 keeps them as raw events instead, which are "
+                      "off by default and not switched on by the import, so new events are not kept for now (see To do later)", out)
+        self.assertNotIn("has no setting for that", out)
         rep = open(os.path.join(self.lab.home(self.lab.v5root), "import", "report.md")).read()
-        self.assertIn("new events are not archived", rep)
+        self.assertIn("Switch raw events on to keep every event, as the archives of Wazuh 4.x did: Wazuh 5.0.0 keeps them in "
+                      "wazuh-events-raw-v5, off by default, and the import does not switch them on.", rep)
+        self.assertRegex(rep, r"curl --cacert \S+root-ca\.pem -u admin -X PUT https://[^ ]+:9200/_plugins/_setup/settings -H "
+                              r"'Content-Type: application/json' -d '\{\"engine\":\{\"index_raw_events\":true\}\}'")
+        self.assertIn("Wazuh 5.0.0 keeps raw events a short time", rep)
+        sr = open(os.path.join(self.lab.home(self.lab.v5root), "import", "reports", "settings-report.md")).read()
+        self.assertIn("Wazuh 5.0.0 keeps every event as raw events instead (wazuh-events-raw-v5), off by default", sr)
+        self.assertNotRegex(sr, r"logall_json \| not carried: Wazuh 5\.0\.0 has no such setting")
+        short = "".join(open(x).read() for x in glob.glob(os.path.join(self.lab.home(self.lab.v5root), "import", "state", "*", "todo-short.txt")))
+        self.assertRegex(short, r"(?m)^Switch raw events on to keep every event, as Wazuh 4\.14 archives did \(report\.md, item \d+\)$")
+
+    def test_no_raw_events_line_when_4x_did_not_archive(self):
+        """guard"""
+        f, _ = self.export()
+        rc, out = self.import_(f)
+        rep = open(os.path.join(self.lab.home(self.lab.v5root), "import", "report.md")).read()
+        self.assertNotIn("Switch raw events on", rep)
 
 
 class NothingMigratedSaysSo(_Lab):
@@ -1085,8 +1103,9 @@ class TheScreensNameTheMigrationGuide(unittest.TestCase):
         if pages is None:
             self.skipTest("the docs are not beside this tree: set MIG_TEST_DOCS to the docs folder")
         heads = set()
-        for f in os.listdir(pages):
-            for line in open(os.path.join(pages, f)):
+        ref = os.path.join(pages, "..", "..", "ref", "migration")         # "Migration tool reference" is a reference page
+        for f in [os.path.join(pages, n) for n in os.listdir(pages)] + [os.path.join(ref, n) for n in os.listdir(ref)]:
+            for line in open(f):
                 m = re.match(r"#+ +(?:\d+\. +)?(.+?)\s*$", line)
                 if m:
                     heads.add(m.group(1))
@@ -1182,7 +1201,7 @@ class TheSameMachineHasNothingToPoint(_ScreensLab):
         f, _ = self.export()
         rc, out = self.lab.import_(f, "--passphrase-file", self.pf, **SHORT)
         self.assertEqual(rc, 0, out)
-        self.assertRegex(out, r"(?m)^  \d\. Your agents need nothing changed: once they show as connected, run: sudo \S+ import "
+        self.assertRegex(out, r"(?m)^  \d\. Upgrade your Wazuh agents once they show as connected: sudo \S+ import "
                               r"--upgrade-agents$")                                              # J1: the short screen
         self.assertNotIn("Point your agents", out)
         rep = open(self.home5("report.md")).read()
@@ -1197,8 +1216,8 @@ class TheSameMachineHasNothingToPoint(_ScreensLab):
         f, _ = self.export()
         rc, out = self.lab.import_(f, "--passphrase-file", self.pf, **SHORT)
         self.assertEqual(rc, 0, out)
-        self.assertRegex(out, r'(?m)^  \d\. Point your agents to Wazuh 5\.0\.0, then upgrade them: see "Point your agents" in '
-                              r'report\.md and the guide$')                                       # J1: the short screen
+        self.assertRegex(out, r'(?m)^  \d\. Point your Wazuh agents to Wazuh 5\.0, then upgrade them \(guide "Pointing the Wazuh agents to '
+                              r'Wazuh 5\.0"\)$')                                       # J1: the short screen
         rep = open(self.home5("report.md")).read()
         self.assertRegex(rep, r"(?m)Point your agents to this machine: move the address they use \(192\.0\.2\.99\) to it, "
                               r"for example an Elastic IP, a NAT rule or a DNS name, then run: sudo \S+ import --upgrade-agents; "
@@ -1419,7 +1438,7 @@ class TheGuideSaysWhatTheImportDoesNow(unittest.TestCase):
         t = guide("before-you-start")
         self.assertIn("The released file says `the pinned version`. A file that says `NOT the pinned version` was built with "
                       "another ruleset tool, for testing: do not use it for your migration", t)
-        self.assertIn("tools/ruleset-migration 1.0.0 at commit e196b9abb40e3bd2ef5e23e91ae6926f2b99b903 (tag rmig-v1.0.0, the "
+        self.assertIn("tools/ruleset-migration 1.0.1 at commit 444827a1eda0f3fc8b6d5a655b8505633ad02bc8 (tag rmig-v1.0.1, the "
                       "pinned version): embedded", t)
         self.assertNotIn("fetched at main", t)
         self.assertNotIn("so each file carries the current one", t)
@@ -1576,7 +1595,7 @@ class TheDeploymentsPage(unittest.TestCase):
         t = open(self.PAGE).read()
         self.assertTrue(t.startswith("# Deployment types\n"))
         heads = re.findall(r"(?m)^## (.+)$", t)
-        self.assertEqual(heads, ["Installation assistant", "AMI and OVA", "Ansible", "Docker and Kubernetes"])
+        self.assertEqual(heads, ["Installation assistant", "AMI and OVA", "Ansible", "Migrating Docker and Kubernetes deployments"])
         w = guide("deployments")
         for url in ("https://github.com/wazuh/wazuh-docker/blob/5.0.0/docs/ref/migration.md",
                     "https://github.com/wazuh/wazuh-kubernetes/blob/5.0.0/docs/ref/migration.md"):
@@ -1610,9 +1629,41 @@ class TheDeploymentsPage(unittest.TestCase):
             p = subprocess.run([sys.executable, sp, os.path.join(d, "fresh.out"), os.path.join(d, "again.out")], capture_output=True, text=True)
             self.assertEqual(open(os.path.join(d, "again.out")).read(), open(os.path.join(d, "fresh.out")).read())
 
+    def test_the_sidebar_titles_are_the_pages_headings(self):
+        sp = os.path.join(os.path.dirname(SRC), "export", "summary_patch.py")
+        if not os.path.isfile(sp):
+            self.skipTest("summary_patch.py is not beside this tree (the exported repository lists the pages in docs/SUMMARY.md)")
+        fresh = ("- [Run Tests](dev/run-tests/run-tests.md)\n- [Glossary](ref/glossary.md)\n- [Migration from 4.x](guide/migration/migration.md)\n"
+                 "  - [All in one](guide/migration/all-in-one.md)\n  - [Clusterized](guide/migration/clusterized.md)\n")
+        sys.path.insert(0, os.path.dirname(sp))
+        try:
+            import summary_patch
+        finally:
+            sys.path.pop(0)
+        # a SUMMARY.md an earlier version patched: the old titles of the guide, the reference and the agent pages
+        earlier = summary_patch.GUIDE
+        for old, new in summary_patch.RETITLED:
+            earlier = earlier.replace(new, old)
+        earlier = fresh.replace(summary_patch.GUIDE_OLD, earlier).replace(
+            "- [Glossary](ref/glossary.md)\n", "- [Migration Tool Command Line Options](ref/migration/command-line-options.md)\n- [Glossary](ref/glossary.md)\n")
+        earlier = earlier.replace("- [Run Tests](dev/run-tests/run-tests.md)\n", "- [Run Tests](dev/run-tests/run-tests.md)\n"
+                                  "- [Migration Tool](dev/migration/migration-tool.md)\n")
+        with tempfile.TemporaryDirectory() as d:
+            for name, text in (("fresh", fresh), ("earlier", earlier)):
+                src, out = os.path.join(d, name + ".md"), os.path.join(d, name + ".out")
+                open(src, "w").write(text)
+                p = subprocess.run([sys.executable, sp, src, out], capture_output=True, text=True)
+                self.assertEqual(p.returncode, 0, p.stderr)
+                seen = 0
+                for title, page in re.findall(r"\[([^\]]+)\]\(((?:guide|ref)/migration/[^)]+)\)", open(out).read()):
+                    head = next(l[2:].strip() for l in open(os.path.join(_DOCS, page)) if l.startswith("# "))
+                    self.assertEqual(title.lower(), head.lower(), (name, page))
+                    seen += 1
+                self.assertEqual(seen, 15, name)
+
     def test_the_tools_refusals_name_it(self):
         src = open(os.path.join(SRC, "migrate.sh")).read()
-        self.assertIn('NOT_HERE="Wazuh in Docker or Kubernetes is not migrated with this tool: see the migration guide, \\"Deployment types\\""', src)
+        self.assertIn('NOT_HERE="Wazuh in Docker or Kubernetes is not migrated with this tool: see the migration guide, \\"Migrating Docker and Kubernetes deployments\\""', src)
         # the container line; the export's and the import's "not installed", said first (installed_check) and kept in
         # the export's and the import's own checks
         self.assertEqual(src.count("$NOT_HERE"), 5)
@@ -1668,7 +1719,7 @@ class TheAmiAndAnsibleStepsAsTheLabRanThem(unittest.TestCase):
         self.assertIn("put one in `/root` as `artifact_urls.yaml` **before the import** (step 4)", w)
         self.assertNotIn("in `/root` before `--upgrade-agents`", w)
         self.assertIn("the first `--upgrade-agents` restarts the manager once to set it", w)
-        ans = w[w.index("## Ansible"):w.index("## Docker and Kubernetes")]
+        ans = w[w.index("## Ansible"):w.index("## Migrating Docker and Kubernetes deployments")]
         self.assertIn("copy `roles/vars/artifact_urls.yaml` from your 5.0.0 clone to `/root` on the Wazuh 5.0.0 master first", ans)
         self.assertIn("the Wazuh 5.0.0 master resolve the name", ans)
         self.assertIn("written to files but not indexed", ans)
@@ -1767,8 +1818,8 @@ class TheLeftoversAreInTheToDo(unittest.TestCase):
         with mock.patch.object(REPORT, "cert_names", lambda p: ["wazuh-aio-50", "192.0.2.51"]):
             out = REPORT.agents_todo("./wazuh-migrate.sh", False, "", "192.0.2.51", st, facts, ["192.0.2.51"], cert="remoted.pem")
         self.assertIn("Your agents reach the manager by the name manager.example.com, which the Wazuh 5.0.0 certificate does not "
-                      "carry: their upgrade to Wazuh 5.0.0 needs it there (migration guide, \"The address your agents dial is not in "
-                      "the certificate\"), or change their manager address to 192.0.2.51 before you upgrade them.", out)
+                      "carry: their upgrade to Wazuh 5.0.0 needs it there (migration guide, \"Adding an address to the Wazuh "
+                      "manager certificate\"), or change their manager address to 192.0.2.51 before you upgrade them.", out)
 
     def test_no_line_when_the_certificate_carries_the_name_or_they_dial_an_address(self):
         """guard"""
@@ -1802,7 +1853,7 @@ class TheGuideCoversTheExperienceFindings(unittest.TestCase):
 
     def test_the_certificate_steps_check_the_ca_key_before_anything_is_deleted(self):
         t = self.page("guide", "migration", "upgrade-agents.md")
-        sec = t[t.index("## The address your agents dial is not in the certificate"):t.index("## Agent upgrade packages")]
+        sec = t[t.index("## Adding an address to the Wazuh manager certificate"):t.index("## Agent upgrade packages")]
         check, backup, delete = sec.index("ls -l /etc/wazuh-manager/ca/"), sec.index("cp -a /etc/wazuh-manager/certs"), \
             sec.index("rm -f /etc/wazuh-manager/certs/remoted.pem")
         self.assertLess(check, delete)
@@ -1832,8 +1883,8 @@ class TheGuideCoversTheExperienceFindings(unittest.TestCase):
         self.assertIn("brew install gnu-tar coreutils", b)
 
 
-POINT_NOW = ("   Your agents are registered: you can point them to Wazuh 5.0.0 now (migration guide, \"Point your agents to "
-             "Wazuh 5.0.0\"). The %s keep loading meanwhile.")
+POINT_NOW = ("   Your agents are registered: you can point them to Wazuh 5.0.0 now (migration guide, \"Pointing the Wazuh agents "
+             "to Wazuh 5.0\"). The %s keep loading meanwhile.")
 
 
 class TheAgentsDoNotWaitForTheOldAlerts(_ScreensLab):
@@ -2334,7 +2385,7 @@ J1_TODO = [
     ("settings", "Email alerts, the integration (custom-acme-webhook), syslog output and active response were not migrated: set them up again in Wazuh 5.0.0 if you need them."),
     ("ruleset", "Rule 100300 was not migrated: it builds on the Wazuh 4.x rule 5716, which Wazuh 5.0.0 does not have. Set it up again in Wazuh 5.0.0 if you need it."),
     ("ruleset", "1 of your rules cannot be written as Wazuh 5.0.0 rules (rule 100203): set it up by hand with the written steps in /root/wazuh-migrate/import/reports/recipes."),
-    ("ruleset", "Some fields of your decoders are not kept on Wazuh 5.0.0 (decoder acmeshop-login: acmeshop.tenant; decoder acmeshop-payment: acmeshop.amount, acmeshop.currency, acmeshop.merchant): your rules still check them, but their values are not stored in the events, and finding titles leave them out. To keep one, map it to a Wazuh 5.0.0 field in /root/wazuh-migrate/import/decisions.json (section \"ruleset\", \"fields\": \"action\": \"map\", \"wcs\": the field; the field names are in /root/wazuh-migrate/import/reports/wazuh-5.0.0-fields.csv), then run: sudo ./wazuh-migrate.sh import /home/ubuntu/wazuh-export-wazuh-aio-20261204-114301.tar.gz.gpg --only ruleset (migration guide, \"Fields of your decoders that are not kept\")."),
+    ("ruleset", "Some fields of your decoders are not kept on Wazuh 5.0.0 (decoder acmeshop-login: acmeshop.tenant; decoder acmeshop-payment: acmeshop.amount, acmeshop.currency, acmeshop.merchant): your rules still check them, but their values are not stored in the events, and finding titles leave them out. To keep one, map it to a Wazuh 5.0.0 field in /root/wazuh-migrate/import/decisions.json (section \"ruleset\", \"fields\": \"action\": \"map\", \"wcs\": the field; the field names are in /root/wazuh-migrate/import/reports/wazuh-5.0.0-fields.csv), then run: sudo ./wazuh-migrate.sh import /home/ubuntu/wazuh-export-wazuh-aio-20261204-114301.tar.gz.gpg --only ruleset (migration guide, \"Differences in rule behavior\")."),
     ("dashboards.left", "Your Wazuh 4.x dashboard's Advanced settings are not carried: metaFields, timelion:max_buckets, timepicker:timeDefaults. Set them again on Wazuh 5.0.0 if you need them (Dashboards Management > Advanced settings)."),
     ("settings.agent000", "Wazuh 5.0.0 does not watch its own machine as 4.x did (agent 000). To keep watching it, install a Wazuh agent on it."),
     ("agents", "Point your agents to this machine: move the address they use (192.0.2.10) to it, for example an Elastic IP, a NAT rule or a DNS name, then run: sudo ./wazuh-migrate.sh import --upgrade-agents; or change it on each agent to 192.0.2.51, then run: sudo ./wazuh-migrate.sh import --upgrade-agents --agents-moved 001,003"),
@@ -2355,16 +2406,16 @@ class TheToDoOnScreenIsShort(unittest.TestCase):
     def test_julias_list(self):
         short = self.R.short_todo(J1_TODO, "./wazuh-migrate.sh")
         self.assertEqual(short, [
-            "Point your agents to Wazuh 5.0.0, then upgrade them: see \"Point your agents\" in report.md and the guide",
-            "Windows event logs are not analysed until your Windows agents are upgraded (report.md, item 8)",
-            "1 rule to set up by hand, with written steps (report.md, item 3)",
-            "Some fields of your decoders are not kept on Wazuh 5.0.0 (report.md, item 4)",
-            "Not carried, set up again if needed: 4 settings, 1 rule, 3 dashboard settings (report.md, items 1, 2, 5)",
-            "To watch this machine, install a Wazuh agent on it (guide \"The manager's own machine (agent 000)\")",
-            "Remove Wazuh 4.x from wazuh-aio once Wazuh 5.0.0 works as you want (report.md, item 9)"])
+            "Point your Wazuh agents to Wazuh 5.0, then upgrade them (guide \"Pointing the Wazuh agents to Wazuh 5.0\")",
+            "Upgrade your Windows Wazuh agents: Wazuh 5.0 doesn't analyze their event logs until then (report.md, item 8)",
+            "Set up 1 rule by hand. The report has the steps (report.md, item 3)",
+            "Some fields of your decoders are not kept on Wazuh 5.0 (report.md, item 4)",
+            "Set up again, if you need them: 4 settings, 1 rule and 3 dashboard settings (report.md, items 1, 2 and 5)",
+            "Install a Wazuh agent on this host to monitor it (guide \"Monitoring the Wazuh manager host\")",
+            "Remove Wazuh 4.14 from wazuh-aio when Wazuh 5.0 works as you expect (report.md, item 9)"])
         for l in short:
             self.assertLessEqual(len(l), 110, l)
-        named = {int(n) for l in short for n in re.findall(r"\b(\d+)(?=[,)]| \()", re.sub(r"^.*?\((report\.md, items? [\d, ]+)\)$", r"\1)", l))
+        named = {int(n) for l in short for n in re.findall(r"\b(\d+)(?=[,)]| \(| and)", re.sub(r"^.*?\((report\.md, items? [\d, and]+)\)$", r"\1)", l))
                  if "report.md, item" in l}
         self.assertEqual(named | {6, 7}, set(range(1, 10)))     # 6 and 7: the guide's section and the report's section
 
@@ -2427,7 +2478,7 @@ class TheHelpIsTheOptionsList(unittest.TestCase):
         self.assertLessEqual(len(h.splitlines()), 30)
         self.assertLessEqual(max(len(l) for l in h.splitlines()), 120)
         for w in ("sudo wazuh-migrate.sh export [OPTIONS]", "sudo wazuh-migrate.sh import [FILE] [OPTIONS]",
-                  "sudo wazuh-migrate.sh import --upgrade-agents [OPTIONS]", "Migration from 4.x", "Exit codes:",
+                  "sudo wazuh-migrate.sh import --upgrade-agents [OPTIONS]", "Migration guide", "Exit codes:",
                   "Variables go after sudo"):
             self.assertIn(w, h)
 
@@ -2448,6 +2499,7 @@ class TheHelpIsTheOptionsList(unittest.TestCase):
             col = re.split(r"\s{2,}", l.strip(), 1)[0]
             listed |= set(re.findall(r"(?<![\w-])(--?[a-z][a-z-]*)", col))
         listed |= {"--upgrade-agents"} if "import --upgrade-agents" in h else set()
+        listed |= {"--rules-on"} if "import --rules-on" in h else set()
         self.assertEqual(sorted(listed), sorted(took))
 
     def test_what_left_the_help_is_in_the_reference(self):
@@ -2486,7 +2538,7 @@ class TheGuideSaysWhatTheTesterMissed(unittest.TestCase):
 
     def test_pointing_the_agents_has_its_section(self):
         g = guide("upgrade-agents")
-        s = g[g.index("## Point your agents to Wazuh 5.0.0"):g.index("## Run it")]
+        s = g[g.index("## Pointing the Wazuh agents to Wazuh 5.0"):g.index("## Run it")]
         for w in ("`/var/ossec/etc/ossec.conf` | `sudo systemctl restart wazuh-agent`",
                   "`C:\\Program Files (x86)\\ossec-agent\\ossec.conf` | `Restart-Service WazuhSvc`",
                   "`/Library/Ossec/etc/ossec.conf` | `sudo /Library/Ossec/bin/wazuh-control restart`",
@@ -2494,13 +2546,143 @@ class TheGuideSaysWhatTheTesterMissed(unittest.TestCase):
                   "force_reconnect_interval", "**The simplest: move the address.**"):
             self.assertIn(w, s)
         for page in ("all-in-one", "clusterized", "import", "before-you-start"):
-            self.assertIn("upgrade-agents.md#point-your-agents-to-wazuh-500", guide(page), page)
+            self.assertIn("upgrade-agents.md#pointing-the-wazuh-agents-to-wazuh-50", guide(page), page)
 
     def test_before_you_start_says_how_the_agents_reach_wazuh_5(self):
         g = guide("before-you-start")
-        self.assertLess(g.index("## How your agents will reach Wazuh 5.0.0"), g.index("## What you need"))
-        s = g[g.index("## How your agents will reach Wazuh 5.0.0"):g.index("## What you need")]
+        self.assertLess(g.index("## How your agents will reach Wazuh 5.0.0"), g.index("## Requirements"))
+        s = g[g.index("## How your agents will reach Wazuh 5.0.0"):g.index("## Requirements")]
         for w in ("**The same machine.** Nothing to do", "**A new machine, keeping the address the agents use.**",
                   "**A new machine with a new address.**", "Wazuh 4.x cannot change it from the manager",
                   "only takes `force_reconnect_interval` in `<client>`", "so this step is yours"):
             self.assertIn(w, s)
+
+
+class EveryGuideTitleIsTheDocsTeams(unittest.TestCase):
+    """RC3 (docs team): the "To do later" list and other lines named migration guide sections that do not exist ("Point
+    your agents to Wazuh 5.0.0", "The manager's own machine (agent 000)", "Upgrade an agent by hand", "Command line
+    options", "Agent upgrade packages", "Before you start", "Deployment types"). Every title the tool cites (screen,
+    report.md, To do, --help, the export's lines) and every one our pages show in sample output is a heading of the
+    docs team's migration guide; our pages carry the same words; the short To do lines use the docs team's words."""
+
+    HEADINGS = {
+        "Migration guide", "Migrated data", "Choosing a migration path", "Preparing for the migration", "Requirements",
+        "Network ports", "Preparing the hosts", "Migrating Wazuh", "All-in-one deployment", "Migrating to a new host",
+        "Rolling back to Wazuh 4.14", "Migrating on the existing host", "Distributed deployment", "Migrating to new hosts",
+        "Migrating on the existing hosts", "Wazuh AMI and OVA deployments", "Wazuh Ansible deployments",
+        "Migrating to a different deployment layout", "Connecting and upgrading the Wazuh agents",
+        "Pointing the Wazuh agents to Wazuh 5.0", "Upgrading the Wazuh 4.14 agents to 5.0", "After redirecting Wazuh agent connections",
+        "After updating the Wazuh agent configuration", "Adding an address to the Wazuh manager certificate",
+        "Upgrading a Wazuh agent manually", "Post-migration tasks", "Monitoring the Wazuh manager host",
+        "Differences in rule behavior", "Viewing the Wazuh 4.14 alerts and archives", "Troubleshooting", "Exit codes",
+        "Reports and logs", "Common issues", "Migration tool reference", "Usage", "Options", "Environment variables",
+        "Migrating Docker and Kubernetes deployments", "Docker deployments", "Kubernetes deployments"}
+    CITE = re.compile(r'(?:[Gg]uide,? |guide\'s )\\?"([^"\\]+)\\?"((?: > \\?"[^"\\]+\\?")*)')
+
+    def cited(self, text):
+        out = []
+        for m in self.CITE.finditer(text):
+            out.append(m.group(1))
+            out += re.findall(r'"([^"\\]+)\\?"', m.group(2))
+        return out
+
+    def test_the_tool_cites_only_their_headings(self):
+        found = []
+        for f in sorted(glob.glob(os.path.join(SRC, "*.sh")) + glob.glob(os.path.join(SRC, "*.py")) + glob.glob(os.path.join(SRC, "*", "*.sh"))):
+            for n, l in enumerate(open(f, errors="replace"), 1):
+                if l.lstrip().startswith("#") and not (f.endswith("migrate.sh") and n < 40):   # a comment is no citation; the help is
+                    continue
+                found += [(os.path.basename(f), n, x) for x in self.cited(l)]
+        self.assertGreater(len(found), 10)
+        self.assertEqual([x for x in found if x[2] not in self.HEADINGS], [])
+
+    def test_our_pages_show_only_their_headings_in_sample_output(self):
+        bad = []
+        for f in sorted(glob.glob(os.path.join(_DOCS, "guide", "migration", "*.md"))):
+            for l in open(f):
+                bad += [(os.path.basename(f), x) for x in self.cited(l) if x not in self.HEADINGS]
+        self.assertEqual(bad, [])
+
+    def test_our_matching_headings_use_their_words(self):
+        heads = lambda p: re.findall(r"(?m)^#+ (.+)$", open(os.path.join(_DOCS, *p.split("/"))).read())
+        self.assertIn("Pointing the Wazuh agents to Wazuh 5.0", heads("guide/migration/upgrade-agents.md"))
+        self.assertIn("Adding an address to the Wazuh manager certificate", heads("guide/migration/upgrade-agents.md"))
+        self.assertEqual(heads("guide/migration/agent-000.md")[0], "Monitoring the Wazuh manager host")
+        self.assertEqual(heads("guide/migration/upgrade-agents-by-hand.md")[0], "Upgrading a Wazuh agent manually")
+        self.assertEqual(heads("ref/migration/command-line-options.md")[0], "Migration tool reference")
+        self.assertTrue({"Options", "Environment variables"} <= set(heads("ref/migration/command-line-options.md")))
+        self.assertIn("Differences in rule behavior", heads("guide/migration/import.md"))
+        self.assertIn("Requirements", heads("guide/migration/before-you-start.md"))
+        self.assertEqual(heads("guide/migration/migration.md")[0], "Migration guide")
+        self.assertEqual(heads("guide/migration/clusterized.md")[0], "Distributed deployment")
+
+    def test_the_short_to_do_lines_use_their_words(self):
+        R = helpers.load(os.path.join(SRC, "report.py"), "report_docs_words", extra_path=SRC)
+        cmd = "./wazuh-migrate.sh"
+        pairs = [("agents", "Point your agents to this machine (192.0.2.51), then run: sudo %s import --upgrade-agents" % cmd),
+                 ("agents", "Windows event logs from your Windows agents are not analysed until those agents are upgraded (sudo x)."),
+                 ("settings", "Wazuh 4.x let new agents enroll without a password: an agent needs one now."),
+                 ("ruleset", "1 of your rules cannot be written as Wazuh 5.0.0 rules (rule 100203): the written steps are in x."),
+                 ("ruleset", "Set up by hand on Wazuh 5.0.0 your rule 100301 (svc), of wazuh4-json-events: Wazuh 5.0.0 refuses it, because x."),
+                 ("ruleset", "Switch your rules on: they are loaded but off, because x. Read y first, then run: sudo %s import --rules-on" % cmd),
+                 ("settings", "Switch raw events on to keep every event, as the archives of Wazuh 4.x did: x."),
+                 ("settings.agent000", "Wazuh 5.0.0 does not watch its own machine as 4.x did (agent 000). To keep watching it, install one."),
+                 ("oldhosts", "Wazuh 4.x on wazuh-4x-aio (the machine 192.0.2.10) is stopped. Remove it when done.")]
+        short = R.short_todo(pairs, cmd)
+        self.assertEqual(short[0], 'Point your Wazuh agents to Wazuh 5.0, then upgrade them (guide "Pointing the Wazuh agents to Wazuh 5.0")')
+        self.assertIn("Upgrade your Windows Wazuh agents: Wazuh 5.0 doesn't analyze their event logs until then (report.md, item 2)", short)
+        self.assertIn("Install a Wazuh agent on this host to monitor it (guide \"Monitoring the Wazuh manager host\")", short)
+        self.assertIn("Remove Wazuh 4.14 from wazuh-4x-aio when Wazuh 5.0 works as you expect (report.md, item 9)", short)
+        self.assertIn("Set up 1 rule by hand. The report has the steps (report.md, item 4)", short)
+        for t in short:
+            self.assertLessEqual(len(t), 110, t)
+            self.assertNotRegex(t, r"Wazuh 4\.x|Wazuh 5\.0\.0|(?<![\w-])4\.x|analysed|(?<!Wazuh )(?<![\w-])agents?\b(?!-)", t)
+
+    def test_the_help(self):
+        h = subprocess.run(["bash", os.path.join(SRC, "migrate.sh"), "--help"], capture_output=True, text=True,
+                           env=dict(os.environ, WM_SELF="wazuh-migrate.sh")).stdout
+        self.assertIn('Guide: "Migration guide"', h)
+        self.assertIn('(guide, "Migration tool reference" > "Environment variables")', h)
+        self.assertIn("sudo wazuh-migrate.sh import --rules-on", h)
+
+
+class TheClusterSshNeedIsSaidBeforeTheRun(unittest.TestCase):
+    """RC3: a cluster export stopped on a node whose host key root had not recorded (an indexer, the dashboard): the guide
+    said it in the SSH section, after the steps. Before you start and the cluster page say it before the run: SSH from
+    the master to every node, the indexers and the dashboard included, each host key recorded. No page shows a
+    config.yml whose manager nodes are under "server:" (Wazuh 5.0.0 RC3 uses "manager:")."""
+
+    def test_before_the_run(self):
+        c = guide("clusterized")
+        steps = c[c.index("## New hosts"):c.index("3. **Export, on the 4.x master.**")]
+        self.assertIn("Before you run the export, set up SSH from the 4.x master to every other node of the 4.x deployment, "
+                      "the Wazuh indexer nodes and the Wazuh dashboard included, and record each node's host key on that master", steps)
+        same = c[c.index("## Same hosts"):c.index("2. **Export, on the 4.x master, as the very last step")]
+        self.assertIn("the Wazuh indexer nodes and the Wazuh dashboard included, with each host key recorded, before you run the export", same)
+        b = guide("before-you-start")
+        req = b[b.index("## Requirements"):b.index("## The Wazuh 5.0.0 machines")]
+        self.assertIn("Before the export, the 4.x master must reach every other node of the deployment this way, the Wazuh "
+                      "indexer nodes and the Wazuh dashboard included, and root on the master must have recorded each node's host key", req)
+
+    def test_no_config_yml_with_server_nodes(self):
+        for f in glob.glob(os.path.join(_DOCS, "**", "*.md"), recursive=True):
+            for block in re.findall(r"```[a-z]*\n(.*?)```", open(f).read(), re.S):
+                if "nodes:" in block:
+                    self.assertNotRegex(block, r"(?m)^\s+server:\s*$", f)
+
+
+class TheBuildDoesNotClaimToRunTheTests(unittest.TestCase):
+    """The build manifest said "the build workflow runs the ruleset tool's own tests and this tool's tests before each
+    build", and the build and test pages said so too: the build workflow runs no tests (the pull request workflow runs
+    this tool's tests; QA runs the ruleset tool's own when the pin moves)."""
+
+    def test_the_manifest_and_the_pages(self):
+        r = json.load(open(os.path.join(SRC, "manifest", "builds.json")))["ruleset_tool"]
+        self.assertIn("the build workflow runs no tests", r["checked"])
+        self.assertIn("5_check_migration_tool.yaml", r["checked"])
+        self.assertIn(r["checked"].rsplit("(", 1)[1].rstrip(")"), r)        # the tests line it names is there
+        self.assertIn("585 run, OK", r["tests_1_0_1"])
+        texts = [json.dumps(r)] + [open(os.path.join(_DOCS, "dev", "migration", p)).read() for p in ("build.md", "run-tests.md")]
+        for t in texts:
+            self.assertNotRegex(" ".join(t.split()), r"(?i)build workflow runs (the|this|its|the same) [^.]*tests|tests before (each|every) build|"
+                                                     r"Runs the (ruleset tool's own|migration tool's unit) tests")

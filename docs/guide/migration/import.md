@@ -41,7 +41,21 @@ The "To do later" list keeps to what needs you. After a migration to new machine
 the old ones as the export left it (manager and Filebeat stopped and disabled, the data in place) until you remove it.
 When your agents reach the manager by a name the Wazuh 5.0.0 certificate does not carry, it says so before their
 upgrade. The settings to set up again take one line. A setting that Wazuh 5.0.0
-sets by itself, or new events no longer archived, asks nothing of you and is in the report only.
+sets by itself asks nothing of you and is in the report only. When Wazuh 4.x archived every event (`<logall>` or
+`<logall_json>`), one line says how to switch on the raw events of Wazuh 5.0.0, which take their place: the import does
+not switch them on, and Wazuh 5.0.0 keeps them a short time.
+
+When some of your rules did not give the same alerts as on Wazuh 4.x, the import loads them but leaves them off, and
+the "To do later" list says so on every import until you switch them on. Read
+`/root/wazuh-migrate/import/reports/ruleset-report.md`, then switch them on with one command, on the same machine:
+
+```
+sudo ./wazuh-migrate.sh import --rules-on
+```
+
+A rule that Wazuh 5.0.0 refuses (for example a condition with more than 128 `and`, `or` and `not`) is left out on its
+own, before it is loaded: the rest of your rules are loaded and checked as usual, and the "To do later" list names that
+rule and says why, to set it up by hand.
 
 ## What you see
 
@@ -52,16 +66,16 @@ Importing Wazuh 4.14.11 from wazuh-aio (exported 2026-11-30 10:23)
   Settings      done
   Your rules    done (2, switched on)
   Agents        done (3)
-   Your agents are registered: you can point them to Wazuh 5.0.0 now (migration guide, "Point your agents to Wazuh 5.0.0"). The old alerts and archives keep loading meanwhile.
+   Your agents are registered: you can point them to Wazuh 5.0.0 now (migration guide, "Pointing the Wazuh agents to Wazuh 5.0"). The old alerts and archives keep loading meanwhile.
   Dashboards    done (2)
   Old alerts    done (5)
   Archives      done (4)
 Import finished.
 Each Wazuh 4.x agent reloads once when it first connects, and can lose the events it kept during the stop.
 To do later:
-  1. Point your agents to Wazuh 5.0.0, then upgrade them: see "Point your agents" in report.md and the guide
-  2. Not carried, set up again if needed: 4 settings (report.md, item 1)
-  3. To watch this machine, install a Wazuh agent on it (guide "The manager's own machine (agent 000)")
+  1. Point your Wazuh agents to Wazuh 5.0, then upgrade them (guide "Pointing the Wazuh agents to Wazuh 5.0")
+  2. Set up again, if you need them: 4 settings that the migration doesn't carry (report.md, item 1)
+  3. Install a Wazuh agent on this host to monitor it (guide "Monitoring the Wazuh manager host")
 Details: /root/wazuh-migrate/import/report.md
 ```
 
@@ -205,7 +219,7 @@ manager)": it then connects as itself, with its own ID. There is nothing to do.
 
 Your agents still connect to the address they used for Wazuh 4.x. Either point that address (or its DNS name) to the
 Wazuh 5.0.0 machine, or change the manager address on the agents: see
-[Point your agents to Wazuh 5.0.0](upgrade-agents.md#point-your-agents-to-wazuh-500) for both ways, with the file and
+[Pointing the Wazuh agents to Wazuh 5.0](upgrade-agents.md#pointing-the-wazuh-agents-to-wazuh-50) for both ways, with the file and
 the restart on each system. Until they are upgraded, they keep working as Wazuh 4.x agents.
 
 Point them as soon as the screen says your agents are registered: you do not need to wait for the old alerts and
@@ -229,7 +243,7 @@ If your agents reach the manager by a name (for example `manager.example.com`), 
 [Agents that reach the manager by a name](upgrade-agents.md#agents-that-reach-the-manager-by-a-name) before you
 upgrade them.
 
-## What your rules do differently on Wazuh 5.0.0
+## Differences in rule behavior
 
 The ruleset migration tool converts your rules, decoders and lists so that they give what they gave on Wazuh 4.x: one
 finding per event, and no finding below the level the manager alerted from. A few differences remain. The import names
@@ -318,4 +332,4 @@ users you made on Wazuh 4.x keep their Wazuh 4.x passwords.
 ## Next steps
 
 - [Upgrade the agents](upgrade-agents.md), once they show as connected to Wazuh 5.0.0.
-- Do what the "To do later" list says. For agent 000, see [The manager's own machine (agent 000)](agent-000.md).
+- Do what the "To do later" list says. For agent 000, see [Monitoring the Wazuh manager host](agent-000.md).

@@ -13,6 +13,8 @@ Wazuh 5.0.0 side (import)
   decisions-section, ruleset-review, ruleset-answers-differ, ruleset-open, ruleset-merge, ruleset-hints, rmig-check,
   rmig-outcome                  the ruleset tool's questions and outcomes
   ruleset-set-aside             the rules Wazuh 5.0.0 refused at the apply
+  ruleset-limits, ruleset-refused-rule   one rule Wazuh 5.0.0 refuses is left out alone, before or at the apply
+  mask-commands                 the 4.x <command> values masked in the ruleset tool's verification files
 Clusters (B2)
   cluster-nodes 4|5 <out>       the managers of the cluster this master runs, from its Server API
   dash-probe <url>              exit 0 when a dashboard answers there
@@ -1342,6 +1344,7 @@ MIGRATED_WORDS = {"pending": "Converted for Wazuh 5.0.0, loaded and checked agai
                   # the default run asked nothing: the tool kept them off (some did not give the same alerts)
                   "off-tool": "Converted for Wazuh 5.0.0 and checked against your old alerts; not switched on, as the tool recommends: "
                               "some did not give the same alerts as on Wazuh 4.x."}
+RULES_ON_WORDS = "To switch them on, run: sudo %s import --rules-on"
 
 
 def activation_by_tool(flow):
@@ -1370,6 +1373,12 @@ def person_report(rwork, flow=None, activation=None):
     except OSError:
         return rep
     na = not_applicable_items(rwork)
+    try:
+        refused = [x for x in json.load(open(os.path.join(rwork, REFUSED_RULES))) if isinstance(x, dict)]
+    except (OSError, ValueError, TypeError):
+        refused = []
+    if refused and counts.get("migrate"):
+        counts["migrate"] = max(0, counts["migrate"] - len(refused))
     if counts.get("not_applicable"):
         counts["not_applicable"] = max(0, counts["not_applicable"] - len(not_applicable_items(rwork, stock_too=True)))
     lines = ["# Your rules on Wazuh 5.0.0", "",
@@ -1384,6 +1393,8 @@ def person_report(rwork, flow=None, activation=None):
         what = what % {"recipes": os.path.join(rwork, "out", "recipes")}
         if k == "migrate" and activation in MIGRATED_WORDS:
             what = MIGRATED_WORDS["off-tool" if activation == "off" and flow and activation_by_tool(flow) else activation]
+            if activation == "off":     # the one command, as it runs: no file, no flag of the ruleset tool, no password
+                what += " " + RULES_ON_WORDS % os.environ.get("WM_SELF_CMD", "./wazuh-migrate.sh") + "."
         if k == "decision":
             dr = _decision_rows(rwork, flow, counts[k])
             if dr:
@@ -1394,6 +1405,11 @@ def person_report(rwork, flow=None, activation=None):
             if named:
                 what = what.replace("Wazuh 5.0.0 cannot express them as rules:", "Wazuh 5.0.0 cannot express them as rules (%s):" % ", ".join(named[:20]))
         rows.append((name, counts[k], what))
+    if refused:
+        rows.append(("Left out, refused by Wazuh 5.0.0", len(refused), "Converted, but Wazuh 5.0.0 refuses them, so they are not "
+                     "loaded; the other rules that came with them are. Set them up by hand on Wazuh 5.0.0: "
+                     + "; ".join(refused_words(x) for x in refused[:20]) + (" and %d more" % (len(refused) - 20) if len(refused) > 20 else "")
+                     + "."))
     if rows:
         lines += ["| Your rules | How many | What it means |", "|---|---:|---|"] + ["| %s | %d | %s |" % r for r in rows] + [""]
     else:
@@ -1856,6 +1872,195 @@ def ruleset_set_aside(work, out):
     for k, v in res.items():
         print("WARNING: Wazuh 5.0.0 refused your rules of %s%s: they are not loaded. Its message: %s" % (
             k, " (%d rule(s): %s)" % (len(v["rules"]), ", ".join(v["rules"][:10])) if v["rules"] else "", v["message"] or "none"))
+    return 0
+
+
+# What the Security Analytics plugin of Wazuh 5.0.0 refuses in a Sigma rule before it parses its condition
+# (SigmaCondition.validateSize): longer than 4096 characters, parentheses nested deeper than 32 levels, or more than 128
+# logical operators (and, or, not, in any case, as whole words). One such rule made the ruleset tool set its whole
+# integration aside, so every rule that came with it stayed out.
+SIGMA_MAX_LENGTH, SIGMA_MAX_NESTING, SIGMA_MAX_OPERATORS = 4096, 32, 128
+_SIGMA_OPERATOR = re.compile(r"\b(and|or|not)\b", re.I)
+REFUSED_RULES = "ruleset-refused-rules.json"       # in the ruleset tool's work folder: the rules left out alone
+
+
+def sigma_refusal(condition):
+    """The reason, in plain words, Wazuh 5.0.0 refuses a rule with this condition (a string, or a list of them), or ""."""
+    for c in condition if isinstance(condition, list) else [condition]:
+        c = c if isinstance(c, str) else ""
+        if len(c) > SIGMA_MAX_LENGTH:
+            return "its condition is %d characters long, and Wazuh 5.0.0 accepts at most %d" % (len(c), SIGMA_MAX_LENGTH)
+        depth = deepest = 0
+        for ch in c:
+            if ch == "(":
+                depth += 1
+                deepest = max(deepest, depth)
+            elif ch == ")" and depth > 0:
+                depth -= 1
+        if deepest > SIGMA_MAX_NESTING:
+            return "its condition nests parentheses %d levels deep, and Wazuh 5.0.0 accepts at most %d" % (deepest, SIGMA_MAX_NESTING)
+        n = len(_SIGMA_OPERATOR.findall(c))
+        if n > SIGMA_MAX_OPERATORS:
+            return ("its condition has %d logical operators (and, or, not), and Wazuh 5.0.0 accepts at most %d"
+                    % (n, SIGMA_MAX_OPERATORS))
+    return ""
+
+
+def _rule_files(work):
+    for f in sorted(glob.glob(os.path.join(work, "out", "integrations", "*", "rules", "*.json"))):
+        try:
+            d = json.load(open(f))
+        except (OSError, ValueError):
+            continue
+        if isinstance(d, dict) and isinstance(d.get("resource"), dict):
+            yield f, d
+
+
+def take_out_rule(work, path, doc, why, when, message=""):
+    """One rule of the ruleset tool's build left out, alone: its file, its place in the detectors and in the rule table
+    (mapping.csv, mapping.json). The rest of its integration is loaded as built: the other rules' conditions read the tags
+    the decoders set, never this rule. Recorded in the work folder's REFUSED_RULES. Returns the record."""
+    lid = doc.get("local_id")
+    integ = os.path.basename(os.path.dirname(os.path.dirname(path)))
+    res = doc["resource"]
+    rec = {"id": str((doc.get("source") or {}).get("id") or ""), "title": str(((res.get("metadata") or {}).get("title")) or ""),
+           "integration": integ, "why": why, "when": when, "message": str(message or "")[:300]}
+    os.unlink(path)
+    for f in glob.glob(os.path.join(work, "out", "detectors", "*.json")):
+        try:
+            d = json.load(open(f))
+        except (OSError, ValueError):
+            continue
+        if isinstance(d, dict) and lid in (d.get("rules") or []):
+            d["rules"] = [x for x in d["rules"] if x != lid]
+            if d["rules"]:
+                durable_json(f, d)
+            else:
+                os.unlink(f)        # a detector with no rule is refused by Wazuh 5.0.0: none is made
+    import csv
+    m = os.path.join(work, "out", "mapping.csv")
+    if os.path.isfile(m):
+        with open(m, newline="") as h:
+            r = csv.DictReader(h)
+            fields, rows = r.fieldnames or [], [x for x in r if x.get("local_id") != lid]
+        fd, tmp = excl_tmp(m)       # never a fixed name: a link placed there is not followed
+        with os.fdopen(fd, "w", newline="") as h:
+            w = csv.DictWriter(h, fieldnames=fields, lineterminator="\n")
+            w.writeheader()
+            w.writerows(rows)
+        os.replace(tmp, m)
+    m = os.path.join(work, "out", "mapping.json")
+    if os.path.isfile(m):
+        try:
+            d = json.load(open(m))
+            key = "rows" if isinstance(d, dict) and "rows" in d else "rules" if isinstance(d, dict) else None
+            if key:
+                d[key] = [x for x in d[key] if not (isinstance(x, dict) and x.get("local_id") == lid)]
+            elif isinstance(d, list):
+                d = [x for x in d if not (isinstance(x, dict) and x.get("local_id") == lid)]
+            durable_json(m, d)
+        except (OSError, ValueError):
+            pass
+    p = os.path.join(work, REFUSED_RULES)
+    try:
+        allr = json.load(open(p))
+    except (OSError, ValueError):
+        allr = []
+    allr = [x for x in allr if isinstance(x, dict) and x.get("id") != rec["id"]] + [rec]
+    durable_json(p, allr)
+    return rec
+
+
+def refused_words(rec):
+    t = " (%s)" % rec["title"] if rec.get("title") else ""
+    return "rule %s%s of %s: %s" % (rec.get("id") or "?", t, rec.get("integration") or "?", rec.get("why") or "refused")
+
+
+def ruleset_limits(work):
+    """ruleset-limits WORKDIR: before the apply, every rule of the build whose condition Wazuh 5.0.0 refuses (sigma_refusal)
+    is left out alone (take_out_rule), one line each; the rest of its integration is loaded and checked as usual."""
+    n = 0
+    for f, d in list(_rule_files(work)):
+        why = sigma_refusal((d["resource"].get("detection") or {}).get("condition"))
+        if why:
+            rec = take_out_rule(work, f, d, why, "before")
+            n += 1
+            print("WARNING: left out before loading, %s. The other rules of %s are loaded as usual." % (refused_words(rec), rec["integration"]))
+    if not n:
+        print("ruleset-limits: every rule is within what Wazuh 5.0.0 accepts")
+    return 0
+
+
+_REFUSED_WRITE = re.compile(r"^(?:create|update) rule (.+?): (.*)$", re.S)
+
+
+def ruleset_refused_rule(work):
+    """ruleset-refused-rule WORKDIR: after an apply, an integration the ruleset tool set aside because Wazuh 5.0.0 refused
+    one of its rules (its message: "create rule <title>: <why>"): that rule is left out alone and the integration is
+    applied again. Exit 10 when a rule was taken out (apply again), 0 when none can be (whole integrations stay aside)."""
+    try:
+        aside = (json.load(open(os.path.join(work, "work", "state.json"))) or {}).get("set_aside") or {}
+    except (OSError, ValueError, AttributeError):
+        aside = {}
+    took = 0
+    for key, v in sorted(aside.items()):
+        m = _REFUSED_WRITE.match(str((v or {}).get("message") or "") if isinstance(v, dict) else "")
+        if not m:
+            continue
+        hit = [(f, d) for f, d in _rule_files(work) if os.path.basename(os.path.dirname(os.path.dirname(f))) == key
+               and ((d["resource"].get("metadata") or {}).get("title")) == m.group(1)]
+        if len(hit) != 1:
+            continue
+        rec = take_out_rule(work, hit[0][0], hit[0][1], "Wazuh 5.0.0 refused it: %s" % m.group(2).strip().rstrip("."), "apply",
+                            m.group(2))
+        took += 1
+        print("WARNING: left out, %s. The other rules of %s are loaded again." % (refused_words(rec), key))
+    return 10 if took else 0
+
+
+def ruleset_refused_copy(work, out):
+    """ruleset-refused-copy WORKDIR OUT: the rules left out alone (REFUSED_RULES), copied where the reports read them
+    (an empty list when none)."""
+    try:
+        r = [x for x in json.load(open(os.path.join(work, REFUSED_RULES))) if isinstance(x, dict)]
+    except (OSError, ValueError, TypeError):
+        r = []
+    durable_json(out, r)
+    return 0
+
+
+def mask_commands(bundle, *files):
+    """mask-commands BUNDLE FILE...: every 4.x <command> value the file carried (a <localfile> or command wodle command
+    line, which can hold a password; bundle_secrets.carried_values) replaced in these files, as written and as JSON writes
+    it. The ruleset tool's verification copies each 4.x sample alert's location, and the location of a command's output is
+    the command line itself. Missing files and folders are passed over."""
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import bundle_secrets
+    vals = [v for k, v in bundle_secrets.carried_values(bundle).items() if k.startswith("4.x <command>")]
+    import html
+    forms = []
+    for v in vals + [html.unescape(x) for x in vals]:      # ossec.conf holds "&amp;" where the alert holds "&"
+        for f in (v, json.dumps(v)[1:-1], json.dumps(v, ensure_ascii=False)[1:-1]):
+            if f and f not in forms:
+                forms.append(f)
+    forms.sort(key=len, reverse=True)
+    n = 0
+    for p in files:
+        try:
+            t = open(p, encoding="utf-8", errors="surrogateescape").read()
+        except OSError:
+            continue
+        u = t
+        for f in forms:
+            u = u.replace(f, "*** (a Wazuh 4.x <command>, masked)")
+        if u != t:
+            fd, tmp = excl_tmp(p)
+            os.fchmod(fd, os.stat(p).st_mode & 0o777)
+            with os.fdopen(fd, "w", encoding="utf-8", errors="surrogateescape") as h:
+                h.write(u)
+            os.replace(tmp, p)
+            n += 1
+    print("mask-commands: %d file(s) held a 4.x <command> value: masked" % n)
     return 0
 
 
@@ -2476,7 +2681,7 @@ if __name__ == "__main__":
     cmd, args = (sys.argv[1] if len(sys.argv) > 1 else ""), sys.argv[2:]
     fn = {"export-saved-objects": export_saved_objects,
           "import-saved-objects": import_saved_objects, "feed-status": feed_status, "feed-wait": feed_wait, "sync-seen": sync_seen, "group-versions": group_versions, "retention-4x": retention_4x, "source-version": source_version,
-          "decisions-section": decisions_section, "wpk-repo": wpk_repo, "wpk-guess": wpk_guess, "repo-norm": repo_norm_cmd, "task-manager-repo": task_manager_repo, "rmig-check": rmig_check, "ruleset-review": ruleset_review, "ruleset-answers-differ": ruleset_answers_differ, "ruleset-open": ruleset_open, "ruleset-merge": ruleset_merge, "ruleset-hints": ruleset_hints, "rmig-outcome": rmig_outcome, "ruleset-set-aside": ruleset_set_aside, "cluster-nodes": cluster_nodes, "dash-probe": dash_probe, "dash4-probe": dash4_probe, "login-check": login_check, "idx4-get": idx4_get, "agent-delete5": agent_delete5, "bundle-settle": bundle_settle, "hash-check": hash_check, "merged-sums": merged_sums, "index-pattern": index_pattern, "strip-stock-examples": stock_examples, "agents-state": agents_state, "ruleset-notes": cmd_ruleset_notes, "alert-levels": cmd_alert_levels, "alert-level-set": alert_level_set, "node-extract": node_extract, "conf-mask": conf_mask, }.get(cmd)
+          "decisions-section": decisions_section, "wpk-repo": wpk_repo, "wpk-guess": wpk_guess, "repo-norm": repo_norm_cmd, "task-manager-repo": task_manager_repo, "rmig-check": rmig_check, "ruleset-review": ruleset_review, "ruleset-answers-differ": ruleset_answers_differ, "ruleset-open": ruleset_open, "ruleset-merge": ruleset_merge, "ruleset-hints": ruleset_hints, "rmig-outcome": rmig_outcome, "ruleset-set-aside": ruleset_set_aside, "ruleset-limits": ruleset_limits, "ruleset-refused-rule": ruleset_refused_rule, "ruleset-refused-copy": ruleset_refused_copy, "mask-commands": mask_commands, "cluster-nodes": cluster_nodes, "dash-probe": dash_probe, "dash4-probe": dash4_probe, "login-check": login_check, "idx4-get": idx4_get, "agent-delete5": agent_delete5, "bundle-settle": bundle_settle, "hash-check": hash_check, "merged-sums": merged_sums, "index-pattern": index_pattern, "strip-stock-examples": stock_examples, "agents-state": agents_state, "ruleset-notes": cmd_ruleset_notes, "alert-levels": cmd_alert_levels, "alert-level-set": alert_level_set, "node-extract": node_extract, "conf-mask": conf_mask, }.get(cmd)
     if not fn:
         sys.exit(__doc__)
     sys.exit(fn(*args) or 0)

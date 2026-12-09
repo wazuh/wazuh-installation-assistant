@@ -12,9 +12,9 @@ shared `agent.conf` only takes `force_reconnect_interval` in `<client>`), so thi
 - **A new machine, keeping the address the agents use.** Move the DNS name, the Elastic IP, the NAT rule or the load
   balancer target to the new machine after the import. Nothing changes on the agents.
 - **A new machine with a new address.** Each agent's `ossec.conf` is changed and the agent restarted, by hand or with
-  your own tools. See [Point your agents to Wazuh 5.0.0](upgrade-agents.md#point-your-agents-to-wazuh-500).
+  your own tools. See [Pointing the Wazuh agents to Wazuh 5.0](upgrade-agents.md#pointing-the-wazuh-agents-to-wazuh-50).
 
-## What you need
+## Requirements
 
 The versions: any Wazuh 4.14.x on the Wazuh 4.x machine (tested on 4.14.0 to 4.14.11), and Wazuh 5.0.0 on the new one.
 The tool migrates to Wazuh 5.0.0 only. See [Supported versions](migration.md#supported-versions).
@@ -41,7 +41,10 @@ On the Wazuh 4.x machine:
 On a cluster, also:
 
 - On the master: ssh (OpenSSH 7.6 or later), and an SSH user and key that reach the other nodes (root, or a user who
-  can use sudo without a password).
+  can use sudo without a password). Before the export, the 4.x master must reach every other node of the deployment
+  this way, the Wazuh indexer nodes and the Wazuh dashboard included, and root on the master must have recorded each
+  node's host key (see [Distributed deployment, SSH](./clusterized.md#ssh)). Before the import, the same on the Wazuh
+  5.0.0 master for its workers and its Wazuh indexer nodes.
 - On the other nodes: bash and base64. On the Wazuh 5.0.0 workers, Python 3.8 or later (when there is none, the tool
   uses the one Wazuh 5.0.0 includes).
 
@@ -79,7 +82,7 @@ The tool carries what else it needs inside its one file:
 
 The Wazuh 5.0.0 agent installs only over a Wazuh 4.14.x agent. `--upgrade-agents` takes an older agent (4.10 or 4.12,
 for example) to 4.14 first when it finds the 4.14 package; otherwise upgrade it to 4.14 first (see
-[Upgrade an agent by hand](upgrade-agents-by-hand.md#before-you-start-the-agent-must-run-414)). `--upgrade-agents`
+[Upgrading a Wazuh agent manually](upgrade-agents-by-hand.md#before-you-start-the-agent-must-run-414)). `--upgrade-agents`
 upgrades Linux agents installed from `.deb` or `.rpm` packages, Windows agents, and macOS agents (Intel and Apple
 silicon). Agents on other systems are upgraded by hand. See
 [Which agents it upgrades](upgrade-agents.md#which-agents-it-upgrades).
@@ -97,8 +100,9 @@ each one you used in its "To do later" list, and says what to do:
   [What the import cannot carry](import.md#what-the-import-cannot-carry));
 - modules that ran on the manager, such as `aws-s3`, `docker-listener`, `osquery` or `command`: an agent runs them on
   Wazuh 5.0.0;
-- what the manager watched on its own machine (see [The manager's own machine (agent 000)](agent-000.md));
-- a copy of every new event: Wazuh 5.0.0 does not archive new events (the old archives are carried);
+- what the manager watched on its own machine (see [Monitoring the Wazuh manager host](agent-000.md));
+- a copy of every new event (`<logall>`, `<logall_json>`): Wazuh 5.0.0 keeps raw events instead, off by default and
+  kept a short time; the import does not switch them on, and its To do list says how (the old archives are carried);
 - each agent's own state (inventory, file integrity baselines, SCA results): the agents send it again;
 - the dashboard's Advanced settings (Dashboards Management > Advanced settings, such as the time zone `dateFormat:tz`
   or `discover:sampleSize`): the export and the import name the ones you changed, to set them again.
@@ -160,7 +164,7 @@ carries, for example:
 
 ```
 wazuh-migrate.sh b8c216b32bfbba37 (tool fingerprint)
-ruleset tool wazuh/intelligence-data tools/ruleset-migration 1.0.0 at commit e196b9abb40e3bd2ef5e23e91ae6926f2b99b903 (tag rmig-v1.0.0, the pinned version): embedded
+ruleset tool wazuh/intelligence-data tools/ruleset-migration 1.0.1 at commit 444827a1eda0f3fc8b6d5a655b8505633ad02bc8 (tag rmig-v1.0.1, the pinned version): embedded
 identity tool embedded: wazuh/wazuh tools/migration/wazuh-migrate-identity.py at f3da36e4fda342bab5949897fe1b7ef2eec1c58b (sha256 dff28a0fa5f58bf2)
 ```
 

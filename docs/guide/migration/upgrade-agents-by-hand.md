@@ -1,4 +1,4 @@
-# Upgrade an agent by hand
+# Upgrading a Wazuh agent manually
 
 You can upgrade an agent yourself, without the migration tool. This worked in a lab for a Linux agent (Red Hat 9,
 `.rpm` package), for a Windows agent (Windows Server 2022), in about two minutes each, and for Ubuntu agents (`.deb`

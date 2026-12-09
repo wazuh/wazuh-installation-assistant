@@ -7,8 +7,8 @@ The Wazuh 4.14.x to Wazuh 5.0.0 migration tool lives in `migration/`:
   versions it was checked with, and pins the identity tool.
 - `migration/tests/`: the unit tests and their runner.
 
-The user guide is [Migration from 4.x](../../guide/migration/migration.md). Its options are in
-[Migration tool command line options](../../ref/migration/command-line-options.md).
+The user guide is [Migration guide](../../guide/migration/migration.md). Its options are in
+[Migration tool reference](../../ref/migration/command-line-options.md).
 
 For development:
 

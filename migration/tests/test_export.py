@@ -519,13 +519,13 @@ class ExportAndImportInATerminal(_Lab_2):
         # right after the agents, that they can be pointed now (the old alerts and archives load meanwhile)
         self.assertEqual(lines[2:10], ["  Users         done", "  Settings      done", "  Your rules    done (2, switched on)",
                                        "  Agents        done (3)", "   Your agents are registered: you can point them to Wazuh 5.0.0 now "
-                                       "(migration guide, \"Point your agents to Wazuh 5.0.0\"). The old alerts and archives keep "
+                                       "(migration guide, \"Pointing the Wazuh agents to Wazuh 5.0\"). The old alerts and archives keep "
                                        "loading meanwhile.", "  Dashboards    done (2)", "  Old alerts    done (5)", "  Archives      done (4)"])
         self.assertEqual(lines[10:13], ["Import finished.", "Each Wazuh 4.x agent reloads once when it first connects, and can lose "
                                         "the events it kept during the stop.", "To do later:"])
         # J1: pointing the agents first, the settings to set up again in one line with their count (report.md has them whole)
-        self.assertEqual(lines[13], "  1. Point your agents to Wazuh 5.0.0, then upgrade them: see \"Point your agents\" in report.md and the guide")
-        self.assertEqual(lines[14], "  2. Not carried, set up again if needed: 4 settings (report.md, item 1)")
+        self.assertEqual(lines[13], "  1. Point your Wazuh agents to Wazuh 5.0, then upgrade them (guide \"Pointing the Wazuh agents to Wazuh 5.0\")")
+        self.assertEqual(lines[14], "  2. Set up again, if you need them: 4 settings that the migration doesn't carry (report.md, item 1)")
         rep = open(re.search(r"Details: (\S+)", im).group(1)).read()
         self.assertRegex(rep, r"\n1\. Email alerts, the integration \(custom-acme-webhook\), syslog output and active response "
                               r"were not migrated: set them up again in Wazuh 5\.0\.0 if you need them\.\n")
@@ -644,7 +644,7 @@ class TheSpaceCheckCountsThePrimariesOnce(_ScreensLab):
         self.assertIn("without their replicas, plus 200 MB", g)
         # J1: --help lists the options only; the variables are in the command line reference, which --help names
         h = subprocess.run(["bash", os.path.join(SRC, "migrate.sh"), "--help"], stdout=subprocess.PIPE, universal_newlines=True).stdout
-        self.assertIn('the names: guide, "Command line options"', h)
+        self.assertIn('guide, "Migration tool reference" > "Environment variables"', h)
         self.assertIn("`WAZUH_MIGRATE_HOME=DIR`", open(os.path.join(DOCS, "ref", "migration", "command-line-options.md")).read())
 
 
@@ -918,7 +918,7 @@ class DeploymentsTheToolDoesNotCover(_Lab_2):
     it. On a Docker host (no wazuh-manager package) and inside a container, the refusal names the guide's page
     "Deployment types", which links the Docker and Kubernetes migration guides."""
 
-    POINTER = 'Wazuh in Docker or Kubernetes is not migrated with this tool: see the migration guide, "Deployment types"'
+    POINTER = 'Wazuh in Docker or Kubernetes is not migrated with this tool: see the migration guide, "Migrating Docker and Kubernetes deployments"'
 
     def marker(self, root, rel):
         p = os.path.join(root, rel)
@@ -1126,7 +1126,7 @@ class APythonBelow38IsRefusedFirst(_Lab_2):
     def test_export_and_import_say_it_in_one_line(self):
         line = ("Not started: the tool needs Python 3.8 or later, and the python3 of this machine is 3.6 (wazuh-migrate.sh "
                 "also looks for python3.8 to python3.13 and for the Wazuh manager's own Python, and found none it can use). "
-                "Install a Python 3.8 or later package of this system (migration guide, \"Before you start\"), then run the "
+                "Install a Python 3.8 or later package of this system (migration guide, \"Requirements\"), then run the "
                 "same command again. Nothing was changed.")
         for root, run in ((self.lab.v4root, lambda: self.lab.export("--passphrase-file", self.pf, PATH=self.old_path())),
                           (self.lab.v5root, lambda: self.lab.import_(os.path.join(self.lab.tmp, "none.gpg"), "--passphrase-file",

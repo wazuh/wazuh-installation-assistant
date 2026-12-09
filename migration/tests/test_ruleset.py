@@ -2,6 +2,7 @@
 before the agents, the stock lists and examples, and the ruleset report."""
 from unittest import mock
 import fakehost
+import glob
 import gzip
 import helpers
 import io
@@ -520,7 +521,7 @@ class TheToDoNamesTheRulesToSetUpByHand(_ScreensLab):
         line = ("1 of your rules cannot be written as Wazuh 5.0.0 rules (rule 100203): set it up by hand with the written "
                 "steps in %s." % self.home5("reports", "recipes"))
         self.assertIn(line, open(self.home5("report.md")).read())
-        self.assertRegex(out, r"(?m)^  \d\. 1 rule to set up by hand, with written steps \(report\.md, item \d\)$")   # J1: short
+        self.assertRegex(out, r"(?m)^  \d\. Set up 1 rule by hand\. The report has the steps \(report\.md, item \d\)$")   # J1: short
 
     def test_a_decoder_set_up_by_hand_says_its_events_are_not_stored(self):
         """QA: the events of a source whose decoder became written steps were stored nowhere on Wazuh 5.0.0, and the To do
@@ -532,7 +533,7 @@ class TheToDoNamesTheRulesToSetUpByHand(_ScreensLab):
                 "the written steps in %s. Wazuh 5.0.0 does not store the events of the source your decoder migtest read until "
                 "it is set up again." % self.home5("reports", "recipes"))
         self.assertIn(line, open(self.home5("report.md")).read())
-        self.assertRegex(out, r"(?m)^  \d\. 1 rule and 1 decoder to set up by hand; the decoder's events are lost until then "
+        self.assertRegex(out, r"(?m)^  \d\. Set up 1 rule and 1 decoder by hand; the decoder's events are lost until then "
                               r"\(report\.md, item \d\)$")                                  # J1: the short screen
         R = helpers.load(os.path.join(SRC, "report.py"), "b25_report_recipes", extra_path=SRC)
         self.assertEqual(R.decoders_unread(["rule 1", "decoder a", "decoder b"]),
@@ -665,9 +666,9 @@ _COMMIT = "0123abcd" * 5
 
 
 class RulesLeftOffKeepTheirRulesetTool(unittest.TestCase):
-    """With the file's own ruleset tool (removed when the run ends), rules loaded but not switched on name a copy kept
-    beside the import's work for activating them later; both reports name the tool fingerprint and the ruleset tool
-    commit."""
+    """With the file's own ruleset tool (removed when the run ends), rules loaded but not switched on are switched on
+    later with the tool's own command (import --rules-on; a copy of the ruleset tool was kept for that before); both
+    reports name the tool fingerprint and the ruleset tool commit."""
 
     def test_the_copy_and_the_tools_line(self):
         import fakehost
@@ -692,10 +693,11 @@ class RulesLeftOffKeepTheirRulesetTool(unittest.TestCase):
         rc, out = lab.import_(f, "--passphrase-file", pf, **own)
         self.assertEqual(rc, 0, out)
         self.assertIn("Your rules: loaded but not active (as you chose)", out)
-        kept = os.path.join(home, "import", "ruleset-tool")
-        self.assertTrue(os.path.isfile(os.path.join(kept, "rmig", "__main__.py")))
+        # RC3: no copy of the ruleset tool is kept to switch them on by hand: the tool's own command does it
+        self.assertFalse(os.path.exists(os.path.join(home, "import", "ruleset-tool")))
         logs = "".join(open(os.path.join(r, x), errors="replace").read() for r, _, fs in os.walk(home) for x in fs if x.endswith(".log"))
-        self.assertIn("to activate them later: cd %s && python3 -m rmig activate" % kept, logs)
+        self.assertIn("to switch them on later: sudo %s import --rules-on" % os.path.join(SRC, "migrate.sh"), logs)
+        self.assertNotIn("python3 -m rmig activate", logs)
         rep = open(os.path.join(home, "import", "report.md")).read()
         self.assertRegex(rep, r"Tools: wazuh-migrate [0-9a-f]{16}, with the ruleset tool \(version unknown\) at commit %s, not the "
                               r"pinned version\." % _COMMIT)
@@ -783,8 +785,8 @@ class WhatTheRulesDoDifferentlyIsSaid(_ScreensLab):
         self.assertIn("1 rule(s) gave the same alerts as on 4.x, 1 gave them plus a finding of another of your rules for the "
                       "same events (a related rule the ruleset tool could not leave out: see the ruleset report), 0 did not", rep)
         self.assertRegex(out, r"(?m)^  Your rules +done \(2, switched on\)$")
-        self.assertIn("Some events give a finding of two of your rules where Wazuh 4.x gave one alert (report.md, item ", out)
-        self.assertIn("Some fields of your decoders are not kept on Wazuh 5.0.0 (report.md, item ", out)   # J1: short lines
+        self.assertIn("Some events give a finding of two of your rules where Wazuh 4.14 gave one alert (report.md, item ", out)
+        self.assertIn("Some fields of your decoders are not kept on Wazuh 5.0 (report.md, item ", out)   # J1: short lines
         self.assertIn("Some events give a finding of two of your rules where Wazuh 4.x gave one alert: the events of rule 100101 "
                       "also give a finding of rule 100100. Each migrated rule leaves out the events of its child rules and of "
                       "the rules Wazuh 4.x tried before it", rep)
@@ -792,7 +794,7 @@ class WhatTheRulesDoDifferentlyIsSaid(_ScreensLab):
         self.assertIn("Some fields of your decoders are not kept on Wazuh 5.0.0 (decoder uxapp: uxaction, uxresult)", rep)
         self.assertIn("finding titles leave them out", rep)
         self.assertNotIn("<field>", out + rep)
-        self.assertIn("--only ruleset (migration guide, \"Fields of your decoders that are not kept\")", rep)
+        self.assertIn("--only ruleset (migration guide, \"Differences in rule behavior\")", rep)
         plain = open(self.home5("reports", "ruleset-report.md")).read()
         self.assertIn("## Rules that can give a finding together", plain)
         self.assertNotIn("Parent rules give findings", plain)
@@ -1176,3 +1178,207 @@ class TheRulesToSetUpByHandAreCountedAsListed(unittest.TestCase):
         self.assertEqual(cases.REPORT.recipe_todo(rv, cases.REPORT.own_rule_items(dec, ""), ""),
                          ["1 of your rules cannot be written as Wazuh 5.0.0 rules (rule 100300 named above): set it up by hand with "
                           "the written steps in reports/recipes."])
+
+
+class CommandLinesStayOutOfTheWorkFiles(_ScreensLab):
+    """RC3: the import ended "Problem: a copy of a secret was found": the 4.x <command> values (a <localfile> command and a
+    command wodle, which can hold a password) were in clear in work files. The ruleset tool's verification keeps each 4.x
+    sample alert's location, and the location of a command's output is the command line. They are masked there."""
+
+    CMD1 = "curl -s -u monitor:rc3-localfile-password https://192.0.2.80/status?a=1&b=2"
+    CMD2 = "/usr/local/bin/backup.sh --token rc3wodletokenvalue"
+
+    def test_no_work_file_holds_a_command_line(self):
+        x = lambda s: s.replace("&", "&amp;")
+        m = os.path.join(self.lab.v4root, "var/ossec/etc/ossec.conf")
+        open(m, "a").write("\n<ossec_config>\n  <localfile>\n    <log_format>full_command</log_format>\n    <command>%s</command>\n"
+                           "    <frequency>120</frequency>\n  </localfile>\n  <wodle name=\"command\">\n    <disabled>no</disabled>\n"
+                           "    <tag>backup</tag>\n    <command>%s</command>\n    <interval>1d</interval>\n  </wodle>\n</ossec_config>\n"
+                           % (x(self.CMD1), x(self.CMD2)))
+        al = os.path.join(self.lab.v4root, "var/ossec/logs/alerts/alerts.json")
+        with open(al, "a") as h:
+            for c in (self.CMD1, self.CMD2):
+                h.write(json.dumps({"rule": {"id": "100100"}, "location": c, "full_log": "ok 200"}) + "\n")
+        f, _ = self.export()
+        rc, out = self.lab.import_(f, "--passphrase-file", self.pf, NX_PROMPT="", NX_QUIET="0")
+        self.assertEqual(rc, 0, out)
+        self.assertNotIn("a copy of a secret was found", out)
+        hits = []
+        for r, _, fs in os.walk(self.lab.v5root):
+            for n in fs:
+                p = os.path.join(r, n)
+                try:
+                    t = open(p, "rb").read()
+                except OSError:
+                    continue
+                hits += ["%s in %s" % (v, p) for v in ("rc3-localfile-password", "rc3wodletokenvalue") if v.encode() in t]
+        self.assertEqual(hits, [])
+        v = open(os.path.join(self.home5("work", "ruleset-migration"), "verification.json")).read()
+        self.assertIn("a Wazuh 4.x <command>, masked", v)
+
+
+class OneRefusedRuleIsLeftOutAlone(_ScreensLab):
+    """RC3: Wazuh 5.0.0 refused the rule converted from 4.x rule 100301 ("Sigma condition has 168 logical operators, more
+    than the 128 allowed"), and the ruleset tool set its whole integration aside: every rule that came with it stayed out.
+    A rule over Wazuh 5.0.0's limits is left out alone before the apply; one it refuses at the apply is left out alone and
+    the apply runs again. The screen, report.md, To do and ruleset-report.md name the rule and say why."""
+
+    def run_(self, **env):
+        f, _ = self.export()
+        e = dict(FAKE_RMIG_REPRODUCED="1", FAKE_RMIG_NO_SAMPLE="1", NX_PROMPT="", NX_QUIET="0")
+        e.update(env)
+        rc, out = self.lab.import_(f, "--passphrase-file", self.pf, **e)
+        self.assertEqual(rc, 0, out)
+        return out, open(self.home5("report.md")).read(), open(self.home5("reports", "ruleset-report.md")).read()
+
+    def loaded(self):
+        st = json.load(open(os.path.join(self.home5("work", "ruleset-migration"), "work", "state.json")))
+        return sorted(st["resources"]), st.get("set_aside") or {}
+
+    def test_a_rule_over_the_limit_is_left_out_before_loading(self):
+        out, rep, rr = self.run_(FAKE_RMIG_BIG="100101")
+        self.assertEqual(self.loaded(), (["rule-100100"], {}))
+        self.assertIn("rule 100101 left out, which Wazuh 5.0.0 refuses: its condition has 168 logical operators (and, or, not), "
+                      "and Wazuh 5.0.0 accepts at most 128 (see To do later)", out)
+        self.assertNotIn("which Wazuh 5.0.0 refused (see To do later)", out)     # not the whole integration
+        self.assertIn("Set up by hand on Wazuh 5.0.0 your rule 100101 (local rule 100101), of wazuh4-local: Wazuh 5.0.0 refuses "
+                      "it, because its condition has 168 logical operators (and, or, not), and Wazuh 5.0.0 accepts at most 128. "
+                      "It is not loaded; the other rules that came with it are.", rep)
+        short = "".join(open(x).read() for x in glob.glob(self.home5("state", "*", "todo-short.txt")))
+        self.assertRegex(short, r"(?m)^Set up rule 100101 by hand: Wazuh 5\.0 refuses it \(report\.md, item \d+\)$")
+        self.assertIn("| Left out, refused by Wazuh 5.0.0 | 1 |", rr)
+        self.assertIn("rule 100101 (local rule 100101) of wazuh4-local: its condition has 168 logical operators", rr)
+
+    def test_a_rule_refused_at_the_apply_is_left_out_and_the_rest_loaded(self):
+        out, rep, rr = self.run_(FAKE_RMIG_APPLY_REFUSE="100100")
+        self.assertEqual(self.loaded(), (["rule-100101"], {}))
+        self.assertIn("rule 100100 left out, which Wazuh 5.0.0 refuses: Wazuh 5.0.0 refused it: Sigma condition has 168 logical "
+                      "operators, more than the 128 allowed (see To do later)", out)
+        self.assertIn("Set up by hand on Wazuh 5.0.0 your rule 100100 (local rule 100100), of wazuh4-local: Wazuh 5.0.0 refuses "
+                      "it, because Wazuh 5.0.0 said: Sigma condition has 168 logical operators, more than the 128 allowed.", rep)
+        self.assertNotIn("Wazuh 5.0.0 refused 2 of your rules", rep)
+
+    def test_nothing_is_left_out_when_every_rule_is_within_the_limits(self):
+        """guard"""
+        out, rep, rr = self.run_(FAKE_RMIG_BIG="none")
+        self.assertEqual(self.loaded(), (["rule-100100", "rule-100101"], {}))
+        self.assertNotIn("left out, which Wazuh 5.0.0 refuses", out)
+        self.assertNotIn("Left out, refused", rr)
+
+
+class TheLimitsAreThoseOfWazuh5(unittest.TestCase):
+    """The limits Wazuh 5.0.0's Security Analytics plugin checks a rule's condition against (SigmaCondition.validateSize),
+    and a real build of the ruleset tool with one rule over them: that rule alone is taken out, and the build stays one the
+    ruleset tool reads (every detector names rules it has, the rule table matches)."""
+
+    def test_the_counts(self):
+        f = MH.sigma_refusal
+        self.assertEqual(f(" and ".join(["a"] * 129)), "")                          # 128 operators
+        self.assertIn("129 logical operators", f(" and ".join(["a"] * 130)))
+        self.assertIn("129 logical operators", f(["x", " OR ".join(["a"] * 130)]))  # any case, a list of conditions
+        self.assertEqual(f("android or notation"), "")                              # whole words only
+        self.assertIn("33 levels deep", f("(" * 33 + "a" + ")" * 33))
+        self.assertEqual(f("(" * 32 + "a" + ")" * 32), "")
+        self.assertIn("4097 characters long", f("a" * 4097))
+        self.assertEqual(f("a" * 4096), "")
+
+    @helpers.needs(RMIG, STOCK_2)
+    def test_a_real_build(self):
+        t = tempfile.mkdtemp(prefix="limits-")
+        self.addCleanup(shutil.rmtree, t, ignore_errors=True)
+        src = os.path.join(t, "etc")
+        os.makedirs(os.path.join(src, "rules"))
+        os.makedirs(os.path.join(src, "decoders"))
+        rules = ['<rule id="100300" level="3"><decoded_as>json</decoded_as><field name="svc">migsvc</field>'
+                 '<description>migsvc event</description></rule>']
+        rules += ['<rule id="%d" level="5"><if_sid>100300</if_sid><field name="tier">t%d</field><description>migsvc tier %d'
+                  '</description></rule>' % (100302 + k, k, k) for k in range(85)]
+        open(os.path.join(src, "rules", "local_rules.xml"), "w").write('<group name="migsvc,">\n%s\n</group>\n' % "\n".join(rules))
+        w = os.path.join(t, "w")
+        p = subprocess.run([sys.executable, "-m", "rmig", "migrate", "--source", src, "--stock-dir", STOCK_2, "--workdir", w, "--findings", "all"],
+                           cwd=RMIG, capture_output=True, text=True, timeout=300)
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        over = [f for f in glob.glob(os.path.join(w, "out", "integrations", "*", "rules", "*.json"))
+                if MH.sigma_refusal(json.load(open(f))["resource"]["detection"]["condition"])]
+        self.assertTrue(over, "no rule of this build is over Wazuh 5.0.0's limits")
+        total = len(glob.glob(os.path.join(w, "out", "integrations", "*", "rules", "*.json")))
+        o = subprocess.run([sys.executable, os.path.join(SRC, "mig_helper.py"), "ruleset-limits", w], capture_output=True, text=True)
+        self.assertEqual(o.returncode, 0, o.stderr)
+        self.assertEqual(o.stdout.count("WARNING: left out before loading, rule "), len(over))
+        left = glob.glob(os.path.join(w, "out", "integrations", "*", "rules", "*.json"))
+        self.assertEqual(len(left), total - len(over))
+        self.assertEqual(len(json.load(open(os.path.join(w, "ruleset-refused-rules.json")))), len(over))
+        chk = subprocess.run([sys.executable, "-c", "import sys, json\nfrom rmig.api.outdir import Out\no = Out(sys.argv[1])\n"
+                              "ids = {r.local_id for i in o.integrations for r in i.rules}\n"
+                              "assert all(l in ids for d in o.detectors for l in d['rules'])\n"
+                              "f, rows = o.mapping_rows(); assert {r['local_id'] for r in rows} == ids, 'mapping'\nprint(len(ids))",
+                              os.path.join(w, "out")], cwd=RMIG, capture_output=True, text=True)
+        self.assertEqual(chk.returncode, 0, chk.stdout + chk.stderr)
+        self.assertEqual(int(chk.stdout.strip()), total - len(over))
+
+
+class RulesLeftOffAreSwitchedOnWithOneCommand(_ScreensLab):
+    """RC3: rules left off (some did not give the same alerts as on Wazuh 4.x) were to be switched on with the ruleset tool's
+    own command, its flags and the indexer password typed by hand; the guide's way (answer "activate", import again with
+    --only ruleset) did nothing, as the ruleset was unchanged. A second import dropped "Your rules are loaded but not
+    switched on" although they still were. One command, through wazuh-migrate.sh: sudo wazuh-migrate.sh import --rules-on.
+    It is in the To do line and in ruleset-report.md, and the line stays while they are off."""
+
+    OFF = dict(FAKE_RMIG_REPRODUCED="1", FAKE_RMIG_NOT_REPRODUCED="1", FAKE_RMIG_NO_SAMPLE="0", NX_PROMPT="", NX_QUIET="0")
+
+    def custom(self):
+        return json.load(open(os.path.join(self.lab.rmig, "server.json"))).get("custom") or {}
+
+    def short(self):
+        return "".join(open(x).read() for x in glob.glob(self.home5("state", "*", "todo-short.txt")))
+
+    def test_the_printed_command_switches_them_on(self):
+        f, _ = self.export()
+        rc, out = self.lab.import_(f, "--passphrase-file", self.pf, **self.OFF)
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(self.custom(), {})
+        cmd = "sudo %s import --rules-on" % os.path.join(SRC, "migrate.sh")
+        rep = open(self.home5("report.md")).read()
+        self.assertIn("Switch your rules on: they are loaded but off, because some did not give the same alerts as on Wazuh 4.x. "
+                      "Read %s first, then run: %s" % (self.home5("reports", "ruleset-report.md"), cmd), rep)
+        self.assertRegex(self.short(), r"(?m)^Switch your rules on when ready: %s \(report\.md, item \d+\)$" % re.escape(cmd))
+        self.assertIn("To switch them on, run: %s." % cmd, open(self.home5("reports", "ruleset-report.md")).read())
+        self.assertNotIn("python3 -m rmig", out + rep)
+        # the second import of the same file: the rules are unchanged and still off, and it says so
+        rc, out = self.lab.import_(f, "--passphrase-file", self.pf, **self.OFF)
+        self.assertEqual(rc, 0, out)
+        self.assertIn("Switch your rules on: they are loaded but off", open(self.home5("report.md")).read())
+        self.assertIn("Switch your rules on when ready: ", self.short())
+        # the command as printed: no file, no flag of the ruleset tool, no password typed
+        argv = cmd.split()[1:]
+        self.assertEqual(argv[1:], ["import", "--rules-on"])
+        rc, out = self.lab.run(self.lab.v5root, *argv[1:], NX_PROMPT="")
+        self.assertEqual(rc, 0, out)
+        self.assertIn("Your rules are switched on.", out)
+        self.assertTrue(self.custom())
+        self.assertFalse(os.path.exists(self.home5("ruleset.off")))
+        self.assertIn("Converted for Wazuh 5.0.0, checked against your old alerts and switched on.",
+                      open(self.home5("reports", "ruleset-report.md")).read())
+        # and the next import no longer asks for it
+        rc, out = self.lab.import_(f, "--passphrase-file", self.pf, **self.OFF)
+        self.assertEqual(rc, 0, out)
+        self.assertNotIn("Switch your rules on", open(self.home5("report.md")).read())
+
+    def test_the_answer_activate_and_the_same_import_switch_them_on(self):
+        """The guide's way: "activate" in decisions.json, then the import again (--only ruleset)."""
+        f, _ = self.export()
+        rc, out = self.lab.import_(f, "--passphrase-file", self.pf, **self.OFF)
+        self.assertEqual(rc, 0, out)
+        dec = self.home5("decisions.json")
+        d = json.load(open(dec))
+        [e for e in d["ruleset-activate"] if e.get("id") == "activate"][-1]["action"] = "activate"
+        json.dump(d, open(dec, "w"))
+        rc, out = self.lab.import_(f, "--passphrase-file", self.pf, "--only", "ruleset", **self.OFF)
+        self.assertEqual(rc, 0, out)
+        self.assertTrue(self.custom(), out)
+        self.assertNotIn("Switch your rules on", open(self.home5("report.md")).read())
+
+    def test_with_nothing_loaded_it_says_what_to_do(self):
+        rc, out = self.lab.run(self.lab.v5root, "import", "--rules-on", NX_PROMPT="")
+        self.assertEqual(rc, 2, out)
+        self.assertIn("no rules of yours are loaded on this machine, so there is nothing to switch on", out)

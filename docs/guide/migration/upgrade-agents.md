@@ -1,9 +1,9 @@
 # Upgrade the agents
 
 After the import, your agents connect to Wazuh 5.0.0 as Wazuh 4.x agents. This step upgrades them to Wazuh 5.0.0. You can
-also upgrade an agent yourself, without the tool: see [Upgrade an agent by hand](upgrade-agents-by-hand.md).
+also upgrade an agent yourself, without the tool: see [Upgrading a Wazuh agent manually](upgrade-agents-by-hand.md).
 
-## Point your agents to Wazuh 5.0.0
+## Pointing the Wazuh agents to Wazuh 5.0
 
 After the import, your agents still send to the address they used for Wazuh 4.x. Wazuh 4.x cannot change an agent's
 manager address from the manager (the shared `agent.conf` only takes `force_reconnect_interval` in `<client>`), so this
@@ -60,7 +60,7 @@ Agents that reach Wazuh 5.0.0 at the same address as on 4.x need nothing more, w
 carries that address. An agent whose manager address you changed (by name or IP address) needs `--agents-moved` with
 its ID: the tool cannot see the change, so only the agents you name are asked (see
 [Agents that reach the manager by a name](#agents-that-reach-the-manager-by-a-name) and
-[The address your agents dial is not in the certificate](#the-address-your-agents-dial-is-not-in-the-certificate)).
+[Adding an address to the Wazuh manager certificate](#adding-an-address-to-the-wazuh-manager-certificate)).
 
 On a cluster, run it on the Wazuh 5.0.0 master. It upgrades the agents of every manager.
 
@@ -180,7 +180,7 @@ The way that works on an installed Wazuh 5.0.0:
    asked.
 
 The other ways: put the name in the certificate when you install Wazuh 5.0.0 (`-as|--agent-san`), or add it later (see
-[The address your agents dial is not in the certificate](#the-address-your-agents-dial-is-not-in-the-certificate)).
+[Adding an address to the Wazuh manager certificate](#adding-an-address-to-the-wazuh-manager-certificate)).
 
 On a cluster, the name must also lead the tool to the node the agent reaches. Most often the tool knows it from the
 import (the Wazuh 5.0.0 node that took the agent's Wazuh 4.x manager). When it does not, and the Wazuh 5.0.0 master
@@ -200,16 +200,16 @@ line gives both ways, each with its command: change the agent's manager address,
 which changes nothing on the agent. For example:
 
 ```
-003 (acme-w-01) uses the name mgr2.acme.lab: change its manager address to 192.0.2.51, then run: sudo ./wazuh-migrate.sh import --upgrade-agents --agents-moved 003; or, with nothing to change on the agent, add mgr2.acme.lab to the Wazuh 5.0.0 certificate (migration guide, "The address your agents dial is not in the certificate"), then run: sudo ./wazuh-migrate.sh import --upgrade-agents
+003 (acme-w-01) uses the name mgr2.acme.lab: change its manager address to 192.0.2.51, then run: sudo ./wazuh-migrate.sh import --upgrade-agents --agents-moved 003; or, with nothing to change on the agent, add mgr2.acme.lab to the Wazuh 5.0.0 certificate (migration guide, "Adding an address to the Wazuh manager certificate"), then run: sudo ./wazuh-migrate.sh import --upgrade-agents
 ```
 
 After those lines, one line says that you can also upgrade them by hand later (see
-[Upgrade an agent by hand](upgrade-agents-by-hand.md)).
+[Upgrading a Wazuh agent manually](upgrade-agents-by-hand.md)).
 
 A later export, taken after the agents moved, knows no address for them. The import keeps the ones the earlier file
 had.
 
-## The address your agents dial is not in the certificate
+## Adding an address to the Wazuh manager certificate
 
 An agent upgraded to Wazuh 5.0.0 checks that the address it uses for the manager is in the manager's certificate. If it
 is not, the Linux installer stops and the agent stays on Wazuh 4.x, and a Windows agent installs Wazuh 5.0.0 and then
@@ -220,7 +220,7 @@ So `--upgrade-agents` never upgrades such an agent on a guess. It names it, on t
 list, for example:
 
 ```
-002 (acme-win-01): on Wazuh 4.x it reached the manager at 203.0.113.40, which the Wazuh 5.0.0 certificate does not carry, so its upgrade would fail while it dials that address (a Windows agent would upgrade and then not connect): change its manager address to 10.0.0.5 (if you have not already), then run: sudo ./wazuh-migrate.sh import --upgrade-agents --agents-moved 002; only if 203.0.113.40 now leads to this Wazuh 5.0.0 deployment (an address moved here, such as an Elastic IP), add it to the certificate instead (migration guide, "The address your agents dial is not in the certificate"), then run: sudo ./wazuh-migrate.sh import --upgrade-agents
+002 (acme-win-01): on Wazuh 4.x it reached the manager at 203.0.113.40, which the Wazuh 5.0.0 certificate does not carry, so its upgrade would fail while it dials that address (a Windows agent would upgrade and then not connect): change its manager address to 10.0.0.5 (if you have not already), then run: sudo ./wazuh-migrate.sh import --upgrade-agents --agents-moved 002; only if 203.0.113.40 now leads to this Wazuh 5.0.0 deployment (an address moved here, such as an Elastic IP), add it to the certificate instead (migration guide, "Adding an address to the Wazuh manager certificate"), then run: sudo ./wazuh-migrate.sh import --upgrade-agents
 ```
 
 First choice: change the agent's manager address to the one the line gives, then name the agent with `--agents-moved`

@@ -1,4 +1,4 @@
-# The manager's own machine (agent 000)
+# Monitoring the Wazuh manager host
 
 On Wazuh 4.x, the manager also watched the machine it ran on, as agent 000: file integrity (syscheck), log collection
 (localfile), rootcheck and SCA. The Wazuh 5.0.0 manager does not: its configuration has none of these.

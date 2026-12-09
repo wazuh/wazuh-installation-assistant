@@ -1,4 +1,4 @@
-# Migration from 4.x
+# Migration guide
 
 A Wazuh 4.x deployment cannot be upgraded in place to Wazuh 5.0.0. The Wazuh manager 5.0.0 is a new installation, with other
 paths (`/var/wazuh-manager` and `/etc/wazuh-manager` instead of `/var/ossec`), a new configuration format and a new agent
@@ -26,19 +26,19 @@ After the import, a third command upgrades your agents to Wazuh 5.0.0. The tool 
 
 The steps, in order:
 
-- [All in one](./all-in-one.md) and [Clusterized](./clusterized.md): the whole migration, step by step, for each kind
+- [All in one](./all-in-one.md) and [Distributed deployment](./clusterized.md): the whole migration, step by step, for each kind
   of deployment.
 - [Deployment types](./deployments.md): which deployments the tool covers, and what differs for each one.
 - [Before you start](./before-you-start.md): what you need, and how to get and check the tool.
 - [Export from Wazuh 4.x](./export.md), [Install Wazuh 5.0.0](./install-5x.md), [Import into Wazuh 5.0.0](./import.md).
 - [Upgrade the agents](./upgrade-agents.md), with the tool, or [by hand](./upgrade-agents-by-hand.md).
-- [The manager's own machine (agent 000)](./agent-000.md),
+- [Monitoring the Wazuh manager host](./agent-000.md),
   [Export again before you switch Wazuh 4.x off](./export-again.md), [Old alerts and archives](./old-alerts.md),
   [Troubleshooting and exit codes](./troubleshooting.md).
 
 Every option of the tool is listed in
-[Migration tool command line options](../../ref/migration/command-line-options.md). The tool's own messages name the
-sections of this guide by their titles, for example "migration guide, "Upgrade an agent by hand"".
+[Migration tool reference](../../ref/migration/command-line-options.md). The tool's own messages name the
+sections of this guide by their titles, for example "migration guide, "Upgrading a Wazuh agent manually"".
 
 ## Supported versions
 
@@ -51,7 +51,7 @@ sections of this guide by their titles, for example "migration guide, "Upgrade a
 - The tool knows what each tested 4.x release installs by itself. So it carries only the changes you made. On a later
   4.14.x it uses what 4.14.11 installs, and the settings report says so.
 - You can import an all-in-one export into a Wazuh 5.0.0 cluster, and a cluster export into a Wazuh 5.0.0 all-in-one. See
-  [Clusterized](clusterized.md).
+  [Distributed deployment](clusterized.md).
 
 ## What is carried
 
@@ -66,7 +66,7 @@ separated by commas, for example `--only agents,alerts`.
 | `ruleset` | Your own rules, decoders and lists (not the ones Wazuh ships). | Converts them with the ruleset migration tool, which the tool carries inside. Checks them against your old alerts on the installed Wazuh 5.0.0. Then switches them on. A rule built on a rule Wazuh 4.x ships is left out by default (see [Answer the questions yourself](import.md#answer-the-questions-yourself)). |
 | `dashboards` | Your own dashboards, visualizations and saved searches. | Loads them. They read your old alerts. |
 | `alerts` | The Wazuh 4.x alert indices, and how long Wazuh 4.x kept them. | Loads them and keeps them as long. When Wazuh 4.x deleted none, loads every month and keeps it. |
-| `archives` | The Wazuh 4.x archive indices, when Wazuh 4.x has them. | Loads them unchanged and keeps them as long. When Wazuh 4.x deleted none, loads every month and keeps it. Makes the index pattern `wazuh-legacy-4x-archives-*` so you can read them in Discover. Wazuh 5.0.0 has no setting to keep a copy of every new event, so new events are not archived. The import says so when Wazuh 4.x archived them. |
+| `archives` | The Wazuh 4.x archive indices, when Wazuh 4.x has them. | Loads them unchanged and keeps them as long. When Wazuh 4.x deleted none, loads every month and keeps it. Makes the index pattern `wazuh-legacy-4x-archives-*` so you can read them in Discover. Wazuh 5.0.0 keeps a copy of every new event as raw events (`wazuh-events-raw-v5`) instead, off by default and kept a short time. The import does not switch them on: when Wazuh 4.x archived every event, its To do list says how. |
 
 **Not carried:** each agent's own state, that is the software and hardware inventory, the file integrity baselines
 and the SCA results. The agents send it again to Wazuh 5.0.0. Some Wazuh 4.x settings have no place in Wazuh 5.0.0,
