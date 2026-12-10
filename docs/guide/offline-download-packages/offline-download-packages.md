@@ -55,30 +55,32 @@ chmod 744 wazuh-install-5.0.0-<STAGE>.sh
 
 ### 2. Download packages by architecture using the installation assistant
 
+The download needs root privileges, like every other option of the installation assistant: it writes its log to `/var/log/wazuh-install.log`. The commands below create `wazuh-offline.tar.gz` in the current directory.
+
 #### For RPM
 
 ##### x86_64
 
 ```bash
-./wazuh-install-5.0.0.sh -dw rpm -da x86_64
+sudo bash wazuh-install-5.0.0.sh -dw rpm -da x86_64
 ```
 
 To install `pre-release` packages instead, use:
 
 ```bash
-./wazuh-install-5.0.0-<STAGE>.sh -dw rpm -da x86_64 -d pre-release
+sudo bash wazuh-install-5.0.0-<STAGE>.sh -dw rpm -da x86_64 -d pre-release
 ```
 
 ##### aarch64
 
 ```bash
-./wazuh-install-5.0.0.sh -dw rpm -da aarch64
+sudo bash wazuh-install-5.0.0.sh -dw rpm -da aarch64
 ```
 
 To install `pre-release` packages instead, use:
 
 ```bash
-./wazuh-install-5.0.0-<STAGE>.sh -dw rpm -da aarch64 -d pre-release
+sudo bash wazuh-install-5.0.0-<STAGE>.sh -dw rpm -da aarch64 -d pre-release
 ```
 
 #### For DEB
@@ -86,25 +88,25 @@ To install `pre-release` packages instead, use:
 ##### amd64
 
 ```bash
-./wazuh-install-5.0.0.sh -dw deb -da amd64
+sudo bash wazuh-install-5.0.0.sh -dw deb -da amd64
 ```
 
 To install `pre-release` packages instead, use:
 
 ```bash
-./wazuh-install-5.0.0-<STAGE>.sh -dw deb -da amd64 -d pre-release
+sudo bash wazuh-install-5.0.0-<STAGE>.sh -dw deb -da amd64 -d pre-release
 ```
 
 ##### arm64
 
 ```bash
-./wazuh-install-5.0.0.sh -dw deb -da arm64
+sudo bash wazuh-install-5.0.0.sh -dw deb -da arm64
 ```
 
 To install `pre-release` packages instead, use:
 
 ```bash
-./wazuh-install-5.0.0-<STAGE>.sh -dw deb -da arm64 -d pre-release
+sudo bash wazuh-install-5.0.0-<STAGE>.sh -dw deb -da arm64 -d pre-release
 ```
 
 ### 3. Download the certificates configuration file
@@ -154,7 +156,7 @@ You can use `scp` to complete this task.
 - `wazuh-offline.tar.gz`
 - `wazuh-install-files.tar` (only for a distributed deployment)
 
-`-g` runs as root, so `wazuh-install-files.tar` is owned by `root` with mode `0600`: copy it with `sudo`, for example `sudo scp`, or make a copy readable by the user that runs `scp`, and remove that copy afterwards. It holds private keys and passwords.
+`-dw` and `-g` run as root, so `wazuh-offline.tar.gz` and `wazuh-install-files.tar` are owned by `root` with mode `0600`. Copy them with `sudo`, for example `sudo scp`, or make a copy readable by the user that runs `scp`, and remove that copy afterwards. Take special care with `wazuh-install-files.tar`: it holds private keys and passwords.
 
 ---
 
