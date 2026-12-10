@@ -180,11 +180,21 @@ function passwords_checkUser() {
 # password is changed: a file that cannot be used is reported first.
 function passwords_checkCredentialsFile() {
 
-    local file env_status
+    local file env_status deployment_file
+    local -a files=(
+        "${indexer_config_path}/local.env"
+        "${indexer_config_path}/export/credentials.env"
+        "${manager_config_path}/local.env"
+        "${manager_config_path}/export/credentials.env"
+        "${dashboard_config_path}/local.env"
+    )
 
-    for file in "${indexer_config_path}/local.env" "${indexer_config_path}/export/credentials.env" \
-        "${manager_config_path}/local.env" "${manager_config_path}/export/credentials.env" \
-        "${dashboard_config_path}/local.env" $(passwords_getDeploymentFile); do
+    deployment_file=$(passwords_getDeploymentFile)
+    if [ -n "${deployment_file}" ]; then
+        files+=("${deployment_file}")
+    fi
+
+    for file in "${files[@]}"; do
         env_status=0
         common_envGet "${file}" WAZUH_INDEXER_ADMIN_PASSWORD > /dev/null || env_status=$?
         if [ "${env_status}" -eq 2 ]; then
@@ -701,15 +711,15 @@ function passwords_getCredentialFiles() {
 
     case "${1}" in
         "WAZUH_INDEXER_ADMIN_PASSWORD")
-            echo "${indexer_config_path}/export/credentials.env ${indexer_config_path}/local.env" ;;
+            printf '%s\n' "${indexer_config_path}/export/credentials.env" "${indexer_config_path}/local.env" ;;
         "WAZUH_INDEXER_KIBANASERVER_PASSWORD")
-            echo "${indexer_config_path}/export/credentials.env ${indexer_config_path}/local.env ${dashboard_config_path}/local.env" ;;
+            printf '%s\n' "${indexer_config_path}/export/credentials.env" "${indexer_config_path}/local.env" "${dashboard_config_path}/local.env" ;;
         "WAZUH_INDEXER_MANAGER_PASSWORD")
-            echo "${indexer_config_path}/export/credentials.env ${indexer_config_path}/local.env ${manager_config_path}/local.env" ;;
+            printf '%s\n' "${indexer_config_path}/export/credentials.env" "${indexer_config_path}/local.env" "${manager_config_path}/local.env" ;;
         "WAZUH_MANAGER_API_PASSWORD")
-            echo "${manager_config_path}/export/credentials.env ${manager_config_path}/local.env" ;;
+            printf '%s\n' "${manager_config_path}/export/credentials.env" "${manager_config_path}/local.env" ;;
         "WAZUH_MANAGER_WUI_PASSWORD")
-            echo "${manager_config_path}/export/credentials.env ${manager_config_path}/local.env ${dashboard_config_path}/local.env" ;;
+            printf '%s\n' "${manager_config_path}/export/credentials.env" "${manager_config_path}/local.env" "${dashboard_config_path}/local.env" ;;
     esac
 
 }
@@ -768,14 +778,24 @@ function passwords_saveCredential() {
     local user="${1}"
     local new_password="${2}"
     local generated="${3}"
-    local key file
+    local key file deployment_file
+    local -a files=()
     local -a saved=()
 
     if ! key=$(passwords_getEnvKey "${user}"); then
         return 0
     fi
 
-    for file in $(passwords_getCredentialFiles "${key}") $(passwords_getDeploymentFile); do
+    while IFS= read -r file; do
+        [ -n "${file}" ] && files+=("${file}")
+    done < <(passwords_getCredentialFiles "${key}")
+
+    deployment_file=$(passwords_getDeploymentFile)
+    if [ -n "${deployment_file}" ]; then
+        files+=("${deployment_file}")
+    fi
+
+    for file in "${files[@]}"; do
         common_envGet "${file}" "${key}" > /dev/null 2>&1 || continue
         if ! common_envSet "${file}" "${key}" "${new_password}"; then
             common_logger -e "The new password of user ${user} was applied, but it could not be saved in ${file}. Run the tool again for this user with -p to set a password you know."
