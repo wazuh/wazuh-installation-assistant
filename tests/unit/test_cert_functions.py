@@ -1086,6 +1086,41 @@ class TestCertNormalizeYamlFormatLists:
         )
         assert "      node_type: master" in out, out
 
+    def test_success_blank_line_preserves_ip_and_dns_lists(self):
+        """Blank or whitespace-only lines inside ip/dns lists must not reset list_key."""
+        out = self._normalize(
+            "nodes:\n"
+            "  indexer:\n"
+            "    - name: node-1\n"
+            "      ip:\n"
+            "\n"
+            "        - 10.0.0.1\n"
+            "\n"
+            "        - 10.0.0.2\n"
+            "   \n"
+            "        - 10.0.0.3\n"
+            "      dns:\n"
+            "        - node-1.example.com\n"
+            "\n"
+            "        - node-1-alt.example.com\n"
+            "\n"
+            "    - name: node-2\n"
+            "      ip: 10.0.0.4\n"
+            "\n"
+            "  manager:\n"
+            "    - name: wazuh-1\n"
+            "      ip:\n"
+            "        - 10.0.0.5\n"
+            "\n"
+            "      node_type: master\n"
+        )
+        assert out.count("    - name:") == 3, out
+        assert "      ip:\n\n        - 10.0.0.1\n\n        - 10.0.0.2\n\n        - 10.0.0.3\n" in out, out
+        assert "        - node-1.example.com\n\n        - node-1-alt.example.com\n" in out, out
+        assert "    - name: node-2\n      ip: 10.0.0.4\n" in out, out
+        assert "  manager:\n    - name: wazuh-1\n" in out, out
+        assert "      node_type: master\n" in out, out
+
 
 class TestCertValidateAgentSan:
     """--agent-san names an address agents dial that no single node owns."""
