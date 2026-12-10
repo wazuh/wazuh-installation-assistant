@@ -61,8 +61,8 @@ The tool carries what else it needs inside its one file:
   and 26.04, and Red Hat Enterprise Linux 9 and 10. An all-in-one host needs 8 GB of RAM, 4 CPU cores and 20 GB of
   free disk space. See [Requirements](../../ref/getting-started/requirements.md).
 - **Disk for the old alerts and archives.** The import loads them into the Wazuh 5.0.0 indexer, every month of them
-  when Wazuh 4.x deleted none. Add that room to the disk of the indexer nodes: the import starts loading the alerts
-  only when three times their uncompressed size is free there, and the archives come on top.
+  when Wazuh 4.x deleted none. Add that room to the disk of the indexer nodes: before it loads anything, the import
+  checks that three times the uncompressed size of the alerts it loads is free there, and the archives come on top.
 - **Ports.** The 4.x agents connect on `1514/tcp`, and enroll on `1515/tcp`. The agents upgraded to Wazuh 5.0.0 connect and
   enroll on `1517/tcp`. Open the three ports to the agents on the Wazuh manager 5.0.0 nodes, once the import is done
   (see [Install Wazuh 5.0.0](./install-5x.md)). A load balancer, proxy or firewall in front of the Wazuh manager 5.0.0
@@ -105,7 +105,25 @@ each one you used in its "To do later" list, and says what to do:
   kept a short time; the import does not switch them on, and its To do list says how (the old archives are carried);
 - each agent's own state (inventory, file integrity baselines, SCA results): the agents send it again;
 - the dashboard's Advanced settings (Dashboards Management > Advanced settings, such as the time zone `dateFormat:tz`
-  or `discover:sampleSize`): the export and the import name the ones you changed, to set them again.
+  or `discover:sampleSize`): the export and the import name the ones you changed, to set them again;
+- a decoder of yours that declares first-time-seen fields (`<fts>`), and the rules under it: Wazuh 5.0.0 decoders keep
+  no state, so the ruleset tool does not translate them, and "To do later" points to the written steps to set them up
+  by hand.
+
+These are carried, but not quite as they were, and "To do later" does not name them:
+
+- Server API users of your own lose the "run as" permission (`allow_run_as`): Wazuh 5.0.0 rebuilds its security
+  database on the first start after the import and sets it to false for each of them. Set it again for each user who
+  needs it, as the `wazuh` user: `PUT /security/users/<user ID>/run_as?allow_run_as=true` on the Server API.
+- TSVB visualizations still read the index `wazuh-alerts-*` with the time field `timestamp`, which Wazuh 5.0.0 does not
+  have, so they show nothing. Edit each one: in its panel options, set the index to `wazuh-findings-v5*-legacy-4x` and
+  the time field to `@timestamp`.
+- Each agent's registration date becomes the time of the import; its ID, name, key and groups do not change. To keep
+  the Wazuh 4.x dates, note them from the agents list before the export.
+- A field that holds a value on some days and an object on others, in the old alerts or archives of one month, is kept
+  in the events and shown in Discover, but not searchable: one index cannot map it both ways. The report's archives
+  line names each such field of the archives; for the old alerts, the run's log names them ("4.x daily indices
+  disagree on"). Search those events by another field.
 
 A rule of yours built on a rule Wazuh 4.x ships (with `<if_sid>`, for example) is left out by default; see
 [Answer the questions yourself](import.md#answer-the-questions-yourself).

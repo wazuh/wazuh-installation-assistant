@@ -45,6 +45,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from loader_map import LoaderMapper, MAP_SHA256
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from oneline import vis, print1 as print  # noqa: E402  one visible line per message (oneline.py)
+import shard_limit  # noqa: E402  the indexer's shard limit, read and counted as the archives loader does
 
 MAIN_PREFIX = "wazuh-legacy-4x-alerts-"
 CLOUD_PREFIX = "wazuh-legacy-4x-cloud-"
@@ -505,8 +506,12 @@ def existing_targets(api):
     return o
 
 
-def precheck(api, b, a):
-    """Refuse before writing anything. Returns the cluster name to stamp."""
+def precheck(api, b, a, load=None):
+    """Refuse before writing anything. Returns the cluster name to stamp. LOAD: the months this run loads (classify_months;
+    every month of the file when not given): only they count in the shard and disk checks, so a shorter --retention gets
+    past them. A refusal of the shard limit or the disk also prints one LIMIT-SHARDS or LIMIT-DISK line, for the import's
+    plain words."""
+    months = sorted(b.months) if load is None else list(load)
     fails = []
     h = must(api("GET", "/_cluster/health"), "cluster health")
     wait = int(getattr(a, "red_wait", 300) or 0)
@@ -521,23 +526,36 @@ def precheck(api, b, a):
     if h["status"] == "red":
         fails.append("cluster status is red" + (" after waiting %d s" % wait if wait > 0 else ""))
     # a gate that cannot read its input refuses; with a restricted user H1/M3 silently used defaults here
-    cs = must(api("GET", "/_cluster/settings?include_defaults=true&flat_settings=true&filter_path=**.cluster.max_shards_per_node"), "read the shard limit")
-    merged = {}
-    for k in ("defaults", "persistent", "transient"):
-        merged.update((cs or {}).get(k, {}))
-    limit = int(next(iter(merged.values()), 1000)) * max(h.get("number_of_data_nodes", 1), 1)
-    have = h["active_shards"] + h["unassigned_shards"] + h["initializing_shards"]
-    new = 2 * len(b.months)
-    out("shards: %d now, the history adds at most %d, limit %d" % (have, new, limit))
+    cs = must(api("GET", shard_limit.SETTINGS_PATH), "read the shard limit")
+    limit, per_node, nodes = shard_limit.limit(cs, h)
+    have = shard_limit.open_shards(h)
+    targets = existing_targets(api)
+    there = {t["index"] for t in targets}
+    # each month to load is two indices (the alerts and the cloud alerts), one primary shard each, with the replicas the
+    # history template gives them (the findings template's auto_expand_replicas); a month an interrupted run created is
+    # already counted in the shards there now
+    s_, t_ = api("GET", "/_index_template/%s" % FINDINGS_TEMPLATE)
+    try:
+        fset = t_["index_templates"][0]["index_template"]["template"]["settings"]["index"] if s_ == 200 else {}
+    except (KeyError, IndexError, TypeError):
+        fset = {}
+    per_index = shard_limit.copies({"auto_expand_replicas": (fset or {}).get("auto_expand_replicas", "0-1")}, nodes)
+    new = per_index * sum(1 for k in months for d in (MAIN_PREFIX + k, CLOUD_PREFIX + k) if d not in there)
+    out("shards: %d now, the %d month(s) to load add at most %d (%d per index, replicas counted), limit %d (%d per node, %d data node(s))" % (
+        have, len(months), new, per_index, limit, per_node, nodes))
     if have + new > limit:
         fails.append("%d + %d shards exceed the limit %d" % (have, new, limit))
+        out("LIMIT-SHARDS %d %d %d %d %d" % (have, new, limit, per_node, nodes))
     fs = must(api("GET", "/_nodes/stats/fs?filter_path=nodes.*.fs.total"), "read the free disk of the data nodes")   # strict
     free = min((n["fs"]["total"].get("available_in_bytes", 0) for n in (fs or {}).get("nodes", {}).values()), default=0)
-    raw = sum(f.get("raw_bytes", 0) for e in b.man["indices"].values() for f in e["files"])
-    out("disk: %.1f MB free on the data path, the alerts are %.1f MB uncompressed" % (free / 1048576.0, raw / 1048576.0))
+    bm = b.months if isinstance(b.months, dict) else {}
+    srcs = {x for k in months for x in (bm.get(k) or {}).get("srcs", [])}
+    raw = sum(f.get("raw_bytes", 0) for n, e in b.man["indices"].items() if n in srcs for f in e["files"])
+    out("disk: %.1f MB free on the data path, the alerts of the months to load are %.1f MB uncompressed" % (free / 1048576.0, raw / 1048576.0))
     if free and free < 3 * raw:
         fails.append("less than three times the uncompressed size of the alerts is free on the indexer data path")
-    for t in existing_targets(api):
+        out("LIMIT-DISK %d %d" % (free // 1048576, -(-3 * raw // 1048576)))
+    for t in targets:
         cur = must(api("GET", "/%s/_mapping?filter_path=*.mappings._meta" % t["index"]), "read the mapping of %s" % t["index"])   # strict
         meta = (cur or {}).get(t["index"], {}).get("mappings", {}).get("_meta", {})
         if getattr(a, "add", False) and meta.get("managed_by") == MARK["managed_by"]:
@@ -968,6 +986,12 @@ def cmd_plan(api, a, b, write_journal=False):
     if not write_journal:      # plan alone writes nothing, not even the journal
         j.save = lambda: None
     load, expired, loaded = classify_months(api, a, b, j, now)
+    if getattr(a, "checks_only", False):
+        # the import's early check, before the agents and settings are loaded: the shard and disk checks of the months
+        # this run would load, without reading the files (the load verifies them, as always)
+        precheck(api, b, a, load)
+        out("checks: ok, nothing written")
+        return None, j, load, expired, loaded
     srcs = {s for k in load for s in b.months[k]["srcs"]}
     n, bad = b.verify(a.allow_incomplete, only=srcs)
     out("bundle %s: %d files verified, %d problem(s); %d 4.x indices, %d documents in the bundle, %d month(s)" % (
@@ -976,7 +1000,7 @@ def cmd_plan(api, a, b, write_journal=False):
         out("  " + x)
     if bad:
         raise SystemExit(2)
-    cluster = precheck(api, b, a)
+    cluster = precheck(api, b, a, load)
     out("wazuh.cluster.name for the history: %s" % cluster)
     report_sources(b, a)
     ret = retention_ms(a.retention)
@@ -1798,6 +1822,8 @@ def main():
     ap.add_argument("--stopped-after", type=float, default=60,
                     help="seconds of refused connections after which a stopped indexer service of this host stops the load")
     ap.add_argument("--red-wait", type=int, default=300, help="seconds to wait for yellow or green before refusing a red cluster")
+    ap.add_argument("--checks-only", action="store_true", help="plan: only the shard and disk checks of the months to load "
+                    "(the files are not read; nothing is written)")
     ap.add_argument("--add", action="store_true", help="B1: add to the history an earlier import of this tool made (a newer "
                     "export of the same 4.x): never duplicates, sends only the 4.x indices not loaded whole")
     a = ap.parse_args()

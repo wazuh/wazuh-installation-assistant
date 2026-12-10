@@ -45,7 +45,9 @@ For the archives, use `--archives-retention` the same way. A time is a whole num
 - Alerts already loaded are not loaded twice.
 - When Wazuh 4.x deleted none (no retention policy, which is common), the import loads every month and keeps it, as
   Wazuh 4.x did, and says so. Nothing loaded is deleted. To delete them after a time, give one, for example
-  `--alerts-retention 365d`. The import checks the disk and the shards for every month it loads.
+  `--alerts-retention 365d`. The import checks the disk and the shards for every month it loads, before it loads
+  anything; a month the retention leaves out is not counted. When they do not fit, it says what to change: the
+  indexer's `cluster.max_shards_per_node`, more disk, or a shorter `--alerts-retention`.
 - A month that someone put under a retention rule of their own on Wazuh 5.0.0 keeps it. The import says so in one line
   and does not change it.
 

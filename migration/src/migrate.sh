@@ -2801,9 +2801,38 @@ im_alerts_load() { idx_ready idx5 || return 1
   history_retention > "$STATE/alerts.retention"
   local hs; hs=$(sed -n 's/^STOP: //p' "$STATE/alerts.apply.out" | tail -n1)
   if [ "$rc" != 0 ] && [ -n "$hs" ]; then   # an indexer of another build: said in plain words, with what helps
-    local rest; rest=$(sed 's/\balerts\b//; s/  */ /g; s/^ //; s/ $//; s/ /,/g' <<<"$PARTS_SEL")
-    stop_words "${hs^}" "Install the Wazuh 5.0.0 indexer of the release this tool migrates to, or get the tool made for this indexer, then run the same command again.${rest:+ To load the other parts meanwhile: sudo $ME import ${IN_FILE:-FILE} --only $rest}"; fi
+    local rest; rest=$(parts_but alerts)
+    stop_words "${hs^}" "Install the Wazuh 5.0.0 indexer of the release this tool migrates to, or get the tool made for this indexer, then run the same command again.${rest:+ To load the other parts meanwhile: sudo $ME import ${IN_FILE:-FILE} --only $rest}"
+  elif [ "$rc" != 0 ]; then load_stop_words "$STATE/alerts.apply.out" --alerts-retention "old alerts" alerts || true; fi
   return "$rc"; }
+parts_but() { # parts_but <part>: the selected parts but that one, comma separated (for --only)
+  sed "s/\b$1\b//; s/  */ /g; s/^ //; s/ $//; s/ /,/g" <<<"$PARTS_SEL"; }
+load_stop_words() { # load_stop_words <loader output> <retention option or ""> <part words> <part> [--limits-only]: a load
+  # stopped by the indexer's shard limit, its free disk, or another refusal of the indexer: the cause in one plain line
+  # and what to change, never "run the same command again" alone, which meets the same refusal (its log keeps the
+  # indexer's whole answer); 1 when the output shows no such stop
+  local w say act rest
+  w=$(python3 "$HERE/shard_limit.py" words "$1" "$2" "$3" ${5:+"$5"} 2>/dev/null) || return 1
+  say=$(sed -n 's/^SAY\t//p' <<<"$w" | head -n1); act=$(sed -n 's/^DO\t//p' <<<"$w" | head -n1)
+  [ -n "$say" ] || return 1
+  rest=$(parts_but "$4")
+  LOAD_STOP_SAY="$say"; LOAD_STOP_DO="$act${rest:+ To load the other parts meanwhile: sudo $ME import ${IN_FILE:-FILE} --only $rest}"
+  stop_words "$LOAD_STOP_SAY" "$LOAD_STOP_DO"; }
+im_limits_early() { # the old alerts' shard and disk checks, before the users, settings and agents are loaded: a file
+  # whose months do not fit stops here, with the way past (a higher limit, more disk, a shorter --alerts-retention, or
+  # --only without the alerts), not after the other parts. The load checks again; any other refusal is left to it.
+  part_on alerts || return 0
+  [ ! -e "$STATE/alerts.load" ] || return 0
+  [ -s "$BUNDLE_DIR/history/manifest.json" ] || return 0
+  case "$(idx_status idx5 2>/dev/null)" in green|yellow) ;; *) return 0;; esac   # not answering yet: the load waits for it
+  local out="$LOGS/alerts-early-checks.out"
+  { settle "$BUNDLE_DIR/history" > /dev/null && hload plan --checks-only --red-wait 0; } > "$out" 2>&1 || true
+  cat "$out" >> "$RUNLOG"
+  STEP_MARK="" load_stop_words "$out" --alerts-retention "old alerts" alerts --limits-only || return 0
+  say "Not started: ${LOAD_STOP_SAY,}"
+  say "   $LOAD_STOP_DO"
+  say "   $NOTHING"
+  exit 2; }
 foreign_words() { # foreign_words <file with "FOREIGN <index> <policy>" lines>: E17, an index under someone else's retention rule
   local n; n=$(grep -c '^FOREIGN ' "$1" 2>/dev/null) || n=0; [ "$n" -gt 0 ] || return 0
   if [ "$n" = 1 ]; then printf '; 1 month keeps a retention rule someone set on Wazuh 5.0.0 (%s): left as it is' "$(awk '{print $3; exit}' "$1")"
@@ -2890,7 +2919,7 @@ im_archives() { # the 4.x archives, unchanged, in monthly indices wazuh-legacy-4
     --password-env WAZUH_INDEXER_PASSWORD --cafile "$IDXETC/certs/root-ca.pem" --state-dir "$STATE/archives-load" --rollup month \
     --rename 'wazuh-archives-4.x-=wazuh-legacy-4x-archives-' --add --retention "$ret" --retention-policy wazuh-legacy-4x-archives-retention --retention-record "$IMPORT_HOME/archives-retention-record.json" \
     2>&1 | tee "$STATE/archives.load.out" || rc=${PIPESTATUS[0]}
-  [ "$rc" = 0 ] || return "$rc"
+  [ "$rc" = 0 ] || { load_stop_words "$STATE/archives.load.out" "" archives archives || true; return "$rc"; }
   grep -h '^OLDEST ' "$STATE/archives.load.out" | tail -n1 > "$STATE/archives.oldest" || true
   grep -h '^FOREIGN ' "$STATE/archives.load.out" | sort -u > "$STATE/archives.foreign" || true
   grep -h -E '^(LATER|UNCHECKED) ' "$STATE/archives.load.out" | sort -u > "$STATE/archives.later" || true
@@ -3331,6 +3360,7 @@ PY
     log "your answers about the rules' fields changed since this file's rules were loaded: they are converted and loaded again" >> "$RUNLOG"
     rm -f "$STATE/plan.ruleset" "$STATE/ruleset.apply" "$STATE/ruleset.activate" "$STATE/ruleset.sync" "$STATE/ruleset.skip"; fi
   trap 'import_interrupted' INT
+  im_limits_early
   run_rounds __plan
   run_rounds __import
   # E16 (D7, A5): the last lines about the agents say where they are now (connected, on Wazuh 5.0.0, disconnected)

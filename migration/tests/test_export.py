@@ -1747,6 +1747,49 @@ class AdvancedSettingsAreNamedNotCarried(_ScreensLab):
         self.assertEqual(json.load(open(os.path.join(t, "advanced-settings-4x.json"))), {"settings": ["dateFormat:tz", "discover:sampleSize"]})
 
 
+class TheWazuhAppsOwnDefaultsAreNotNamed(_ScreensLab):
+    """The Wazuh 4.x app writes metaFields, timelion:max_buckets and timepicker:timeDefaults into the config object itself,
+    with its own defaults, the first time the dashboard is opened: every migration named them as the user's own and asked
+    to set them again. They are left out while they hold the app's default; a changed value is still named."""
+
+    RC3 = {"buildNum": "4141102", "defaultIndex": "wazuh-alerts-*", "metaFields": ["_source", "_index"],
+           "timelion:max_buckets": 200000, "timepicker:timeDefaults": "{\"from\":\"now-24h\",\"to\":\"now\"}"}
+
+    def names(self, attributes):
+        H = helpers.load(os.path.join(SRC, "mig_helper.py"), "mig_helper_b41_adv", extra_path=SRC)
+        t = tempfile.mkdtemp(prefix="b41-adv-")
+        self.addCleanup(shutil.rmtree, t, True)
+
+        def http(method, url, **k):
+            return 200, json.dumps({"saved_objects": [{"type": "config", "id": "2.19.1", "attributes": attributes}]}).encode()
+        with mock.patch.object(H, "http", http):
+            quiet(H.advanced_settings, "https://127.0.0.1:443", "x", os.path.join(t, "advanced-settings-4x.json"))
+        return json.load(open(os.path.join(t, "advanced-settings-4x.json")))["settings"]
+
+    def test_the_rc3_config_object_names_none(self):
+        self.assertEqual(self.names(self.RC3), [])
+
+    def test_the_rc3_config_object_gives_no_to_do(self):
+        self.lab.set_world(lambda w: w["v4"].__setitem__("advanced_settings", self.RC3))
+        f, out = self.export()
+        self.assertNotIn("Advanced settings", out)
+
+    def test_each_key_with_a_changed_value_is_named(self):
+        for key, value in (("metaFields", ["_source", "_index", "_id"]), ("timelion:max_buckets", 50000),
+                           ("timeline:max_buckets", 1000), ("timepicker:timeDefaults", '{"from":"now-7d","to":"now"}')):
+            with self.subTest(key=key):
+                self.assertEqual(self.names(dict(self.RC3, **{key: value})), [key])
+
+    def test_the_default_written_another_way_is_still_the_default(self):
+        same = dict(self.RC3, **{"timepicker:timeDefaults": '{ "to": "now",\n  "from": "now-24h" }',
+                                 "timeline:max_buckets": 200000})
+        self.assertEqual(self.names(same), [])
+
+    def test_other_keys_are_named_as_before(self):
+        self.assertEqual(self.names(dict(self.RC3, **{"dateFormat:tz": "Europe/Madrid", "theme:darkMode": True})),
+                         ["dateFormat:tz", "theme:darkMode"])
+
+
 class TheGuideSaysWhatTheExportChecksAndLeaves(unittest.TestCase):
     """The guide says what the export now checks before Wazuh 4.x is stopped, and that the Advanced settings are not
     carried."""
@@ -1761,6 +1804,50 @@ class TheGuideSaysWhatTheExportChecksAndLeaves(unittest.TestCase):
     def test_what_is_not_carried(self):
         t = guide("before-you-start")
         self.assertIn("the dashboard's Advanced settings (Dashboards Management > Advanced settings", t)
+
+
+class TheGuideNamesWhatIsNotQuiteCarried(unittest.TestCase):
+    """The security review: five things the migration leaves as they are were named nowhere a user would find them. Each
+    is one line in "What is not carried", with what the user does."""
+
+    def section(self):
+        t = guide("before-you-start")
+        return t[t.index("## What is not carried"):t.index("## Get the tool")]
+
+    def test_run_as_is_set_again(self):
+        t = self.section()
+        self.assertIn("Server API users of your own lose the \"run as\" permission (`allow_run_as`)", t)
+        self.assertIn("`PUT /security/users/<user ID>/run_as?allow_run_as=true`", t)
+
+    def test_tsvb_is_pointed_at_the_old_alerts(self):
+        t = self.section()
+        self.assertIn("TSVB visualizations still read the index `wazuh-alerts-*` with the time field `timestamp`", t)
+        self.assertIn("set the index to `wazuh-findings-v5*-legacy-4x` and the time field to `@timestamp`", t)
+
+    def test_registration_dates(self):
+        t = self.section()
+        self.assertIn("Each agent's registration date becomes the time of the import; its ID, name, key and groups do not change.", t)
+        self.assertIn("note them from the agents list before the export", t)
+
+    def test_a_field_of_two_types(self):
+        t = self.section()
+        self.assertIn("is kept in the events and shown in Discover, but not searchable", t)
+        self.assertIn("The report's archives line names each such field of the archives", t)
+        self.assertIn("\"4.x daily indices disagree on\"", t)
+
+    def test_fts_decoders(self):
+        t = self.section()
+        self.assertIn("a decoder of yours that declares first-time-seen fields (`<fts>`), and the rules under it", t)
+        self.assertIn("\"To do later\" points to the written steps to set them up by hand", t)
+
+    def test_the_words_match_the_tool(self):
+        """The guide quotes the tool: the alerts' log line, the archives' words, the index pattern and time field the
+        import gives the old alerts."""
+        src = lambda f: open(os.path.join(SRC, f)).read()
+        self.assertIn("4.x daily indices disagree on", src("history_load.py"))
+        self.assertIn("kept in the events and shown in Discover, but not searchable", src("migrate.sh"))
+        self.assertIn('HISTORY_PATTERN = "wazuh-findings-v5*-legacy-4x"', src("mig_helper.py"))
+        self.assertIn('at["timeFieldName"] = "@timestamp"', src("mig_helper.py"))
 
 
 class CarriedNamesKeepTheListOneForOne(unittest.TestCase):

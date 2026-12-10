@@ -1692,3 +1692,25 @@ class HostKeysAreCheckedNeverAccepted(_C):
                       "too)", g)
         self.assertIn("Before the import, do the same on the Wazuh 5.0.0 master", g)
         self.assertIn("It never records, removes or replaces a key itself.", g)
+
+
+class TheGuideSaysWhichIndexerNodeTheImportUses(unittest.TestCase):
+    """The security review: the cluster page said the import asks for "one indexer node", not that it is the first one the
+    master's <indexer><hosts> lists, that it must be up, nor what to do when it is down."""
+
+    def test_the_cluster_page(self):
+        from cases import guide
+        t = guide("clusterized")
+        self.assertIn("That indexer node is the first `<host>` of `<indexer><hosts>` in `/etc/wazuh-manager/wazuh-manager.conf` "
+                      "on the Wazuh 5.0.0 master.", t)
+        self.assertIn("so it must be up for the whole import. It does not use another node in its place.", t)
+        self.assertIn("start it (`sudo systemctl start wazuh-indexer` on that node), wait until it answers, and run the same "
+                      "command again.", t)
+
+    def test_the_tool_does_what_the_page_says(self):
+        """guard: the import takes the first indexer of the node list, which lists them as <indexer><hosts> does"""
+        src = lambda f: open(os.path.join(SRC, f)).read()
+        self.assertIn("local a; a=$(first_of indexer)", src("migrate.sh"))
+        self.assertIn('idx = [{"name": nm.get(h, h), "address": h} for h in indexer_hosts5(conf)]', src("next_flow.py"))
+        self.assertIn('"$V5ETC/wazuh-manager.conf"', src("migrate.sh"))
+

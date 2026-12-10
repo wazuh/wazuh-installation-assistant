@@ -189,6 +189,19 @@ if cmd == "apply" and os.environ.get("FAKE_HISTORY_FAIL") == "json":     # E17 C
 if cmd == "apply" and os.environ.get("FAKE_HISTORY_FAIL") == "stop":     # an indexer of another build, as history_load.py says it
     print("STOP: the Wazuh 5.0.0 indexer is a different build from the one this tool was checked with: it stores @timestamp as "
           "keyword, not date_nanos, so the old alerts cannot be loaded as they should. Nothing of the old alerts was loaded."); sys.exit(1)
+if cmd == "plan" and flag("--checks-only") and os.environ.get("FAKE_HISTORY_LIMIT"):   # as the real precheck refuses them
+    have, new, per = (int(x) for x in os.environ["FAKE_HISTORY_LIMIT"].split(","))
+    if arg("--retention") != os.environ.get("FAKE_HISTORY_FITS"):     # the retention whose months fit
+        print("shards: %d now, the months to load add at most %d, limit %d" % (have, new, per))
+        print("  REFUSE %d + %d shards exceed the limit %d" % (have, new, per))
+        print("LIMIT-SHARDS %d %d %d %d 1" % (have, new, per, per)); sys.exit(2)
+    print("checks: ok, nothing written"); sys.exit(0)
+if cmd == "apply" and os.environ.get("FAKE_HISTORY_FAIL") == "shards":   # the indexer's own refusal of a new month
+    print('ERROR create wazuh-legacy-4x-alerts-2026.11: HTTP 400 {"error": {"root_cause": [{"type": "validation_exception", '
+          '"reason": "Validation Failed: 1: this action would add [2] total LOCAL_ONLY shards, but this cluster currently has '
+          '[999]/[1000] maximum LOCAL_ONLY shards open;"}], "type": "validation_exception", "reason": "Validation Failed: 1: '
+          'this action would add [2] total LOCAL_ONLY shards, but this cluster currently has [999]/[1000] maximum LOCAL_ONLY '
+          'shards open;"}, "status": 400}'); sys.exit(1)
 if cmd == "apply" and os.environ.get("FAKE_HISTORY_FAIL"):
     print("ERROR bulk: HTTP 503 (a test's failure)"); sys.exit(1)
 if cmd == "apply":
@@ -483,9 +496,16 @@ if cmd == "export-saved-objects":
     if os.path.exists(stp) and "wazuh-dashboard" in open(stp).read().split():     # as the real helper on a stopped dashboard
         sys.exit("saved objects export failed: HTTP 0 b'<urlopen error [Errno 111] Connection refused>'")
     objs = w["v4"]["saved_objects"]
-    # as the real helper: the names of the Advanced settings changed on Wazuh 4.x (those the product writes left out)
+    # as the real helper, with its own choice of what counts as changed (the product's settings and the Wazuh 4.x app's
+    # own defaults left out)
     adv = w["v4"].get("advanced_settings") or {}
-    json.dump({"settings": sorted(k for k in adv if k not in ("buildNum", "defaultRoute", "defaultIndex"))},
+    sys.path.insert(0, os.environ["WM_REAL_SRC"])
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("real_mig_helper", REAL)
+    real = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(real)
+    changed = getattr(real, "changed_setting", lambda k, v: k not in ("buildNum", "defaultRoute", "defaultIndex"))
+    json.dump({"settings": sorted(k for k, v in adv.items() if changed(k, v))},
               open(os.path.join(os.path.dirname(rest[0]), "advanced-settings-4x.json"), "w"))
     open(rest[0], "w").write("".join(json.dumps(o) + "\n" for o in objs) + json.dumps({"exportedCount": len(objs)}) + "\n")
     print("export-saved-objects: %d object(s)" % len(objs))

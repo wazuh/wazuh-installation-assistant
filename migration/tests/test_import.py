@@ -2617,3 +2617,59 @@ class TheImportWithoutAFileTakesTheOneFound(_Lab):
         self.assertEqual(rc, 0, out)
         self.assertIn("Importing the export file found here: %s" % os.path.join(home, os.path.basename(f)), out)
         self.assertIn("Import finished", out)
+
+
+class TheOldAlertsChecksComeFirst(_Lab):
+    """The security review (scale): the old alerts' shard and disk checks ran in the alerts step, after the users,
+    settings and agents were loaded, so a file that did not fit stopped half-way. They run before anything is loaded now
+    (the load checks again), and a shorter --alerts-retention, which the refusal names, gets past them."""
+    LIMIT = {"FAKE_HISTORY_LIMIT": "990,20,1000", "FAKE_HISTORY_FITS": "30d"}
+
+    def test_a_file_that_does_not_fit_stops_before_anything_is_loaded(self):
+        f, _ = self.export()
+        rc, out = self.import_(f, ok=False, **self.LIMIT)
+        self.assertEqual(rc, 2, out)
+        self.assertIn("Not started: the old alerts do not fit: the Wazuh 5.0.0 indexer can hold 1000 shards "
+                      "(cluster.max_shards_per_node, 1000 per data node, 1 data node). It holds 990, and the old alerts add 20.", out)
+        self.assertIn("or load fewer months with a shorter --alerts-retention (the months it leaves out are not loaded, and not counted)", out)
+        self.assertIn("To load the other parts meanwhile: sudo ", out)
+        self.assertIn("Nothing was loaded.", out)
+        for step in ("users: Server API users and roles", "agents: register them", "settings: convert and apply"):
+            self.assertNotIn(step, out)
+        self.assertFalse(self.v5().get("history"))
+
+    def test_the_retention_that_fits_gets_past(self):
+        f, _ = self.export()
+        rc, out = self.import_(f, "--alerts-retention", "30d", **self.LIMIT)
+        self.assertEqual(rc, 0, out)
+        self.assertNotIn("do not fit", out)
+        self.assertTrue(self.v5().get("history"))
+
+
+class AnAlertsLoadTheIndexerRefusesSaysWhy(_Lab):
+    """The security review (scale): when the indexer refused a month for its shard limit, the screen cut its answer to
+    "(the details are in the log)" and said to run the same command again, which met the same refusal."""
+
+    def test_the_cause_and_what_to_change(self):
+        f, _ = self.export()
+        rc, out = self.import_(f, ok=False, FAKE_HISTORY_FAIL="shards")
+        self.assertNotEqual(rc, 0)
+        self.assertIn("Stopped: the old alerts stopped: the Wazuh 5.0.0 indexer refused to add 2 shards, which would take it over "
+                      "its limit of 1000 open shards (cluster.max_shards_per_node times its data nodes). It holds 999.", out)
+        self.assertIn("Raise cluster.max_shards_per_node on the Wazuh 5.0.0 indexer (PUT _cluster/settings), or load fewer "
+                      "months with a shorter --alerts-retention", out)
+        self.assertNotIn("it goes on from the part that failed", out)
+        self.assertNotIn("(the details are in the log)", out)
+        log = re.search(r"Its log: (\S+)", out).group(1)
+        self.assertIn("maximum LOCAL_ONLY shards open", open(log).read())      # the whole answer stays in the log
+
+
+class TheGuideSaysTheChecksComeFirst(unittest.TestCase):
+    def test_the_guide_says_so(self):
+        from cases import guide
+        self.assertIn("The import checks the disk and the shards for every month it loads, before it loads anything; a month "
+                      "the retention leaves out is not counted. When they do not fit, it says what to change: the indexer's "
+                      "`cluster.max_shards_per_node`, more disk, or a shorter `--alerts-retention`.", guide("old-alerts"))
+        self.assertIn("before it loads anything, the import checks that three times the uncompressed size of the alerts it "
+                      "loads is free there", guide("before-you-start"))
+

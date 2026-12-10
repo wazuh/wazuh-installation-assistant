@@ -285,6 +285,44 @@ def export_saved_objects(out):
 # 4.x app (its alerts pattern)
 PRODUCT_SETTINGS = {"buildNum", "defaultRoute", "defaultIndex"}
 
+# written by the Wazuh 4.x app itself when it first loads, with its own defaults (plugins/main/common/constants.ts of
+# wazuh-dashboard-plugins 4.14): left out only while they hold that default, so a value a person changed is still named.
+# The app's constant names the buckets setting 'timeline:max_buckets'; the config object holds 'timelion:max_buckets'.
+APP_DEFAULT_SETTINGS = {
+    "metaFields": lambda v: v == ["_source", "_index"],
+    "timelion:max_buckets": lambda v: _same_number(v, 200000),
+    "timeline:max_buckets": lambda v: _same_number(v, 200000),
+    "timepicker:timeDefaults": lambda v: _json_value(v) == {"from": "now-24h", "to": "now"},
+}
+
+
+def _same_number(v, n):
+    if isinstance(v, bool):
+        return False
+    if isinstance(v, int):
+        return v == n
+    return isinstance(v, str) and v.strip() == str(n)
+
+
+def _json_value(v):
+    """A setting stored as a JSON string (timepicker:timeDefaults), parsed; whitespace does not count. None if it is not
+    JSON."""
+    if isinstance(v, dict):
+        return v
+    try:
+        return json.loads(v) if isinstance(v, str) else None
+    except ValueError:
+        return None
+
+
+def changed_setting(key, value):
+    """True when the config object's KEY is a setting a person changed: not one the product writes, and not one the
+    Wazuh 4.x app writes while it still holds the app's default."""
+    if key in PRODUCT_SETTINGS:
+        return False
+    same = APP_DEFAULT_SETTINGS.get(key)
+    return not (same and same(value))
+
 
 def advanced_settings(url, pw, out):
     """The dashboard's Advanced settings (saved-object type config) are not carried: the names of those changed on the
@@ -298,7 +336,7 @@ def advanced_settings(url, pw, out):
     if objs is None:
         say1(f"export-saved-objects: the Advanced settings could not be read (HTTP {code}): not named in the reports")
         return
-    names = sorted({k for o in objs for k in (o.get("attributes") or {}) if k not in PRODUCT_SETTINGS})
+    names = sorted({k for o in objs for k, v in (o.get("attributes") or {}).items() if changed_setting(k, v)})
     durable_json(out, {"settings": names})
     say1("export-saved-objects: Advanced settings changed on Wazuh 4.x (not carried): %s" % (", ".join(names) or "none"))
 

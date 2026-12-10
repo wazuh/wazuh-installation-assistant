@@ -314,6 +314,8 @@ class MemIndexer:
             n = urllib.parse.unquote(p[1:])
             return (200 if n in self.idx or n in self.aliases else 404), {}
         if p.startswith("/_index_template/"):
+            if method == "GET":      # the findings template the shard check reads: absent here (its default replicas)
+                return 404, {}
             self.template = body
             return 200, {"acknowledged": True}
         if p.startswith("/_ingest/pipeline/"):

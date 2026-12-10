@@ -1848,7 +1848,7 @@ class NoRetentionLoadsAndKeepsEveryMonth(_Retention):
         self.assertEqual(rc, 0, out)
         self.assertNotIn("NOT LOADED", out)
         self.assertNotIn("OLDEST", out)
-        self.assertIn("the history adds at most 4", out)                 # 2 months, 2 indices each: every month counted
+        self.assertIn("the 2 month(s) to load add at most 8 (2 per index", out)   # 2 months, 2 indices each, a replica each: every month counted
         self.assertEqual(sum(len(i["docs"]) for n, i in self.mem.idx.items() if n.startswith(self.HL.MAIN_PREFIX)), 3)
         pol = self.mem.policies[self.HL.POLICY]
         self.assertEqual([st["transitions"] for st in pol["states"]], [[]])
@@ -1903,3 +1903,229 @@ class NoRetentionLoadsAndKeepsEveryMonth(_Retention):
             except SystemExit as e:
                 rc = e.code if isinstance(e.code, int) else 1
         return rc, err.getvalue()
+
+
+# what OpenSearch 3.6.0 answers (local Docker, arms evidence opensearch-3.6.0-shards.txt; the flat answers kept to their
+# max_shards keys): the request the checks sent, and the request they send now, with the default, a persistent and a
+# transient limit
+SHARDS_OLD_REQUEST = {}
+SHARDS_DEFAULT = {"persistent": {}, "transient": {}, "defaults": {"cluster.max_shards_per_node": "1000",
+                                                                    "snapshot.max_shards_allowed_in_status_api": "200000"}}
+SHARDS_PERSISTENT = {"persistent": {"cluster.max_shards_per_node": "4"}, "transient": {},
+                     "defaults": {"snapshot.max_shards_allowed_in_status_api": "200000"}}
+SHARDS_TRANSIENT = {"persistent": {"cluster.max_shards_per_node": "4"}, "transient": {"cluster.max_shards_per_node": "6"},
+                    "defaults": {"snapshot.max_shards_allowed_in_status_api": "200000"}}
+SHARDS_NESTED = {"defaults": {"cluster": {"max_shards_per_node": "1000"}}}
+SHARDS_REFUSED = ('{"error":{"root_cause":[{"type":"validation_exception","reason":"Validation Failed: 1: this action would add '
+                  '[2] total LOCAL_ONLY shards, but this cluster currently has [3]/[3] maximum LOCAL_ONLY shards open;"}],'
+                  '"type":"validation_exception","reason":"Validation Failed: 1: this action would add [2] total LOCAL_ONLY '
+                  'shards, but this cluster currently has [3]/[3] maximum LOCAL_ONLY shards open;"},"status":400}')
+
+
+class _ShardsIndexer(MemIndexer):
+    """The memory indexer, with the cluster's settings, health and free disk answered as OpenSearch 3.6.0 does: a
+    flat_settings request with a filter_path gets {}, one without gets the whole flat answer."""
+    def __init__(self, flat, active=10, nodes=1, free=10 ** 12):
+        super().__init__()
+        self.flat, self.active, self.nodes, self.free, self.settings_paths = flat, active, nodes, free, []
+
+    def handle(self, method, path, body):
+        p, _, qs = path.partition("?")
+        if p == "/_cluster/settings":
+            self.settings_paths.append(path)
+            return 200, (SHARDS_OLD_REQUEST if "filter_path" in qs and "flat_settings=true" in qs else self.flat)
+        if p == "/_cluster/health":
+            return 200, {"status": "green", "number_of_data_nodes": self.nodes, "active_shards": self.active,
+                         "unassigned_shards": 0, "initializing_shards": 0}
+        if p == "/_nodes/stats/fs":
+            return 200, {"nodes": {"n1": {"fs": {"total": {"available_in_bytes": self.free}}}}}
+        return super().handle(method, path, body)
+
+
+class _ShardChecks(_Retention):
+    """A file of N months on an indexer whose limit and disk the test sets; plan as the import runs it."""
+
+    def months(self, n, raw=0):
+        now = datetime.date.today()
+        days = {"wazuh-alerts-4.x-" + (now - datetime.timedelta(days=d)).strftime("%Y.%m.%d"): ["a%d" % d]
+                for d in (10, 100, 200, 300)[:n]}
+        b = history_bundle(os.path.join(self.t, "b%d-%d" % (n, raw)), days, "bundle-shards-%d" % n)
+        if raw:
+            p = os.path.join(b, "manifest.json")
+            m = json.load(open(p))
+            for e in m["indices"].values():
+                for f in e["files"]:
+                    f["raw_bytes"] = raw
+            json.dump(m, open(p, "w"))
+        return b
+
+    def plan(self, bundle, retention="none", *extra):
+        HL = self.HL
+        argv = ["history_load.py", "plan", "--bundle", bundle, "--state-dir", os.path.join(self.t, "s"), "--cluster-name",
+                "wazuh", "--agent-ids", "not-carried", "--retention", retention, "--red-wait", "0"] + list(extra)
+        buf = io.StringIO()
+        with mock.patch.object(sys, "argv", argv), mock.patch.object(HL, "Api", lambda a: self.mem), \
+                mock.patch.object(HL, "url_is_local", lambda u: False), contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
+            try:
+                HL.main()
+                rc = 0
+            except SystemExit as e:
+                rc = e.code if isinstance(e.code, int) else 1
+        return rc, buf.getvalue()
+
+
+
+class TheShardLimitIsTheIndexersOwn(_ShardChecks):
+    """The security review (scale): the import's shard check asked for the limit with flat_settings and a nested
+    filter_path, which matches nothing, so it always took 1,000 per node, and it counted no replicas. It reads the limit
+    the indexer uses now (transient, persistent, default), and counts every copy of the new shards."""
+
+    def test_each_recorded_answer_is_read(self):
+        sl = helpers.load(os.path.join(SRC, "shard_limit.py"), "shard_limit_b41", extra_path=SRC)
+        self.assertEqual([sl.per_node(x) for x in (SHARDS_DEFAULT, SHARDS_PERSISTENT, SHARDS_TRANSIENT, SHARDS_NESTED, SHARDS_OLD_REQUEST)],
+                         [1000, 4, 6, 1000, 1000])
+        self.assertEqual(sl.limit(SHARDS_PERSISTENT, {"number_of_data_nodes": 3}), (12, 4, 3))
+        self.assertEqual(sl.SETTINGS_PATH, "/_cluster/settings?include_defaults=true&flat_settings=true")
+
+    def test_the_old_alerts_check_reads_a_persistent_limit(self):
+        self.mem = _ShardsIndexer(dict(SHARDS_PERSISTENT, persistent={"cluster.max_shards_per_node": "12"}))
+        rc, out = self.plan(self.months(1))
+        self.assertEqual(rc, 2, out)
+        self.assertIn("REFUSE 10 + 4 shards exceed the limit 12", out)
+        self.assertIn("LIMIT-SHARDS 10 4 12 12 1", out)
+        self.assertEqual(self.mem.settings_paths, ["/_cluster/settings?include_defaults=true&flat_settings=true"])
+
+    def test_a_transient_limit_wins(self):
+        self.mem = _ShardsIndexer(dict(SHARDS_TRANSIENT, transient={"cluster.max_shards_per_node": "14"},
+                                       persistent={"cluster.max_shards_per_node": "12"}))
+        rc, out = self.plan(self.months(1))
+        self.assertEqual(rc, 0, out)
+        self.assertIn("shards: 10 now, the 1 month(s) to load add at most 4 (2 per index, replicas counted), limit 14", out)
+
+    def test_replicas_are_counted(self):
+        """two indices a month (alerts and cloud alerts), one primary each, and the replica the indexer counts at creation
+        (as OpenSearch 3.6.0 does for auto_expand_replicas 0-1 on one node): 4 shards a month, not 2"""
+        self.mem = _ShardsIndexer(dict(SHARDS_PERSISTENT, persistent={"cluster.max_shards_per_node": "13"}))
+        rc, out = self.plan(self.months(1))
+        self.assertEqual(rc, 2, out)
+        self.assertIn("LIMIT-SHARDS 10 4 13 13 1", out)
+
+    def test_the_archives_check_reads_the_limit_and_counts_their_replicas(self):
+        b = history_bundle(os.path.join(self.t, "arch"), {"wazuh-archives-4.x-2026.11.01": ["x1"]}, "arch-shards")
+        p = os.path.join(b, "indices", "wazuh-archives-4.x-2026.11.01.json")
+        e = json.load(open(p))
+        e["settings"]["index"]["number_of_replicas"] = "1"          # set back after the load: counted
+        json.dump(e, open(p, "w"))
+        ArchivesLoad.setUp(self)                                    # its Client answers from self.mem
+        self.mem = mem = _ShardsIndexer(dict(SHARDS_PERSISTENT, persistent={"cluster.max_shards_per_node": "11"}))
+
+        class Client:
+            def __init__(self, **k):
+                pass
+
+            def request(self, method, path, body=None, ok=(200,), retries=10, raw_body=None, ctype="application/json"):
+                s, o = mem(method, path, raw_body if raw_body is not None else body)
+                if s not in ok:
+                    raise RuntimeError("%s %s -> HTTP %s: %s" % (method, path, s, o))
+                return s, o
+        self.Client = Client
+        rc, err = ArchivesLoad.run_lu(self, b, os.path.join(self.t, "sa"))
+        self.assertNotEqual(rc, 0, err)
+        self.assertIn("shards: 10 now + 2 new (replicas counted), limit 11 (11 per node, 1 data node(s))", err)
+        self.assertEqual(mem.idx, {})                               # nothing created
+        self.assertEqual(mem.settings_paths, ["/_cluster/settings?include_defaults=true&flat_settings=true"])
+
+
+class AShorterRetentionGetsPastTheChecks(_ShardChecks):
+    """The security review (scale): the disk and shard checks counted every month of the file, also those
+    --alerts-retention leaves out, so the documented way past a refusal did not get past it. They count only the months
+    this run loads, and the refusal names --alerts-retention."""
+
+    def test_unit_the_months_kept_fit_and_the_whole_file_does_not(self):
+        b = self.months(3)
+        self.mem = _ShardsIndexer(dict(SHARDS_PERSISTENT, persistent={"cluster.max_shards_per_node": "18"}))
+        rc, out = self.plan(b, "none")                       # 3 months x 4 = 12: 10 + 12 > 18
+        self.assertEqual(rc, 2, out)
+        self.assertIn("LIMIT-SHARDS 10 12 18 18 1", out)
+        self.mem = _ShardsIndexer(dict(SHARDS_PERSISTENT, persistent={"cluster.max_shards_per_node": "18"}))
+        rc, out = self.plan(b, "30d")                        # the last month only: 10 + 4
+        self.assertEqual(rc, 0, out)
+        self.assertIn("shards: 10 now, the 1 month(s) to load add at most 4", out)
+
+    def test_the_disk_check_counts_the_months_kept(self):
+        b = self.months(3, raw=1 << 20)                       # 1 MB uncompressed a month; 5 MB free
+        self.mem = _ShardsIndexer(SHARDS_DEFAULT, free=5 << 20)
+        rc, out = self.plan(b, "none")
+        self.assertEqual(rc, 2, out)
+        self.assertIn("LIMIT-DISK 5 9", out)
+        self.mem = _ShardsIndexer(SHARDS_DEFAULT, free=5 << 20)
+        rc, out = self.plan(b, "30d")
+        self.assertEqual(rc, 0, out)
+
+    def test_the_early_check_reads_no_file(self):
+        """plan --checks-only, the import's check before the other parts: the shard and disk checks only"""
+        b = self.months(1)
+        os.unlink(os.path.join(b, json.load(open(os.path.join(b, "manifest.json")))["indices"].popitem()[1]["files"][0]["file"]))
+        self.mem = _ShardsIndexer(SHARDS_DEFAULT)
+        rc, out = self.plan(b, "none", "--checks-only")
+        self.assertEqual(rc, 0, out)
+        self.assertIn("checks: ok, nothing written", out)
+
+    def test_the_refusal_names_the_retention(self):
+        b = self.months(3)
+        self.mem = _ShardsIndexer(dict(SHARDS_PERSISTENT, persistent={"cluster.max_shards_per_node": "18"}))
+        rc, out = self.plan(b, "none", "--checks-only")
+        self.assertEqual(rc, 2, out)
+        f = os.path.join(self.t, "plan.out")
+        open(f, "w").write(out)
+        sl = helpers.load(os.path.join(SRC, "shard_limit.py"), "shard_limit_b41b", extra_path=SRC)
+        (say, do), = sl.words(f, "--alerts-retention")
+        self.assertEqual(say, "The old alerts do not fit: the Wazuh 5.0.0 indexer can hold 18 shards (cluster.max_shards_per_node, "
+                              "18 per data node, 1 data node). It holds 10, and the old alerts add 12.")
+        self.assertIn("Raise cluster.max_shards_per_node on the Wazuh 5.0.0 indexer (PUT _cluster/settings), or load "
+                      "fewer months with a shorter --alerts-retention (the months it leaves out are not loaded, and not counted)", do)
+
+
+class TheIndexersRefusalIsSaidInPlainWords(unittest.TestCase):
+    """The security review (scale): an old alerts load the indexer refused showed no cause (the screen cut the indexer's
+    answer) and said to run the same command again, which meets the same refusal. The cause is one plain line, with what
+    to change; the log keeps the whole answer."""
+
+    def words(self, text, option="--alerts-retention", **k):
+        t = tempfile.mkdtemp(prefix="b41-words-")
+        self.addCleanup(shutil.rmtree, t, True)
+        open(os.path.join(t, "out"), "w").write(text)
+        sl = helpers.load(os.path.join(SRC, "shard_limit.py"), "shard_limit_b41c", extra_path=SRC)
+        return sl.words(os.path.join(t, "out"), option, **k)
+
+    def test_the_maximum_shards_open_answer(self):
+        (say, do), = self.words("history: loaded 3 of 9 file(s)\nERROR create wazuh-legacy-4x-alerts-2026.11: HTTP 400 %s\n" % SHARDS_REFUSED)
+        self.assertEqual(say, "The old alerts stopped: the Wazuh 5.0.0 indexer refused to add 2 shards, which would take it over "
+                              "its limit of 3 open shards (cluster.max_shards_per_node times its data nodes). It holds 3.")
+        self.assertTrue(do.startswith("Raise cluster.max_shards_per_node on the Wazuh 5.0.0 indexer (PUT _cluster/settings), "
+                                      "or load fewer months with a shorter --alerts-retention"), do)
+        self.assertTrue(do.endswith("then run the same command again: what is loaded is not loaded again."), do)
+
+    def test_an_older_indexers_words(self):
+        (say, _), = self.words('ERROR create x: HTTP 400 {"error":{"reason":"Validation Failed: 1: this action would add [2] '
+                               'total shards, but this cluster currently has [999]/[1000] maximum shards open;"}}')
+        self.assertIn("refused to add 2 shards, which would take it over its limit of 1000 open shards", say)
+
+    def test_another_refusal_gives_the_indexers_reason(self):
+        (say, do), = self.words('ERROR create wazuh-legacy-4x-alerts-2026.11: HTTP 400 {"error": {"root_cause": [{"type": '
+                                '"illegal_argument_exception", "reason": "unknown setting [index.foo]"}], "type": '
+                                '"illegal_argument_exception", "reason": "unknown setting [index.foo]"}, "status": 400}')
+        self.assertEqual(say, 'The old alerts stopped: the Wazuh 5.0.0 indexer refused "create wazuh-legacy-4x-alerts-2026.11" '
+                              '(HTTP 400): unknown setting [index.foo].')
+        self.assertNotIn("--alerts-retention", do)
+
+    def test_nothing_for_a_stop_the_step_says_itself(self):
+        """guard: a busy indexer (5xx) and an answer without HTTP keep the step's usual words"""
+        self.assertEqual(self.words("ERROR bulk: HTTP 503 (a test's failure)\n"), [])
+        self.assertEqual(self.words('ERROR attaching the retention policy to x: {"failures": true}\n'), [])
+        self.assertEqual(self.words('ERROR create x: HTTP 400 {"error": {"reason": "y"}}\n', generic=False), [])
+
+    def test_the_archives_name_no_retention(self):
+        (say, do), = self.words("LIMIT-SHARDS 990 20 1000 1000 1\n", "", part="archives")
+        self.assertIn("The archives do not fit", say)
+        self.assertNotIn("retention", do)

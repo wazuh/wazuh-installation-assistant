@@ -119,7 +119,11 @@ printf 'repository %s\npath %s\ncommit %s\nfrom %s\nversion %s\npin %s\npinned %
 FP=$(cd "$STAGE/p/src" && find . -type f ! -path "*/__pycache__/*" -print0 | LC_ALL=C sort -z | xargs -0 sha256sum | sed "s#  \./#  src/#" | sha256sum | cut -c1-16)
 # --mode=go-w: no file of the payload is writable by its group or others, whatever the builder's umask or checkout modes
 # (as root, tar -x keeps the modes it is given, and the run refuses a tool another user could change); the same tree
-# then gives the same payload, byte for byte, under umask 002 and 022
+# then gives the same payload, byte for byte, under umask 002 and 022, as root or as another user. A umask that also
+# takes away read or execute bits gives other modes: builder.sh sets umask 066, so the folders and files this build
+# creates itself lose their group and other bits, and run as another user than root every file does too (tar -x applies
+# the umask; as root it keeps the tree's modes). Those payloads differ from a umask 022 one, and from each other, in
+# file modes only. The run extracts under umask 077 without the stored modes, so the tool on the target is the same.
 ( cd "$STAGE/p" && tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner --mode=go-w -cf - * ) | gzip -n -9 > "$STAGE/payload.tgz"
 SHA=$(sha256sum "$STAGE/payload.tgz" | cut -d' ' -f1)
 

@@ -55,6 +55,12 @@ are the ones of [All in one](./all-in-one.md), with these differences:
 
     It asks the passphrase and, once, the SSH access to the Wazuh 5.0.0 workers and one indexer node.
 
+    That indexer node is the first `<host>` of `<indexer><hosts>` in `/etc/wazuh-manager/wazuh-manager.conf` on the
+    Wazuh 5.0.0 master. The import reads that node's admin certificate and password over SSH, and loads the indexer
+    users, the old alerts and the archives through it, so it must be up for the whole import. It does not use another
+    node in its place. If that node is down, the steps that need it stop, and nothing is lost: start it
+    (`sudo systemctl start wazuh-indexer` on that node), wait until it answers, and run the same command again.
+
 5. **Point the agents to the new hosts.** Move the DNS name or the load balancer the agents use: they reconnect by
    themselves, without a restart. A load balancer (or a proxy or firewall in front of the managers) forwards `1514`,
    `1515` and `1517` to the Wazuh manager 5.0.0 nodes: the agents upgraded to Wazuh 5.0.0 use `1517`. Editing `<client><server><address>` in the `ossec.conf` of each agent works too, but

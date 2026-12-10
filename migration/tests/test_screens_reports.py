@@ -1879,10 +1879,25 @@ class TheGuideCoversTheExperienceFindings(unittest.TestCase):
         self.assertLess(t.index("must run 4.14"), t.index("## 1. Get the Wazuh 5.0.0 agent package"))
 
     def test_top_n_tables_and_the_macos_build_are_said(self):
+        """The build page said macOS is not supported, then gave a recipe to build there: it says Linux only now, and no
+        page gives a macOS build recipe."""
         self.assertIn("a \"top 10\" table (a terms aggregation", self.page("guide", "migration", "old-alerts.md"))
         b = self.page("dev", "migration", "build.md")
-        self.assertIn("### On macOS", b)
-        self.assertIn("brew install gnu-tar coreutils", b)
+        self.assertIn("The build runs on Linux only. The tool runs on the Linux hosts where Wazuh is installed, and the "
+                      "published file is built on Linux.", b)
+        from cases import DOCS as d
+        for root, _, files in os.walk(d):
+            for f in files:
+                if f.endswith(".md"):
+                    t = open(os.path.join(root, f)).read()
+                    for w in ("### On macOS", "brew install", "gnu-tar", "gnubin"):
+                        self.assertNotIn(w, t, os.path.join(root, f))
+
+    def test_the_build_page_says_what_the_umask_changes(self):
+        b = self.page("dev", "migration", "build.md")
+        self.assertNotIn("whatever the builder's umask", b)
+        self.assertIn("in file modes only. The run extracts the tool under umask 077 without those modes, so the tool on "
+                      "the target is the same.", b)
 
 
 POINT_NOW = ("   Your agents are registered: you can point them to Wazuh 5.0.0 now (migration guide, \"Pointing the Wazuh agents "
@@ -2090,7 +2105,7 @@ class TheGuideSaysWhatIsTrue(unittest.TestCase):
         b = guide("before-you-start")
         for w in ("## What is not carried", "email alerts and email reports", "integrations", "active response",
                   "syslog output", "the syslog listener", "import.md#answer-the-questions-yourself",
-                  "three times their uncompressed size"):
+                  "three times the uncompressed size"):
             self.assertIn(w, b)
         self.assertIn("before-you-start.md#what-is-not-carried", guide("migration"))
 

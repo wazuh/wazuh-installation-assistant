@@ -31,17 +31,8 @@ built /path/to/wazuh-migrate.sh: tool fingerprint b8c216b32bfbba37, payload sha2
 The build needs bash, Python 3, coreutils, git and curl, and network access to GitHub. The identity tool is
 downloaded read-only from `raw.githubusercontent.com` and checked against its pinned sha256.
 
-### On macOS
-
-The build uses GNU tar (`--sort`, `--owner`, `--mtime`) and GNU coreutils (`sha256sum`, `readlink -f`), which macOS
-does not have. Install them, for example with Homebrew (`brew install gnu-tar coreutils`), and put their GNU names
-first on `PATH` for the build:
-
-```bash
-PATH="$(brew --prefix gnu-tar)/libexec/gnubin:$(brew --prefix coreutils)/libexec/gnubin:$PATH" bash builder.sh -m
-```
-
-The ruleset tool comes from a private repository: the build needs read access to it, as below, on any system.
+The build runs on Linux only. The tool runs on the Linux hosts where Wazuh is installed, and the published file is
+built on Linux.
 
 ### Where the ruleset tool comes from
 
@@ -126,7 +117,10 @@ with `self-test passed`. It finds a damaged or cut copy, not a changed one: the 
 the launcher, in the same file, and the launcher lines themselves are checked by nothing. A published file is checked
 against its `.sha512` (the `checksum` input below) before it is run.
 
-The same source tree gives the same file, byte for byte, whatever the builder's umask.
+The same source tree gives the same file, byte for byte, under umask 002 and 022, as root or as another user.
+`builder.sh` sets umask 066, which takes away the group and other bits of the files the build writes: a build run with
+it as root and one run as another user differ, from a umask 022 build and from each other, in file modes only. The run
+extracts the tool under umask 077 without those modes, so the tool on the target is the same.
 
 ## Build it with the workflow
 

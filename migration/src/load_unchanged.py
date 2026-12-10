@@ -42,6 +42,7 @@ import urllib.parse
 import base64
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from oneline import vis, print1 as print  # noqa: E402  one visible line per message (oneline.py)
+import shard_limit  # noqa: E402  the indexer's shard limit, read and counted as the old alerts loader does
 
 
 RETRY = {"requests": 0, "slept": 0.0}
@@ -567,16 +568,17 @@ def main():
     ents = {n: json.load(open(os.path.join(bundle, "indices", n + ".json"))) for n in man["indices"]}
     # ask for every target by name (a wildcard _cat listing can still show an index deleted a moment ago)
     existing = set(t for t in groups if c.request("HEAD", "/%s" % q(t), ok=(200, 404))[0] == 200)
-    new_shards = sum((a.shards or ents[m[0]]["shards"]) for t, m in groups.items() if t not in existing)
     _, h = c.request("GET", "/_cluster/health")
-    _, cs = c.request("GET", "/_cluster/settings?include_defaults=true&flat_settings=true&filter_path=**.cluster.max_shards_per_node")
-    merged = dict(cs.get("defaults", {}))
-    merged.update(cs.get("persistent", {}))
-    merged.update(cs.get("transient", {}))
-    limit = int(next(iter(merged.values()), 1000)) * h["number_of_data_nodes"]
-    have = h["active_shards"] + h["unassigned_shards"] + h["initializing_shards"]
-    log("shards: %d now + %d new, limit %d" % (have, new_shards, limit))
+    _, cs = c.request("GET", shard_limit.SETTINGS_PATH)
+    limit, per_node, nodes = shard_limit.limit(cs, h)
+    # each new target: its primaries with the replicas the 4.x index had, which are set back after the load (created with
+    # none, then raised: the indexer counts them then)
+    new_shards = sum((a.shards or ents[m[0]]["shards"]) * shard_limit.copies(ents[m[0]]["settings"]["index"], nodes)
+                     for t, m in groups.items() if t not in existing)
+    have = shard_limit.open_shards(h)
+    log("shards: %d now + %d new (replicas counted), limit %d (%d per node, %d data node(s))" % (have, new_shards, limit, per_node, nodes))
     if have + new_shards > limit:
+        print("LIMIT-SHARDS %d %d %d %d %d" % (have, new_shards, limit, per_node, nodes), flush=True)
         sys.exit("refusing: %d + %d shards exceed cluster.max_shards_per_node x nodes = %d; every index creation and rollover on this cluster would fail afterwards (use --rollup month and/or --shards)" % (have, new_shards, limit))
 
     def merge_props(dst, src, path):
