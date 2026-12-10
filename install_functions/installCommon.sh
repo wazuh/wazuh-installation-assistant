@@ -235,8 +235,13 @@ function installCommon_createInstallFiles() {
         # root-ca.key stays on this host and is never added to the tar.
         eval "cp '${config_file}' '/tmp/wazuh-install-files/config.yml' ${debug}"
         eval "chown root:root /tmp/wazuh-install-files/* ${debug}"
-        eval "tar -zcf '${tar_file}' -C '/tmp/' wazuh-install-files/ ${debug}"
+        eval "tar -zcf '${tar_file}' -C '/tmp/' wazuh-install-files/ ${debug}; e_code=\${PIPESTATUS[0]}"
         eval "rm -rf '/tmp/wazuh-install-files' ${debug}"
+        if [ "${e_code}" != 0 ]; then
+            eval "rm -f '${tar_file}' ${debug}"
+            common_logger -e "Unable to create ${tar_file_name}."
+            exit 1
+        fi
         common_logger "Created ${tar_file_name}. It contains the Wazuh cluster key, the passwords and the certificates necessary for installation. Remove it from every node once the installation finishes."
         common_logger "Keeping ${config_file}: the copy used for installation is the one inside ${tar_file_name}."
         common_logger "The root CA, its private key and the passwords are in $(common_caGetDir). Back them up: they are needed to add nodes or renew certificates."
