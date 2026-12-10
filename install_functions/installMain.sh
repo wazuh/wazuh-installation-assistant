@@ -238,7 +238,8 @@ function main() {
         esac
     done
 
-    if [ -z "${download}" ] && [ -z "${showVersion}" ]; then
+    # -dw needs root too: every command writes to the log in /var/log
+    if [ -z "${showVersion}" ]; then
         common_checkRoot
     fi
 
