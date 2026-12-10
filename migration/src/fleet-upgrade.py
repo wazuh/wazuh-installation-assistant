@@ -143,6 +143,7 @@ class Api:
     def __init__(self, url, user, password, ca=None, insecure=False):
         self.url, self.user, self.password = url.rstrip("/"), user, password
         self.ctx = ssl._create_unverified_context() if insecure else ssl.create_default_context(cafile=ca)
+        self.ctx.verify_flags &= ~getattr(ssl, "VERIFY_X509_STRICT", 0)  # Python 3.13+: keep the 4.x root CA (no Key Usage); chain still checked
         self.token, self.token_at = None, 0
 
     # The manager is restarted during a migration (certificate reissue, configuration change): a
@@ -398,6 +399,7 @@ class Indexer:
     def __init__(self, url, user, password, ca=None, insecure=False):
         self.url, self.auth = url.rstrip("/"), base64.b64encode(f"{user}:{password}".encode()).decode()
         self.ctx = ssl._create_unverified_context() if insecure else ssl.create_default_context(cafile=ca)
+        self.ctx.verify_flags &= ~getattr(ssl, "VERIFY_X509_STRICT", 0)  # Python 3.13+: keep the 4.x root CA (no Key Usage); chain still checked
 
     def tls_modes(self, ids=None):
         """{agent id: {"mode": ..., "ca": ..., "dials": [...], "reported": ...}}"""
@@ -1726,7 +1728,10 @@ def run(api, a, facts_4x):
     t_start, deadline = now(), now() + a.max_wait
     # E15-cluster-deb: the real limit of this run (--max-wait), said once; a task's own expiry is not the end of the wait
     # E17: in UTC, as the screen's times, with the moment itself (the console says "tomorrow" when it is)
-    print(f"wait limit: {time.strftime('%H:%M', time.gmtime(deadline))} at {int(deadline)} (--max-wait {a.max_wait}s)", flush=True)
+    # readable: the day and time in UTC, and the wait in hours and minutes (console.py reads the day and time back)
+    w = int(a.max_wait)
+    span = " ".join(x for x in ("%d h" % (w // 3600) if w >= 3600 else "", "%d min" % (w % 3600 // 60) if w % 3600 >= 60 else "") if x) or "%d s" % w
+    print(f"wait limit: until {time.strftime('%Y-%m-%d %H:%M', time.gmtime(deadline))} UTC (it waits {span} at most, --max-wait {a.max_wait}s)", flush=True)
     agents = st["agents"]
     # E16 (D10, A7): one count for the whole run, said once. E17-cluster-rpm P5: the count of every agent (as the last
     # line counts them), those already on Wazuh 5.0.0 included; agents that never connected are left out and counted apart

@@ -25,7 +25,7 @@ It writes `wazuh-migrate.sh` at the repository root. Its last line names the too
 size, the identity tool, and the ruleset tool's version, commit and content fingerprint, for example:
 
 ```
-built /path/to/wazuh-migrate.sh: tool fingerprint b8c216b32bfbba37, payload sha256 80f8ac7f4795c958, 1,2M; identity tool embedded: ...; ruleset tool wazuh/intelligence-data tools/ruleset-migration 1.0.1 at commit 444827a1eda0f3fc8b6d5a655b8505633ad02bc8 (tag rmig-v1.0.1, the pinned version), content fingerprint 88906a2ab65d767a, embedded
+built /path/to/wazuh-migrate.sh: tool fingerprint b8c216b32bfbba37, payload sha256 80f8ac7f4795c958, 1,2M; identity tool embedded: ...; ruleset tool wazuh/intelligence-data tools/ruleset-migration 1.0.2 at commit 94d96498e6d2b78532bbb6a4acb60961a6b64fd5 (tag rmig-v1.0.2, the pinned version), content fingerprint d03ed0055ef07964, embedded
 ```
 
 The build needs bash, Python 3, coreutils, git and curl, and network access to GitHub. The identity tool is

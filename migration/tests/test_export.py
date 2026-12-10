@@ -42,6 +42,32 @@ class WrongPassphraseAskedAgain(_Lab):
         self.assertIn("The passphrase is asked on every run: the file's content is never kept unencrypted between runs", out)
 
 
+class ThePassphraseScreensSayItOnce(_Lab):
+    """RC 3 user test: after three passphrases too short, the export said REFUSED twice ("no passphrase was given after
+    three tries: nothing was written", then "no passphrase was given: nothing was written"); a wrong passphrase at the
+    import said only that it was wrong, not what to do next."""
+
+    def test_three_short_passphrases_are_refused_once(self):
+        rc, ex = self.lab.tty(self.lab.v4root, ["export"], [(r"Passphrase for the export file: ", "short"),
+                                                           (r"Passphrase for the export file: ", "short"),
+                                                           (r"Passphrase for the export file: ", "short")])
+        self.assertEqual(rc, 2, ex)
+        self.assertEqual(ex.count("REFUSED"), 1, ex)
+        self.assertIn("no passphrase was given after three tries: nothing was written", ex)
+        self.assertEqual(ex.count("Use at least 12 characters (a few words work well). Type it again."), 3, ex)
+        self.assertNotIn("again", ex[:ex.index("Passphrase for the export file:")])     # the first prompt of all
+
+    def test_a_wrong_passphrase_at_the_terminal_says_what_to_do(self):
+        f, _ = self.export()
+        rc, out = self.lab.tty(self.lab.v5root, ["import", f, "--only", "agents"],
+                               [(r"Passphrase of the export file: ", "not the passphrase at all")] * 3)
+        self.assertEqual(rc, 2, out)
+        self.assertIn("The file was not imported: the passphrase is not the one this file was exported with", out)
+        self.assertIn("Run the same command again and type the passphrase given at the export.", out)
+        self.assertIn("If that passphrase is lost, the file cannot be opened: while Wazuh 4.x is still installed, export "
+                      "again with a new one. If the copy may be damaged, copy the file again from where you kept it.", " ".join(out.split()))
+
+
 class NothingWrittenUnderVarOssec(_Lab):
     def test_no_python_cache_file_appears_under_4x(self):
         f, out = self.export()
@@ -474,7 +500,10 @@ class Export(_Lab_2):
                            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True, timeout=120)
         out = p.stdout.decode()
         self.assertEqual(p.returncode, 2, out)
-        self.assertIn("no passphrase was given: nothing was written", out)
+        # said once, with its own reason (it was said, then followed by "no passphrase was given: nothing was written")
+        self.assertIn("REFUSED: a passphrase is needed and there is no terminal to ask it in: run the tool in a terminal, or "
+                      "give --passphrase-file FILE", out)
+        self.assertEqual(out.count("REFUSED"), 1, out)
 
     def test_install_files_elsewhere_are_named_or_the_passwords_given(self):
         """The file in another folder: no question about its place (a deployment without one, Ansible for example, could
@@ -567,6 +596,19 @@ class ExportAndImportInATerminal(_Lab_2):
                 open(os.path.join(d, name), "w").write(text.replace(self.lab.tmp + "/v4", "").replace(self.lab.tmp + "/v5", "")
                                                        .replace(os.path.join(SRC, "migrate.sh"), "./wazuh-migrate.sh")
                                                        .replace("msizojmgn", "wazuh-aio"))
+
+
+class TheAgentsReadAreCounted(_ScreensLab):
+    """RC 3 user test: the export step "agents: what Wazuh 4.x knows of each agent, read while it runs" printed the
+    agents 002 and 003 only (the last two lines of its log), while 001 was read too. It prints how many it read."""
+
+    def test_every_agent_read_is_counted(self):
+        f, out = self.export("--verbose")
+        log = re.search(r"Details: (\S+)/report\.md", out).group(1) + "/logs/run-01.log"
+        text = open(log).read()
+        self.assertIn("3 agents read (each one in ", text)
+        self.assertNotRegex(text, r"\n[^\n]*  003 [^\n]*dials=")      # no single agent's line in its place
+        self.assertIn("3 agents read (each one in ", out)
 
 
 class AFullFolderIsRefusedBeforeTheStop(_ScreensLab):

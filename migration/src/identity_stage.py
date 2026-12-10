@@ -207,6 +207,7 @@ class Api:
         self.user = user
         self.password = password or os.environ.get("WAZUH_API_PASSWORD") or env_value("WAZUH_MANAGER_API_PASSWORD")
         self.ctx = ssl.create_default_context(cafile=ca) if ca and os.path.exists(ca) else ssl._create_unverified_context()
+        self.ctx.verify_flags &= ~getattr(ssl, "VERIFY_X509_STRICT", 0)  # Python 3.13+: keep the 4.x root CA (no Key Usage); chain still checked
         self.ctx.check_hostname = False   # loopback; the certificate names the manager, not localhost
         self.token, self.token_at = None, 0
         self.token_max_age = token_max_age

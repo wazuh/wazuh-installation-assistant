@@ -56,7 +56,7 @@ Some cases run the real ruleset migration tool on the Wazuh 4.14.10 stock rulese
 variable to set, when these are not given:
 
 - `MIG_TEST_RMIG_DIR`: a copy of `tools/ruleset-migration` (with `rmig/` inside), at the version the build manifest
-  pins (its tag, for example `rmig-v1.0.1`). It is in a private repository: see
+  pins (its tag, for example `rmig-v1.0.2`). It is in a private repository: see
   [Build the migration tool](build.md#where-the-ruleset-tool-comes-from).
 - `MIG_TEST_STOCK_RULESET`: the 4.14.10 stock ruleset, a folder with `rules/` and `decoders/`. The `ruleset/` folder
   of `wazuh/wazuh` at the tag `v4.14.10` is one.

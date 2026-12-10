@@ -83,6 +83,7 @@ class Conn:
             if h == self.host and int(p) == self.port:
                 self.addr = ip
         self.ctx = ssl.create_default_context(cafile=a.cacert)
+        self.ctx.verify_flags &= ~getattr(ssl, "VERIFY_X509_STRICT", 0)  # Python 3.13+: keep the 4.x root CA (no Key Usage); chain still checked
         if not a.cert:
             raise SystemExit("the admin certificate (--cert, --key) is required")
         self.ctx.load_cert_chain(a.cert, a.key)

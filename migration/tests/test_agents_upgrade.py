@@ -440,6 +440,12 @@ class TheProfileMovesToAgent(_Upgrade):
         for w in ("keeps its Wazuh 4.x `ossec.conf`", "Wazuh 5.0.0 reads only `<server>` and\n`<enrollment>`",
                   "`<config-profile>`. Until you move it", "`<notify_time>` and `<auto_restart>`",
                   "`<time-reconnect>` and `<crypto_method>` have no effect on Wazuh 5.0.0",
+                  # the fourth option Wazuh 5.0.0 moved (the agent logs it as ignored in <client>); the 4.x agent does not
+                  # report it, so the import cannot name the agents: the guide says it
+                  "- `<disable-active-response>`. Until you move it, it is ignored, so active response runs again on an agent "
+                  "where\n  you had turned it off.",
+                  "  <auto_restart>yes</auto_restart>\n  <disable-active-response>yes</disable-active-response>\n  <crypto_method>",
+                  "  <disable-active-response>yes</disable-active-response>\n</agent>",
                   "<agent>\n  <config-profile>ubuntu, ubuntu24</config-profile>",
                   "`/var/ossec/etc/ossec.conf` | `sudo systemctl restart wazuh-agent`",
                   "`C:\\Program Files (x86)\\ossec-agent\\ossec.conf` | `Restart-Service WazuhSvc`",
@@ -447,7 +453,10 @@ class TheProfileMovesToAgent(_Upgrade):
             self.assertIn(w, s)
         h = open(os.path.join(cases.DOCS, "guide", "migration", "upgrade-agents-by-hand.md")).read()
         h = h[h.index("## After the upgrade"):]
-        for w in ("Move `<config-profile>`,\n`<notify_time>` and `<auto_restart>` from `<client>` into an `<agent>` block",
+        for w in ("Move `<config-profile>`,\n`<notify_time>`, `<auto_restart>` and `<disable-active-response>` from `<client>` into an "
+                  "`<agent>` block",
+                  "Until you move `<disable-active-response>`, it is ignored, so active response runs again on an agent\nwhere you "
+                  "had turned it off.",
                   "[After the upgrade](upgrade-agents.md#after-the-upgrade)"):
             self.assertIn(w, h)
 

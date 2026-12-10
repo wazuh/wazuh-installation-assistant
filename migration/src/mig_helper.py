@@ -33,6 +33,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from oneline import vis, print1 as print  # noqa: E402  one visible line per message (oneline.py)
 
 CTX = ssl.create_default_context()
+CTX.verify_flags &= ~getattr(ssl, "VERIFY_X509_STRICT", 0)  # Python 3.13+: keep the 4.x root CA (no Key Usage); chain still checked
 CTX.check_hostname = False
 CTX.verify_mode = ssl.CERT_NONE  # this host only (see ctx_for): the 4.x certificates are self-signed
 # a call to another host (a cluster's dashboard or indexer node) carries an admin password: its certificate is checked
@@ -79,6 +80,7 @@ def ctx_for(url):
             raise SystemExit("no CA certificate on this host to check %s with (looked for %s): an admin password is not "
                              "sent to another host unchecked" % (host, ", ".join(REMOTE_CAS)))
         c = ssl.create_default_context(cafile=ca)
+        c.verify_flags &= ~getattr(ssl, "VERIFY_X509_STRICT", 0)  # Python 3.13+: keep the 4.x root CA (no Key Usage); chain still checked
         c.check_hostname = False     # the chain is checked; the deployment's certificates name addresses, not always this one
         _CA_OF[host] = ca
     _CTX_CACHE[host] = c
@@ -221,7 +223,10 @@ def idx(method, path, password, body=None, user="admin", timeout=120):
     restores the 4.x ISM policies through indexer node-1, as history-dump.sh does); with MIG_IDX_CAFILE the certificate
     is verified against that CA, as dump.py does with --cafile. Without them: this host's indexer, loopback, unverified."""
     base = os.environ.get("MIG_IDX_URL", "").rstrip("/") or "https://%s:9200" % idx_host()
-    ctx = ssl.create_default_context(cafile=os.environ["MIG_IDX_CAFILE"]) if os.environ.get("MIG_IDX_CAFILE") and base.startswith("https:") else None
+    ctx = None
+    if os.environ.get("MIG_IDX_CAFILE") and base.startswith("https:"):
+        ctx = ssl.create_default_context(cafile=os.environ["MIG_IDX_CAFILE"])
+        ctx.verify_flags &= ~getattr(ssl, "VERIFY_X509_STRICT", 0)  # Python 3.13+: keep the 4.x root CA (no Key Usage); chain still checked
     kw = {"ctx": ctx} if ctx else {}
     return jget(method, base + path, user=user, password=password, body=body, timeout=timeout, **kw)
 
@@ -403,7 +408,9 @@ def import_saved_objects(ndjson):
               "dashboards are imported and show them once they are loaded")
     out = []
     have5 = [o for o in (saved_objects(os.environ.get("MIG_DASH5_URL", "https://127.0.0.1:443"), "admin", pw) or []) if isinstance(o, dict)]
-    stock = {o["id"] for o in have5}
+    # what Wazuh 5.0.0 has, by type and id: an object of another type with the same id (a visualization with the id
+    # wazuh-alerts-*, for example) never stands for the index pattern
+    stock = {(o.get("type"), o.get("id")) for o in have5}
     # Rule 20: the tool records, per object it writes, each attribute it changed with the
     # value before and the value written; a rollback resets only those, and only where nobody changed them since. It never
     # overwrites an object that exists on 5.0 and is not its own, nor one changed on 5.0 since it wrote it, so no admin
@@ -473,7 +480,8 @@ def import_saved_objects(ndjson):
     for o in objs:
         for r in o.get("references") or []:
             rid = r.get("id")
-            if r.get("type") != "index-pattern" or ("index-pattern", rid) in in_file or rid in stock or rid in made or rid in remap:
+            if r.get("type") != "index-pattern" or ("index-pattern", rid) in in_file or ("index-pattern", rid) in stock or rid in made \
+                    or rid in remap:
                 continue
             k = pattern_kind(rid)
             title = {"alerts": HISTORY_PATTERN, "archives": ARCHIVES_PATTERN}.get(k)
@@ -493,16 +501,16 @@ def import_saved_objects(ndjson):
         gone = False
         for o in objs:
             key = (o.get("type"), o.get("id"))
-            if key in left or o.get("id") in stock:
+            if key in left or key in stock:
                 continue
             for r in o.get("references") or []:
                 rid, rt = r.get("id"), r.get("type")
-                if rt == "index-pattern" and ("index-pattern", rid) not in in_file and rid not in stock and rid not in made \
+                if rt == "index-pattern" and ("index-pattern", rid) not in in_file and ("index-pattern", rid) not in stock and rid not in made \
                         and rid not in remap:
                     left[key] = "it reads the index pattern %s, which neither the file nor Wazuh 5.0.0 has" % rid
                 elif (rt, rid) in left:
                     left[key] = "it shows %s %s, left out" % (rt, rid)
-                elif rt == "index-pattern" and ("index-pattern", rid) in in_file and kinds.get(rid) is None and rid not in stock:
+                elif rt == "index-pattern" and ("index-pattern", rid) in in_file and kinds.get(rid) is None and ("index-pattern", rid) not in stock:
                     left[key] = "it reads the index pattern %s, of data the migration does not carry" % rid
                 if key in left:
                     gone = True
@@ -515,7 +523,7 @@ def import_saved_objects(ndjson):
         key = "%s/%s" % (o.get("type"), o.get("id"))
         src = source_digest(o)
         view = o.get("type") in VIEWS
-        if o.get("id") in stock:     # exists on 5.0: stock, an earlier import's (in the record) or someone else's
+        if (o.get("type"), o.get("id")) in stock:     # exists on 5.0: stock, an earlier import's (in the record) or someone else's
             rec = ledger.get(key) or {}
             title = at.get("title")
             if rec.get("source") and rec["source"] == src:
@@ -1072,15 +1080,22 @@ def alert_level_set(conf, level):
 SECRET_TAG = re.compile(r"pass|secret|token|key|auth|cred|hook", re.I)
 
 
+# the blocks whose <command> is a command line, which can hold a password (bundle_secrets.carried_values searches the
+# same); an active response's <command> is the name of a <command> block, which the ruleset tool looks up
+COMMAND_LINE_BLOCK = re.compile(r"<localfile\b[^>]*>.*?</localfile\s*>|<wodle\s[^>]*\bname\s*=\s*[\"']command[\"'][^>]*>.*?</wodle\s*>", re.S)
+
+
 def conf_mask(conf):
     """conf-mask OSSEC_CONF: in a working copy of ossec.conf, the text of every element whose tag names a secret (the
     cluster <key>, an integration's <hook_url> and <api_key>, a password) written as *** (the ruleset tool masks the same
-    tags in what it writes), and the text of every <command> too (a localfile's or a command wodle's command line can
-    hold a password; the reports do not write them either): the copy holds no secret of the 4.x manager, and the rules
-    and levels it is made for stay."""
+    tags in what it writes), and the command line of every <localfile> and command wodle too (the reports do not write
+    them either): the copy holds no secret of the 4.x manager, and the rules, levels and active responses (their
+    <command> names a <command> block) it is made for stay."""
     text = open(conf, encoding="utf-8", errors="surrogateescape").read()
     new = re.sub(r"<([A-Za-z_][\w.-]*)((?:\s[^<>]*)?)>([^<]*)</\1\s*>",
-                 lambda m: "<%s%s>***</%s>" % (m.group(1), m.group(2), m.group(1)) if (SECRET_TAG.search(m.group(1)) or m.group(1) == "command") and m.group(3).strip() else m.group(0), text)
+                 lambda m: "<%s%s>***</%s>" % (m.group(1), m.group(2), m.group(1)) if SECRET_TAG.search(m.group(1)) and m.group(3).strip() else m.group(0), text)
+    new = COMMAND_LINE_BLOCK.sub(lambda b: re.sub(r"<command((?:\s[^<>]*)?)>([^<]*)</command\s*>",
+                                                  lambda m: "<command%s>***</command>" % m.group(1) if m.group(2).strip() else m.group(0), b.group(0)), new)
     fd, tmp = excl_tmp(conf)
     with os.fdopen(fd, "w", encoding="utf-8", errors="surrogateescape") as f:
         f.write(new)
@@ -1416,6 +1431,39 @@ def activation_by_tool(flow):
     return bool(e) and e[-1].get("decided_by") in ("tool", "tool-recommended")
 
 
+def verify_failures_words(rwork):
+    """The plain report's section on the rules the check against the old alerts did not reproduce (the ruleset tool's
+    verification.json, NOT_REPRODUCED and NOT_SILENCED): each rule, how many of its old alerts gave its finding, and the
+    reason the tool gives. The To do line that leaves the rules off points to this report. [] when none."""
+    try:
+        ver = json.load(open(os.path.join(rwork, "verification.json"))).get("rules") or []
+    except (OSError, ValueError, AttributeError):
+        return []
+    bad = [e for e in ver if isinstance(e, dict) and e.get("result") in ("NOT_REPRODUCED", "NOT_SILENCED")]
+    if not bad:
+        return []
+
+    def one(x):
+        return " ".join(str(x).split())[:300]
+    items = []
+    for e in bad[:20]:
+        why = "; ".join(one(w) for w in (e.get("not_met") or [])[:5] if str(w).strip()) or "the ruleset tool gives no reason"
+        n, m = int(e.get("matched") or 0), int(e.get("samples") or 0)
+        if e.get("result") == "NOT_SILENCED":
+            items.append("- Rule %s (it silences other rules): on Wazuh 5.0.0 the rules it silences still give findings "
+                         "for its old alerts. Why: %s." % (one(e.get("rule_id_4x")), why.rstrip(".")))
+        elif m:
+            items.append("- Rule %s: %d of %d of its old alerts gave its finding on Wazuh 5.0.0. Why not the others: %s."
+                         % (one(e.get("rule_id_4x")), n, m, why.rstrip(".")))
+        else:
+            items.append("- Rule %s: not checked against its old alerts. Why: %s." % (one(e.get("rule_id_4x")), why.rstrip(".")))
+    if len(bad) > 20:
+        items.append("- And %d more: see the ruleset tool's verification.md, in %s." % (len(bad) - 20, rwork))
+    return ["## Rules that did not give the same alerts as on Wazuh 4.x", "",
+            "The import checked your migrated rules against your old alerts (the first ones of each rule). These did not "
+            "give the same findings on Wazuh 5.0.0:", ""] + items + [""]
+
+
 def person_report(rwork, flow=None, activation=None):
     """E17-cluster-deb C8, E18 (A2, D2): the report the review and activation questions point to, in plain words. The
     ruleset tool's own report.md speaks of its codes, files and commands; this one is built from its counts only: what
@@ -1483,6 +1531,7 @@ def person_report(rwork, flow=None, activation=None):
                                                     for r, st in cov[:20]) + ".", ""]
     if na:
         lines += ["Not needed on Wazuh 5.0.0: " + "; ".join(na) + ".", ""]
+    lines += verify_failures_words(rwork)
     lines += notes_words(ruleset_notes(rwork), flow)
     lines += ["For someone who knows Wazuh 5.0.0, the ruleset tool's full report: %s" % rep, ""]
     out = os.path.join(rwork, PERSON_REPORT)
@@ -1494,33 +1543,11 @@ def person_report(rwork, flow=None, activation=None):
     return out
 
 
-# The ruleset tool 1.0.1 writes a frequency rule's monitor filter as {"term": {"tags": "wazuh4.rule.<id>"}}, but Wazuh 5.0.0
-# findings carry that tag in wazuh.rule.tags: the monitor never fired. The published copies filter on wazuh.rule.tags.
-RULE_TAG_FIELD = "wazuh.rule.tags"
-_TAGS_TERM = re.compile(r'("term"\s*:\s*\{\s*)"tags"(\s*:\s*"wazuh4\.rule\.)')
-
-
-def monitor_tag_field(o):
-    """A monitor body with every {"term": {"tags": "wazuh4.rule.<id>"}} filtering on wazuh.rule.tags; the count changed."""
-    n = 0
-    if isinstance(o, dict):
-        t = o.get("term")
-        if isinstance(t, dict) and list(t) == ["tags"] and str(t["tags"]).startswith("wazuh4.rule."):
-            o["term"] = {RULE_TAG_FIELD: t["tags"]}
-            n += 1
-        for v in o.values():
-            n += monitor_tag_field(v)
-    elif isinstance(o, list):
-        for v in o:
-            n += monitor_tag_field(v)
-    return n
-
-
 def publish_recipes(rwork, reports):
     """E20-aio-same: the written steps for the rules to set up by hand, copied beside the plain report
     (import/reports/recipes): the review question named the build's folder, the report the applied one. The monitors the
-    recipes name (monitors/<rule>.json) go beside them, in recipes/monitors, with their rule tag filter on
-    wazuh.rule.tags (RC 3), in the recipes' text too. Its path, or None when there are none."""
+    recipes name (monitors/<rule>.json) go beside them, in recipes/monitors, as the ruleset tool wrote them. Its path,
+    or None when there are none."""
     src = os.path.join(rwork, "out", "recipes")
     if not os.path.isdir(src):
         return None
@@ -1531,23 +1558,6 @@ def publish_recipes(rwork, reports):
         mon = os.path.join(rwork, "out", "monitors")
         if os.path.isdir(mon) and not os.path.exists(os.path.join(dst, "monitors")):
             shutil.copytree(mon, os.path.join(dst, "monitors"))
-        for root, _, files in os.walk(dst):
-            for f in files:
-                p = os.path.join(root, f)
-                if f.endswith(".json") and os.path.basename(root) == "monitors":
-                    try:
-                        body = json.load(open(p))
-                    except (OSError, ValueError):
-                        continue
-                    if monitor_tag_field(body):
-                        with open(p, "w") as h:
-                            h.write(json.dumps(body, indent=2, sort_keys=True) + "\n")
-                elif f.endswith(".md"):
-                    t = open(p, errors="replace").read()
-                    t2 = _TAGS_TERM.sub(lambda m: m.group(1) + '"%s"' % RULE_TAG_FIELD + m.group(2), t)
-                    if t2 != t:
-                        with open(p, "w") as h:
-                            h.write(t2)
     except OSError:
         return None
     return dst

@@ -62,6 +62,7 @@ class Client(object):
         self.ctx = None
         if self.scheme == "https":
             self.ctx = ssl.create_default_context(cafile=cafile)
+            self.ctx.verify_flags &= ~getattr(ssl, "VERIFY_X509_STRICT", 0)  # Python 3.13+: keep the 4.x root CA (no Key Usage); chain still checked
             if insecure:
                 self.ctx.check_hostname = False
                 self.ctx.verify_mode = ssl.CERT_NONE

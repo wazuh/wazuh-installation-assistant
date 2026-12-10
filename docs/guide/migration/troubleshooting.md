@@ -160,6 +160,10 @@ After an export or an import, whether it finished or failed:
   `sudo ./wazuh-migrate.sh import /home/ubuntu/wazuh-export-wazuh-aio-20261130-102355.tar.gz.gpg`. Without a file name
   it looks in the folder it runs in, in `/root` and in the users' homes; in a terminal it asks which of several files to
   take, newest first.
+- **A migrated dashboard says "Could not locate that index-pattern (id: wazuh-alerts-*)"**, or a migrated saved search
+  opens on `wazuh-events-v5*` with an empty query: the Wazuh 5.0.0 dashboard no longer has the index pattern your
+  Wazuh 4.x dashboards read. Run `sudo ./wazuh-migrate.sh import FILE --only dashboards` with the same export file: it
+  puts back what is missing and leaves the rest as it is.
 - **An agent that uses a name is not upgraded**: see
   [Agents that reach the manager by a name](upgrade-agents.md#agents-that-reach-the-manager-by-a-name).
 - **An agent's upgrade log says the CA "does not verify the manager's certificate at NAME:1517"**: the Wazuh 5.0.0

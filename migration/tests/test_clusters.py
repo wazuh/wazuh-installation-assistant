@@ -183,6 +183,17 @@ class ClusterExport(_C):
                       "port 22: Connection timed out). Nothing was copied.", out)
         self.assertEqual([x for x in os.listdir(os.path.join(self.lab.v4root, "root")) if x.endswith((".gpg", ".part"))], [])
 
+    def test_the_ssh_error_ends_where_its_line_ends(self):
+        """RC 3 user test: the quoted SSH error kept the remote's line end, so the closing ")" landed on its own line."""
+        self.lab.write_map(down=("idx-4b",))
+        self.lab.export("--passphrase-file", self.pf)
+        self.lab.ssh_answer(self.lab.v4root)
+        rc, out = self.lab.export("--passphrase-file", self.pf, FAKE_SSH_CRLF="1")
+        self.assertEqual(rc, 2, out)
+        self.assertIn("cannot be reached over SSH (ssh: connect to host 192.0.2.22 port 22: Connection timed out). Nothing "
+                      "was copied.", out)
+        self.assertNotIn("\r", out)
+
     def test_a_node_on_another_version_is_refused_by_name(self):
         json.dump({"wazuh-manager": "4.13.2-1"}, open(os.path.join(self.lab.node_root("4", "worker-4"), "fake", "packages.json"), "w"))
         self.lab.export("--passphrase-file", self.pf)
@@ -1661,6 +1672,44 @@ class ThisHostIsDecidedFromTheTextAlone(unittest.TestCase):
             with unittest.mock.patch.dict(os.environ, {"MIG_REMOTE_CA": "", "MIG_IDX_CAFILE": "", "IDX5_CA": ""}):
                 with self.assertRaises(SystemExit):
                     M.ctx_for("https://127.attacker.invalid:9200")
+
+
+class OneHostKeyCommandPerHost(_C):
+    """RC 3 user test: a cluster export with the Wazuh indexer and dashboard on one host, its key not recorded, printed the
+    same `ssh ... true` command twice (once per component). One command per host; the nodes are all named."""
+
+    def setUp(self):
+        n4 = dict(fakecluster.ClusterLab.N4, **{"dash-4": ("dashboard", "192.0.2.21")})     # beside idx-4a
+        p = unittest.mock.patch.object(fakecluster.ClusterLab, "N4", n4)
+        p.start()
+        self.addCleanup(p.stop)
+        super().setUp()
+
+    def test_one_command_per_host(self):
+        self.lab.known_hosts(self.lab.v4root, skip=("idx-4a", "dash-4"))
+        rc, out = self.lab.export("--passphrase-file", self.pf)
+        self.assertEqual(rc, 3, out)
+        self.lab.ssh_answer(self.lab.v4root)
+        rc, out = self.lab.export("--passphrase-file", self.pf)
+        self.assertEqual(rc, 2, out)
+        self.assertIn("idx-4a (192.0.2.21)", out)
+        self.assertIn("dash-4 (192.0.2.21)", out)
+        self.assertEqual(out.count("root@192.0.2.21 true"), 1, out)
+
+
+class TheDashboardOnTheMasterIsSaidByItsAddress(_C):
+    """RC 3 user test: with the dashboard on the Wazuh 5.0.0 master, the import's node line said "dashboard 127.0.0.1"
+    (the address the tool reaches it at), while people open it at the master's address. The line says that address; the
+    tool still reaches the dashboard where it did."""
+
+    def test_the_node_line(self):
+        f, _ = self.export()
+        out = self.import_ok(f, DASHBOARD5_URL="https://127.0.0.1:443")
+        self.assertIn("This Wazuh 5.0.0 cluster: master master-5 (198.51.100.10); worker(s) worker-5 (198.51.100.11); indexer "
+                      "node(s) 198.51.100.21, 198.51.100.22; dashboard 198.51.100.10.", out)
+        self.assertNotIn("dashboard 127.0.0.1", out)
+        self.assertEqual(open(os.path.join(self.lab.home(self.lab.v5root), "import", "dashboard5-url")).read().strip(),
+                         "https://127.0.0.1:443")      # where the tool reaches it: unchanged
 
 
 class HostKeysAreCheckedNeverAccepted(_C):

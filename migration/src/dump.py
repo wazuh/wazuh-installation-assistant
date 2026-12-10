@@ -58,6 +58,7 @@ class Client(object):
         self.ctx = None
         if self.scheme == "https":
             self.ctx = ssl.create_default_context(cafile=cafile)
+            self.ctx.verify_flags &= ~getattr(ssl, "VERIFY_X509_STRICT", 0)  # Python 3.13+: keep the 4.x root CA (no Key Usage); chain still checked
             if cafile and not insecure:
                 # the chain is checked against the deployment's CA; its certificates name addresses, not always the one
                 # this run dials (as mig_helper.py ctx_for)

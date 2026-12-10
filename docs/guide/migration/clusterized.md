@@ -94,7 +94,12 @@ node, and the export file as the only copy of the 4.x data.
 1. **Get ready and back up**, as for new hosts: SSH from the 4.x master to every other node, the Wazuh indexer nodes
    and the Wazuh dashboard included, with each host key recorded, before you run the export (see [SSH](#ssh)).
 2. **Export, on the 4.x master, as the very last step before the removal**, and copy the file, the passphrase and
-   `wazuh-install-files.tar` off the hosts.
+   `wazuh-install-files.tar` off the hosts. Step 3 removes 4.x from every node, so before it copy off the hosts too:
+   - the backup of every node: the 4.x backup guide keeps it on each node, in `/root/wazuh_files_backup/` (the
+     indexer snapshot and certificates on the Wazuh indexer nodes, the settings on the Wazuh dashboard node, its own
+     files on each Wazuh manager node);
+   - the `<localfile>` blocks with a `<command>` in `/var/ossec/etc/ossec.conf` of every Wazuh manager node (see
+     [Monitoring the Wazuh manager host](./agent-000.md)).
 3. **Remove 4.x** from every node with the 4.x installation assistant: `bash wazuh-install.sh -u`. If you no longer have
    `wazuh-install.sh`, download it again with `curl -sO https://packages.wazuh.com/4.14/wazuh-install.sh`.
 4. **Install Wazuh 5.0.0.** Follow [Clusterized](../installation-assistant-deployments/clusterized.md), with a new Wazuh 5.0.0
@@ -160,6 +165,10 @@ command below and check that the fingerprint is the same. Only then answer `yes`
 ```bash
 ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub
 ```
+
+When the Wazuh indexer or the Wazuh dashboard runs on the master, the tool reaches the master too, by the address the
+node list shows for it, and asks for its key like any other node's: record the master's own address the same way, on
+the master itself.
 
 When a key is missing, the run stops, names each node and gives this command for each one. When a node's key is not the
 one recorded (it changed), the run stops and says so. Find out why before you replace the key: a node installed again

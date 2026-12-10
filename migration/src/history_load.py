@@ -86,6 +86,7 @@ class Api:
             h, p, ad = r.split(":", 2)
             if h == self.host and int(p) == self.port: self.addr = ad
         self.ctx = ssl.create_default_context(cafile=a.cacert)
+        self.ctx.verify_flags &= ~getattr(ssl, "VERIFY_X509_STRICT", 0)  # Python 3.13+: keep the 4.x root CA (no Key Usage); chain still checked
         if a.cert: self.ctx.load_cert_chain(a.cert, a.key)
         pw = a.password or os.environ.get("INDEXER_PASSWORD", "")
         self.auth = None if a.cert else "Basic " + base64.b64encode(f"{a.user}:{pw}".encode()).decode()

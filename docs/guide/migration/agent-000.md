@@ -14,7 +14,18 @@ the value is: the 4.x manager, its file and the block, such as
 `COPY FROM wazuh-1 /var/ossec/etc/ossec.conf: /ossec_config[1]/localfile[2]/command`, the `<command>` of the second
 `<localfile>` in the first `<ossec_config>` of that file on the 4.x manager `wazuh-1`. Copy each value from that file.
 On the same machine, Wazuh 4.x is removed before the import, so keep a copy of those `<localfile>` blocks before you
-remove it.
+remove it. On a cluster, keep the blocks of every Wazuh manager node: each node has its own `ossec.conf`.
+
+A default Wazuh 4.14 `ossec.conf` has two of these blocks: `netstat -tulpn` and `last -n 20`. On Wazuh 5.0.0, the
+output of a command is not handled as on Wazuh 4.x:
+
+- It is stored only when **Index unclassified events** is on, and it is off by default. To switch it on, in the
+  Wazuh 5.0.0 dashboard go to **Ruleset management** > **Overview**, select the **Standard** space, open **Actions** >
+  **Edit**, switch on **Index unclassified events** under **Settings**, and click **Save**. The Wazuh 5.0.0
+  documentation explains it in "Enabling unclassified events storage", on its page about the Wazuh indexer indices.
+- It is stored as unclassified events, in `wazuh-events-v5-unclassified`: no Wazuh 5.0.0 integration decodes it.
+- No stock rule alerts on it. On Wazuh 4.x, stock rules did, for example rule 533 "Listened ports status (netstat)
+  changed (new port opened or closed)."
 
 To keep watching that machine, install a Wazuh 5.0.0 agent on it. This worked in a lab, on a Red Hat 9 Wazuh 5.0.0
 manager. Do these steps as root on that machine.
@@ -113,8 +124,8 @@ The token's details and a warning about using an IP address on the screen are ex
 ## 3. Add the settings the report lists
 
 Add the settings that the import's report lists to `/var/ossec/etc/ossec.conf`, inside `<ossec_config>`. Where the
-report says `COPY FROM ...`, put the value of that `<command>` from the 4.x `ossec.conf`. Then
-restart the agent:
+report says `COPY FROM ...`, put the value of that `<command>` from the 4.x `ossec.conf`. Their output is stored
+only when **Index unclassified events** is on, and no stock rule alerts on it (see above). Then restart the agent:
 
 ```
 systemctl restart wazuh-agent

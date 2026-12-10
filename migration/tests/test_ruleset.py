@@ -110,6 +110,43 @@ class OneWordForActivation(unittest.TestCase):
         self.assertIn("the tool activates them when every check passes, else it asks you", t)
 
 
+class TheRulesetReportNamesTheRulesTheCheckDidNotReproduce(unittest.TestCase):
+    """RC 3 user test: verification left the rules off and To do later said to read reports/ruleset-report.md, but only
+    work/ruleset-migration/verification.md named the rule (100100), its samples (10 of 20) and the reason. The plain
+    report names each rule the check did not reproduce, with its samples and the reason."""
+    VER = {"version": 1, "summary": {"REPRODUCED": 1, "NOT_REPRODUCED": 1, "NOT_SILENCED": 1}, "rules": [
+        {"rule_id_4x": "100100", "result": "NOT_REPRODUCED", "samples": 20, "matched": 10,
+         "not_met": ["data.srcuser: expected 'admin', the event has 'root'"]},
+        {"rule_id_4x": "100101", "result": "REPRODUCED", "samples": 5, "matched": 5, "not_met": []},
+        {"rule_id_4x": "100110", "result": "NOT_SILENCED", "samples": 3, "matched": 0,
+         "not_met": ["rule(s) 100111 still fire on the silencer's samples"]},
+        {"rule_id_4x": "100120", "result": "NO_SAMPLE", "samples": 0, "matched": 0, "not_met": ["no 4.14 alert"]}]}
+
+    def report(self, ver):
+        mh = helpers.load(os.path.join(SRC, "mig_helper.py"), "b43_mig_helper_ver", extra_path=SRC)
+        d = tempfile.mkdtemp(prefix="b43-ver-")
+        self.addCleanup(shutil.rmtree, d, True)
+        open(os.path.join(d, "report.md"), "w").write(LAB_REPORT.replace("{D}", d))
+        if ver is not None:
+            json.dump(ver, open(os.path.join(d, "verification.json"), "w"))
+        with mock.patch.object(mh, "ruleset_kinds", lambda w: {"covered": {}}):
+            return open(mh.person_report(d, None, "off")).read()
+
+    def test_each_rule_with_its_samples_and_reason(self):
+        t = self.report(self.VER)
+        self.assertIn("## Rules that did not give the same alerts as on Wazuh 4.x", t)
+        self.assertIn("- Rule 100100: 10 of 20 of its old alerts gave its finding on Wazuh 5.0.0. Why not the others: "
+                      "data.srcuser: expected 'admin', the event has 'root'.", t)
+        self.assertIn("- Rule 100110 (it silences other rules): on Wazuh 5.0.0 the rules it silences still give findings", t)
+        self.assertNotIn("Rule 100101", t)            # reproduced
+        self.assertNotIn("Rule 100120", t)            # no sample: not a failed check
+
+    def test_nothing_when_every_rule_gave_the_same_alerts(self):
+        ok = {"rules": [dict(self.VER["rules"][1])]}
+        self.assertNotIn("did not give the same alerts", self.report(ok))
+        self.assertNotIn("did not give the same alerts", self.report(None))
+
+
 class TheRulesetReportIsPlain(unittest.TestCase):
     """The plain report still told the person to edit the decisions file ("set action to migrate",
     "review ... accepted in the decisions file"), listed "Waiting for an answer: 1" after the question was answered, and
@@ -1076,6 +1113,85 @@ class TheLowerLevelCopyHoldsNoSecret(unittest.TestCase):
         self.assertNotIn("df -P", vals.values())                    # shorter than 8 characters: not searched
 
 
+# the stock Wazuh 4.x firewall-drop command and an active response that uses it, with a localfile command line and a
+# command wodle that can hold a password
+AR_CONF = """<ossec_config>
+  <command>
+    <name>firewall-drop</name>
+    <executable>firewall-drop</executable>
+    <timeout_allowed>yes</timeout_allowed>
+  </command>
+  <active-response>
+    <command>firewall-drop</command>
+    <location>local</location>
+    <rules_id>5763</rules_id>
+    <timeout>180</timeout>
+  </active-response>
+  <localfile>
+    <log_format>full_command</log_format>
+    <command>curl -s -u monitor:b43-localfile-password https://192.0.2.80/status</command>
+  </localfile>
+  <wodle name="command">
+    <disabled>no</disabled>
+    <command>/usr/local/bin/backup --token b43wodletokenvalue</command>
+  </wodle>
+</ossec_config>
+"""
+
+
+class TheActiveResponseKeepsItsCommandName(_Ruleset):
+    """Review: conf-mask wrote *** for every <command>, also an active response's, which names a <command> block
+    (firewall-drop): the ruleset tool found no such block and its report said "command *** is not defined in a <command>
+    block" and "executable ?". Only a localfile's and a command wodle's command line is masked."""
+
+    def test_the_masked_copy(self):
+        M = helpers.load(os.path.join(SRC, "mig_helper.py"), "b43_conf_mask", extra_path=SRC)
+        d = tempfile.mkdtemp(prefix="b43-mask-")
+        self.addCleanup(shutil.rmtree, d, True)
+        p = os.path.join(d, "ossec.conf")
+        open(p, "w").write(AR_CONF)
+        self.assertEqual(M.conf_mask(p), 0)
+        t = open(p).read()
+        self.assertIn("<active-response>\n    <command>firewall-drop</command>", t)
+        self.assertIn("<name>firewall-drop</name>", t)
+        self.assertNotIn("b43-localfile-password", t)
+        self.assertNotIn("b43wodletokenvalue", t)
+        self.assertEqual(t.count("<command>***</command>"), 2)
+
+    @unittest.skipUnless(RMIG and STOCK_2 and _rmig_version(RMIG) >= (1, 0),
+                         "needs the ruleset tool 1.0.0 or later and the 4.14.10 stock ruleset: set MIG_TEST_RMIG_DIR and MIG_TEST_STOCK_RULESET")
+    def test_the_ruleset_tool_names_the_command_block(self):
+        sh = helpers.Shell(os.path.join(SRC, "migrate.sh"), stop_marker="###### main\n")   # as EveryManagersAlertLevelIsKept
+        self.addCleanup(sh.close)
+        lib = open(sh.lib).read()
+        open(sh.lib, "w").write("set -- __step\n" + lib)
+        cases.custom_etc(os.path.join(sh.bundle, "ruleset-src"))
+        os.symlink(STOCK_2, os.path.join(sh.bundle, "ruleset-src", "ruleset"))
+        with open(os.path.join(sh.bundle, "ruleset-src", "etc", "ossec.conf"), "a") as f:
+            f.write(AR_CONF)
+        rc, out = self.build(sh, {"STATE": os.path.join(sh.tmp, "state"), "LOGS": os.path.join(sh.tmp, "logs"),
+                                  "RESULTS": os.path.join(sh.tmp, "results")})
+        self.assertIn(rc, (0, 1, 3), out)
+        texts = {}
+        for r, _, fs in os.walk(sh.bundle):
+            for f in fs:
+                if f.endswith((".md", ".json")) and "ruleset-src" not in r:
+                    texts[os.path.relpath(os.path.join(r, f), sh.bundle)] = open(os.path.join(r, f), errors="replace").read()
+        self.assertIn("ruleset-migration/out/references/01-active-response-firewall-drop.md", texts, sorted(texts))
+        recipe = texts["ruleset-migration/out/references/01-active-response-firewall-drop.md"]
+        self.assertIn("Explore > Active Responses: create the channel (name, executable block-ip (5.x folds firewall-drop "
+                      "into it))", recipe)
+        self.assertIn('"name": "firewall-drop"', texts["ruleset-migration/report.json"])
+        self.assertIn("`active-response` firewall-drop", texts["reports/ruleset-report-full.md"])
+        for k, v in texts.items():
+            self.assertNotIn("is not defined in a <command> block", v, k)
+            self.assertNotIn("executable ?", v, k)
+            self.assertNotIn("command ***", v, k)
+        for k, v in texts.items():
+            self.assertNotIn("b43-localfile-password", v, k)
+            self.assertNotIn("b43wodletokenvalue", v, k)
+
+
 class TheScreenAndTheReportsAgreePerRule(unittest.TestCase):
     """E38: rule 100806 (an <if_level> rule left out) had written steps (reports/recipes/rule-100806.md, counted in the
     ruleset report's "To set up by hand 2") but its To do item said only "set it up again", the "cannot be written"
@@ -1495,10 +1611,10 @@ class OneRefusedRuleIsLeftOutAlone(_ScreensLab):
 
 
 class TheFrequencyMonitorReadsTheRuleTag(unittest.TestCase):
-    """RC 3 testing: the ruleset tool 1.0.1 writes a frequency rule's monitor filter as {"term": {"tags": "wazuh4.rule.<id>"}},
-    but Wazuh 5.0.0 findings carry that tag in wazuh.rule.tags, so the monitor never fired. The import's copies (the
-    recipes and the monitors they name, beside them in reports/recipes) filter on wazuh.rule.tags; the rest is as the
-    ruleset tool wrote it."""
+    """RC 3 testing: a frequency rule's monitor filtered on the field "tags", but Wazuh 5.0.0 findings carry the rule tag
+    in wazuh.rule.tags, so the monitor never fired. The pinned ruleset tool (1.0.2) writes the filter on wazuh.rule.tags;
+    the import copies the recipes and the monitors they name, beside them in reports/recipes, as the ruleset tool wrote
+    them."""
     RULES = (cases.AUDITD_RULES.replace('<mitre><id>T1560</id></mitre>', '').replace("</group>", """  <rule id="200112" level="10" frequency="5" timeframe="120">
     <if_matched_sid>200111</if_matched_sid>
     <description>Five tar archives in two minutes.</description>
@@ -1521,28 +1637,16 @@ class TheFrequencyMonitorReadsTheRuleTag(unittest.TestCase):
                   ["plan", "--workdir", w], ["build", "--workdir", w, "--source", src, "--stock-dir", STOCK_2, "--engine-helpers", "5.0"]):
             r = subprocess.run([sys.executable, "-m", "rmig"] + a, cwd=RMIG, capture_output=True, text=True, timeout=120)
             self.assertIn(r.returncode, (0, 1), r.stdout + r.stderr)
-        raw = json.load(open(os.path.join(w, "out", "monitors", "200112.json")))
-        self.assertIn({"term": {"tags": "wazuh4.rule.200111"}}, raw["inputs"][0]["search"]["query"]["query"]["bool"]["filter"])
+        raw = open(os.path.join(w, "out", "monitors", "200112.json")).read()
         pub = self.MH.publish_recipes(w, os.path.join(self.t, "reports"))
         self.assertEqual(pub, os.path.join(self.t, "reports", "recipes"))
         md = open(os.path.join(pub, "rule-200112.md")).read()
         self.assertIn("monitors/200112.json", md)                          # the monitor it names is beside it
-        mon = json.load(open(os.path.join(pub, "monitors", "200112.json")))
+        self.assertEqual(open(os.path.join(pub, "monitors", "200112.json")).read(), raw)     # as the ruleset tool wrote it
+        mon = json.loads(raw)
         flt = mon["inputs"][0]["search"]["query"]["query"]["bool"]["filter"]
         self.assertIn({"term": {"wazuh.rule.tags": "wazuh4.rule.200111"}}, flt)
-        self.assertNotIn('"tags": "wazuh4.rule.200111"', json.dumps(mon))
-        raw_f = raw["inputs"][0]["search"]["query"]["query"]["bool"]["filter"]
-        self.assertEqual(json.dumps(flt[1:]), json.dumps(raw_f[1:]))         # the rest as the ruleset tool wrote it
-        self.assertIn('"tags": "wazuh4.rule.200111.c1"', md)                # a rule's own selection is not a monitor filter
-
-    def test_a_recipe_that_writes_the_filter_in_its_text(self):
-        w = os.path.join(self.t, "w")
-        fakehost.write(os.path.join(w, "out", "recipes", "rule-1.md"), '# r\n\n```json\n{"term": {"tags": "wazuh4.rule.100100"}}\n```\n'
-                                                                          'and {"term":{"tags":"other"}}\n')
-        pub = self.MH.publish_recipes(w, os.path.join(self.t, "reports"))
-        md = open(os.path.join(pub, "rule-1.md")).read()
-        self.assertIn('{"term": {"wazuh.rule.tags": "wazuh4.rule.100100"}}', md)
-        self.assertIn('{"term":{"tags":"other"}}', md)                       # only the rule tag filter
+        self.assertNotIn('"tags": "wazuh4.rule.', json.dumps(mon))         # no filter on the field "tags"
 
     def test_the_import_publishes_them_this_way(self):
         sh = open(os.path.join(SRC, "migrate.sh")).read()

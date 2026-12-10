@@ -21,6 +21,7 @@ the lines the console makes itself (progress, waits) are written into LOG too. A
 several rounds (after each round of answers it runs again by itself): a line already shown in this run (the header,
 a part's title, a note, the point of no return) is not shown again; LOG.shown keeps them.
 """
+import calendar
 import os
 import queue
 import re
@@ -237,7 +238,7 @@ WAVE = re.compile(r"\bwave \d+[^:]*: ([0-9, ]+)$")
 ASKED = re.compile(r"\[(\d{3,})\] requested\b")
 UPGRADED = re.compile(r"\[(\d{3,})\] upgraded: ")
 WAITING = re.compile(r"waiting for \d+ agent\(s\): (.*?); the manager offers an upgrade to a 4\.x agent on its poll(?:, every (\d+)s)?")
-LIMIT = re.compile(r"^wait limit: (\d\d:\d\d)(?: at (\d+))?")
+LIMIT = re.compile(r"^wait limit: (?:(\d\d:\d\d)(?: at (\d+))?|until (\d{4}-\d\d-\d\d) (\d\d:\d\d) UTC)")
 PLAN = re.compile(r"^upgrade plan: (\d+) agent\(s\)[^;]*(?:; (\d+) in all, (\d+) already on Wazuh 5\.0\.0, (\d+) never connected)?")
 INSTALL_S = 120     # an agent's own download, install and reconnection after it gets its upgrade (about 1-2 min in the labs)
 CLOSED = re.compile(r"\[(\d{3,})\] (failed|expired|refused|upgraded-not-connecting): (.*)$")
@@ -438,7 +439,11 @@ class Agents:
             return True
         m = LIMIT.search(line)
         if m:
-            self.limit, self.at = m.group(1), m.group(2)
+            if m.group(3):      # "until YYYY-MM-DD HH:MM UTC": the moment, back as a Unix time for the words
+                self.limit = m.group(4)
+                self.at = str(calendar.timegm(time.strptime("%s %s" % (m.group(3), m.group(4)), "%Y-%m-%d %H:%M")))
+            else:
+                self.limit, self.at = m.group(1), m.group(2)
             return True
         m = CLOSED.search(line)
         if m:

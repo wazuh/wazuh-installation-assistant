@@ -49,7 +49,9 @@ with open(m["log"], "a") as f:   # the command as the node gets it, the script s
     f.write("%s %s %s\n" % (addr, user, re.sub(r"'[A-Za-z0-9+/=]{200,}'", "'<remote.sh>'", cmd).replace("\n", " ")))
 n = m["nodes"].get(addr)
 if n is None or n.get("down"):
-    sys.stderr.write("ssh: connect to host %s port %s: Connection timed out\n" % (addr, port or 22)); sys.exit(255)
+    # FAKE_SSH_CRLF=1: the message ends with a carriage return and blank space, as some remotes and terminals give it
+    end = " \r\n" if os.environ.get("FAKE_SSH_CRLF") else "\n"
+    sys.stderr.write("ssh: connect to host %s port %s: Connection timed out%s" % (addr, port or 22, end)); sys.exit(255)
 # the node's host key against the caller's known_hosts ($HOME/.ssh/known_hosts), as ssh checks it: "ADDRESS" on port 22,
 # "[ADDRESS]:PORT" on another port; accept-new (or no option) records a key it does not know, "yes" refuses it
 host = addr if str(port or 22) == "22" else "[%s]:%s" % (addr, port)

@@ -188,6 +188,26 @@ class EveryDetailsLineIsThePlainReport(_Lab):
         self.assertTrue(os.path.isfile(e["report"]))
 
 
+class TheActivationQuestionHasItsText(_Lab):
+    """RC 3 user test: without a terminal, the rule activation question printed an empty "QUESTION:" line (the lines
+    around it said what it was); the other questions print their text there."""
+
+    def test_the_question_line(self):
+        f, _ = self.export()
+        self.lab.import_(f, "--passphrase-file", self.pf)
+        answer_all(self.lab)
+        rc, out = self.lab.import_(f, "--passphrase-file", self.pf, FAKE_RMIG_REPRODUCED="1", FAKE_RMIG_NO_SAMPLE="1")
+        self.assertEqual(rc, 3, out)
+        q = [l for l in out.splitlines() if "QUESTION:" in l]
+        self.assertTrue(q, out)
+        self.assertIn("QUESTION: your rules: activate them now? They are loaded in Wazuh 5.0.0 but not active, and were "
+                      "checked against your old alerts: some had no old alert to check with. Read ", q[0])
+        self.assertIn("reports/ruleset-report.md first. \"activate\" switches them on; \"test\" keeps them loaded but not active", q[0])
+        self.assertIn("some did not give the same alerts (the report names each one and why)",
+                      open(os.path.join(SRC, "migrate.sh")).read())       # the words when some did not reproduce
+        self.assertNotRegex(out, r"QUESTION:\s*(\n|$)")
+
+
 class TheCtrlCNoteIsTrueAtEachRound(_Lab):
     """"Ctrl-C stops without writing anything" was said at the second round of questions (the activation
     question), when agents, users and settings were already written."""
@@ -842,6 +862,33 @@ class NoLineClaimsWorkNotDone(_Lab):
         rc, out = self.import_(f2, "--quiet")
         self.assertNotIn("Indexer users and roles created", out)
         self.assertNotIn("Your rules converted", out)
+
+
+class TheWaitLimitIsReadable(unittest.TestCase):
+    """RC 3 user test: the agent upgrade printed "wait limit: 01:42 at 1796866955 (--max-wait 21600s)", a raw Unix time.
+    It prints the day and time in UTC and the wait in hours and minutes; the short screen still reads the moment."""
+
+    def test_the_line_fleet_upgrade_prints(self):
+        t = open(os.path.join(SRC, "fleet-upgrade.py")).read()
+        self.assertIn('wait limit: until {time.strftime(\'%Y-%m-%d %H:%M\', time.gmtime(deadline))} UTC (it waits {span} at most, '
+                      '--max-wait {a.max_wait}s)', t)
+        self.assertNotIn("at {int(deadline)}", t)
+
+    def test_the_console_reads_it_back(self):
+        a = CON_2.Agents(_Screen_2())
+        when = (int(time.time()) // 60 + 600) * 60
+        a.line("wait limit: until %s UTC (it waits 6 h at most, --max-wait 21600s)" % time.strftime("%Y-%m-%d %H:%M", time.gmtime(when)))
+        self.assertEqual((a.limit, int(a.at)), (time.strftime("%H:%M", time.gmtime(when)), when))
+
+    def test_a_real_run_prints_it(self):
+        import textwrap
+        import types
+        src = open(os.path.join(SRC, "fleet-upgrade.py")).read()
+        line = re.search(r"\n(    w = int\(a.max_wait\)\n.*?\n    print\(f\"wait limit: .*?flush=True\))", src, re.S).group(1)
+        out = io.StringIO()
+        ns = {"a": types.SimpleNamespace(max_wait=5400), "deadline": 1796866955, "time": time, "print": lambda *x, **k: out.write(" ".join(x) + "\n")}
+        exec(textwrap.dedent(line), ns)
+        self.assertEqual(out.getvalue(), "wait limit: until 2026-12-10 01:42 UTC (it waits 1 h 30 min at most, --max-wait 5400s)\n")
 
 
 class TheWaitSaysWhyAndWhen(unittest.TestCase):
@@ -1542,7 +1589,7 @@ class TheGuideSaysWhatTheImportDoesNow(unittest.TestCase):
         t = guide("before-you-start")
         self.assertIn("The released file says `the pinned version`. A file that says `NOT the pinned version` was built with "
                       "another ruleset tool, for testing: do not use it for your migration", t)
-        self.assertIn("tools/ruleset-migration 1.0.1 at commit 444827a1eda0f3fc8b6d5a655b8505633ad02bc8 (tag rmig-v1.0.1, the "
+        self.assertIn("tools/ruleset-migration 1.0.2 at commit 94d96498e6d2b78532bbb6a4acb60961a6b64fd5 (tag rmig-v1.0.2, the "
                       "pinned version): embedded", t)
         self.assertNotIn("fetched at main", t)
         self.assertNotIn("so each file carries the current one", t)
@@ -2710,6 +2757,50 @@ class TheGuideAnswersTheRC3Questions(unittest.TestCase):
                       "`/var/ossec/logs/archives`", g[:g.index("Every alert index")])
 
 
+class TheGuideSaysWhatTheCommandBlocksGiveOn5(unittest.TestCase):
+    """A distributed migration on the same hosts, following the guide: the <localfile> blocks with a <command> copied to
+    the Wazuh 5.0.0 agent stored nothing (their output is kept only when "Index unclassified events" is on, off by
+    default, and no stock rule alerts on it), and the copy step before the removal named the backup and the blocks of one
+    host only. The guide says both."""
+
+    def test_agent_000_says_what_the_command_blocks_give(self):
+        g = guide("agent-000")
+        w = g[g.index("keep a copy of those `<localfile>` blocks"):g.index("## 1. Install the Wazuh 5.0.0 agent")]
+        self.assertIn("On a cluster, keep the blocks of every Wazuh manager node", w)
+        self.assertIn("A default Wazuh 4.14 `ossec.conf` has two of these blocks: `netstat -tulpn` and `last -n 20`", w)
+        self.assertIn("It is stored only when **Index unclassified events** is on, and it is off by default", w)
+        self.assertIn("**Ruleset management** > **Overview**, select the **Standard** space, open **Actions** > **Edit**, "
+                      "switch on **Index unclassified events** under **Settings**, and click **Save**", w)
+        self.assertIn("It is stored as unclassified events, in `wazuh-events-v5-unclassified`", w)
+        self.assertIn("No stock rule alerts on it. On Wazuh 4.x, stock rules did, for example rule 533", w)
+        step3 = g[g.index("## 3. Add the settings the report lists"):]
+        self.assertIn("only when **Index unclassified events** is on, and no stock rule alerts on it", step3)
+
+    def test_the_same_hosts_copy_step_names_every_node(self):
+        g = guide("clusterized")
+        step2 = g[g.index("2. **Export, on the 4.x master, as the very last step before the removal**"):g.index("3. **Remove 4.x**")]
+        self.assertIn("the backup of every node: the 4.x backup guide keeps it on each node, in `/root/wazuh_files_backup/`", step2)
+        self.assertIn("the `<localfile>` blocks with a `<command>` in `/var/ossec/etc/ossec.conf` of every Wazuh manager node", step2)
+        self.assertIn("Step 3 removes 4.x from every node, so before it copy off the hosts too", step2)
+        one = guide("all-in-one")
+        step3 = one[one.index("3. **Copy the file, and the passphrase, off the host**"):one.index("4. **Remove 4.x.**")]
+        self.assertIn("Also copy off the host your backup (the 4.x backup guide keeps it in `/root/wazuh_files_backup/`)", step3)
+        self.assertIn("the `<localfile>` blocks with a `<command>` in `/var/ossec/etc/ossec.conf`", step3)
+        self.assertIn("before step 4 removes 4.x", step3)
+
+
+class TheGuideSaysToRecordTheMastersOwnKey(unittest.TestCase):
+    """RC 3 user test: a cluster with the Wazuh indexer and dashboard on the master; the export asked for the master's
+    own host key, and the SSH section said only to record "each node's key". It says the master's own address too."""
+
+    def test_the_ssh_section(self):
+        g = guide("clusterized")
+        w = g[g.index("## SSH"):g.index("## What each node gives")]
+        self.assertIn("When the Wazuh indexer or the Wazuh dashboard runs on the master, the tool reaches the master too, by "
+                      "the address the node list shows for it, and asks for its key like any other node's: record the "
+                      "master's own address the same way, on the master itself.", w)
+
+
 class TheGuideSaysWhatTheTesterMissed(unittest.TestCase):
     """J1 (manual test): "i'm blocked here i dont know how to get the export" (all-in-one.md step 4 with `<your user>`,
     `<machine>`, `<time>`), "the user probably won't know the variables", and "there is no real explanation of how to
@@ -2879,7 +2970,7 @@ class TheBuildDoesNotClaimToRunTheTests(unittest.TestCase):
         self.assertIn("the build workflow runs no tests", r["checked"])
         self.assertIn("5_check_migration_tool.yaml", r["checked"])
         self.assertIn(r["checked"].rsplit("(", 1)[1].rstrip(")"), r)        # the tests line it names is there
-        self.assertIn("585 run, OK", r["tests_1_0_1"])
+        self.assertIn("586 run, OK", r["tests_1_0_2"])
         texts = [json.dumps(r)] + [open(os.path.join(_DOCS, "dev", "migration", p)).read() for p in ("build.md", "run-tests.md")]
         for t in texts:
             self.assertNotRegex(" ".join(t.split()), r"(?i)build workflow runs (the|this|its|the same) [^.]*tests|tests before (each|every) build|"

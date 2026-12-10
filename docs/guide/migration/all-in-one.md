@@ -118,7 +118,9 @@ On the same host, 4.x is removed before Wazuh 5.0.0 is installed. Before you cho
     Do not start the Wazuh manager or Filebeat again before the removal.
 
 3. **Copy the file, and the passphrase, off the host**, and keep a copy of `wazuh-install-files.tar`. See
-   [On the same machine](./install-5x.md#on-the-same-machine) for the commands.
+   [On the same machine](./install-5x.md#on-the-same-machine) for the commands. Also copy off the host your backup (the
+   4.x backup guide keeps it in `/root/wazuh_files_backup/`) and the `<localfile>` blocks with a `<command>` in
+   `/var/ossec/etc/ossec.conf` (see [Monitoring the Wazuh manager host](./agent-000.md)), before step 4 removes 4.x.
 
 4. **Remove 4.x.** Run the 4.x installation assistant with `-u`. It removes the Wazuh manager, the Wazuh indexer with its
    data, Filebeat and the Wazuh dashboard. If you no longer have `wazuh-install.sh`, download it again with

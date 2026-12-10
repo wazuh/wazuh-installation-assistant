@@ -480,15 +480,15 @@ class TheRunUsesTheEmbeddedRulesetTool(unittest.TestCase):
         self.assertIn('WM_RMIG_COMMIT="%s"' % _COMMIT, launcher)
 
     def test_version_from_the_source_tree(self):
-        rc, v = _run(["bash", os.path.join(SRC, "migrate.sh"), "--version"], {"WM_RMIG_COMMIT": _COMMIT, "WM_RMIG_VERSION": "1.0.1",
+        rc, v = _run(["bash", os.path.join(SRC, "migrate.sh"), "--version"], {"WM_RMIG_COMMIT": _COMMIT, "WM_RMIG_VERSION": "1.0.2",
                                                                                "WM_RMIG_PIN": "pinned"})
         self.assertEqual(rc, 0, v)
-        self.assertIn("ruleset tool (rmig) 1.0.1 at commit %s, the pinned version;" % _COMMIT, v)
+        self.assertIn("ruleset tool (rmig) 1.0.2 at commit %s, the pinned version;" % _COMMIT, v)
         rc, v = _run(["bash", os.path.join(SRC, "migrate.sh"), "--version"], {"WM_RMIG_COMMIT": _COMMIT, "WM_RMIG_VERSION": "0.1.0",
                                                                                "WM_RMIG_PIN": "override"})
-        self.assertIn("ruleset tool (rmig) 0.1.0 at commit %s, NOT the pinned version 1.0.1 (tag rmig-v1.0.1, commit " % _COMMIT, v)
+        self.assertIn("ruleset tool (rmig) 0.1.0 at commit %s, NOT the pinned version 1.0.2 (tag rmig-v1.0.2, commit " % _COMMIT, v)
         rc, v = _run(["bash", os.path.join(SRC, "migrate.sh"), "--version"], {"WM_RMIG_COMMIT": None})
-        self.assertIn("ruleset tool (rmig) not carried (run from the source tree; the build pins 1.0.1 (tag rmig-v1.0.1, commit ", v)
+        self.assertIn("ruleset tool (rmig) not carried (run from the source tree; the build pins 1.0.2 (tag rmig-v1.0.2, commit ", v)
 
     def test_the_check_names_the_embedded_commit(self):
         t = _tmpdir(self)
@@ -512,8 +512,8 @@ class TheManifestPinsTheRulesetTool(unittest.TestCase):
         m = json.load(open(os.path.join(SRC, "manifest", "builds.json")))
         r = m["ruleset_tool"]
         self.assertEqual((r["repository"], r["path"]), ("wazuh/intelligence-data", "tools/ruleset-migration"))
-        self.assertEqual((r["version"], r["tag"]), ("1.0.1", "rmig-v1.0.1"))
-        self.assertEqual(r["commit"], "444827a1eda0f3fc8b6d5a655b8505633ad02bc8")
+        self.assertEqual((r["version"], r["tag"]), ("1.0.2", "rmig-v1.0.2"))
+        self.assertEqual(r["commit"], "94d96498e6d2b78532bbb6a4acb60961a6b64fd5")
         self.assertRegex(r["fingerprint"], r"^[0-9a-f]{16}$")
         self.assertNotIn("no commit is pinned", json.dumps(r))
         self.assertIn("validated by QA", r["embedded"])
@@ -997,3 +997,123 @@ class GpgTwoZero(unittest.TestCase):
         a = self.args_with("2.4.4")
         for o in ("--pinentry-mode", "loopback", "--no-symkey-cache", "--no-auto-key-retrieve", "--passphrase-fd"):
             self.assertIn(o, a)
+
+
+class TheWazuh4RootCaIsTakenByNewPython(unittest.TestCase):
+    """Python 3.13 and later turn on VERIFY_X509_STRICT in ssl.create_default_context(), and that check refuses a CA
+    without the Key Usage extension. The root CA of the Wazuh 4.14 installation assistant has CA:TRUE and no Key Usage,
+    so on Ubuntu 26.04 (Python 3.14) the export stopped at "users" with "CA cert does not include key usage extension".
+    Every TLS context the tool builds clears that one flag; the chain is still checked against the CA."""
+    LINE = 'verify_flags &= ~getattr(ssl, "VERIFY_X509_STRICT", 0)'
+
+    @classmethod
+    def setUpClass(cls):
+        import ssl
+        import threading
+        import http.server
+        cls.d = tempfile.mkdtemp(prefix="b43-x509-")
+        ext = os.path.join(cls.d, "ext.cnf")
+        open(ext, "w").write("[req]\ndistinguished_name=dn\n[dn]\n[ca]\nbasicConstraints=critical,CA:TRUE\nsubjectKeyIdentifier=hash\n"
+                             "[srv]\nsubjectAltName=IP:127.0.0.1,DNS:localhost\nbasicConstraints=CA:FALSE\n")
+
+        def ossl(*a):
+            p = subprocess.run(["openssl"] + list(a), cwd=cls.d, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+            assert p.returncode == 0, p.stdout.decode(errors="replace")
+        # as the 4.14 installation assistant makes it: CA:TRUE, no Key Usage
+        ossl("req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2", "-subj", "/CN=Wazuh root CA 4.x", "-keyout",
+             "root-ca.key", "-out", "root-ca.pem", "-config", ext, "-extensions", "ca")
+        ossl("req", "-newkey", "rsa:2048", "-nodes", "-subj", "/CN=127.0.0.1", "-keyout", "srv.key", "-out", "srv.csr")
+        ossl("x509", "-req", "-in", "srv.csr", "-CA", "root-ca.pem", "-CAkey", "root-ca.key", "-CAcreateserial", "-days", "2",
+             "-out", "srv.pem", "-extfile", ext, "-extensions", "srv")
+        cls.ca = os.path.join(cls.d, "root-ca.pem")
+        assert "Key Usage" not in subprocess.run(["openssl", "x509", "-in", cls.ca, "-noout", "-text"],
+                                                 stdout=subprocess.PIPE).stdout.decode()
+
+        class H(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                b = b'{"ok": true}'
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(b)))
+                self.end_headers()
+                self.wfile.write(b)
+
+            def log_message(self, *a):
+                pass
+        cls.srv = http.server.HTTPServer(("127.0.0.1", 0), H)
+        sc = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        sc.load_cert_chain(os.path.join(cls.d, "srv.pem"), os.path.join(cls.d, "srv.key"))
+        cls.srv.socket = sc.wrap_socket(cls.srv.socket, server_side=True)
+        threading.Thread(target=cls.srv.serve_forever, daemon=True).start()
+        cls.url = "https://127.0.0.1:%d" % cls.srv.server_address[1]
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.srv.shutdown()
+        cls.srv.server_close()
+        shutil.rmtree(cls.d, True)
+
+    def call(self, mh):
+        with mock.patch.dict(os.environ, {"MIG_IDX_URL": self.url, "MIG_IDX_CAFILE": self.ca}):
+            return mh.idx("GET", "/", "x")
+
+    def dump_call(self):
+        d = helpers.load(os.path.join(SRC, "dump.py"), "dump_b43_x509", extra_path=SRC)
+        c = d.Client(self.url, "admin", "x", cafile=self.ca)
+        c._connect()
+        c.conn.request("GET", "/")
+        return c.conn.getresponse().status
+
+    @unittest.skipUnless(sys.version_info >= (3, 13), "needs Python 3.13 or later, where create_default_context() turns on "
+                         "VERIFY_X509_STRICT; this run has Python %d.%d (the case below forces the flag)" % sys.version_info[:2])
+    def test_the_4x_root_ca_on_this_python(self):
+        print("# Python %s" % sys.version.split()[0], file=sys.stderr)
+        mh = helpers.load(os.path.join(SRC, "mig_helper.py"), "mig_helper_b43_x509", extra_path=SRC)
+        self.assertEqual(self.call(mh), (200, {"ok": True}))
+        self.assertEqual(self.dump_call(), 200)
+
+    def test_the_4x_root_ca_with_the_flag_python_313_turns_on(self):
+        import ssl
+        real = ssl.create_default_context
+
+        def strict(*a, **k):        # what Python 3.13 and later do by default
+            c = real(*a, **k)
+            c.verify_flags |= ssl.VERIFY_X509_STRICT
+            return c
+        with mock.patch("ssl.create_default_context", strict):
+            # the guard: with the flag on, this CA is refused, as on Ubuntu 26.04
+            c = strict(cafile=self.ca)
+            with self.assertRaises(OSError) as e:          # URLError wrapping the SSLError
+                import urllib.request
+                urllib.request.urlopen(self.url, context=c, timeout=10)
+            self.assertIn("key usage", str(e.exception).lower())
+            mh = helpers.load(os.path.join(SRC, "mig_helper.py"), "mig_helper_b43_x509s", extra_path=SRC)
+            self.assertEqual(self.call(mh), (200, {"ok": True}))
+            self.assertEqual(self.dump_call(), 200)
+
+    def test_another_ca_is_still_refused(self):
+        other = os.path.join(self.d, "other.pem")
+        subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2", "-subj", "/CN=other",
+                        "-keyout", os.path.join(self.d, "other.key"), "-out", other], stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        mh = helpers.load(os.path.join(SRC, "mig_helper.py"), "mig_helper_b43_x509o", extra_path=SRC)
+        with mock.patch.dict(os.environ, {"MIG_IDX_URL": self.url, "MIG_IDX_CAFILE": other}):
+            code, _ = mh.idx("GET", "/", "x")
+        self.assertNotEqual(code, 200)
+
+    def test_every_tls_context_clears_the_flag(self):
+        """A static check, so a new site cannot miss it: every create_default_context() in the source, the Python embedded
+        in migrate.sh included, is followed on the next line by the flag clear."""
+        sites, missed = 0, []
+        for root, _, files in os.walk(SRC):
+            for f in files:
+                if not f.endswith((".py", ".sh")):
+                    continue
+                with open(os.path.join(root, f), errors="replace") as h:
+                    lines = h.read().splitlines()
+                for i, l in enumerate(lines):
+                    if "create_default_context(" in l and not l.lstrip().startswith("#"):
+                        sites += 1
+                        if i + 1 >= len(lines) or self.LINE not in lines[i + 1]:
+                            missed.append("%s:%d" % (os.path.relpath(os.path.join(root, f), SRC), i + 1))
+        self.assertGreaterEqual(sites, 11)
+        self.assertEqual(missed, [])

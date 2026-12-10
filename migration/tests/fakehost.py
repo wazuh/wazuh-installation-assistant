@@ -377,7 +377,12 @@ open(os.path.join(os.environ["WM_ROOT"], "fake", "fleet-facts-api"), "w").write(
 agents = {i: {"name": a[0], "version": "Wazuh v4.14.11", "os": {"platform": (w["v4"].get("platforms") or {}).get(i, "ubuntu")},
               "status": "never_connected" if a[0].startswith("never") else "active",   # E17: as 4.x lists them (the lab's never-01)
               "dialed": list((w["v4"].get("dials") or {}).get(i, []))} for i, a in w["v4"]["agents"].items()}   # E17: what each agent dials
-json.dump({"agents": agents}, open(out, "w"), indent=1); print("fleet facts: %d agent(s)" % len(agents))
+json.dump({"agents": agents}, open(out, "w"), indent=1)
+# as the real one prints its end: the count, the addresses, then one line per agent
+print("%d agents written to %s" % (len(agents), out))
+print("distinct manager addresses the fleet dials:", ", ".join(sorted({d for x in agents.values() for d in x["dialed"]})) or "(none readable)")
+for i, x in sorted(agents.items()):
+    print("  %s %-24s %-16s dials=%s" % (i, x["name"], x["version"], ",".join(x["dialed"]) or "?"))
 ''',
     "fleet-upgrade.py": COMMON + r'''
 cmd = sys.argv[1]; w = world(); reg = w["v5"].get("agents", {})

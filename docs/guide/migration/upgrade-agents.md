@@ -174,6 +174,8 @@ Move these options from `<client>` into an `<agent>` block of the same `ossec.co
 - `<config-profile>`. Until you move it, the agent has no profile, so the `<agent_config profile="...">` blocks in
   its groups' `agent.conf` do not apply to it (for example extra files to monitor, log files or SCA policies).
 - `<notify_time>` and `<auto_restart>`. Until you move them, the agent uses the Wazuh 5.0.0 defaults.
+- `<disable-active-response>`. Until you move it, it is ignored, so active response runs again on an agent where
+  you had turned it off.
 
 `<time-reconnect>` and `<crypto_method>` have no effect on Wazuh 5.0.0. You can remove them.
 
@@ -188,6 +190,7 @@ For example, from:
   <notify_time>20</notify_time>
   <time-reconnect>60</time-reconnect>
   <auto_restart>yes</auto_restart>
+  <disable-active-response>yes</disable-active-response>
   <crypto_method>aes</crypto_method>
 </client>
 ```
@@ -204,6 +207,7 @@ to:
   <config-profile>ubuntu, ubuntu24</config-profile>
   <notify_time>20</notify_time>
   <auto_restart>yes</auto_restart>
+  <disable-active-response>yes</disable-active-response>
 </agent>
 ```
 

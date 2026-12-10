@@ -66,6 +66,7 @@ def main():
         ctx = ssl._create_unverified_context()
     else:
         ctx = ssl.create_default_context(cafile=a.ca)
+        ctx.verify_flags &= ~getattr(ssl, "VERIFY_X509_STRICT", 0)  # Python 3.13+: keep the 4.x root CA (no Key Usage); chain still checked
 
     def call(path, token=None, basic=None, method="GET"):
         req = urllib.request.Request(a.api + path, method=method)

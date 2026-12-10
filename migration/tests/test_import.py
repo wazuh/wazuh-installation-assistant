@@ -382,9 +382,13 @@ class Import(_Lab_2):
 
     def test_a_wrong_passphrase_or_a_changed_file_is_refused_and_nothing_is_loaded(self):
         f, _ = self.export()
-        rc, out = self.lab.import_(f, "--passphrase-file", self.lab.passfile("another passphrase entirely"))
+        pf2 = self.lab.passfile("another passphrase entirely")
+        rc, out = self.lab.import_(f, "--passphrase-file", pf2)
         self.assertEqual(rc, 2)
         self.assertIn("The file was not imported: the passphrase is not the one this file was exported with", out)
+        self.assertIn("   Put in %s the passphrase given at the export, then run the same command again." % pf2, out)
+        self.assertIn("   If that passphrase is lost, the file cannot be opened: while Wazuh 4.x is still installed, export again "
+                      "with a new one. If the copy may be damaged, copy the file again from where you kept it.", out)
         data = bytearray(open(f, "rb").read())
         data[len(data) // 2] ^= 1
         open(f, "wb").write(bytes(data))
@@ -1784,6 +1788,37 @@ class DashboardsNeverHoldBackTheAlerts(unittest.TestCase):
         self.assertIn("the index pattern(s) $np left out", open(os.path.join(SRC, "migrate.sh")).read())
 
 
+class AnObjectOfAnotherTypeNeverHidesThePattern(unittest.TestCase):
+    """What Wazuh 5.0.0 already has was looked up by id only: a 5.0.0 object of another type with the id wazuh-alerts-*
+    (a visualization or a saved search) stood for the index pattern, so the pattern was neither made nor sent, and every
+    migrated object that reads it said "Could not locate that index-pattern". Every lookup is by type and id."""
+    VIS = DashboardsNeverHoldBackTheAlerts.VIS
+    _run = DashboardsNeverHoldBackTheAlerts._run
+    by_id = DashboardsNeverHoldBackTheAlerts.by_id
+    PAT = {"type": "index-pattern", "id": "wazuh-alerts-*", "attributes": {"title": "wazuh-alerts-*", "timeFieldName": "timestamp"}}
+
+    def test_a_pattern_the_file_lacks_is_still_made(self):
+        r, out, sent = self._run([self.VIS], have=[{"type": "visualization", "id": "wazuh-alerts-*", "title": "Made on 5.0"}])
+        self.assertEqual(r, 0, out)
+        objs = self.by_id(sent)
+        self.assertEqual(objs[("index-pattern", "wazuh-alerts-*")]["attributes"]["title"], "wazuh-findings-v5*-legacy-4x")
+        self.assertIn(("visualization", "v-ip"), objs)
+        self.assertNotIn(("visualization", "wazuh-alerts-*"), objs)            # the 5.0.0 object is not touched
+
+    def test_the_files_pattern_is_still_sent(self):
+        r, out, sent = self._run([self.PAT, self.VIS], have=[{"type": "search", "id": "wazuh-alerts-*", "title": "Made on 5.0"}])
+        self.assertEqual(r, 0, out)
+        objs = self.by_id(sent)
+        self.assertEqual(objs[("index-pattern", "wazuh-alerts-*")]["attributes"]["title"], "wazuh-findings-v5*-legacy-4x")
+        self.assertNotIn("index-pattern/wazuh-alerts-* exists on 5.0", out)
+
+    def test_a_pattern_wazuh_500_has_with_that_id_is_still_kept(self):
+        r, out, sent = self._run([self.PAT, self.VIS], have=[{"type": "index-pattern", "id": "wazuh-alerts-*", "title": "theirs-*"}])
+        self.assertEqual(r, 0, out)
+        self.assertNotIn(("index-pattern", "wazuh-alerts-*"), self.by_id(sent))
+        self.assertIn("index-pattern/wazuh-alerts-* exists on 5.0 (made on Wazuh 5.0.0, not by this tool", out)
+
+
 class ALaterImportUpdatesTheToolsOwnDashboards(unittest.TestCase):
     """Experience: a visualization renamed on 4.x after the first import, exported again and imported into the same 5.0:
     the import skipped the four objects the first import had loaded as "not the tool's" (its record of them was kept
@@ -2348,6 +2383,34 @@ class AcceptingTheRoleLossSwitchesTheOldAlertsOn(_ScreensLab):
         t = open(os.path.join(SRC, "migrate.sh")).read()
         body = t[t.index("im_alerts_on() {"):t.index("\n  # the dashboards loaded before the old alerts")]
         self.assertIn("hload on $acc", body)
+
+
+class OnlyDashboardsPutsBackAMissingPattern(_ScreensLab):
+    """An RC 3 tester's migrated dashboard said "Could not locate that index-pattern (id: wazuh-alerts-*)" and the
+    saved search opened on wazuh-events-v5* with no query: the Wazuh 5.0.0 dashboard had the dashboards, visualizations
+    and saved search, but not the pattern they read. `import FILE --only dashboards` skipped the part as done ("Dashboards
+    done") and sent nothing, so the tool had no way to put it back. The person asks for the dashboards again: the part
+    runs again, and the tool's record sends only what Wazuh 5.0.0 lacks."""
+
+    def test_the_missing_pattern_is_sent_again(self):
+        pat = {"type": "index-pattern", "id": "wazuh-alerts-*", "attributes": {"title": "wazuh-alerts-*", "timeFieldName": "timestamp"}}
+        self.lab.set_world(lambda w: w["v4"]["saved_objects"].insert(0, pat))
+        f, _ = self.export()
+        self.import_(f)
+        self.assertIn("wazuh-alerts-*", self.v5()["saved_objects"])
+
+        def lose(w):      # gone from Wazuh 5.0.0 after the import (the dashboards still there)
+            w["v5"]["saved_objects"].remove("wazuh-alerts-*")
+        self.lab.set_world(lose)
+        _, out = self.import_(f, "--only", "dashboards")
+        self.assertIn("wazuh-alerts-*", self.v5()["saved_objects"], out)
+        self.assertEqual(self.v5()["saved_objects"].count("d-1"), 1, out)     # what is there is not sent twice
+
+    def test_the_guide(self):
+        from cases import guide
+        t = guide("troubleshooting")
+        self.assertIn('**A migrated dashboard says "Could not locate that index-pattern (id: wazuh-alerts-*)"**', t)
+        self.assertIn("Run `sudo ./wazuh-migrate.sh import FILE --only dashboards` with the same export file", t)
 
 
 class AdvancedSettingsInTheImportToDo(_ScreensLab):

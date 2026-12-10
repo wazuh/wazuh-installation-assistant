@@ -408,11 +408,12 @@ rsh() { # rsh <address> <remote command>: one SSH command as the answered user; 
     -o StrictHostKeyChecking=yes -o UpdateHostKeys=no "$u@$a" "$@"; }
 hostkey_first() { # hostkey_first "<name address>"...: the nodes whose host key root has not recorded, refused with the one
   # command that records each key after the person checks it on the node (exit 2: nothing was stopped or copied)
-  local u k p n a
+  local u k p n a seen=" "
   read -r u k p < <(ssh_args) || return 0
   say "Not started: root on this machine has no SSH host key recorded for $(printf '%s, ' "$@" | sed 's/, $//'), so the tool does not connect to $([ $# = 1 ] && echo it || echo them). $NOTHING"
   say "   Record each key once, on this machine:"
   for n in "$@"; do a=${n##*(}; a=${a%)}
+    case "$seen" in *" $a "*) continue;; esac; seen+="$a "      # one command per host (an indexer and a dashboard on one host)
     say "     sudo ssh -p $p -i $(printf '%q' "$k") $(printf '%q' "$u@$a") true"; done
   say "   Each time, check the fingerprint it shows against \`ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub\` on that node and answer yes. Then run the $CMD again: $(rerun_cmd)"
   exit 2; }
@@ -428,6 +429,12 @@ first_of() { nodes_of "$1" | awk 'NR==1{print $'"${2:-3}"'}'; }
 cl_say_nodes() { python3 -I - "$NODES_FILE" "$1" <<'PY' | detail_lines
 import json, sys
 n = json.load(open(sys.argv[1]))["nodes"]
+# a dashboard the tool reaches on this machine's loopback listens on the master's own address too: that is the address
+# people open, so it is the one said (the tool still connects where it did)
+m = next((x for x in n if x["role"] == "master"), None)
+for x in n:
+    if x["role"] == "dashboard" and m and x["address"] in ("127.0.0.1", "localhost", "::1"):
+        x["name"] = x["address"] = m["address"]
 def of(r):
     return ", ".join(x["name"] if x["name"] == x["address"] else "%s (%s)" % (x["name"], x["address"]) for x in n if x["role"] == r)
 print("   %s: master %s; worker(s) %s; indexer node(s) %s; dashboard %s." % (sys.argv[2], of("master"), of("worker") or "none",
@@ -442,7 +449,7 @@ cl_reach() { # cl_reach "<name role address lines>": the answered SSH access wor
     [ -z "$out" ] || printf '%s\n' "$out" >> "$RUNLOG"
     if [ "$rc" = 3 ]; then grep -h '^SSH ACCESS ASKED AGAIN: ' <<<"$out" | sed 's/^SSH ACCESS ASKED AGAIN: /   The SSH access is asked again: /' | say_lines || true
       questions_or_stop; continue; fi
-    [ "$rc" = 0 ] || { say "Not started: the SSH access could not be read ($out)"; exit 2; }
+    [ "$rc" = 0 ] || { say "Not started: the SSH access could not be read ($(grep -v '^\s*$' <<<"$out" | tail -n1 | sed 's/[[:space:]]*$//'))"; exit 2; }
     bad=(); unknown=(); changed=()
     while read -r n r a; do
       [ -n "$n" ] || continue
@@ -453,13 +460,14 @@ cl_reach() { # cl_reach "<name role address lines>": the answered SSH access wor
         *"host key is known for"*|*"Host key verification failed"*) unknown+=("$n ($a)");;
         *"Permission denied"*|*publickey*|*"Too many authentication failures"*|*"invalid format"*|*"Load key"*) bad+=("$n ($a)");;
         *"password is required"*|*"sudo: "*) say "Not started: on the node $n ($a) the SSH user needs a password for sudo: answer root, or a user with sudo without a password, then run the same command again. $NOTHING"; exit 2;;
-        *) say "Not started: the node $n ($r, $a) cannot be reached over SSH ($(grep -v '^\s*$' <<<"$out" | tail -n1)). $NOTHING Check that it runs and that this host reaches it, then run the same command again."; exit 2;;
+        *) say "Not started: the node $n ($r, $a) cannot be reached over SSH ($(grep -v '^\s*$' <<<"$out" | tail -n1 | sed 's/[[:space:]]*$//')). $NOTHING Check that it runs and that this host reaches it, then run the same command again."; exit 2;;
       esac
     done <<<"$lines"
     if [ ${#changed[@]} -gt 0 ]; then
       local hp x ca rm=""; read -r _ _ hp < <(ssh_args) || hp=22
       for x in ${changed[@]+"${changed[@]}"}; do ca=${x##*(}; ca=${ca%)}     # each node's own address and the answered port, filled in
         if [ "$hp" = 22 ]; then ca=$(printf %q "$ca"); elif [[ "$ca" =~ ^[A-Za-z0-9.:_-]+$ ]]; then ca="'[$ca]:$hp'"; else ca=$(printf %q "[$ca]:$hp"); fi
+        case "; $rm;" in *"; sudo ssh-keygen -R $ca;"*) continue;; esac   # one command per host
         rm+="${rm:+; }sudo ssh-keygen -R $ca"; done
       say "Not started: the SSH host key of $(printf '%s, ' ${changed[@]+"${changed[@]}"} | sed 's/, $//') changed: it is not the key root recorded for that address. $NOTHING The tool never replaces a recorded key: find out why it changed (the node installed again, or another machine answering for its address). Only if the new key is right, remove the old one yourself ($rm), record the new one as for a new node (migration guide, \"Distributed deployment\"), then run the $CMD again: $(rerun_cmd)"
       exit 2; fi
@@ -971,7 +979,9 @@ ex_facts() { # B10 (J-B): what only a running 4.x manager tells (each agent's ad
   local f="$BUNDLE_DIR/preflight/fleet-facts.json" kept="$WAZUH_MIGRATE_HOME/export-fleet-facts.json"
   mkdir -p "$BUNDLE_DIR/preflight"
   if WAZUH_API_PASSWORD="$V4_API_PASSWORD" python3 "$(stagep fleet-facts-4x.py)" --api "${API4_URL:-https://localhost:55000}" --insecure --out "$f" > "$LOGS/fleet-facts.log" 2>&1; then
-    tail -n 2 "$LOGS/fleet-facts.log"; cp -f "$f" "$kept"; chmod 600 "$kept"; return 0; fi
+    # the count of the agents read (the log's last lines are single agents: the screen showed only the last ones)
+    awk '/^[0-9]+ agents written to /{ print $1 " agent" ($1 == 1 ? "" : "s") " read (each one in " L ")"; exit }' L="$LOGS/fleet-facts.log" "$LOGS/fleet-facts.log"
+    cp -f "$f" "$kept"; chmod 600 "$kept"; return 0; fi
   tail -n 5 "$LOGS/fleet-facts.log"
   if ! systemctl is-active --quiet wazuh-manager 2>/dev/null; then
     if [ -s "$kept" ]; then cp -f "$kept" "$f"
@@ -1559,7 +1569,11 @@ cmd_export() {
     python3 "$HERE/export_file.py" check-passphrase-file "$PASSFILE" 2>> "$RUNLOG" || refuse "$(python3 "$HERE/export_file.py" check-passphrase-file "$PASSFILE" 2>&1 | sed 's/^REFUSED: //')"
     detail "   The passphrase is taken from $PASSFILE."
   else
-    pw=$(python3 "$HERE/export_file.py" ask-passphrase --twice) || { local rc=$?; [ "$rc" = 130 ] && exit 130; refuse "no passphrase was given: nothing was written"; }
+    # its refusal (three tries, no terminal) is said once, with its own reason, by refuse
+    pw=$(python3 "$HERE/export_file.py" ask-passphrase --twice 2> "$LOGS/passphrase.err") || { local rc=$?; [ "$rc" = 130 ] && exit 130
+      local why; why=$(sed -n 's/^REFUSED: //p' "$LOGS/passphrase.err" | tail -n1); cat "$LOGS/passphrase.err" >> "$RUNLOG"; rm -f "$LOGS/passphrase.err"
+      refuse "${why:-no passphrase was given: nothing was written}"; }
+    cat "$LOGS/passphrase.err" >> "$RUNLOG" 2>/dev/null || true; rm -f "$LOGS/passphrase.err"
   fi
   run_child __export || child_failed $?
   local rc=0
@@ -2646,7 +2660,9 @@ im_ruleset_activate() { # verified cleanly: the tool activates; otherwise the pe
       # E18 (A2, D2): its "Details:" is the plain report, not the ruleset tool's own (E20-aio-same: "switched on if you
       # say yes" until the answer)
       ruleset_reports "$w" pending
-      python3 "$HERE/next_flow.py" ask "$MIGRATION_DECISIONS" ruleset-activate activate "$(python3 -I -c 'import json,sys; print(json.dumps({"action": None, "choices": ["activate", "test"], "recommended": sys.argv[1], "summary": sys.argv[2], "report": sys.argv[3]}))' "$rec" "$sum" "$IMPORT_HOME/reports/ruleset-report.md")" > /dev/null
+      # its "question" is what a run without a terminal prints after QUESTION: (the terminal asks in its own words)
+      python3 "$HERE/next_flow.py" ask "$MIGRATION_DECISIONS" ruleset-activate activate "$(python3 -I -c 'import json,sys; print(json.dumps({"action": None, "choices": ["activate", "test"], "recommended": sys.argv[1], "summary": sys.argv[2], "report": sys.argv[3],
+"question": "your rules: activate them now? They are loaded in Wazuh 5.0.0 but not active, and were checked against your old alerts: %s. Read %s first. \"activate\" switches them on; \"test\" keeps them loaded but not active%s" % ("some did not give the same alerts (the report names each one and why)" if sys.argv[1] == "test" else "some had no old alert to check with", sys.argv[3], " (recommended)" if sys.argv[1] == "test" else "")}))' "$rec" "$sum" "$IMPORT_HOME/reports/ruleset-report.md")" > /dev/null
       echo "a question is open: whether to activate your rules"; return 3
     fi
     # E16-aio-same A6: an answer given in an earlier run is said as such (this run asked nothing)
@@ -3107,8 +3123,11 @@ run_import() { # the parts, in the order they depend on each other (a child of t
     agents_now
   fi
   if part_on dashboards; then   # before the alerts (E14 gap 4: a failed alerts part lost them); not loaded by an earlier run: tried again
-    # this file's dashboards not loaded by an earlier run (none, or the dashboard did not take them): tried again
-    if [ -z "$(imported get dashboards | cut -f1)" ] || [ -e "$STATE/dashboards.failed" ] || [ -s "$IMPORT_HOME/dashboards-kept.txt" ]; then rm -f "$STATE/dashboards.load"; fi
+    # this file's dashboards not loaded by an earlier run (none, or the dashboard did not take them): tried again; also
+    # when the person names them with --only: an object Wazuh 5.0.0 lost since (the index pattern they read, for
+    # example) is sent again, and the tool's record keeps the rest as it is
+    if [ -z "$(imported get dashboards | cut -f1)" ] || [ -e "$STATE/dashboards.failed" ] || [ -s "$IMPORT_HOME/dashboards-kept.txt" ] \
+       || [ -n "$ONLY" ]; then rm -f "$STATE/dashboards.load"; fi
     step dashboards.load "dashboards: load" im_dashboards; patterns_again >> "$RUNLOG" 2>&1 || true; part_end import dashboards; fi
   if part_on alerts; then
     # a rerun with another --alerts-retention loads again what the earlier retention left out
@@ -3371,6 +3390,10 @@ cmd_import() {
   done
   if [ "$rc" != 0 ]; then
     say "The file was not imported: $(grep -h '^REFUSED: ' <<<"$out" | tail -n1 | sed 's/^REFUSED: //' || echo "see $RUNLOG")"
+    if grep -q '^REFUSED: the passphrase is not the one' <<<"$out"; then    # what to do next, true on either path
+      if [ -n "$PASSFILE" ]; then say "   Put in $PASSFILE the passphrase given at the export, then run the same command again."
+      else say "   Run the same command again and type the passphrase given at the export."; fi
+      say "   If that passphrase is lost, the file cannot be opened: while Wazuh 4.x is still installed, export again with a new one. If the copy may be damaged, copy the file again from where you kept it."; fi
     [ "$rc" = 130 ] && exit 130; exit 2; fi
   # each file has its own record of the steps done: a rerun of the same file goes on where it stopped
   local eid; eid=$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1])).get("export_id","unknown"))' "$BUNDLE_DIR/FORMAT.json")
