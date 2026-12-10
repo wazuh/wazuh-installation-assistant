@@ -90,7 +90,7 @@ The "To do later" list on the screen has one short line per item, the most urgen
 agents. Each line says where its details are. The things the import did not carry, which ask nothing of you unless you
 need them, share one line with their counts. The report has every item in full, numbered (the screen names those
 numbers), and, when your agents are to be pointed, the section "Point your agents to Wazuh 5.0.0" with your addresses
-and agent IDs filled in. Without a terminal, or with `--verbose`, the screen shows the full items as the report does.
+and agent IDs filled in. When the output is not a terminal (a pipe, a file), or with `--verbose`, the screen shows the full items as the report does.
 
 Everything else is in one report, `/root/wazuh-migrate/import/report.md`: what was loaded in detail, what the tool
 decided for you, where to look in the dashboard, the copies kept to go back, and what Wazuh 4.x watched on its own

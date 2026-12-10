@@ -461,6 +461,69 @@ class TheProfileMovesToAgent(_Upgrade):
             self.assertIn(w, h)
 
 
+class AnAddressMissingFromANodesCertificateNamesTheFix(_Upgrade):
+    """RC 3 (Experience team): the agents reached a cluster node through a NAT address the tester added to that node's
+    certificate only. They upgraded and verified the manager, but the tool counts every node as reachable through an
+    address that is no node's own, so the line said "not in the listener certificate" and the end line "run the same
+    command again", which met the same result. The line names the fix: --node-address NODE=ADDRESS for the node whose
+    certificate carries it, or the address added to the other nodes' certificates."""
+
+    def test_one_node_carries_it(self):
+        self.connect("001", "002")
+        rc, scr = self.upgrade_long(FAKE_TRUST_GAP="001=203.0.113.40:worker-5:master-5")
+        self.assertEqual(rc, 1, scr)
+        self.assertIn("upgraded, but 203.0.113.40 is not in every node's certificate: it is in node master-5's only. If "
+                      "203.0.113.40 leads to master-5 only, run: sudo %s import --upgrade-agents --node-address "
+                      "master-5=203.0.113.40; else add 203.0.113.40 to the certificate of worker-5 (migration guide, \"Adding "
+                      "an address to the Wazuh manager certificate\"), then run: sudo %s import --upgrade-agents"
+                      % (self.me(), self.me()), scr)
+        self.assertIn("Agent upgrade finished: 1 of 2 agent(s) upgraded and proven, 1 upgraded, not yet proven (an address "
+                      "they use is not in every node's certificate: do what the To do later list says for each).", scr)
+        self.assertNotIn("run the same command again).", scr)
+
+    def test_no_node_carries_it(self):
+        self.connect("001", "002")
+        rc, scr = self.upgrade_long(FAKE_TRUST_GAP="002=nat.example.com:master-5,worker-5")
+        self.assertEqual(rc, 1, scr)
+        self.assertIn("upgraded, but nat.example.com is not in every node's certificate (not in master-5 and worker-5's): add "
+                      "it to the certificate of each node it leads to (migration guide, \"Adding an address to the Wazuh "
+                      "manager certificate\"), then run: sudo %s import --upgrade-agents; when it leads to one node only, also "
+                      "name that node: --node-address NODE=nat.example.com" % self.me(), scr)
+
+    def test_an_address_that_is_not_plain_gets_no_command(self):
+        self.connect("001", "002")
+        rc, scr = self.upgrade_long(FAKE_TRUST_GAP="001=a$(id):worker-5:master-5")
+        self.assertEqual(rc, 1, scr)
+        self.assertNotIn("--node-address master-5=", scr)
+        self.assertIn("--node-address NODE=ADDRESS", scr)
+
+    def test_the_audit_names_the_nodes(self):
+        nodes = {"master-5": {"ip": "10.0.0.10", "tls": {"listener": {"sans": ["10.0.0.10", "203.0.113.40"]}}},
+                 "worker-5": {"ip": "10.0.0.11", "tls": {"listener": {"sans": ["10.0.0.11"]}}}}
+        agents = [{"id": "001", "name": "acme-m-01", "version": "Wazuh v5.0.0", "status": "active"}]
+        modes = {"001": {"mode": "full", "ca": "/etc/ca.pem", "dials": ["203.0.113.40"]}}
+        buf = io.StringIO()
+        FU_8._RESOLVED.clear()
+        with mock.patch.object(FU_8, "INDEXER", types.SimpleNamespace(tls_modes=lambda: modes)), \
+                mock.patch.object(FU_8, "manager_facts", lambda api: {"nodes": nodes}), \
+                mock.patch.object(FU_8, "fleet", lambda api, *x: agents), mock.patch.object(FU_8, "_resolve", lambda n: frozenset()), \
+                contextlib.redirect_stdout(buf):
+            FU_8.trust_audit(None, None, {})
+        FU_8._RESOLVED.clear()
+        self.assertIn("verification_mode=full, CA set, dials 203.0.113.40  <-- dials 203.0.113.40, not in the listener "
+                      "certificate of node(s) worker-5 (carried by node(s) master-5)", buf.getvalue())
+
+    def test_the_guide(self):
+        import cases
+        g = cases.guide("upgrade-agents")
+        self.assertIn("On a cluster, an agent that reaches a node through an address that is no node's own (a NAT rule, a "
+                      "public address, a DNS name) counts as able to reach every node", g)
+        self.assertIn("`--node-address NODE=ADDRESS`", g)
+
+    def me(self):
+        return os.path.join(SRC, "migrate.sh")
+
+
 class AFailedTrustAuditIsTriedAgain(_Upgrade):
     """RC 3 testing: one HTTP 429 from the indexer during the trust audit ended its tries; the agents upgraded a moment
     before were never proven, and the last line said they "keep running as Wazuh 4.x agents". A failed audit is tried
@@ -1717,7 +1780,7 @@ class TheHandUpgradeSteps(unittest.TestCase):
                   "C:\\Program Files (x86)\\ossec-agent\\ossec.conf",
                   "`certs\\root-ca.pem` in\n   the agent's folder",
                   "packages.wazuh.com", "artifact_urls.yaml", "wazuh_agent_windows",
-                  "a Wazuh 4.x agent does not have it yet", "on a cluster, on the master",
+                  "a Wazuh 4.x agent does not have it yet", "On a cluster, make it on the master, with `IP` the\nmaster's own address",
                   "Step 5 is needed: Wazuh 5.0.0 does not send its CA to an agent upgraded by hand"):
             self.assertIn(x, s)
 

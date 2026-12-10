@@ -101,8 +101,11 @@ When you no longer need the 4.x deployment or the rollback, remove it with the 4
 On the same host, 4.x is removed before Wazuh 5.0.0 is installed. Before you choose this path, check its costs:
 
 - The downtime lasts from the export's stop of the 4.x Wazuh manager until the import is done.
-- There is no simple rollback: removing 4.x removes its configuration and its data. To go back, you install 4.x again
-  and restore your backups.
+- There is no simple rollback: removing 4.x removes its configuration and its data. To go back, remove Wazuh 5.0.0
+  first, with the Wazuh 5.0.0 installation assistant (`sudo bash wazuh-install-5.0.0.sh -u`), install 4.x again, then
+  restore your backup with the
+  [Wazuh 4.x restore guide](https://documentation.wazuh.com/4.14/migration-guide/restoring/wazuh-central-components.html).
+  What Wazuh 4.x indexed between the backup and the export is lost, so back up right before the export.
 - The host must already run an operating system that Wazuh 5.0.0 supports. See
   [Before you start](./before-you-start.md#the-wazuh-500-machines).
 - Once 4.x is removed, the export file is your only copy of the 4.x data.
@@ -139,8 +142,9 @@ On the same host, 4.x is removed before Wazuh 5.0.0 is installed. Before you cho
    registers them, and they cannot enroll again with a new ID (see
    [Install Wazuh 5.0.0](./install-5x.md#on-the-same-machine)).
 
-6. **Import.** Copy the file back if you moved it, then run the import in its folder, with the command the export
-   printed (without a file name, the import finds it in that folder, in `/root` or in a user's home):
+6. **Import.** Copy the file back to your home if you moved it. Then, in the folder where you put `wazuh-migrate.sh`
+   (for example `/root`), run the command the export printed: the import finds the file in your home (without a file
+   name, it looks in the current folder, in `/root` and in the users' homes).
 
     ```bash
     sudo ./wazuh-migrate.sh import wazuh-export-wazuh-aio-20261130-102355.tar.gz.gpg

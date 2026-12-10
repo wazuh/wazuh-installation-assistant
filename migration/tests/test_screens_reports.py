@@ -66,7 +66,7 @@ class SummaryCoversEarlierRuns(_Lab):
         rc, out = self.import_(f)
         last = out.split("Opening the export file")[-1]
         for line in ("Agents: 3 agents with their IDs and keys", "Users: Server API users and roles", "Settings: the manager configuration",
-                     "Your rules: converted", "Dashboards: 2 dashboard(s)", "Old alerts: 5 alert(s)", "Archives: 4 archived event(s)"):
+                     "Your rules: converted", "Dashboards: 2 saved object(s) (dashboards, visualizations and saved searches)", "Old alerts: 5 alert(s)", "Archives: 4 archived event(s)"):
             self.assertIn(line, last)
 
 
@@ -160,8 +160,10 @@ class ShortScreens(_ScreensLab):
         f = re.search(r"The file: (\S+) \(", lines[8]).group(1)
         self.assertEqual(lines[10:13], [
             "Next: copy the file to your Wazuh 5.0.0 machine. On this machine, as root, since only root has access to the file "
-            "(NEW-HOST: the address of your Wazuh 5.0.0 machine):", "  scp %s NEW-HOST:" % f,
-            "Then, on Wazuh 5.0.0, in the folder where you put wazuh-migrate.sh (for example /root; the import finds the file in your home): sudo %s import %s" % (
+            "(NEW-HOST: the address of your Wazuh 5.0.0 machine, or of a safe machine if you install Wazuh 5.0.0 on this one):",
+            "  scp %s NEW-HOST:" % f,
+            "Then, on Wazuh 5.0.0 (the new machine, or this one once Wazuh 4.x is removed and Wazuh 5.0.0 installed), in the "
+            "folder where you put wazuh-migrate.sh (for example /root; the import finds the file in your home): sudo %s import %s" % (
                 re.search(r"sudo (\S+) import", lines[12]).group(1), os.path.basename(f))])
         self.assertNotIn("off this one", out)
         self.assertRegex(lines[13], r"^Details: \S+/export-\d{8}-\d{6}/report\.md$")
@@ -312,7 +314,7 @@ class GuideAgent000AndHandUpgradeToken(unittest.TestCase):
     def test_agent_000_steps_as_they_worked(self):
         sec = guide("agent-000")
         self.assertIn("ignores\n   `WAZUH_MANAGER`", sec)
-        self.assertIn("/var/wazuh-manager/bin/wazuh-manager-authd --create-enrollment-token --address IP > /root/own.token", sec)
+        self.assertIn("/var/wazuh-manager/bin/wazuh-manager-authd --create-enrollment-token --address IP --max-uses 1 > /root/own.token", sec)
         self.assertIn("/var/ossec/bin/wazuh-agent-auth --token-file /root/own.token", sec)
         self.assertIn("umask 077", sec)
         self.assertNotIn("not checked on a lab yet", sec)
@@ -3106,3 +3108,80 @@ class ACarriedNameCannotAddALineToTheReport(unittest.TestCase):
         for s in ('Dashboards not loaded: $(vis1 "${why:-', 'own Wazuh agent ($(vis1 "$id"), $(vis1 "$name")) holds',
                   'own Wazuh agent ($(vis1 "$name")) is not enrolled again'):
             self.assertIn(s, sh)
+
+
+class TheGuideAnswersTheExperienceTeam(unittest.TestCase):
+    """RC 3 (Experience team): what the guide left out or said wrong, page by page."""
+
+    def test_the_ssh_question_at_a_terminal_and_without_one(self):
+        g = guide("clusterized")
+        w = g[g.index("## SSH"):g.index("## What each node gives")]
+        self.assertIn("At a terminal, the tool asks once for the SSH user, private key and port this master uses to reach the "
+                      "other nodes, also when its output goes to a pipe or a file (`| tee`). With `--no-prompt`, or with no "
+                      "terminal at all (cron, a CI job, `ssh` without `-t`), it stops with exit code 3 and names the "
+                      "`ssh-access` entry to fill in", w)
+        t = guide("troubleshooting")
+        self.assertIn("The questions are asked at the terminal the tool runs in, also when its output goes to a pipe or a file "
+                      "(`| tee`). Without any terminal (cron, a CI job, `ssh` without `-t`)", t)
+
+    def test_the_ruleset_report_rows(self):
+        t = re.sub(r"\s+", " ", guide("troubleshooting"))
+        self.assertIn("It names the rules converted, the rules to set up by hand and those left out", t)
+        self.assertIn("A rule left out that raised the level of the Wazuh 4.x rule it builds on, or asked more of it (a user, an "
+                      "address, a field), has its own row, \"Left out: Wazuh 5.0.0 gives these events at its own level\", which "
+                      "says what changes. Set those up again if you need them; the To do later list names them too.", t)
+
+    def test_the_export_screen_is_the_terminal_one(self):
+        g = guide("export")
+        w = g[g.index("## What you see"):]
+        self.assertTrue(w.startswith("## What you see At a terminal, the screen is short: ```"), w[:80])
+        self.assertIn("When the output goes to a file or a pipe (`sudo ./wazuh-migrate.sh export | tee export.log`), or with "
+                      "`--verbose`, every line is printed with its time, so the same run takes about a hundred lines", w)
+        self.assertIn("(NEW-HOST: the address of your Wazuh 5.0.0 machine, or of a safe machine if you install Wazuh 5.0.0 on "
+                      "this one)", w)
+        self.assertIn("Then, on Wazuh 5.0.0 (the new machine, or this one once Wazuh 4.x is removed and Wazuh 5.0.0 installed)", w)
+
+    def test_the_token_by_hand_on_a_cluster(self):
+        g = guide("upgrade-agents-by-hand")
+        self.assertIn("On a cluster, make it on the master, with `IP` the master's own address, also for an agent that reports "
+                      "to a worker", g)
+        self.assertIn("For an agent that reports to a worker, `wazuh-agent-auth --certs-only` then exits with code 6 and asks "
+                      "to point the agent to the master. This is expected: the CA is the same on every node", g)
+        self.assertLess(g.index("## 4. Make an enrollment token"), g.index("the master's own address"))
+
+    def test_the_agent_000_token_is_one_time_and_revoked_if_unused(self):
+        g = guide("agent-000")
+        self.assertEqual(g.count("--create-enrollment-token --address IP --max-uses 1 >"), 2)
+        self.assertNotIn("--create-enrollment-token --address IP >", g)
+        self.assertIn("/var/wazuh-manager/bin/wazuh-manager-authd --revoke-enrollment-token ID", g)
+        self.assertIn("`--list-enrollment-tokens` lists them", g)
+
+    def test_where_to_run_the_import_after_copying_the_file_back(self):
+        for page in ("all-in-one", "clusterized"):
+            g = guide(page)
+            self.assertIn("Copy the file back to your home", g, page)
+            self.assertIn("in the folder where you put `wazuh-migrate.sh` (for example `/root`), run the command the export "
+                          "printed: the import finds the file in your home", g, page)
+            self.assertNotIn("run the import in its folder", g, page)
+
+    def test_the_same_host_rollback(self):
+        g = guide("all-in-one")
+        w = g[g.index("## Same host"):]
+        self.assertIn("To go back, remove Wazuh 5.0.0 first, with the Wazuh 5.0.0 installation assistant (`sudo bash "
+                      "wazuh-install-5.0.0.sh -u`), install 4.x again, then restore your backup with the [Wazuh 4.x restore "
+                      "guide](https://documentation.wazuh.com/4.14/migration-guide/restoring/wazuh-central-components.html). "
+                      "What Wazuh 4.x indexed between the backup and the export is lost", w)
+
+    def test_the_three_names_of_the_old_alerts(self):
+        g = guide("old-alerts")
+        w = g[:g.index("## ")]
+        for n in ("`wazuh-legacy-4x-alerts-YYYY.MM`", "`wazuh-findings-v5-legacy-4x`", "`wazuh-findings-v5*-legacy-4x`"):
+            self.assertEqual(w.count(n), 1, n)
+        self.assertIn("Three names stand for the same old alerts", w)
+
+    def test_the_kept_package_location(self):
+        g = guide("upgrade-agents")
+        self.assertIn("The tool writes the location as `<task-manager><wpk_repository>` in `/etc/wazuh-manager/wazuh-manager.conf` "
+                      "on every Wazuh 5.0.0 manager node, and leaves it there", g)
+        self.assertIn("remove that line on each manager node and restart the manager there", g)
+        self.assertIn("`/root/wazuh-migrate/import/fleet/packages-location`", g)

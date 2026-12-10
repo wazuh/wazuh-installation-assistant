@@ -104,7 +104,9 @@ node, and the export file as the only copy of the 4.x data.
    `wazuh-install.sh`, download it again with `curl -sO https://packages.wazuh.com/4.14/wazuh-install.sh`.
 4. **Install Wazuh 5.0.0.** Follow [Clusterized](../installation-assistant-deployments/clusterized.md), with a new Wazuh 5.0.0
    `config.yml`.
-5. **Import, on the Wazuh 5.0.0 master.**
+5. **Import, on the Wazuh 5.0.0 master.** Copy the file back to your home on the master if you moved it. Then, in the
+   folder where you put `wazuh-migrate.sh` (for example `/root`), run the command the export printed: the import finds
+   the file in your home.
 6. **Open `1517/tcp` on every Wazuh manager node**, once the import is done, as [Before you start](./before-you-start.md)
    says. The host firewall of Wazuh 4.x stays, and it opens only the 4.x ports; the agents upgraded to Wazuh 5.0.0 connect
    on `1517`. A load balancer in front of the managers forwards it too.
@@ -142,8 +144,11 @@ Both show the node list before they start.
 
 ## SSH
 
-The tool asks once for the SSH user, private key and port this master uses to reach the other nodes. The user is root,
-or a user who can use sudo without a password. It tries the answer on every node at once:
+At a terminal, the tool asks once for the SSH user, private key and port this master uses to reach the other nodes,
+also when its output goes to a pipe or a file (`| tee`). With `--no-prompt`, or with no terminal at all (cron, a CI
+job, `ssh` without `-t`), it stops with exit code 3 and names the `ssh-access` entry to fill in (see
+[Troubleshooting](troubleshooting.md#without-a-terminal)). The user is root, or a user who can use sudo without a
+password. It tries the answer on every node at once:
 
 - a key that a node refuses is asked again right away,
 - a node that cannot be reached stops the run, with one line naming it,

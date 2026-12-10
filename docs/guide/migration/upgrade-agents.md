@@ -403,6 +403,18 @@ private keys.
 The agents trust the new certificate at once: it comes from the same CA. A Windows agent that already upgraded and
 could not connect connects again by itself.
 
+On a cluster, an agent that reaches a node through an address that is no node's own (a NAT rule, a public address, a
+DNS name) counts as able to reach every node, so the tool looks for the address in every node's certificate. If you
+added it to the node it leads to only, name that node with `--node-address NODE=ADDRESS` (NODE as the cluster lists
+it), for example:
+
+```
+sudo ./wazuh-migrate.sh import --upgrade-agents --node-address worker-1=203.0.113.40
+```
+
+The agent's line says which node's certificate carries the address. If the address can lead to more than one node (a
+load balancer), add it to the certificate of each of them instead.
+
 ## Agent upgrade packages
 
 The agent upgrade packages of a published Wazuh 5.0.0 release come from packages.wazuh.com. You do not need to say
@@ -416,6 +428,13 @@ The location is kept. Later runs use it without `--packages`. Give `--packages` 
 is said with where it came from: "read from the Wazuh 5.0.0 package list on an earlier run" or "given on an earlier run". The
 same location written another way (with or without `https://`, with or without a trailing `/`, in capital letters) is
 the same, and nothing is changed.
+
+The tool writes the location as `<task-manager><wpk_repository>` in `/etc/wazuh-manager/wazuh-manager.conf` on every
+Wazuh 5.0.0 manager node, and leaves it there: a published release from packages.wazuh.com needs none. Once every
+agent is upgraded (or to stop using a development build, or a mirror that moved), remove that line on each manager
+node and restart the manager there (`sudo systemctl restart wazuh-manager`). On the master, also delete the location
+the tool keeps for its later runs, `/root/wazuh-migrate/import/fleet/packages-location`; otherwise the next
+`--upgrade-agents` writes it again.
 
 A development build (nightly or pre-release) keeps its agent upgrade packages in the `wpk/` folder next to its other
 packages. When its `artifact_urls.yaml` lists `https://ADDRESS/nightly/5.0.0/yum/...`, they are in

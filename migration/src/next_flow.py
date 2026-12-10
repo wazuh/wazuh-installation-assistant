@@ -1365,7 +1365,10 @@ def cmd_prompt(command, *files):
     auto = command == "--auto"
     if auto:
         command, files = files[0], files[1:]
-    return ask_terminal.run(command, files_of(files), auto=auto, can_ask=sys.stdin.isatty() and sys.stdout.isatty())
+    # the terminal is the controlling one: standard output may be a pipe or a file (| tee) and the questions are still
+    # asked there; with no terminal at all, the open ones are left (4) and printed by the caller
+    t = ask_terminal.open_terminal()
+    return ask_terminal.run(command, files_of(files), auto=auto, can_ask=t is not None, tty=t)
 
 
 def main(argv):

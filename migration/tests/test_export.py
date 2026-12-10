@@ -364,7 +364,7 @@ class Export(_Lab_2):
         self.assertEqual(os.stat(f).st_mode & 0o777, 0o600)
         self.assertTrue(f.startswith(os.path.join(self.lab.v4root, "root") + os.sep))
         for part in ("Agents: 3 agents, 3 groups", "Users: Server API users and roles; indexer users, roles and mappings",
-                     "Settings: the manager configuration", "Your rules: 3 file(s)", "Dashboards: 2 dashboard(s)",
+                     "Settings: the manager configuration", "Your rules: 3 file(s)", "Dashboards: 2 saved object(s) (dashboards, visualizations and saved searches)",
                      "Old alerts: 5 alert(s) in 2 daily index(es)", "Archives: 4 archived event(s) in 1 daily index(es)"):
             self.assertIn(part, out)
         self.assertIn("Copy it to the machine where Wazuh 5.0.0 runs, or to a safe place, before you remove Wazuh 4.x", out)
@@ -2300,11 +2300,13 @@ class TheFileGoesToTheSudoUsersHome(_ScreensLab):
         self.assertEqual(os.path.dirname(f), self.homed)
         st = os.lstat(f)
         self.assertEqual((st.st_mode & 0o777, st.st_uid), (0o600, os.getuid()))
+        # the same-host path too: the file goes to a safe machine until Wazuh 5.0.0 is installed on this one
         self.assertIn("Next: copy the file to your Wazuh 5.0.0 machine. On this machine, as %s (NEW-HOST: the address of your "
-                      "Wazuh 5.0.0 machine):" % self.user, out)
+                      "Wazuh 5.0.0 machine, or of a safe machine if you install Wazuh 5.0.0 on this one):" % self.user, out)
         self.assertIn("\n  scp %s %s@NEW-HOST:\n" % (f, self.user), out)
         # RC 3: "in the folder you copied the file to" ran the tool where it was not: the tool's own folder
-        self.assertRegex(out, r"Then, on Wazuh 5\.0\.0, in the folder where you put wazuh-migrate\.sh \(for example /root; the import "
+        self.assertRegex(out, r"Then, on Wazuh 5\.0\.0 \(the new machine, or this one once Wazuh 4\.x is removed and Wazuh 5\.0\.0 "
+                              r"installed\), in the folder where you put wazuh-migrate\.sh \(for example /root; the import "
                               r"finds the file in your home\): sudo \S+ import %s\n" % re.escape(os.path.basename(f)))
         self.assertNotIn("in the folder you copied the file to", out)
         import cases
@@ -2362,3 +2364,16 @@ class ThePassphraseRulesAreSaidFirst(unittest.TestCase):
         src = open(os.path.join(SRC, "export_file.py")).read()
         ask = src[src.index("def ask_passphrase("):src.index("def ask_secret(")]
         self.assertLess(ask.index("t.write(PASSPHRASE_RULES"), ask.index("getpass.getpass("))
+
+
+class TheSavedObjectsAreCountedTogether(_Lab):
+    """RC 3 (Experience team): the export said "2 dashboard(s), visualization(s) and saved search(es)", a count of the three
+    types together that read as two of each. Both ends say one count of saved objects and name the three types."""
+
+    def test_the_export_and_the_import(self):
+        f, out = self.export()
+        self.assertIn("2 saved object(s) (dashboards, visualizations and saved searches)", out)
+        rc, out2 = self.import_(f)
+        self.assertRegex(out2, r"\d+ saved object\(s\) \(dashboards, visualizations and saved searches\)")
+        for t in (out, out2):
+            self.assertNotIn("dashboard(s), visualization(s)", t)

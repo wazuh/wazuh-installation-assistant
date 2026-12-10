@@ -151,9 +151,11 @@ if [ -z "${MIGRATION_DECISIONS:-}" ]; then
 fi
 # J-A (user test, 2026-11-30): the default run asks nothing it can decide: it takes its recommended answer for each question
 # and lists what was not migrated at the end; only what it cannot guess (a path, a cluster's SSH access) is asked at the
-# terminal (without one, the run stops with exit 3 on it). --ask asks every question at the prompt as before; --no-prompt
-# stops with exit 3 on every question (the decisions file, for scripts). In a terminal the console is short (the detail
-# goes to the log and the report); --verbose prints everything.
+# terminal (without one, the run stops with exit 3 on it). The terminal is the controlling one, as for the passphrase: a
+# run whose output goes to a pipe or a file (| tee) still asks there (ask_terminal.py open_terminal); cron, a CI job or
+# ssh without -t have none. --ask asks every question at the prompt as before; --no-prompt
+# stops with exit 3 on every question (the decisions file, for scripts). When the output is a terminal the console is
+# short (the detail goes to the log and the report); --verbose prints everything.
 if [ -z "$NX_PROMPT" ]; then NX_PROMPT=auto; fi
 if [ -z "$NX_QUIET" ]; then if [ -t 1 ]; then NX_QUIET=1; else NX_QUIET=0; fi; fi
 export WAZUH_MIGRATE_HOME WM_ROOT V4_INSTALL_FILES_TAR IDENTITY_TOOL RMIG_DIR RMIG_FINDINGS RMIG_ENGINE_LIMITS RMIG_DECISIONS \
@@ -1251,7 +1253,7 @@ ex_dashboards() {
   # the dashboard's Advanced settings are not carried: those changed on Wazuh 4.x named (export-saved-objects wrote them)
   adv=$(python3 -I -c 'import json,sys; print(", ".join(json.load(open(sys.argv[1])).get("settings") or []))' "$BUNDLE_DIR/dashboard/advanced-settings-4x.json" 2>/dev/null || true)
   [ -z "$adv" ] || ex_todo "Your dashboard's Advanced settings are not carried: $adv. Set them again on Wazuh 5.0.0 if you need them (Dashboards Management > Advanced settings)."
-  part_note dashboards 1 "$n dashboard(s), visualization(s) and saved search(es)${adv:+; not carried: the Advanced settings changed on Wazuh 4.x ($adv)}"
+  part_note dashboards 1 "$n saved object(s) (dashboards, visualizations and saved searches)${adv:+; not carried: the Advanced settings changed on Wazuh 4.x ($adv)}"
 }
 dump_indices() { # dump_indices <pattern> <out>: the indexed documents while 4.x runs (dump.py resumes a cut run)
   idx_ready idx4 "$1" || return 1   # the health of the indices it copies, not of the whole cluster
@@ -1601,14 +1603,14 @@ cmd_export() {
   # the next step with the real commands: the copy in one scp line (only the new machine's address left to fill in), then
   # the import with the bare file name, which the import finds in the folder it runs in, in /root or in a user's home
   if [ -n "$EXPORT_USER" ]; then
-    say "Next: copy the file to your Wazuh 5.0.0 machine. On this machine, as $EXPORT_USER (NEW-HOST: the address of your Wazuh 5.0.0 machine):"
+    say "Next: copy the file to your Wazuh 5.0.0 machine. On this machine, as $EXPORT_USER (NEW-HOST: the address of your Wazuh 5.0.0 machine, or of a safe machine if you install Wazuh 5.0.0 on this one):"
     say "  scp $OUT_FILE $EXPORT_USER@NEW-HOST:"
   else
-    say "Next: copy the file to your Wazuh 5.0.0 machine. On this machine, as root, since only root has access to the file (NEW-HOST: the address of your Wazuh 5.0.0 machine):"
+    say "Next: copy the file to your Wazuh 5.0.0 machine. On this machine, as root, since only root has access to the file (NEW-HOST: the address of your Wazuh 5.0.0 machine, or of a safe machine if you install Wazuh 5.0.0 on this one):"
     say "  scp $OUT_FILE NEW-HOST:"
   fi
   # RC 3: "in the folder you copied the file to" ran the tool where it was not (command not found): the tool's folder
-  say "Then, on Wazuh 5.0.0, in the folder where you put wazuh-migrate.sh (for example /root; the import finds the file in your home): sudo $ME import $(basename "$OUT_FILE")"
+  say "Then, on Wazuh 5.0.0 (the new machine, or this one once Wazuh 4.x is removed and Wazuh 5.0.0 installed), in the folder where you put wazuh-migrate.sh (for example /root; the import finds the file in your home): sudo $ME import $(basename "$OUT_FILE")"
   todo_list "$STATE/todo.txt" "To do:"
   say "Details: $(dirname "$LOGS")/report.md"
   detail "   The whole output of this run: $RUNLOG"
@@ -3000,7 +3002,7 @@ im_dashboards() {
   [ -z "$np" ] || nl="$nl; the index pattern(s) $np left out: they read indices of your own, which the migration does not carry"
   local nt; nt=$(sed -n 's/^import-saved-objects: not imported: \(.*\) (types the migration does not carry)$/\1/p' <<<"$code" | tail -n1)
   [ -z "$nt" ] || nl="$nl; saved objects of other types not imported ($nt): the migration does not carry them"
-  loaded dashboards "$n dashboard(s), visualization(s) and saved search(es)$more; $how$nl"
+  loaded dashboards "$n saved object(s) (dashboards, visualizations and saved searches)$more; $how$nl"
 }
 # This machine's own Wazuh agent. A Wazuh 5.0.0 image (AMI, OVA) enrolls an agent on its own manager at first boot, as
 # ID 001: an ID the 4.x agents need. Removed through the API, it enrolls again within seconds and takes the next ID, so
@@ -3667,6 +3669,29 @@ for l in open(sys.argv[2]):
     m = re.match(r"^(\d{3,})\s", l)
     if m: trust[m.group(1)] = l.rstrip()
 upgraded, left, bad, never = {}, {}, {}, {}
+cert_gap = set()
+CERT_GAP = re.compile(r"<-- dials (\S+), not in the listener certificate of node\(s\) (\S+?)(?: \(carried by node\(s\) (\S+?)\))?(?=\s|$)")
+PLAIN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]*$")     # an address or a node name that may go into a command
+
+
+def cert_gap_words(t, me):
+    """The agent's line when the trust audit says an address it uses (NAT, public, DNS) is not in the certificate of every
+    node it may reach: the fix, with its command. A command is given only with an address and node names that are plain
+    (an address the agent reported can hold anything else)."""
+    parts = []
+    for m in CERT_GAP.finditer(t):
+        addr, without, has = m.group(1), m.group(2).split(","), m.group(3).split(",") if m.group(3) else []
+        plain = PLAIN.match(addr) and all(PLAIN.match(n) for n in without + has)
+        guide = "(migration guide, \"Adding an address to the Wazuh manager certificate\"), then run: sudo %s import --upgrade-agents" % me
+        if len(has) == 1 and plain:
+            parts.append("%s is not in every node's certificate: it is in node %s's only. If %s leads to %s only, run: sudo %s "
+                         "import --upgrade-agents --node-address %s=%s; else add %s to the certificate of %s %s"
+                         % (addr, has[0], addr, has[0], me, has[0], addr, addr, " and ".join(without), guide))
+        else:
+            parts.append("%s is not in every node's certificate (not in %s's): add it to the certificate of each node it "
+                         "leads to %s; when it leads to one node only, also name that node: --node-address NODE=%s"
+                         % (addr, " and ".join(without), guide, addr if plain else "ADDRESS"))
+    return "upgraded, but " + "; ".join(parts)
 # E18-cluster-rpm R2: the reason an upgrade failed is in the agent's upgrade log, not in ossec.log
 UPGRADE_LOG = "its upgrade log on the agent says why (/var/ossec/logs/upgrade.log; on Windows, upgrade\\upgrade.log in the agent's folder; on macOS, /Library/Ossec/logs/upgrade.log)"
 for i, a in sorted(ags.items()):
@@ -3677,6 +3702,10 @@ for i, a in sorted(ags.items()):
     elif s in ("upgraded", "already-target"):
         # E17-cluster-deb C5: "it checks it talks to the real manager" was unclear
         if CONFIRMED.match(t) and "<--" not in t: upgraded[i] = "upgraded to Wazuh 5.0.0 and connected securely to your manager"
+        elif CONFIRMED.match(t) and t.count("<--") == len(CERT_GAP.findall(t)):
+            # an address the agent uses (NAT, public, DNS) is not in the certificate of every node it may reach: the line
+            # names the fix (one node named with --node-address, or the address added to the other certificates)
+            bad[i] = cert_gap_words(t, sys.argv[4]); cert_gap.add(i)
         else: bad[i] = "upgraded, but it was not seen checking the manager's identity: " + (t.split(None, 4)[-1] if t else "no line in the trust audit")
     elif s in ("upgraded-trust-unconfirmed", "upgraded-not-verifying"):
         bad[i] = "upgraded, but it was not seen checking the manager's identity: " + a.get("reason", "")
@@ -3729,6 +3758,7 @@ print("gate: %d agent(s): %d upgraded with trust proven, %d left on 4.x, %d neve
 # RC 3: an agent upgraded but not yet seen checking the manager's identity runs Wazuh 5.0.0: not "a Wazuh 4.x agent"
 unproven = sorted(i for i, w in bad.items() if w.startswith("upgraded, but"))
 print("gate unproven: %d upgraded, not yet proven %s" % (len(unproven), unproven))
+print("gate unproven certificate: %d %s" % (len(cert_gap), sorted(cert_gap)))
 print("gate earlier: %d already on Wazuh 5.0.0 before this run %s" % (len(earlier), sorted(earlier)))
 # E15-cluster: a failed agent is a verdict, not a failure of this step: the run ends with one line per agent and the
 # count (cmd_upgrade_agents exits 1 when any failed or none was upgraded); never the step's source on screen
@@ -3834,7 +3864,11 @@ cmd_upgrade_agents() {
   if [ "${bad:-0}" != 0 ]; then
     [ "$unp" = 0 ] || [ "$ea" != 0 ] || ew=" upgraded and proven"
     [ "$fl" = 0 ] || w2=", ${fl} failed (${above2}the failed ones keep running as Wazuh 4.x agents)"
-    [ "$unp" = 0 ] || w2="${w2}, ${unp} upgraded, not yet proven (run the same command again)"
+    # an agent whose address is missing from a node's certificate needs that fixed first: its line says how
+    local ucg; ucg=$(sed -nE 's/^gate unproven certificate: ([0-9]+) .*/\1/p' "$RESULTS/agents.gate.log" 2>/dev/null | tail -n1) || ucg=""; ucg=${ucg:-0}
+    if [ "$unp" != 0 ] && [ "$ucg" = "$unp" ]; then w2="${w2}, ${unp} upgraded, not yet proven (an address they use is not in every node's certificate: do what the To do later list says for each)"
+    elif [ "$unp" != 0 ] && [ "$ucg" != 0 ]; then w2="${w2}, ${unp} upgraded, not yet proven (run the same command again; for the ${ucg} whose line names a certificate, do what it says first)"
+    elif [ "$unp" != 0 ]; then w2="${w2}, ${unp} upgraded, not yet proven (run the same command again)"; fi
     say "Agent upgrade finished: ${up} of ${tot} agent(s)${ew}${w2}."
     upgrade_end; exit 1; fi
   if [ "$ea" = "$up" ] && [ "$up" = "${tot:-x}" ]; then

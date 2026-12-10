@@ -34,7 +34,8 @@ In a terminal the screen is short:
   for, again when that changes or after ten minutes.
 - At the end, one "To do later" list and the report's name.
 
-Without a terminal, or with `--verbose`, every line is printed with its time.
+When the output goes to a pipe or a file (`| tee`), without a terminal, or with `--verbose`, every line is printed with
+its time. The questions are still asked at the terminal when there is one.
 
 The reports hold what left the screen:
 
@@ -45,9 +46,12 @@ The reports hold what left the screen:
 - The other reports a person reads are in `/root/wazuh-migrate/import/reports/`:
   - `settings-report.md`: one row per section where the words are the same. A setting the tool decided by itself is
     never said as "as you chose".
-  - `ruleset-report.md`: what happened to your rules, in plain words. It names the rules to set up by hand and those
-    left out: "Left out by the tool (recommended)" when the tool took its recommended answer, "as you chose" only when
-    you answered. The questions and their "Details:" point to it.
+  - `ruleset-report.md`: what happened to your rules, in plain words. It names the rules converted, the rules to set up
+    by hand and those left out: "Left out by the tool (recommended)" when the tool took its recommended answer, "as you
+    chose" only when you answered. A rule left out that raised the level of the Wazuh 4.x rule it builds on, or asked
+    more of it (a user, an address, a field), has its own row, "Left out: Wazuh 5.0.0 gives these events at its own
+    level", which says what changes. Set those up again if you need them; the To do later list names them too. The
+    questions and their "Details:" point to it.
   - `ruleset-report-full.md`: the ruleset tool's own report, for someone who knows Wazuh 5.0.0.
   - `recipes/`: the written steps for the rules to set up by hand. It is the one folder the questions and the report
     name.
@@ -60,8 +64,9 @@ yes". Then it says what happened. Its "Loaded from this file" line counts only w
 
 ## Without a terminal
 
-Without a terminal (from a script or a pipe), the run takes its recommended answers, as in a terminal. What it cannot
-guess (where the 4.x installation files are, a cluster's SSH access) stops it with exit code 3.
+The questions are asked at the terminal the tool runs in, also when its output goes to a pipe or a file (`| tee`).
+Without any terminal (cron, a CI job, `ssh` without `-t`), the run takes its recommended answers, as in a terminal.
+What it cannot guess (where the 4.x installation files are, a cluster's SSH access) stops it with exit code 3.
 
 With `--no-prompt`, it takes no answer by itself: it stops with exit code 3 at every question.
 

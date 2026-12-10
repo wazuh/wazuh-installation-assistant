@@ -468,8 +468,16 @@ elif cmd == "trust-audit":       # as the real one: every agent Wazuh 5.0.0 list
     open(cnt, "w").write(str(k))
     if k <= int(os.environ.get("FAKE_AUDIT_429") or 0):
         sys.exit("urllib.error.HTTPError: HTTP Error 429: Too Many Requests")
+    # FAKE_TRUST_GAP="ID=ADDRESS:WITHOUT[:CARRIED] ...": the agent dials ADDRESS, which the certificate of the nodes
+    # WITHOUT lacks and the one of CARRIED has (the real audit's words, fleet-upgrade.py trust_audit)
+    gap = dict(x.split("=", 1) for x in os.environ.get("FAKE_TRUST_GAP", "").split() if "=" in x)
     for i in sorted(reg):
         if str(reg[i][2]).startswith("5") and i in w["v5"].get("connected", []):
+            if i in gap:
+                a = (gap[i].split(":") + [""])[:3]
+                print("%s %s 5.0.0 trust verification_mode=full, CA set, dials %s  <-- dials %s, not in the listener certificate "
+                      "of node(s) %s%s" % (i, reg[i][0], a[0], a[0], a[1], " (carried by node(s) %s)" % a[2] if a[2] else ""))
+                continue
             print("%s %s 5.0.0 trust verification_mode=full, CA set, dials manager" % (i, reg[i][0]))
     if many:
         never_lines("trust audit: the agents that never connected", ["%s never-%s None never_connected 4.x agent: verifies nothing by design" % (i, i) for i in many])
@@ -1021,9 +1029,11 @@ class Lab:
         return p
 
     def run(self, root, *args, **extra):
-        """migrate.sh without a terminal: (exit code, output)."""
+        """migrate.sh without a terminal: (exit code, output). A new session, so no controlling terminal either, also when
+        the suite runs from one (the tool asks its questions at the controlling terminal when it has one)."""
         p = subprocess.run(["bash", os.path.join(SRC, "migrate.sh")] + list(args), env=self.env(root, **extra),
-                           stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=300, cwd=self.tmp)
+                           stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=300, cwd=self.tmp,
+                           start_new_session=True)
         return p.returncode, p.stdout.decode(errors="replace")
 
     def export(self, *args, **extra):
@@ -1065,6 +1075,61 @@ class Lab:
         _, st = os.waitpid(pid, 0)
         self._mark = 0
         return os.waitstatus_to_exitcode(st), screen.decode(errors="replace").replace("\r\n", "\n")
+
+    def tty_piped(self, root, args, answers, timeout=300, background=False, **extra):
+        """migrate.sh with a terminal, its output into a pipe, as `sudo ./wazuh-migrate.sh export 2>&1 | tee LOG` runs it:
+        the pseudo-terminal is its controlling terminal and its standard input; standard output and error are a pipe. Each
+        (prompt pattern, typed text) is answered when the prompt shows on the terminal. background: the run is not the
+        terminal's foreground job (as `nohup ... &`). Returns (exit code, what the terminal showed, what went into the
+        pipe)."""
+        extra.setdefault("NX_PROMPT", "")
+        r, w = os.pipe()
+        pid, fd = pty.fork()
+        if pid == 0:
+            os.close(r)
+            os.dup2(w, 1)
+            os.dup2(w, 2)
+            os.close(w)
+            os.chdir(self.tmp)
+            argv = ["bash", os.path.join(SRC, "migrate.sh")] + list(args)
+            if background:          # a process group of its own, which is not the terminal's foreground one
+                k = os.fork()
+                if k == 0:
+                    os.setpgid(0, 0)
+                    os.execve("/bin/bash", argv, self.env(root, **extra))
+                _, st = os.waitpid(k, 0)
+                os._exit(os.waitstatus_to_exitcode(st) & 0xff)
+            os.execve("/bin/bash", argv, self.env(root, **extra))
+        os.close(w)
+        term, piped, todo, t0, mark, open_ = b"", b"", list(answers), time.time(), 0, {fd, r}
+        while open_:
+            if time.time() - t0 > timeout:
+                os.kill(pid, 9)
+                break
+            ready, _, _ = select.select(list(open_), [], [], 0.5)
+            for x in ready:
+                try:
+                    chunk = os.read(x, 65536)
+                except OSError:
+                    chunk = b""
+                if not chunk:
+                    open_.discard(x)
+                elif x == fd:
+                    term += chunk
+                else:
+                    piped += chunk
+            if todo and fd in open_:
+                pat, text = todo[0]
+                tail = term.decode(errors="replace")
+                if re.search(pat, tail[mark:]):
+                    mark = len(tail)
+                    todo.pop(0)
+                    time.sleep(0.2)
+                    os.write(fd, (text + "\r").encode())
+        os.close(r)
+        _, st = os.waitpid(pid, 0)
+        return (os.waitstatus_to_exitcode(st), term.decode(errors="replace").replace("\r\n", "\n"),
+                piped.decode(errors="replace"))
 
     def world_(self):
         return json.load(open(self.world))

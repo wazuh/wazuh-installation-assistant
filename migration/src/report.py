@@ -136,7 +136,7 @@ def import_status(part):
         on = "not switched on" if "not active" in s else "switched on"
         return "done (%s%s)" % ("%d, %s" % (k, on) if k is not None else on, "; " + nm if nm else "")
     elif part == "dashboards":
-        k = num(r"^(\d+) dashboard", s)
+        k = num(r"^(\d+) (?:dashboard|saved object)", s)
     elif part == "alerts":
         k = num(r"^(\d+) alert", s)
         # B11 (E23-cluster-rpm F9): the export said 102,206 and the import 97,515: the alerts older than the 4.x
@@ -169,7 +169,7 @@ def export_status(part):
         if part == "archives" and "no archive indices" in s:
             return "written to files, not indexed: not carried" if "written to files" in s else "none on Wazuh 4.x"
         return "not copied (see the report)"
-    k = {"agents": r"^(\d+) agents?\b", "ruleset": r"^(\d+) file", "dashboards": r"^(\d+) dashboard", "alerts": r"^(\d+) alert",
+    k = {"agents": r"^(\d+) agents?\b", "ruleset": r"^(\d+) file", "dashboards": r"^(\d+) (?:dashboard|saved object)", "alerts": r"^(\d+) alert",
          "archives": r"^(\d+) archived event"}.get(part)
     k = num(k, s) if k else None
     if k is None:
@@ -735,10 +735,20 @@ def rules_left(d, recipes=(), home=""):
     ruleset tool wrote steps for (recipes: "rule 100806") is named with them, never "set it up again" alone."""
     on = rules_left_by(d)
     recipes = {str(x) for x in recipes or []}
+    # IDR review (RC 3): a rule that raised its 4.x rule's level or narrowed its match: its own line, what is lost
+    lost = ((jload(os.path.join(home, "ruleset-notes.json"), {}) if home else {}) or {}).get("raised") or {}
+    out, said = [], set()
+    for r in sorted(on):
+        w = lost.get(r.split(" ", 1)[-1]) if isinstance(lost, dict) and r not in recipes else None
+        if w:
+            said.add(r)
+            out.append("%s was not migrated: it builds on the Wazuh 4.x %s, which Wazuh 5.0.0 does not have. It %s. Set it "
+                       "up again in Wazuh 5.0.0 if you need it." % (r[:1].upper() + r[1:], " and ".join(k.replace(":", " ") for k in on[r]),
+                                                                    w.split(" ", 2)[-1]))
+    on = {r: k for r, k in on.items() if r not in said}
     by = {}
     for r, keys in sorted(on.items()):
         by.setdefault(tuple(keys), []).append(r)
-    out = []
     for keys, used in sorted(by.items(), key=lambda x: x[1]):
         one, names = len(used) == 1, ", ".join(used)
         what = [k.replace(":", " ") for k in keys]

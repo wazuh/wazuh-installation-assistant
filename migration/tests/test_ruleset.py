@@ -1776,3 +1776,145 @@ class RulesLeftOffAreSwitchedOnWithOneCommand(_ScreensLab):
         rc, out = self.lab.run(self.lab.v5root, "import", "--rules-on", NX_PROMPT="")
         self.assertEqual(rc, 2, out)
         self.assertIn("no rules of yours are loaded on this machine, so there is nothing to switch on", out)
+
+
+class ARuleThatRaisedALevelIsNotLeftOutAsRecommended(unittest.TestCase):
+    """RC 3 test (slot 13): rule 100110 built on the 4.x rule 5760 (level 5) for user root at level 10. The default import
+    left it out as "Left out by the tool (recommended)" under "Wazuh 5.0.0 already detects most attacks", and nothing said
+    that the level and the root condition were lost. A left-out rule that raised the level or narrowed the match of the 4.x
+    rule it builds on has its own row, with what changes; one that only describes again or lowers the level stays as it was.
+    The real ruleset tool and the 4.14.10 stock ruleset."""
+    RULES = """<group name="local,">
+  <rule id="100110" level="10">
+    <if_sid>5760</if_sid>
+    <user>root</user>
+    <description>sshd: password guessing on root</description>
+    <mitre><id>T1110.001</id></mitre>
+  </rule>
+  <rule id="100111" level="5">
+    <if_sid>5710</if_sid>
+    <description>sshd: a user that does not exist (our words)</description>
+  </rule>
+  <rule id="100112" level="3">
+    <if_sid>5716</if_sid>
+    <srcip>192.0.2.7</srcip>
+    <description>sshd: failures from our scanner</description>
+  </rule>
+</group>
+"""
+    LOST = ("rule 100110 raised the 4.x rule 5760 to level 10 (it has level 5) for user root: on Wazuh 5.0.0 these events get "
+            "only what Wazuh 5.0.0's own rules give, at their own level, with no condition on user root")
+
+    @unittest.skipUnless(RMIG and STOCK_2, "needs MIG_TEST_RMIG_DIR and MIG_TEST_STOCK_RULESET")
+    def setUp(self):
+        self.MH = helpers.load(os.path.join(SRC, "mig_helper.py"), "mh_8125", extra_path=SRC)
+        self.RP = helpers.load(os.path.join(SRC, "report.py"), "report_8125", extra_path=SRC)
+        self.t = tempfile.mkdtemp(prefix="b44-raised-")
+        self.addCleanup(shutil.rmtree, self.t, True)
+        src, self.w = os.path.join(self.t, "src", "etc"), os.path.join(self.t, "w")
+        fakehost.write(os.path.join(src, "ossec.conf"), cases.OSSEC_CONF)
+        fakehost.write(os.path.join(src, "rules", "local_rules.xml"), self.RULES)
+        os.makedirs(os.path.join(src, "decoders"))
+        os.makedirs(os.path.join(src, "lists"))
+        r = subprocess.run([sys.executable, "-m", "rmig", "migrate", "--source", src, "--stock-dir", STOCK_2, "--workdir", self.w,
+                            "--engine-helpers", "5.0", "--findings", "all"], cwd=RMIG, capture_output=True, text=True, timeout=300)
+        self.assertIn(r.returncode, (0, 1), r.stdout + r.stderr)
+        # the default run's answer: every stock rule left out, by the tool (ask_terminal, no question asked)
+        stock = json.load(open(os.path.join(self.w, "decisions.json")))["stock"]
+        self.assertEqual(sorted(stock), ["rule:5710", "rule:5716", "rule:5760"])
+        for e in stock.values():
+            e.update(leave_out=True, decided_by="tool-recommended")
+        self.dec = {"ruleset": {"stock": stock}}
+        self.flow = os.path.join(self.t, "answers.json")
+        json.dump(self.dec, open(self.flow, "w"))
+
+    def test_the_ruleset_report(self):
+        t = re.sub(r"\s+", " ", open(self.MH.person_report(self.w, self.flow)).read())
+        self.assertIn("| Left out: Wazuh 5.0.0 gives these events at its own level | 1 | Each builds on a Wazuh 4.x rule that "
+                      "Wazuh 5.0.0 does not have, and asked more of it: %s. Set them up again on Wazuh 5.0.0 if you need them. |"
+                      % self.LOST, t)
+        self.assertIn("| Left out by the tool (recommended) | 2 | Each builds on a Wazuh 4.x rule that Wazuh 5.0.0 does not "
+                      "have: rule 100111 (on the 4.x rule 5710); rule 100112 (on the 4.x rule 5716).", t)
+        self.assertIn("the import migrates only those of yours it does not cover. The rules under \"Left out: Wazuh 5.0.0 gives "
+                      "these events at its own level\" raised a level or narrowed a match: that is lost on Wazuh 5.0.0 unless "
+                      "you set them up again.", t)
+
+    def test_the_to_do_later_line(self):
+        home = os.path.join(self.t, "home")
+        os.makedirs(home)
+        json.dump(self.MH.ruleset_notes(self.w), open(os.path.join(home, "ruleset-notes.json"), "w"))
+        lines = self.RP.rules_left(self.dec, (), home)
+        self.assertIn("Rule 100110 was not migrated: it builds on the Wazuh 4.x rule 5760, which Wazuh 5.0.0 does not have. It "
+                      "raised the 4.x rule 5760 to level 10 (it has level 5) for user root: on Wazuh 5.0.0 these events get only "
+                      "what Wazuh 5.0.0's own rules give, at their own level, with no condition on user root. Set it up again in "
+                      "Wazuh 5.0.0 if you need it.", lines)
+        self.assertEqual(sum("100110" in l for l in lines), 1)
+        self.assertTrue(any(l.startswith("Rule 100111 was not migrated: it builds on the Wazuh 4.x rule 5710") for l in lines), lines)
+        self.assertTrue(any(l.startswith("Rule 100112 was not migrated: it builds on the Wazuh 4.x rule 5716") for l in lines), lines)
+
+    def test_only_what_the_tool_knows(self):
+        """guard: with no level known for the 4.x rule, the rule is said narrowed, never raised"""
+        p = os.path.join(self.w, "work", "stock-index.json")
+        si = json.load(open(p))
+        for r in si["rules"]:
+            if str(r.get("id")) == "5760":
+                r.pop("level", None)
+        json.dump(si, open(p, "w"))
+        w = self.MH.raised_or_narrowed(self.w)
+        self.assertEqual(sorted(w), ["100110"])
+        self.assertTrue(w["100110"].startswith("rule 100110 narrowed the 4.x rule 5760 to user root, at level 10: "), w)
+        self.assertNotIn("raised", w["100110"])
+
+
+class TheMigratedRowNamesItsRules(unittest.TestCase):
+    """S13-005 (RC 3 test): in ruleset-report.md every row named its rules but "Migrated". It names them the same way, at
+    most 20 and "and N more"; a rule covered, kept as events or refused by Wazuh 5.0.0 is not among them."""
+
+    def test_the_row(self):
+        MH_ = helpers.load(os.path.join(SRC, "mig_helper.py"), "mh_s13005", extra_path=SRC)
+        d = tempfile.mkdtemp(prefix="b44-migrated-")
+        self.addCleanup(shutil.rmtree, d, True)
+        open(os.path.join(d, "report.md"), "w").write(LAB_REPORT.replace("{D}", d))
+        items = [{"kind": "rule", "ref": "rule:%d" % (100500 + k), "state": "AUTO", "codes": []} for k in range(22)]
+        items += [{"kind": "rule", "ref": "rule:100600", "state": "AUTO", "codes": [{"code": "RM-R-TELEMETRY"}]},
+                  {"kind": "rule", "ref": "rule:100601", "state": "AUTO", "codes": [{"code": "RM-S-STOCK-COVERED"}]},
+                  {"kind": "decoder", "ref": "decoder:acme", "state": "AUTO", "codes": []}]
+        json.dump({"items": items}, open(os.path.join(d, "report.json"), "w"))
+        json.dump([{"id": "100521", "title": "too long", "integration": "acme", "why": "over the limits"}],
+                  open(os.path.join(d, MH_.REFUSED_RULES), "w"))
+        flow = os.path.join(d, "answers.json")
+        json.dump({}, open(flow, "w"))
+        with unittest.mock.patch.object(MH_, "ruleset_kinds", lambda w: {"covered": {}}):
+            t = open(MH_.person_report(d, flow)).read()
+        row = [l for l in t.splitlines() if l.startswith("| Migrated |")][0]
+        named = ", ".join("rule %d" % (100500 + k) for k in range(20))
+        self.assertIn("Converted for Wazuh 5.0.0 (%s and 1 more). The import loads them" % named, row)
+        for x in ("rule 100521", "rule 100600", "rule 100601", "acme"):
+            self.assertNotIn(x, row)
+
+    @unittest.skipUnless(RMIG and STOCK_2, "needs MIG_TEST_RMIG_DIR and MIG_TEST_STOCK_RULESET")
+    def test_on_the_real_ruleset_tool(self):
+        """a decoder of their own and two rules: 100200 only groups (not migrated), 100201 is converted"""
+        MH_ = helpers.load(os.path.join(SRC, "mig_helper.py"), "mh_s13005r", extra_path=SRC)
+        t = tempfile.mkdtemp(prefix="b44-migrated-real-")
+        self.addCleanup(shutil.rmtree, t, True)
+        src, w = os.path.join(t, "src", "etc"), os.path.join(t, "w")
+        fakehost.write(os.path.join(src, "ossec.conf"), cases.OSSEC_CONF)
+        fakehost.write(os.path.join(src, "decoders", "local_decoder.xml"),
+                       '<decoder name="acmeapp">\n  <program_name>^acmeapp</program_name>\n</decoder>\n'
+                       '<decoder name="acmeapp-fields">\n  <parent>acmeapp</parent>\n  <regex>user=(\\S+) action=(\\S+)</regex>\n'
+                       '  <order>user, action</order>\n</decoder>\n')
+        fakehost.write(os.path.join(src, "rules", "local_rules.xml"),
+                       '<group name="local,">\n  <rule id="100200" level="0">\n    <decoded_as>acmeapp</decoded_as>\n'
+                       '    <description>acmeapp events</description>\n  </rule>\n  <rule id="100201" level="7">\n'
+                       '    <if_sid>100200</if_sid>\n    <field name="action">^delete$</field>\n'
+                       '    <description>acmeapp: delete by $(user)</description>\n  </rule>\n</group>\n')
+        os.makedirs(os.path.join(src, "lists"))
+        r = subprocess.run([sys.executable, "-m", "rmig", "migrate", "--source", src, "--stock-dir", STOCK_2, "--workdir", w,
+                            "--engine-helpers", "5.0", "--findings", "all"], cwd=RMIG, capture_output=True, text=True, timeout=300)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        flow = os.path.join(t, "answers.json")
+        json.dump({}, open(flow, "w"))
+        rows = [l for l in open(MH_.person_report(w, flow)).read().splitlines() if l.startswith("| Migrated |")]
+        self.assertEqual(len(rows), 1, rows)
+        self.assertTrue(rows[0].startswith("| Migrated | 1 | Converted for Wazuh 5.0.0 (rule 100201). "), rows[0])

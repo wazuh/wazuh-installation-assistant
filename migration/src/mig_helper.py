@@ -1270,7 +1270,8 @@ def ruleset_notes(rwork):
     but its value is not kept in the event; a field answered in the decisions file is left out), with "proposed":
     {field: the Wazuh 5.0.0 field the decisions file proposes for it}; "alert_levels" (alert-levels.json beside the
     build) when the Wazuh 4.x managers of a cluster alerted from different levels."""
-    out = {"shadowed": {}, "possible": [], "not_stored": {}, "proposed": {}, "checked": False}
+    out = {"shadowed": {}, "possible": [], "not_stored": {}, "proposed": {}, "checked": False,
+           "raised": raised_or_narrowed(rwork)}
     try:
         lv = json.load(open(os.path.join(rwork, "alert-levels.json")))
         if isinstance(lv, dict) and len(set([lv.get("master")] + list((lv.get("nodes") or {}).values()))) > 1:
@@ -1363,12 +1364,100 @@ def cmd_ruleset_notes(rwork, out):
     return 0
 
 
+# the conditions of a Wazuh 4.x rule, in the words of its element (inventory.json "conditions": elem, value, negate)
+COND_WORDS = {"user": "user", "srcip": "source address", "dstip": "destination address", "srcport": "source port",
+              "dstport": "destination port", "match": "text", "regex": "text", "hostname": "host name",
+              "program_name": "program", "url": "URL", "action": "action", "status": "status", "id": "ID",
+              "protocol": "protocol", "location": "log location", "system_name": "system name", "extra_data": "extra data",
+              "srcgeoip": "source country", "dstgeoip": "destination country", "data": "data", "field": "field"}
+
+
+def _cond_words(c):
+    """One condition of a rule, short: 'user root', 'text "Failed"', 'not source address 10.0.0.1'."""
+    if not isinstance(c, dict):
+        return ""
+    e = str(c.get("elem") or c.get("name") or "condition")
+    v = " ".join(str(c.get("value") if c.get("value") is not None else c.get("pattern") or "").split())[:80]
+    what = COND_WORDS.get(e, e)
+    if e == "field" or c.get("name") and e not in COND_WORDS:
+        what = "field %s" % (c.get("name") or e)
+    if e in ("match", "regex"):
+        v = '"%s"' % v
+    return ("not " if c.get("negate") else "") + ("%s %s" % (what, v)).strip()
+
+
+def raised_or_narrowed(rwork):
+    """IDR review (RC 3): the rules of the person built on a Wazuh 4.x stock rule that raised its level or narrowed its
+    match, from what the ruleset tool read (work/inventory.json: the rule's level, its own conditions and fields, the rules
+    it builds on; work/stock-index.json: the stock rule's level). {rule id: plain words}. Only what the tool knows is said:
+    with no stock level known, a rule is "narrowed" only (never "raised"); a rule that only describes again, or lowers the
+    level (a narrowed rule at a lower level too), is not one of them."""
+    try:
+        inv = json.load(open(os.path.join(rwork, "work", "inventory.json")))
+    except (OSError, ValueError):
+        return {}
+    try:
+        stock = {str(r.get("id")): r for r in (json.load(open(os.path.join(rwork, "work", "stock-index.json"))).get("rules") or [])
+                 if isinstance(r, dict)}
+    except (OSError, ValueError, AttributeError):
+        stock = {}
+    out = {}
+    for r in inv.get("rules") or [] if isinstance(inv, dict) else []:
+        if not isinstance(r, dict):
+            continue
+        rid, par = str(r.get("id") or ""), (r.get("parents") or {}) if isinstance(r.get("parents"), dict) else {}
+        on = [str(p) for k in ("if_sid", "if_matched_sid") for p in (par.get(k) or []) if str(p) in stock]
+        if not rid or not on:
+            continue
+        try:
+            lv = int(r.get("level"))
+        except (TypeError, ValueError):
+            continue
+        plv = [int(stock[p]["level"]) for p in on if str(stock[p].get("level", "")).isdigit()]
+        conds = [w for w in (_cond_words(c) for c in (r.get("conditions") or []) + (r.get("fields") or [])) if w]
+        if r.get("lists"):
+            conds.append("a CDB list")
+        top = max(plv) if len(plv) == len(on) and plv else None
+        raised = top is not None and lv > top
+        narrowed = bool(conds) and (top is None or lv >= top)
+        if not (raised or narrowed):
+            continue
+        base = "the 4.x rule%s %s" % ("s" if len(on) > 1 else "", " and ".join(on))
+        cw = " and ".join(conds[:4]) + (" and %d more condition(s)" % (len(conds) - 4) if len(conds) > 4 else "")
+        if raised:
+            w = "rule %s raised %s to level %d (%s %s)%s" % (rid, base, lv, "it has" if len(on) == 1 else "they have",
+                                                             "level %d" % top if len(set(plv)) == 1 else "levels up to %d" % top,
+                                                             " for %s" % cw if conds else "")
+        else:
+            w = "rule %s narrowed %s to %s, at level %d" % (rid, base, cw, lv)
+        w += (": on Wazuh 5.0.0 these events get only what Wazuh 5.0.0's own rules give, at their own level%s"
+              % (", with no condition on %s" % cw if conds else ""))
+        out[rid] = w
+    return out
+
+
 def _named_items(rwork, state):
     """E19-aio-same A5: the person's items in one state of the ruleset tool's report (report.json), as "rule 100203"."""
     out = []
     for it in _report_items(rwork):
         if it.get("state") == state:
             out.append("%s %s" % (it.get("kind") or "item", str(it.get("ref", "")).split(":", 1)[-1] or "?"))
+    return out
+
+
+def migrated_rules(rwork, refused=()):
+    """The rules the ruleset tool built ("rule 100500"), as its review counts them for the Migrated row: state AUTO and not
+    covered, events without a finding, or findings with no tag; less those Wazuh 5.0.0 refused (their own row)."""
+    out = []
+    for it in _report_items(rwork):
+        if it.get("kind") != "rule" or it.get("state") != "AUTO":
+            continue
+        codes = {c.get("code") for c in it.get("codes") or [] if isinstance(c, dict)}
+        if codes & {COVERED_CODE, "RM-R-TELEMETRY", "RM-R-TELEMETRY-UNTAGGED", "RM-R-FINDING-UNTAGGED"}:
+            continue
+        rid = str(it.get("ref", "")).split(":", 1)[-1]
+        if rid and rid not in refused:
+            out.append("rule " + rid)
     return out
 
 
@@ -1396,9 +1485,18 @@ def _decision_rows(rwork, flow, n):
             elif e.get("selection") or e.get("integration"):
                 answered.add(r)
     rows = []
+    # IDR review (RC 3): a left-out rule that raised its 4.x rule's level or narrowed its match loses that on Wazuh 5.0.0:
+    # never "recommended", its own row, what changes said per rule
+    lost = raised_or_narrowed(rwork)
+    gone = [r for r in named if r in left and r.split(" ", 1)[-1] in lost]
+    if gone:
+        rows.append((LOST_ROW, len(gone), "Each builds on a Wazuh 4.x rule that Wazuh 5.0.0 does not have, and asked more of "
+                     "it: %s. Set them up again on Wazuh 5.0.0 if you need them." % "; ".join(
+                         lost[r.split(" ", 1)[-1]] for r in gone[:20]) + (" And %d more: see %s." % (len(gone) - 20, flow or "the decisions file")
+                                                                           if len(gone) > 20 else "")))
     # B11 (E23-cluster-rpm F1): a rule the tool left out (its recommended answer, nobody was asked) is never "as you chose"
-    for label, lo in (("Left out by the tool (recommended)", [r for r in named if r in left and r in by_tool]),
-                      ("Left out, as you chose", [r for r in named if r in left and r not in by_tool])):
+    for label, lo in (("Left out by the tool (recommended)", [r for r in named if r in left and r in by_tool and r not in gone]),
+                      ("Left out, as you chose", [r for r in named if r in left and r not in by_tool and r not in gone])):
         if lo:
             rows.append((label, len(lo), "Each builds on a Wazuh 4.x rule that Wazuh 5.0.0 does not have: %s. "
                          "Set them up again on Wazuh 5.0.0 if you need them." % "; ".join("%s (on the 4.x %s)" % (r, left[r]) for r in lo[:20])))
@@ -1409,6 +1507,9 @@ def _decision_rows(rwork, flow, n):
     if op:
         rows.append(("Your answers", len(op), "Your answers in the terminal decide these: %s." % ", ".join(op[:20])))
     return rows
+
+
+LOST_ROW = "Left out: Wazuh 5.0.0 gives these events at its own level"
 
 
 # E20-aio-same: the Migrated row at the activation question said the import "switches them on" while the person could
@@ -1508,11 +1609,21 @@ def person_report(rwork, flow=None, activation=None):
             if dr:
                 rows += dr
                 continue
+        if k == "migrate":      # S13-005: the Migrated row names its rules, as the other rows do
+            mig = migrated_rules(rwork, {str(x.get("id")) for x in refused})
+            if mig:
+                what = what.replace("Converted for Wazuh 5.0.0", "Converted for Wazuh 5.0.0 (%s%s)" % (
+                    ", ".join(mig[:20]), " and %d more" % (len(mig) - 20) if len(mig) > 20 else ""), 1)
         if k == "recipe":       # E19-aio-same A5: which rules
             named = _named_items(rwork, "RECIPE")
             if named:
                 what = what.replace("Wazuh 5.0.0 cannot express them as rules:", "Wazuh 5.0.0 cannot express them as rules (%s):" % ", ".join(named[:20]))
         rows.append((name, counts[k], what))
+    if any(r[0] == LOST_ROW for r in rows):
+        lines[2] = lines[2].replace("the import migrates only those of yours it does not cover.",
+                                    "the import migrates only those of yours it does not cover. The rules under \"%s\" "
+                                    "raised a level or narrowed a match: that is lost on Wazuh 5.0.0 unless you set them up "
+                                    "again." % LOST_ROW)
     if refused:
         rows.append(("Left out, refused by Wazuh 5.0.0", len(refused), "Converted, but Wazuh 5.0.0 refuses them, so they are not "
                      "loaded; the other rules that came with them are. Set them up by hand on Wazuh 5.0.0: "

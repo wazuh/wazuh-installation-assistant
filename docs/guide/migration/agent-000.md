@@ -58,13 +58,19 @@ needs a token (step 2).
 ## 2. Enroll it with a token
 
 The token is made on the Wazuh 5.0.0 manager (only it has `wazuh-manager-authd`), with the Wazuh 5.0.0 manager's IP
-address as `IP`. The token file is written for root only and deleted right after.
+address as `IP`. The token file is written for root only and deleted right after. The token enrolls one agent
+(`--max-uses 1`) and expires after 30 days. If you made one and did not use it, revoke it on the Wazuh 5.0.0 manager
+with the id shown when it was made (`--list-enrollment-tokens` lists them):
+
+```
+/var/wazuh-manager/bin/wazuh-manager-authd --revoke-enrollment-token ID
+```
 
 When the machine to watch is the Wazuh 5.0.0 manager itself:
 
 ```
 umask 077
-/var/wazuh-manager/bin/wazuh-manager-authd --create-enrollment-token --address IP > /root/own.token
+/var/wazuh-manager/bin/wazuh-manager-authd --create-enrollment-token --address IP --max-uses 1 > /root/own.token
 /var/ossec/bin/wazuh-agent-auth --token-file /root/own.token
 rm -f /root/own.token
 systemctl enable --now wazuh-agent
@@ -95,7 +101,7 @@ Then make the token and copy it:
 ```
 # on the Wazuh 5.0.0 manager, as root
 umask 077
-/var/wazuh-manager/bin/wazuh-manager-authd --create-enrollment-token --address IP > /root/own.token
+/var/wazuh-manager/bin/wazuh-manager-authd --create-enrollment-token --address IP --max-uses 1 > /root/own.token
 scp /root/own.token USER@MACHINE:own.token && rm -f /root/own.token
 ```
 

@@ -239,7 +239,7 @@ class ClusterExportWithoutConfigYml(_C):
         dashboard4_answer(self.lab, "192.0.2.31")
         rc, out = self.lab.export("--passphrase-file", self.pf)
         self.assertEqual(rc, 0, out)
-        self.assertIn("Dashboards: 2 dashboard(s)", out)
+        self.assertIn("Dashboards: 2 saved object(s) (dashboards, visualizations and saved searches)", out)
         self.assertIn("dash4-probe: https://192.0.2.31:443 answers", self.run_logs())        # the check before the stop ran
 
     def test_skip_exports_without_them_and_says_how(self):
@@ -255,7 +255,7 @@ class ClusterExportWithoutConfigYml(_C):
         """guard"""
         f2, out = self.export(DASHBOARD4_URL="https://192.0.2.31:443")
         self.assertNotIn("Where is the Wazuh 4.x dashboard?", out)
-        self.assertIn("Dashboards: 2 dashboard(s)", out)
+        self.assertIn("Dashboards: 2 saved object(s) (dashboards, visualizations and saved searches)", out)
 
     def run_logs(self):
         home = self.lab.home(self.lab.v4root)
@@ -428,7 +428,7 @@ class ClusterImport(_C):
         self.assertIn("Where is the Wazuh 5.0.0 dashboard?", out)
         dashboard_answer(self.lab, "198.51.100.99")
         out = self.import_ok(f, "--only", "dashboards")
-        self.assertIn("Dashboards: 2 dashboard(s)", out)
+        self.assertIn("Dashboards: 2 saved object(s) (dashboards, visualizations and saved searches)", out)
 
 
 class MoreWorkersOn5(_C):
@@ -590,6 +590,51 @@ class ClusterExportAndImportInATerminal(_C):
                 open(os.path.join(d, name), "w").write(
                     text.replace(self.lab.tmp + "/v4", "").replace(self.lab.tmp + "/v5", "").replace(self.lab.tmp + "/keys", "/root/.ssh")
                     .replace(os.path.join(SRC, "migrate.sh"), "./wazuh-migrate.sh").replace("msizojmgn", "wazuh-master-4"))
+
+
+class TheQuestionsAreAskedWhenTheOutputIsPiped(_C):
+    """Testers ran `./wazuh-migrate.sh export | tee LOG` on a cluster: the tool asked only when standard input and output
+    were both a terminal, so it stopped with QUESTION and exit 3 on the SSH access and named a JSON file to edit. The
+    questions are now asked at the controlling terminal, as the passphrase is; --no-prompt and no terminal at all are
+    unchanged."""
+    SSH = [(r"SSH user \[root\]: ", ""), (r"Private key \[[^\]]*\]: ", None), (r"Port \[22\]: ", "")]
+
+    def answers(self):
+        return [(p, self.lab.key if t is None else t) for p, t in self.SSH] + \
+            [(r"Passphrase for the export file: ", PASS), (r"Type it again: ", PASS)]
+
+    def test_an_export_into_a_pipe_asks_at_the_terminal(self):
+        rc, term, piped = self.lab.tty_piped(self.lab.v4root, ["export"], self.answers())
+        self.assertEqual(rc, 0, term + piped)
+        self.assertIn("SSH user [root]: ", term)             # the question on the terminal, not in the pipe
+        self.assertNotIn("SSH user [root]: ", piped)
+        self.assertNotIn("QUESTION:", term + piped)
+        self.assertNotIn("Answer it in", term + piped)
+        self.assertIn("Export finished.", piped)              # the rest of the screen goes to the pipe, as before
+        self.assertNotIn(PASS, term + piped)
+
+    def test_no_prompt_still_stops_with_a_terminal(self):
+        rc, term, piped = self.lab.tty_piped(self.lab.v4root, ["export", "--no-prompt", "--passphrase-file", self.pf], [])
+        self.assertEqual(rc, 3, term + piped)
+        self.assertIn("QUESTION:", piped)
+        self.assertIn("ssh-access", piped)
+        self.assertNotIn("SSH user [root]: ", term + piped)
+
+    def test_a_run_in_the_background_still_stops(self):
+        """nohup ... &: the terminal is there, but the run is not its foreground job, so a read would stop it: it stops
+        with exit 3 on the question, as without a terminal, and never waits."""
+        rc, term, piped = self.lab.tty_piped(self.lab.v4root, ["export", "--passphrase-file", self.pf], [], timeout=120,
+                                             background=True)
+        self.assertEqual(rc, 3, term + piped)
+        self.assertIn("ssh-access", piped)
+        self.assertNotIn("SSH user [root]: ", term + piped)
+
+    def test_without_any_terminal_it_still_stops(self):     # guard: cron, a CI job, ssh without -t
+        rc, out = self.lab.export("--passphrase-file", self.pf, NX_PROMPT="")
+        self.assertEqual(rc, 3, out)
+        self.assertIn("QUESTION:", out)
+        self.assertIn("ssh-access", out)
+        self.assertNotIn("SSH user [root]: ", out)
 
 
 class TheAgentsComeLastCluster(_C):
@@ -1151,7 +1196,7 @@ class TheDashboardOnItsOwnHost(_C):
         self.lab.world_set("v5", "dashboard_addr", "198.51.100.11")         # beside the worker
         out = self.import_ok(f)
         self.assertNotIn("Where is the Wazuh 5.0.0 dashboard?", out)
-        self.assertIn("Dashboards: 2 dashboard(s)", out)
+        self.assertIn("Dashboards: 2 saved object(s) (dashboards, visualizations and saved searches)", out)
 
     def test_on_its_own_host_it_is_asked_once_and_the_dashboards_load_in_that_run(self):
         f, _ = self.export()
@@ -1165,7 +1210,7 @@ class TheDashboardOnItsOwnHost(_C):
         self.assertIn("https://198.51.100.98:443 does not answer as a Wazuh dashboard", out)
         dashboard_answer(self.lab, "198.51.100.99")
         out = self.import_ok(f)
-        self.assertIn("Dashboards: 2 dashboard(s)", out)
+        self.assertIn("Dashboards: 2 saved object(s) (dashboards, visualizations and saved searches)", out)
         self.assertNotIn("not known", out)
         self.assertEqual(open(os.path.join(self.lab.home(self.lab.v5root), "import", "dashboard5-url")).read().strip(), "https://198.51.100.99:443")
 
@@ -1202,7 +1247,7 @@ class TheDashboardTheNodeListNamesIsUsed(_C):
         self.v5_install_files("198.51.100.77")
         out = self.import_ok(f)
         self.assertNotIn("Where is the Wazuh 5.0.0 dashboard?", out)
-        self.assertIn("Dashboards: 2 dashboard(s)", out)
+        self.assertIn("Dashboards: 2 saved object(s) (dashboards, visualizations and saved searches)", out)
 
 
 class TheNameIsCheckedOnTheAgentsOwnNode(unittest.TestCase):

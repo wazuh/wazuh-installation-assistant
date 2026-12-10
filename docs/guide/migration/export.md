@@ -54,6 +54,8 @@ and its folder: a reboot empties it.
 
 ## What you see
 
+At a terminal, the screen is short:
+
 ```
 Exporting Wazuh 4.14.11 from wazuh-aio (Wazuh 4.x is stopped before the copy)
 The passphrase needs at least 12 characters (a few words work well). You type it twice.
@@ -69,11 +71,15 @@ Keep this passphrase safe: the file cannot be opened without it.
   Archives      done (4)
 Export finished. The file: /home/ubuntu/wazuh-export-wazuh-aio-20261130-102355.tar.gz.gpg (36K).
 Wazuh 4.x is stopped, so nothing arrives after the copy. The events your agents produce while it is stopped are lost: install Wazuh 5.0.0 and import soon.
-Next: copy the file to your Wazuh 5.0.0 machine. On this machine, as ubuntu (NEW-HOST: the address of your Wazuh 5.0.0 machine):
+Next: copy the file to your Wazuh 5.0.0 machine. On this machine, as ubuntu (NEW-HOST: the address of your Wazuh 5.0.0 machine, or of a safe machine if you install Wazuh 5.0.0 on this one):
   scp /home/ubuntu/wazuh-export-wazuh-aio-20261130-102355.tar.gz.gpg ubuntu@NEW-HOST:
-Then, on Wazuh 5.0.0, in the folder where you put wazuh-migrate.sh (for example /root; the import finds the file in your home): sudo ./wazuh-migrate.sh import wazuh-export-wazuh-aio-20261130-102355.tar.gz.gpg
+Then, on Wazuh 5.0.0 (the new machine, or this one once Wazuh 4.x is removed and Wazuh 5.0.0 installed), in the folder where you put wazuh-migrate.sh (for example /root; the import finds the file in your home): sudo ./wazuh-migrate.sh import wazuh-export-wazuh-aio-20261130-102355.tar.gz.gpg
 Details: /root/wazuh-migrate/export-20261130-102355/report.md
 ```
+
+When the output goes to a file or a pipe (`sudo ./wazuh-migrate.sh export | tee export.log`), or with `--verbose`,
+every line is printed with its time, so the same run takes about a hundred lines (see
+[Troubleshooting](troubleshooting.md#the-screen-the-reports-and-the-logs)). The questions and the passphrase are still asked at the terminal.
 
 The screen ends with:
 

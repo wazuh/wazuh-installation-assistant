@@ -633,6 +633,28 @@ def terminal_line():
     return sys.stdin.readline()
 
 
+def open_terminal():
+    """Where the questions are asked: (read one line, write) or None. Standard input and output when both are the
+    terminal; else the controlling terminal itself (/dev/tty), read and written directly, so a run whose output goes to
+    a pipe or a file (| tee) still asks, as the passphrase does (export_file.py tty_streams). None when there is no
+    terminal at all (cron, a CI job, ssh without -t), or when the run is not the terminal's foreground job (nohup ... &,
+    whose read would stop it): the run stops with exit 3 on the questions, as before."""
+    if sys.stdin.isatty() and sys.stdout.isatty():
+        return terminal_line, sys.stdout
+    try:
+        r = open("/dev/tty", "r")
+    except OSError:
+        return None
+    try:
+        fg = os.tcgetpgrp(r.fileno()) == os.getpgrp()
+    except OSError:
+        fg = False
+    if not fg:
+        r.close()
+        return None
+    return r.readline, open("/dev/tty", "w")
+
+
 def ask_one(q, i, n, inp, out):
     say(out)
     say(out, "Question %d of %d: %s%s" % (i, n, q.title, " (%s)" % q.where if q.where else ""))
@@ -733,15 +755,24 @@ def asked_now(n):
             pass
 
 
-def run(command, files, inp=None, out=None, auto=False, can_ask=True):
+def run(command, files, inp=None, out=None, auto=False, can_ask=True, tty=None):
     """auto (J-A, the default run): every question with a recommended answer that needs nothing typed is answered with it
     (said in the run's log and in WM_AUTO_LOG, never on the screen); the others are asked at the terminal (can_ask), or
-    left open (4: no terminal; the caller prints them). A recommended "stop here" stops the run with one plain line (5)."""
+    left open (4: no terminal; the caller prints them). A recommended "stop here" stops the run with one plain line (5).
+    tty: (read, write) of open_terminal(), where the questions are asked; the lines before them go to out."""
     next_flow = _next_flow()
     inp = inp or terminal_line
     out = out or sys.stdout
     if os.environ.get("WM_ANSWER_LOG"):
         out = Logged(out, os.environ["WM_ANSWER_LOG"])
+
+    def to_terminal():
+        """The questions at the terminal: the run's own output may be a pipe or a file."""
+        nonlocal inp, out
+        if tty and tty[1] is not sys.stdout:
+            inp, out = tty[0], tty[1]
+            if os.environ.get("WM_ANSWER_LOG"):
+                out = Logged(out, os.environ["WM_ANSWER_LOG"])
     docs = {f: next_flow.load(f) for f in files}
     qs = [(f, q) for f in files for q in questions(docs[f], f)]
     if not qs:
@@ -784,6 +815,7 @@ def run(command, files, inp=None, out=None, auto=False, can_ask=True):
         if not can_ask:
             return 4
         qs = left
+    to_terminal()
     # E18-aio-same A4: at a later round of an import, parts are loaded already: Ctrl-C keeps them and drops these answers
     loaded = (os.environ.get("WM_LOADED") or "").strip()
     # One count for the whole run: the questions a run asks in separate rounds (the Wazuh 5.0.0 dashboard's address,

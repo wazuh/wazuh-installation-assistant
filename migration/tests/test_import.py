@@ -827,7 +827,7 @@ class The5xDashboardIsFoundAndKept(_CL):
             "  dashboard:\n    - name: dash-5\n      ip: \"198.51.100.99\"\n")
         subprocess.run(["tar", "-cf", os.path.join(self.lab.v5root, "root", "wazuh-install-files.tar"), "-C", d, "wazuh-install-files"], check=True)
         out = self.import_ok(f)
-        self.assertIn("Dashboards: 2 dashboard(s)", out)
+        self.assertIn("Dashboards: 2 saved object(s) (dashboards, visualizations and saved searches)", out)
         self.assertNotIn("dashboard not known", out)
         os.unlink(os.path.join(self.lab.v5root, "root", "wazuh-install-files.tar"))     # the next run: the kept address
         out = self.import_ok(f, "--only", "dashboards")
@@ -1982,7 +1982,7 @@ class TheKeptDashboardsAreNamedNotCounted(_Lab):
                       "left as they are there: visualization/v-1 (Top): made on Wazuh 5.0.0, not by this tool. To load the Wazuh "
                       "4.x copy of one, delete it on Wazuh 5.0.0 (Dashboards Management > Saved objects), then run the same "
                       "import again with --only dashboards.", rep)
-        self.assertIn("1 dashboard(s), visualization(s) and saved search(es); 1 not loaded, left as they are on Wazuh 5.0.0 (To do "
+        self.assertIn("1 saved object(s) (dashboards, visualizations and saved searches); 1 not loaded, left as they are on Wazuh 5.0.0 (To do "
                       "later names them)", rep)
 
 

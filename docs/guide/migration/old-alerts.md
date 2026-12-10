@@ -1,9 +1,16 @@
 # Old alerts and archives
 
 The import loads your Wazuh 4.x alerts (and archives, when Wazuh 4.x had them) into Wazuh 5.0.0. You can read them in the
-Wazuh 5.0.0 dashboard: the import's report says where to look. The archives get the index pattern
-`wazuh-legacy-4x-archives-*`, to read them in Discover. Only the archive indices of the Wazuh 4.x indexer are carried,
-not the files in `/var/ossec/logs/archives` on the manager: keep those yourself if you need them.
+Wazuh 5.0.0 dashboard: the import's report says where to look. Three names stand for the same old alerts:
+
+- the indices: one a month, `wazuh-legacy-4x-alerts-YYYY.MM` (for example `wazuh-legacy-4x-alerts-2026.10`);
+- the alias over them: `wazuh-findings-v5-legacy-4x`;
+- the index pattern to read them in Discover: `wazuh-findings-v5*-legacy-4x` (it also covers the alerts of cloud
+  services, when Wazuh 4.x had them).
+
+The archives get the index pattern `wazuh-legacy-4x-archives-*`, to read them in Discover. Only the archive indices of
+the Wazuh 4.x indexer are carried, not the files in `/var/ossec/logs/archives` on the manager: keep those yourself if
+you need them.
 
 Every alert index of the file is loaded, whatever its name: a daily index into its month, a monthly one
 (`wazuh-alerts-4.x-2026.10`, from a Filebeat rotation by month) into that month, and one whose name has no date into

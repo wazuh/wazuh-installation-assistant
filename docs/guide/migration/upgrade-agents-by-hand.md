@@ -110,7 +110,9 @@ one:
 
 ## 4. Make an enrollment token on the Wazuh 5.0.0 manager
 
-On the Wazuh 5.0.0 manager (on a cluster, on the master), with `IP` the address of step 3:
+On the Wazuh 5.0.0 manager, with `IP` the address of step 3. On a cluster, make it on the master, with `IP` the
+master's own address, also for an agent that reports to a worker: the worker's address is not in the master's
+certificate, so a token made with it does not work, and every node's certificate comes from the same CA.
 
 ```
 umask 077
@@ -145,6 +147,10 @@ Stop the agent, run `wazuh-agent-auth`, and start the agent:
 
 It says "anchor installed" and writes the CA to `/var/ossec/etc/certs/root-ca.pem` (Windows: `certs\root-ca.pem` in
 the agent's folder). Warnings about the "legacy `<client>` block" are expected.
+
+For an agent that reports to a worker, `wazuh-agent-auth --certs-only` then exits with code 6 and asks to point the
+agent to the master. This is expected: the CA is the same on every node, so the agent can check its worker. Do not
+change its address; start the agent.
 
 Then delete both copies of the token file: the one on the agent (`/root/agent.token` or `C:\agent.token`) and the one
 on the manager (`/root/agent.token`).

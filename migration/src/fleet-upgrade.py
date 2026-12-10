@@ -2066,7 +2066,8 @@ def trust_audit(api, node_addresses=None, facts=None):
             verdict = "NO configuration report in wazuh-agent-config: unknown"
         else:
             home = ((facts or {}).get(x["id"]) or {}).get("node5") or None
-            miss = [d for d in m["dials"] if cert_missing(d, sans, nodes, node_addresses, home=home)]   # per node
+            miss = {d: cert_missing(d, sans, nodes, node_addresses, home=home) for d in m["dials"]}   # per node
+            miss = {d: n for d, n in miss.items() if n}
             verdict = f"verification_mode={m['mode']}, CA {'set' if m['ca'] else 'none'}, dials {','.join(m['dials']) or '?'}"
             if m.get("dropped"):
                 verdict += "  <-- a manager address it reports is neither an IP address nor a host name (left out)"
@@ -2075,8 +2076,12 @@ def trust_audit(api, node_addresses=None, facts=None):
                 bad += 1
             elif m["mode"] == "unknown":
                 verdict += "  <-- reports no verification_mode Wazuh 5.0.0 documents"
-            if miss:
-                verdict += f"  <-- dials {','.join(miss)}, not in the listener certificate"
+            for d, without in miss.items():
+                # the nodes whose certificate lacks it, and the ones that carry it: the line after the upgrade names the
+                # node to give with --node-address, or the certificates to add it to
+                has = sorted(n for n in sans if san_covers(sans[n], d))
+                verdict += (f"  <-- dials {d}, not in the listener certificate of node(s) {','.join(without)}"
+                            + (f" (carried by node(s) {','.join(has)})" if has else ""))
         print(f"{plain_field(x['id'])} {plain_field(x['name']):<22} {plain_field(x.get('version')):<9} {plain_field(x.get('status')):<13} {verdict}")
     if never_aside("trust audit: the agents that never connected", nv):
         print(never_line(len(nv)))
