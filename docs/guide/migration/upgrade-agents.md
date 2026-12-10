@@ -88,6 +88,8 @@ run the command again.
 - It ends with how many agents were upgraded.
 - When none was upgraded, or one failed, it says so and exits with code 1. An agent that failed keeps working as a
   Wazuh 4.x agent.
+- An agent that upgraded but was not yet seen checking the manager's identity (the check reads the indexer, which can
+  be busy) is said apart, as "upgraded, not yet proven": it runs Wazuh 5.0.0. Run the same command again to prove it.
 - When it upgraded some agents and others stay on Wazuh 4.x (not connected, or waiting for something you do), it exits
   with code 4, so that a script can tell it from a full upgrade. The "To do later" list says what each one needs.
 - Run it again later for the agents that were not connected.
@@ -104,9 +106,10 @@ it is not today.
   minutes. In a terminal it is updated in place.
 - The wait names the agents of a later wave too, and why they wait, for example "waiting for 002, 004, then 003,
   after the first agent of the same system".
-- An agent that fails is said when it fails, with why. The agent's own upgrade log, `/var/ossec/logs/upgrade.log` on
-  the agent, has the details. "The manager is not reachable at ADDRESS:1517" there means that something between the
-  agent and the managers (a load balancer, proxy or firewall) does not forward port `1517`.
+- An agent that fails is said when it fails, with why. The agent's own upgrade log has the details:
+  `/var/ossec/logs/upgrade.log` on Linux, `upgrade\upgrade.log` in the agent's folder on Windows,
+  `/Library/Ossec/logs/upgrade.log` on macOS. "The manager is not reachable at ADDRESS:1517" there means that
+  something between the agent and the managers (a load balancer, proxy or firewall) does not forward port `1517`.
 - While it waits, an import refuses to start and says that the agent upgrade is running.
 
 ### The counts
@@ -159,6 +162,61 @@ A later import with nothing changed restarts no manager, also after `--upgrade-a
 set for Wazuh 5.0.0 agents stay as they are while the Wazuh 4.x file is the same. When an import does restart a manager,
 its last lines say that the agents it cut off a moment ago are reconnecting by themselves. There is nothing to point
 anywhere.
+
+## After the upgrade
+
+An upgraded agent keeps its Wazuh 4.x `ossec.conf`. From its `<client>` block, Wazuh 5.0.0 reads only `<server>` and
+`<enrollment>`. It ignores the other options there, and the agent's log has a warning for each one at every start
+("... inside the legacy <client> block is ignored").
+
+Move these options from `<client>` into an `<agent>` block of the same `ossec.conf`:
+
+- `<config-profile>`. Until you move it, the agent has no profile, so the `<agent_config profile="...">` blocks in
+  its groups' `agent.conf` do not apply to it (for example extra files to monitor, log files or SCA policies).
+- `<notify_time>` and `<auto_restart>`. Until you move them, the agent uses the Wazuh 5.0.0 defaults.
+
+`<time-reconnect>` and `<crypto_method>` have no effect on Wazuh 5.0.0. You can remove them.
+
+For example, from:
+
+```xml
+<client>
+  <server>
+    <address>192.0.2.51</address>
+  </server>
+  <config-profile>ubuntu, ubuntu24</config-profile>
+  <notify_time>20</notify_time>
+  <time-reconnect>60</time-reconnect>
+  <auto_restart>yes</auto_restart>
+  <crypto_method>aes</crypto_method>
+</client>
+```
+
+to:
+
+```xml
+<client>
+  <server>
+    <address>192.0.2.51</address>
+  </server>
+</client>
+<agent>
+  <config-profile>ubuntu, ubuntu24</config-profile>
+  <notify_time>20</notify_time>
+  <auto_restart>yes</auto_restart>
+</agent>
+```
+
+Then restart the agent:
+
+| System | File | Restart |
+| - | - | - |
+| Linux | `/var/ossec/etc/ossec.conf` | `sudo systemctl restart wazuh-agent` |
+| Windows | `C:\Program Files (x86)\ossec-agent\ossec.conf` | `Restart-Service WazuhSvc` (PowerShell, as Administrator) |
+| macOS | `/Library/Ossec/etc/ossec.conf` | `sudo /Library/Ossec/bin/wazuh-control restart` |
+
+The "To do later" list of `--upgrade-agents` names the upgraded agents whose profile matches a
+`<agent_config profile="...">` block of their groups.
 
 ## Agents that reach the manager by a name
 

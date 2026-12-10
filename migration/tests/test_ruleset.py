@@ -831,7 +831,7 @@ class WhatTheRulesDoDifferentlyIsSaid(_ScreensLab):
 
 class RulesWazuhRefusesAreNeverSaidLoaded(_ScreensLab):
     """Wazuh 5.0.0 refused an integration of the migrated rules (a CDB list over its size limit): the ruleset tool set it
-    aside, its rules were gone, and the screen said the rules were loaded. The rules line says "except", and "To do
+    aside, its rules were gone, and the screen said the rules were loaded. The rules line counts them, and "To do
     later" names the rules, Wazuh 5.0.0's message and what to do."""
 
     def test_the_refusal_is_said_on_screen_and_in_to_do(self):
@@ -839,7 +839,7 @@ class RulesWazuhRefusesAreNeverSaidLoaded(_ScreensLab):
         rc, out = self.lab.import_(f, "--passphrase-file", self.pf, FAKE_RMIG_SET_ASIDE="wazuh-local-rules",
                                    FAKE_RMIG_REPRODUCED="1", FAKE_RMIG_NO_SAMPLE="1", NX_PROMPT="", NX_QUIET="0")
         self.assertEqual(rc, 0, out)
-        self.assertIn("except 2 rule(s) of wazuh-local-rules, which Wazuh 5.0.0 refused (see To do later)", out)
+        self.assertIn("2 of your 2 rules not migrated: 2 refused by Wazuh 5.0.0 (see To do later)", out)      # RC 3: counted
         rep = open(self.home5("report.md")).read()
         self.assertIn("Wazuh 5.0.0 refused 2 of your rules (100100, 100101), of wazuh-local-rules, so they are not on Wazuh "
                       "5.0.0. Its message: Request body exceeds maximum allowed size of 50000 bytes for type 'kvdb'.", rep)
@@ -1463,8 +1463,10 @@ class OneRefusedRuleIsLeftOutAlone(_ScreensLab):
     def test_a_rule_over_the_limit_is_left_out_before_loading(self):
         out, rep, rr = self.run_(FAKE_RMIG_BIG="100101")
         self.assertEqual(self.loaded(), (["rule-100100"], {}))
-        self.assertIn("rule 100101 left out, which Wazuh 5.0.0 refuses: its condition has 168 logical operators (and, or, not), "
-                      "and Wazuh 5.0.0 accepts at most 128 (see To do later)", out)
+        # RC 3: the rules line counts the rules not migrated; To do later names the rule and says why
+        self.assertIn("1 of your 2 rules not migrated: 1 to set up by hand (see To do later)", out)
+        self.assertIn("your rule 100101 (local rule 100101), of wazuh4-local: Wazuh 5.0.0 refuses it, because its condition "
+                      "has 168 logical operators (and, or, not), and Wazuh 5.0.0 accepts at most 128", " ".join(out.split()))
         self.assertNotIn("which Wazuh 5.0.0 refused (see To do later)", out)     # not the whole integration
         self.assertIn("Set up by hand on Wazuh 5.0.0 your rule 100101 (local rule 100101), of wazuh4-local: Wazuh 5.0.0 refuses "
                       "it, because its condition has 168 logical operators (and, or, not), and Wazuh 5.0.0 accepts at most 128. "
@@ -1477,8 +1479,9 @@ class OneRefusedRuleIsLeftOutAlone(_ScreensLab):
     def test_a_rule_refused_at_the_apply_is_left_out_and_the_rest_loaded(self):
         out, rep, rr = self.run_(FAKE_RMIG_APPLY_REFUSE="100100")
         self.assertEqual(self.loaded(), (["rule-100101"], {}))
-        self.assertIn("rule 100100 left out, which Wazuh 5.0.0 refuses: Wazuh 5.0.0 refused it: Sigma condition has 168 logical "
-                      "operators, more than the 128 allowed (see To do later)", out)
+        self.assertIn("1 of your 2 rules not migrated: 1 to set up by hand (see To do later)", out)
+        self.assertIn("your rule 100100 (local rule 100100), of wazuh4-local: Wazuh 5.0.0 refuses it, because Wazuh 5.0.0 said: "
+                      "Sigma condition has 168 logical operators, more than the 128 allowed", " ".join(out.split()))
         self.assertIn("Set up by hand on Wazuh 5.0.0 your rule 100100 (local rule 100100), of wazuh4-local: Wazuh 5.0.0 refuses "
                       "it, because Wazuh 5.0.0 said: Sigma condition has 168 logical operators, more than the 128 allowed.", rep)
         self.assertNotIn("Wazuh 5.0.0 refused 2 of your rules", rep)
@@ -1489,6 +1492,62 @@ class OneRefusedRuleIsLeftOutAlone(_ScreensLab):
         self.assertEqual(self.loaded(), (["rule-100100", "rule-100101"], {}))
         self.assertNotIn("left out, which Wazuh 5.0.0 refuses", out)
         self.assertNotIn("Left out, refused", rr)
+
+
+class TheFrequencyMonitorReadsTheRuleTag(unittest.TestCase):
+    """RC 3 testing: the ruleset tool 1.0.1 writes a frequency rule's monitor filter as {"term": {"tags": "wazuh4.rule.<id>"}},
+    but Wazuh 5.0.0 findings carry that tag in wazuh.rule.tags, so the monitor never fired. The import's copies (the
+    recipes and the monitors they name, beside them in reports/recipes) filter on wazuh.rule.tags; the rest is as the
+    ruleset tool wrote it."""
+    RULES = (cases.AUDITD_RULES.replace('<mitre><id>T1560</id></mitre>', '').replace("</group>", """  <rule id="200112" level="10" frequency="5" timeframe="120">
+    <if_matched_sid>200111</if_matched_sid>
+    <description>Five tar archives in two minutes.</description>
+  </rule>
+</group>"""))
+
+    def setUp(self):
+        self.MH = helpers.load(os.path.join(SRC, "mig_helper.py"), "mig_helper_b42_mon", extra_path=SRC)
+        self.t = tempfile.mkdtemp(prefix="b42-mon-")
+        self.addCleanup(shutil.rmtree, self.t, True)
+
+    @unittest.skipUnless(RMIG and STOCK_2, "needs MIG_TEST_RMIG_DIR and MIG_TEST_STOCK_RULESET")
+    def test_a_recipe_of_the_real_ruleset_tool(self):
+        src, w = os.path.join(self.t, "src", "etc"), os.path.join(self.t, "w")
+        fakehost.write(os.path.join(src, "ossec.conf"), cases.OSSEC_CONF)
+        fakehost.write(os.path.join(src, "decoders", "auditd.xml"), cases.AUDITD_DEC)
+        fakehost.write(os.path.join(src, "rules", "auditd.xml"), self.RULES)
+        os.makedirs(os.path.join(src, "lists"))
+        for a in (["migrate", "--source", src, "--stock-dir", STOCK_2, "--workdir", w, "--engine-helpers", "5.0"],
+                  ["plan", "--workdir", w], ["build", "--workdir", w, "--source", src, "--stock-dir", STOCK_2, "--engine-helpers", "5.0"]):
+            r = subprocess.run([sys.executable, "-m", "rmig"] + a, cwd=RMIG, capture_output=True, text=True, timeout=120)
+            self.assertIn(r.returncode, (0, 1), r.stdout + r.stderr)
+        raw = json.load(open(os.path.join(w, "out", "monitors", "200112.json")))
+        self.assertIn({"term": {"tags": "wazuh4.rule.200111"}}, raw["inputs"][0]["search"]["query"]["query"]["bool"]["filter"])
+        pub = self.MH.publish_recipes(w, os.path.join(self.t, "reports"))
+        self.assertEqual(pub, os.path.join(self.t, "reports", "recipes"))
+        md = open(os.path.join(pub, "rule-200112.md")).read()
+        self.assertIn("monitors/200112.json", md)                          # the monitor it names is beside it
+        mon = json.load(open(os.path.join(pub, "monitors", "200112.json")))
+        flt = mon["inputs"][0]["search"]["query"]["query"]["bool"]["filter"]
+        self.assertIn({"term": {"wazuh.rule.tags": "wazuh4.rule.200111"}}, flt)
+        self.assertNotIn('"tags": "wazuh4.rule.200111"', json.dumps(mon))
+        raw_f = raw["inputs"][0]["search"]["query"]["query"]["bool"]["filter"]
+        self.assertEqual(json.dumps(flt[1:]), json.dumps(raw_f[1:]))         # the rest as the ruleset tool wrote it
+        self.assertIn('"tags": "wazuh4.rule.200111.c1"', md)                # a rule's own selection is not a monitor filter
+
+    def test_a_recipe_that_writes_the_filter_in_its_text(self):
+        w = os.path.join(self.t, "w")
+        fakehost.write(os.path.join(w, "out", "recipes", "rule-1.md"), '# r\n\n```json\n{"term": {"tags": "wazuh4.rule.100100"}}\n```\n'
+                                                                          'and {"term":{"tags":"other"}}\n')
+        pub = self.MH.publish_recipes(w, os.path.join(self.t, "reports"))
+        md = open(os.path.join(pub, "rule-1.md")).read()
+        self.assertIn('{"term": {"wazuh.rule.tags": "wazuh4.rule.100100"}}', md)
+        self.assertIn('{"term":{"tags":"other"}}', md)                       # only the rule tag filter
+
+    def test_the_import_publishes_them_this_way(self):
+        sh = open(os.path.join(SRC, "migrate.sh")).read()
+        self.assertIn('python3 "$HELPER" publish-recipes "$w" "$IMPORT_HOME/reports"', sh)
+        self.assertNotIn('cp -a "$w/out/recipes"', sh)
 
 
 class TheLimitsAreThoseOfWazuh5(unittest.TestCase):

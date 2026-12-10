@@ -457,6 +457,12 @@ elif cmd == "run":
             "%s never-%s ubuntu skipped" % (i, i), "     reason:   " + WHY_NEVER, "     action:   ?")])
     json.dump(st, open(st_p, "w")); save(w)
 elif cmd == "trust-audit":       # as the real one: every agent Wazuh 5.0.0 lists on 5.x (E20: one upgraded by hand too)
+    # FAKE_AUDIT_429=N: the first N audits fail as the real one does when the indexer answers HTTP 429 (RC 3)
+    cnt = os.path.join(os.environ["WM_ROOT"], "fake", "trust-audit.count")
+    k = int(open(cnt).read()) + 1 if os.path.exists(cnt) else 1
+    open(cnt, "w").write(str(k))
+    if k <= int(os.environ.get("FAKE_AUDIT_429") or 0):
+        sys.exit("urllib.error.HTTPError: HTTP Error 429: Too Many Requests")
     for i in sorted(reg):
         if str(reg[i][2]).startswith("5") and i in w["v5"].get("connected", []):
             print("%s %s 5.0.0 trust verification_mode=full, CA set, dials manager" % (i, reg[i][0]))
@@ -665,6 +671,13 @@ if cmd == "migrate":
         rep_ = rep_.replace("\n## Details", "log_alert_level 3 (`<alerts>` of ossec.conf): a rule below it raises no finding, as in 4.x.\n\n## Details")
         for k in range(n):
             items.append({"kind": "rule", "ref": "rule:1002%02d" % k, "state": "AUTO", "codes": [{"code": "RM-R-TELEMETRY", "details": ["below log_alert_level 3"]}]})
+    if os.environ.get("FAKE_RMIG_STOCK"):       # RC 3: rules that build on 4.x content Wazuh 5.0.0 does not have, and nothing else
+        rep_ = rep_.replace("| migrate | 2 |", "| migrate | 0 |").replace("| needs your decision | 0 |", "| needs your decision | 2 |")
+        items += [{"kind": "rule", "ref": "rule:100100", "state": "DECISION"}, {"kind": "rule", "ref": "rule:100101", "state": "DECISION"}]
+        d0 = json.load(open(os.path.join(w, "decisions.json")))
+        d0["stock"] = {"decoder:sshd": {"used_by": ["rule:100100"], "integration": None},
+                       "rule:5710": {"used_by": ["rule:100101"], "integration": None, "selection": None}}
+        json.dump(d0, open(os.path.join(w, "decisions.json"), "w"))
     if os.environ.get("FAKE_RMIG_SHADOW"):      # B28: a child rule that can fire with its parent (RM-R-SHADOWING)
         items.append({"kind": "rule", "ref": "rule:100101", "state": "AUTO", "codes": [{"code": "RM-R-SHADOWING", "details": []}]})
     open(os.path.join(w, "report.md"), "w").write(rep_)
@@ -984,7 +997,7 @@ class Lab:
                   "WAZUH_EXPORT_DIR": os.path.join(root, "root"), "IDENTITY_TOOL": IDENTITY, "RMIG_DIR": self.rmig,
                   "V4_INSTALL_FILES_TAR": os.path.join(root, "root", "wazuh-install-files.tar"), "PYTHONDONTWRITEBYTECODE": "1",
                   "MIG_OS_RELEASE": os.path.join(self.v4root, "etc", "os-release"), "API5_WAIT_STEP": "0", "PASSWORD_WAIT": "0",
-                  "TRUST_TRIES": "1", "IDX_WAIT_STEP": "0", "MIG_V5_CREDENTIALS": os.path.join(root, "etc", "wazuh-manager", "export", "credentials.env"),
+                  "TRUST_TRIES": "1", "AGENTS_SETTLE": "0", "IDX_WAIT_STEP": "0", "MIG_V5_CREDENTIALS": os.path.join(root, "etc", "wazuh-manager", "export", "credentials.env"),
                   "HOME": os.path.join(root, "root"), "LC_ALL": "C.UTF-8",
                   "WM_SCHEMA": os.path.join(helpers.ref_dir("base-5.0.0-aio"), "api.schema.json")})
         for k in ("V4_INDEXER_ADMIN_PASSWORD", "V4_API_PASSWORD", "MIGRATION_DECISIONS", "NX_PROMPT", "NX_QUIET", "SUDO_USER"):

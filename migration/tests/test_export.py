@@ -2261,7 +2261,15 @@ class TheFileGoesToTheSudoUsersHome(_ScreensLab):
         self.assertIn("Next: copy the file to your Wazuh 5.0.0 machine. On this machine, as %s (NEW-HOST: the address of your "
                       "Wazuh 5.0.0 machine):" % self.user, out)
         self.assertIn("\n  scp %s %s@NEW-HOST:\n" % (f, self.user), out)
-        self.assertRegex(out, r"Then, on Wazuh 5\.0\.0, in the folder you copied the file to: sudo \S+ import %s\n" % re.escape(os.path.basename(f)))
+        # RC 3: "in the folder you copied the file to" ran the tool where it was not: the tool's own folder
+        self.assertRegex(out, r"Then, on Wazuh 5\.0\.0, in the folder where you put wazuh-migrate\.sh \(for example /root; the import "
+                              r"finds the file in your home\): sudo \S+ import %s\n" % re.escape(os.path.basename(f)))
+        self.assertNotIn("in the folder you copied the file to", out)
+        import cases
+        g = " ".join(open(os.path.join(cases.DOCS, "guide", "migration", n)).read()
+                     for n in ("export.md", "import.md", "all-in-one.md", "clusterized.md"))
+        self.assertNotIn("in the folder you copied", " ".join(g.split()))
+        self.assertIn("in the folder where you put `wazuh-migrate.sh`", " ".join(g.split()))
         for w in ("<your user>", "<machine>", "<time>", "/root/wazuh-export", "off this one", "To start it again meanwhile"):
             self.assertNotIn(w, out)
 

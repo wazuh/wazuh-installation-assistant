@@ -71,7 +71,7 @@ Export finished. The file: /home/ubuntu/wazuh-export-wazuh-aio-20261130-102355.t
 Wazuh 4.x is stopped, so nothing arrives after the copy. The events your agents produce while it is stopped are lost: install Wazuh 5.0.0 and import soon.
 Next: copy the file to your Wazuh 5.0.0 machine. On this machine, as ubuntu (NEW-HOST: the address of your Wazuh 5.0.0 machine):
   scp /home/ubuntu/wazuh-export-wazuh-aio-20261130-102355.tar.gz.gpg ubuntu@NEW-HOST:
-Then, on Wazuh 5.0.0, in the folder you copied the file to: sudo ./wazuh-migrate.sh import wazuh-export-wazuh-aio-20261130-102355.tar.gz.gpg
+Then, on Wazuh 5.0.0, in the folder where you put wazuh-migrate.sh (for example /root; the import finds the file in your home): sudo ./wazuh-migrate.sh import wazuh-export-wazuh-aio-20261130-102355.tar.gz.gpg
 Details: /root/wazuh-migrate/export-20261130-102355/report.md
 ```
 

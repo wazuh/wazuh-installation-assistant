@@ -38,7 +38,8 @@ are the ones of [All in one](./all-in-one.md), with these differences:
     every manager, and writes one file. Its last lines name each stopped manager with its address, and give the copy
     and import commands with your file's name and your user filled in.
 
-4. **Copy the file to the Wazuh 5.0.0 master** and **import there**, in the folder you copied it to. For example, as
+4. **Copy the file to the Wazuh 5.0.0 master** and **import there**, in the folder where you put `wazuh-migrate.sh` (the
+   import finds the file in your home). For example, as
    the user `ubuntu` on the 4.x master (only `NEW-HOST`, the address of the Wazuh 5.0.0 master, is left to fill in):
 
     ```bash
@@ -71,7 +72,9 @@ are the ones of [All in one](./all-in-one.md), with these differences:
 
 6. **Upgrade the agents** on the Wazuh 5.0.0 master, once they show as connected: `sudo ./wazuh-migrate.sh import --upgrade-agents`.
    It upgrades the agents of every manager. Agents that reach Wazuh 5.0.0 at the same address as on 4.x need nothing
-   more. An agent whose manager address you changed (by name or IP address) needs `--agents-moved` with its ID: the
+   more. So do agents behind a load balancer whose address the Wazuh 5.0.0 certificate carries, or that other agents
+   already came back through: some can still be reconnecting when the import ends, and the import says there is nothing
+   to change on them. Wait until they show as connected. An agent whose manager address you changed (by name or IP address) needs `--agents-moved` with its ID: the
    tool cannot see the change. For example: `sudo ./wazuh-migrate.sh import --upgrade-agents --agents-moved 002,003`.
 
 7. **Do what the "To do later" list says.** See [After the migration](./all-in-one.md#after-the-migration).

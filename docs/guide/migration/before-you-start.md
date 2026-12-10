@@ -108,7 +108,9 @@ each one you used in its "To do later" list, and says what to do:
   or `discover:sampleSize`): the export and the import name the ones you changed, to set them again;
 - a decoder of yours that declares first-time-seen fields (`<fts>`), and the rules under it: Wazuh 5.0.0 decoders keep
   no state, so the ruleset tool does not translate them, and "To do later" points to the written steps to set them up
-  by hand.
+  by hand;
+- a rule of yours that only matches the text of the log (`<match>` or `<regex>`) with no decoder (`<decoded_as>`) and
+  no parent rule: nothing ties it to a log source on Wazuh 5.0.0, so "To do later" names it, to set it up by hand.
 
 These are carried, but not quite as they were, and "To do later" does not name them:
 

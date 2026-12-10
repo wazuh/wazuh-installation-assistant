@@ -1018,8 +1018,11 @@ ex_stop4() { # B10 (J-B, user test of 2026-11-30): the 4.x manager and Filebeat 
 identity_words() { # identity_words <identity tool log>: the identity tool's lines that this tool's import makes untrue, in
   # the words of what it does: the identity tool says its import refuses an enrollment password under 16 bytes and that
   # a group agent.conf that is not well-formed XML is carried as is; this tool's import keeps the Wazuh 5.0.0 password and
-  # carries the group without that file (the WARN lines after it say what to do). The identity tool is not changed.
+  # carries the group without that file (the WARN lines after it say what to do). RC 3: its "See the migration guide
+  # "<title>"" names pages the published guide does not have; the import's To do list says what to set up instead.
+  # The identity tool is not changed.
   sed -i -E \
+    -e "s#^(.*4\.x ossec\.conf: .*) See the migration guide [\"][^\"]*[\"]\.\$#\1 The import's To do list says what to set up on Wazuh 5.0.0.#" \
     -e "s#^WARNING: the 4\.x enrollment password is shorter than 16 bytes.*#note: the 4.x enrollment password is shorter than 16 bytes, which Wazuh 5.0.0 does not accept: the import keeps the Wazuh 5.0.0 password and registers the agents with their keys (the WARN line below says what to do)#" \
     -e "s#^([[:space:]]*- group '[^']+': agent\.conf is not well-formed XML); it is carried as is, and the 5\.0 manager will refuse it at import\.\$#\1: the import carries the group and its agents without it (the WARN line below says what to fix).#" \
     "$1"
@@ -1590,7 +1593,8 @@ cmd_export() {
     say "Next: copy the file to your Wazuh 5.0.0 machine. On this machine, as root, since only root has access to the file (NEW-HOST: the address of your Wazuh 5.0.0 machine):"
     say "  scp $OUT_FILE NEW-HOST:"
   fi
-  say "Then, on Wazuh 5.0.0, in the folder you copied the file to: sudo $ME import $(basename "$OUT_FILE")"
+  # RC 3: "in the folder you copied the file to" ran the tool where it was not (command not found): the tool's folder
+  say "Then, on Wazuh 5.0.0, in the folder where you put wazuh-migrate.sh (for example /root; the import finds the file in your home): sudo $ME import $(basename "$OUT_FILE")"
   todo_list "$STATE/todo.txt" "To do:"
   say "Details: $(dirname "$LOGS")/report.md"
   detail "   The whole output of this run: $RUNLOG"
@@ -2500,17 +2504,11 @@ pl_ruleset() { # built against the installed Wazuh 5.0.0 engine: its questions c
   echo "$rc_"
   ruleset_build "$(RBUILD)" "$(rmig_dialect_installed)"
 }
-aside_words() { # "; except ..." for the ruleset line: the rules Wazuh 5.0.0 refused at the apply (ruleset-set-aside)
-  python3 -I -c 'import json,sys
-try: d=json.load(open(sys.argv[1]))
-except (OSError, ValueError): d={}
-n=sum(max(len(v.get("rules") or []), 1) for v in d.values())
-if d: print("; except %s rule(s) of %s, which Wazuh 5.0.0 refused (see To do later)" % (n, ", ".join(sorted(d))), end="")' "$IMPORT_HOME/ruleset-set-aside.json" 2>/dev/null || true
-  python3 -I -c 'import json,sys
-try: r=[x for x in json.load(open(sys.argv[1])) if isinstance(x, dict)]
-except (OSError, ValueError, TypeError): r=[]
-if len(r) == 1: print("; rule %s left out, which Wazuh 5.0.0 refuses: %s (see To do later)" % (r[0].get("id"), r[0].get("why")), end="")
-elif r: print("; %d rules left out, which Wazuh 5.0.0 refuses: %s (see To do later)" % (len(r), ", ".join(str(x.get("id")) for x in r[:10]) + (" and more" if len(r) > 10 else "")), end="")' "$IMPORT_HOME/ruleset-refused-rules.json" 2>/dev/null || true; }
+aside_words() { # "; N of your M rules not migrated: X left out, Y to set up by hand, Z refused by Wazuh 5.0.0 (see To do
+  # later)" for the ruleset line: the rules left out (each builds on Wazuh 4.x content Wazuh 5.0.0 does not have), the
+  # manual recipes and the rules Wazuh 5.0.0 refused (RC 3: the line counted only the refused ones)
+  local t; t=$(not_migrated_words) || t=""; [ -z "$t" ] || printf '; %s' "$t"; }
+not_migrated_words() { python3 "$HELPER" not-migrated-words "$(RWORK)" "${MIGRATION_DECISIONS:-}" "$IMPORT_HOME" 2>/dev/null; }
 plain_verify() { python3 -I -c 'import sys; sys.path.insert(0, sys.argv[2]); import ask_terminal; print(ask_terminal.plain_verify(sys.argv[1]))' "$1" "$HERE"; }
 ruleset_clean() { local s; s=$(cat "$STATE/ruleset.verify_summary" 2>/dev/null || true)
   [ "$(cat "$STATE/ruleset.verify_rc" 2>/dev/null || echo 9)" = 0 ] || return 1
@@ -2627,9 +2625,16 @@ im_ruleset_activate() { # verified cleanly: the tool activates; otherwise the pe
   if [ "$nmig" = 0 ]; then
     rmig_activate "$w" "$ca" --force > /dev/null 2>&1 || true   # the tool's base content only, kept consistent
     rm -f "$STATE/ruleset.switched" "$IMPORT_HOME/ruleset.off"   # no rule of the person's to wait for
-    echo "no rule of yours needed migrating: nothing to switch on"
     part_digest ruleset > "$IMPORT_HOME/ruleset.digest"
-    loaded ruleset "no rule of yours needed migrating (Wazuh 5.0.0 covers them, or they are examples the package ships): nothing to switch on"
+    # RC 3: rules left out or to set up by hand are not "needed migrating": said with their count
+    local nm; nm=$(not_migrated_words) || nm=""
+    if [ -n "$nm" ]; then
+      echo "your rules: $nm; nothing to switch on"
+      loaded ruleset "$nm; nothing to switch on"
+    else
+      echo "no rule of yours needed migrating: nothing to switch on"
+      loaded ruleset "no rule of yours needed migrating (Wazuh 5.0.0 covers them, or they are examples the package ships): nothing to switch on"
+    fi
     return 0; fi
   if ruleset_clean; then
     echo "decided by the tool: your rules reproduced every checked alert, so they are activated"
@@ -2729,7 +2734,8 @@ ruleset_reports() { # ruleset_reports <work> [pending|on|off]: E17-cluster-deb C
   local w=$1 act=${2:-}
   [ -s "$w/report.md" ] || return 0
   mkdir -p "$IMPORT_HOME/reports"; cp -f "$w/report.md" "$IMPORT_HOME/reports/ruleset-report-full.md"
-  if [ -d "$w/out/recipes" ]; then rm -rf "$IMPORT_HOME/reports/recipes"; cp -a "$w/out/recipes" "$IMPORT_HOME/reports/recipes"; fi
+  # (with the monitors they name, filtering on the field Wazuh 5.0.0 findings carry the rule tag in)
+  if [ -d "$w/out/recipes" ]; then python3 "$HELPER" publish-recipes "$w" "$IMPORT_HOME/reports" > /dev/null || true; fi
   WM_SELF_CMD="$ME" python3 -I -c 'import sys; sys.path.insert(0, sys.argv[1]); import mig_helper as m; print(m.person_report(sys.argv[2], sys.argv[3], sys.argv[4] or None))' "$HERE" "$w" "$MIGRATION_DECISIONS" "$act" > /dev/null 2>&1 || true
   if [ -s "$w/report-for-you.md" ]; then sed -e "s|$w/report.md|$IMPORT_HOME/reports/ruleset-report-full.md|" -e "s|$w/out/recipes|$IMPORT_HOME/reports/recipes|" "$w/report-for-you.md" > "$IMPORT_HOME/reports/ruleset-report.md"
   else cp -f "$w/report.md" "$IMPORT_HOME/reports/ruleset-report.md"; fi
@@ -3051,7 +3057,7 @@ agents_now() { # the agents do not wait for the old alerts and archives: once th
   # Wazuh 5.0.0 while the history loads (nothing restarts the manager after them); said when the history comes next
   local rest; rest=$(parts_after agents)
   case ",$rest," in *,alerts,*|*,archives,*) ;; *) return 0;; esac
-  python3 "$HERE/report.py" point-now "$IMPORT_HOME/preflight/fleet-facts.json" "$rest" 2>/dev/null || true; }
+  WM_REMOTED_PEM="$V5ETC/certs/remoted.pem" python3 "$HERE/report.py" point-now "$IMPORT_HOME/preflight/fleet-facts.json" "$rest" 2>/dev/null || true; }
 run_plan() { # the questions, before anything is loaded (a child of the run)
   log "=== PHASE 2 plan BEGIN"
   if part_on settings && [ "$MATCH" = 1 ]; then qstep plan.match "settings: which Wazuh 4.x settings go to each manager" pl_match; fi
@@ -3117,7 +3123,24 @@ run_import() { # the parts, in the order they depend on each other (a child of t
     step archives.load "archives: load" im_archives; part_end import archives; fi
   log "=== PHASE 3 import END"
 }
+agents_settle() { # RC 3 testing: a cluster's agents behind a load balancer come back a minute after the last manager
+  # restart (their reconnect back-off). While some agent not connected yet has nothing to change on it (report.py
+  # agents-wait), the agents are read again every 10 s, AGENTS_SETTLE seconds at most (60), so the last lines see them back
+  [ "$CLUSTER" = 1 ] && [ -s "$STATE/agents.now" ] || return 0
+  local t=0 max="${AGENTS_SETTLE:-60}" w
+  while :; do
+    w=$(WM_HOST_ADDRS="${WM_HOST_ADDRS:-}" python3 "$HERE/report.py" agents-wait "$IMPORT_HOME/preflight/fleet-facts.json" "$STATE/agents.now" "${NODES_FILE:-}" "$V5ETC/certs/remoted.pem" 2>/dev/null) || w=""
+    [ -n "$w" ] || break
+    if [ "$t" -ge "$max" ]; then log "agents: still not connected after ${t}s, with nothing to change on them: $w" >> "$RUNLOG"; break; fi
+    [ "$t" != 0 ] || log "agents: not connected yet, with nothing to change on them: $w; read again for up to ${max}s" >> "$RUNLOG"
+    sleep 10; t=$((t + 10))
+    V5_API_PASSWORD="$(api5pw)" python3 "$HELPER" agents-state "$STATE/agents.now.new" >> "$RUNLOG" 2>&1 && mv -f "$STATE/agents.now.new" "$STATE/agents.now" || { rm -f "$STATE/agents.now.new"; break; }
+  done; }
 import_summary() { # the last lines: what was loaded, what was not and why, where to look in the dashboard
+  # the names the agents dial that resolve to an address of this machine are this machine's too (RC 3: agents on a DNS
+  # name of this host were told to point their address)
+  WM_AGENTS_WAIT="$([ "$CLUSTER" != 1 ] || WM_HOST_ADDRS="${WM_HOST_ADDRS:-}" python3 "$HERE/report.py" agents-wait "$IMPORT_HOME/preflight/fleet-facts.json" "$STATE/agents.now" "${NODES_FILE:-}" "$V5ETC/certs/remoted.pem" 2>/dev/null || true)" \
+  WM_HOST_ADDRS="${WM_HOST_ADDRS:-} $(python3 "$HERE/report.py" host-names "$IMPORT_HOME/preflight/fleet-facts.json" 2>/dev/null || true)" \
   python3 -I - "$BUNDLE_DIR/FORMAT.json" "$PARTNOTES" "${PARTS_ASKED:-$PARTS_SEL}" "$CLUSTER" "${NODES_FILE:-}" "$IMPORT_HOME/imported.json" "$STATE" \
     "$IMPORT_HOME/preflight/fleet-facts.json" "$(python3 "$HERE/report.py" agent-address "$IMPORT_HOME/preflight/fleet-facts.json" "$V5ETC/certs/remoted.pem" 2>/dev/null || host_ip)" <<'PY'
 import json, os, re, sys
@@ -3217,9 +3240,14 @@ if any(k == "agents" for k, _ in done + earlier):
         # the same machine: the agents that used only this machine's addresses on Wazuh 4.x have nothing to point
         # a cluster on the same hosts: the managers' own names and addresses
         here = {h.lower() for h in os.environ.get("WM_HOST_ADDRS", "").split()} | mine
+        # RC 3 testing: a cluster's agents on an address the Wazuh 5.0.0 certificate carries or that other agents already
+        # came back through (a load balancer) have nothing to change either (report.py agents-wait)
+        okw = set(os.environ.get("WM_AGENTS_WAIT", "").split()) if cluster else set()
         wait, same = on4x + now["disconnected"], False
-        if wait and here and all((facts.get(i) or {}).get("dialed") and all(str(d).lower() in here for d in facts[i]["dialed"]) for i in wait):
-            where = ("they already use the addresses of its managers, nothing to change on them" if cluster else
+        if wait and (here or okw) and all(i in okw or ((facts.get(i) or {}).get("dialed") and all(str(d).lower() in here for d in facts[i]["dialed"])) for i in wait):
+            beyond = [i for i in wait if not ((facts.get(i) or {}).get("dialed") and all(str(d).lower() in here for d in facts[i]["dialed"]))]
+            where = ("they already use the address of this cluster, nothing to change on them" if cluster and beyond else
+                     "they already use the addresses of its managers, nothing to change on them" if cluster else
                      "they already use the address of this machine%s, nothing to change on them" % (" (%s)" % sys.argv[9] if len(sys.argv) > 9 and sys.argv[9] else ""))
             now["disconnected"], on4x, same = wait, [], True
         try:
@@ -3228,8 +3256,23 @@ if any(k == "agents" for k, _ in done + earlier):
             pass
         n5, n4, nd = len(now["on5"]), len(now["on4"]), len(now["disconnected"])
         said = []
+        if on4x and not same and okw & set(on4x):     # the agents of the cluster's own addresses, apart from the others
+            w8 = [i for i in on4x if i in okw]
+            on4x = [i for i in on4x if i not in okw]
+            said.append("%d not connected yet: %s already use%s the address of this cluster, nothing to change on %s" % (
+                len(w8), "it" if len(w8) == 1 else "they", "s" if len(w8) == 1 else "", "it" if len(w8) == 1 else "them"))
+        # RC 3 testing: Wazuh 4.x was on this machine (the same machine or the same hosts): it is gone, so its agents do not
+        # "still report to Wazuh 4.x"
+        src = f.get("source") or {}
+        seen = {str(x).lower() for n in src.get("nodes") or [] if isinstance(n, dict) for x in (n.get("name"), n.get("address")) if x}
+        seen |= {str(src.get("host")).lower()} if src.get("host") else set()
+        seen |= {x.split(".", 1)[0] for x in seen if not re.fullmatch(r"[0-9.:]+", x)}
+        mehere = {h.lower() for h in os.environ.get("WM_HOST_ADDRS", "").split()}
+        mehere |= {x.split(".", 1)[0] for x in mehere if not re.fullmatch(r"[0-9.:]+", x)}
+        gone4 = bool(seen & mehere)
         if on4x:
-            said.append("%d still report%s to Wazuh 4.x: %s" % (len(on4x), "s" if len(on4x) == 1 else "", where))
+            said.append(("%d not connected yet: %s" if gone4 else "%d still report%s to Wazuh 4.x: %s") % (
+                (len(on4x), where) if gone4 else (len(on4x), "s" if len(on4x) == 1 else "", where)))
         if n5:
             said.append("%s connected and on Wazuh 5.0.0" % ("all %d are" % n5 if not (n4 or nd or now["never"] or on4x or now.get("off5") or now.get("back")) else "%d %s" % (n5, "is" if n5 == 1 else "are")))
         if n4:
@@ -3367,6 +3410,7 @@ PY
   rm -f "$STATE/agents.now" "$STATE/agents.on4x" "$STATE/agents.known" "$STATE/end-line.txt"
   if part_on agents && ! noagents; then
     V5_API_PASSWORD="$(api5pw)" python3 "$HELPER" agents-state "$STATE/agents.now" >> "$RUNLOG" 2>&1 || rm -f "$STATE/agents.now"
+    agents_settle
   elif ! noagents && python3 -I -c 'import json,sys; sys.exit(0 if ((json.load(open(sys.argv[1])).get("parts") or {}).get("agents") or {}).get("carried") else 1)' "$BUNDLE_DIR/FORMAT.json" 2>/dev/null; then
     # the file's agents, not taken by this run (--only): which of them Wazuh 5.0.0 already has (an earlier import's), so the
     # last lines never call working agents unknown
@@ -3556,10 +3600,14 @@ im_wpk() { # B12 (E24-events): the agent package location (--packages, or the ar
 moved_args() { [ -z "${AGENTS_MOVED:-}" ] || echo "--moved $AGENTS_MOVED"; }
 ag_preflight() { mkdir -p "$IMPORT_HOME/fleet"; fu preflight $FLEET_ARGS $(moved_args); }
 ag_run() { fu run --report "$IMPORT_HOME/fleet/report.json" $FLEET_ARGS $(moved_args); }
-ag_trust() { local i
+ag_trust() { local i rc
   for i in $(seq 1 "${TRUST_TRIES:-12}"); do
-    fu trust-audit > "$IMPORT_HOME/fleet/trust-audit.txt" 2>&1 || true
-    grep -q "NO configuration report" "$IMPORT_HOME/fleet/trust-audit.txt" || break; sleep 15
+    # RC 3: one refused read of the indexer (HTTP 429, too many requests) ended the tries, and the agents upgraded a
+    # moment before were never proven: a failed audit is tried again too
+    rc=0; fu trust-audit > "$IMPORT_HOME/fleet/trust-audit.txt" 2>&1 || rc=$?
+    if [ "$rc" != 0 ]; then echo "trust audit, try $i: it could not read the indexer (exit $rc): $(tail -n 1 "$IMPORT_HOME/fleet/trust-audit.txt")"
+    elif ! grep -q "NO configuration report" "$IMPORT_HOME/fleet/trust-audit.txt"; then break; fi
+    [ "$i" = "${TRUST_TRIES:-12}" ] || sleep "${TRUST_WAIT:-15}"
   done
   # B11 (E23-cluster-rpm F7): report.json says what each agent on Wazuh 5.0.0 dials now, from this same audit
   [ ! -s "$IMPORT_HOME/fleet/report.json" ] || python3 "$HERE/report.py" fleet-refresh "$IMPORT_HOME/fleet/report.json" "$IMPORT_HOME/fleet/trust-audit.txt" || true
@@ -3597,7 +3645,7 @@ for l in open(sys.argv[2]):
     if m: trust[m.group(1)] = l.rstrip()
 upgraded, left, bad, never = {}, {}, {}, {}
 # E18-cluster-rpm R2: the reason an upgrade failed is in the agent's upgrade log, not in ossec.log
-UPGRADE_LOG = "its upgrade log on the agent says why (/var/ossec/logs/upgrade.log; on Windows, upgrade\\upgrade.log in the agent's folder)"
+UPGRADE_LOG = "its upgrade log on the agent says why (/var/ossec/logs/upgrade.log; on Windows, upgrade\\upgrade.log in the agent's folder; on macOS, /Library/Ossec/logs/upgrade.log)"
 for i, a in sorted(ags.items()):
     s, t = a.get("state"), trust.get(i, "")
     if (s == "already-target" or (s == "upgraded" and i in before)) and CONFIRMED.match(t) and "<--" not in t:
@@ -3655,6 +3703,9 @@ if late:
     print("not active, still on 4.x: %s: once they are connected, run: sudo %s import --upgrade-agents" % (" ".join(late), sys.argv[4]))
 print("gate: %d agent(s): %d upgraded with trust proven, %d left on 4.x, %d never connected, %d failed or unproven %s"
       % (len(ags), len(upgraded), len(left), len(never), len(bad), sorted(bad)))
+# RC 3: an agent upgraded but not yet seen checking the manager's identity runs Wazuh 5.0.0: not "a Wazuh 4.x agent"
+unproven = sorted(i for i, w in bad.items() if w.startswith("upgraded, but"))
+print("gate unproven: %d upgraded, not yet proven %s" % (len(unproven), unproven))
 print("gate earlier: %d already on Wazuh 5.0.0 before this run %s" % (len(earlier), sorted(earlier)))
 # E15-cluster: a failed agent is a verdict, not a failure of this step: the run ends with one line per agent and the
 # count (cmd_upgrade_agents exits 1 when any failed or none was upgraded); never the step's source on screen
@@ -3733,7 +3784,7 @@ cmd_upgrade_agents() {
   # E20 (decision of 2026-11-29): the agents that use a name may also be upgraded by hand later, without this tool: one line
   local byhand; byhand=$(sed -nE 's/^agent ([0-9]+) +[^ ]* +change its manager address .*/\1/p' "$RESULTS/agents.gate.log" 2>/dev/null | paste -sd ',' | sed 's/,/, /g') || byhand=""
   [ -z "$byhand" ] || detail "   You can also upgrade $byhand by hand later, without this tool (migration guide, \"Upgrading a Wazuh agent manually\")."
-  WM_SELF_CMD="$ME" python3 "$HERE/report.py" upgrade-end "$RESULTS/agents.gate.log" "$RESULTS/agents.never-connected.log" > "$STATE/todo.raw" 2>> "$RUNLOG" || true
+  WM_SELF_CMD="$ME" WM_SHARED5="$V5ETC/shared" python3 "$HERE/report.py" upgrade-end "$RESULTS/agents.gate.log" "$RESULTS/agents.never-connected.log" > "$STATE/todo.raw" 2>> "$RUNLOG" || true
   sed -n 's/^TODO\t//p' "$STATE/todo.raw" > "$STATE/todo.txt"; sed -n 's/^SHORT\t//p' "$STATE/todo.raw" > "$STATE/todo-short.txt"
   # E14 gap 5: the count is the gate's, and a run that upgraded no agent says so and exits 1
   local g up tot nv; g=$({ grep -h '^gate: ' "$RESULTS/agents.gate.log" 2>/dev/null || true; } | tail -n1)
@@ -3744,7 +3795,10 @@ cmd_upgrade_agents() {
   rm -f "$IMPORT_HOME/state/run.pid"
   local bad; bad=$(sed -nE 's/^gate: .* ([0-9]+) failed or unproven.*/\1/p' <<<"$g")
   local above="; each one's reason is above" above2="each one's reason is above; "; [ "${NX_QUIET:-0}" != 1 ] || { above=""; above2=""; }
-  if [ "${up:-0}" = 0 ]; then
+  # RC 3: the agents upgraded but not yet proven are said apart from the failed ones (they run Wazuh 5.0.0)
+  local unp fl w2=""; unp=$(sed -nE 's/^gate unproven: ([0-9]+) .*/\1/p' "$RESULTS/agents.gate.log" 2>/dev/null | tail -n1) || unp=""
+  unp=${unp:-0}; fl=$(( ${bad:-0} - unp )); [ "$fl" -ge 0 ] || fl=0
+  if [ "${up:-0}" = 0 ] && [ "$unp" = 0 ]; then
     say "No agent was upgraded (${tot:-0} agent(s) checked)$above."
     # the download's own failure only: a To-do reason can name "every agent package" of a location that answered
     if grep -q 'could not download the Wazuh' "$RESULTS/agents.gate.log" 2>/dev/null; then
@@ -3755,7 +3809,10 @@ cmd_upgrade_agents() {
   local ea ew=" upgraded"; ea=$(sed -nE 's/^gate earlier: ([0-9]+) .*/\1/p' "$RESULTS/agents.gate.log" 2>/dev/null | tail -n1) || ea=""; ea=${ea:-0}
   if [ "$ea" != 0 ]; then if [ "$ea" = "$up" ]; then ew=" on Wazuh 5.0.0 (already before this run)"; else ew=" on Wazuh 5.0.0 ($ea of them before this run)"; fi; fi
   if [ "${bad:-0}" != 0 ]; then
-    say "Agent upgrade finished: ${up} of ${tot} agent(s)${ew}, ${bad} failed (${above2}the failed ones keep running as Wazuh 4.x agents)."
+    [ "$unp" = 0 ] || [ "$ea" != 0 ] || ew=" upgraded and proven"
+    [ "$fl" = 0 ] || w2=", ${fl} failed (${above2}the failed ones keep running as Wazuh 4.x agents)"
+    [ "$unp" = 0 ] || w2="${w2}, ${unp} upgraded, not yet proven (run the same command again)"
+    say "Agent upgrade finished: ${up} of ${tot} agent(s)${ew}${w2}."
     upgrade_end; exit 1; fi
   if [ "$ea" = "$up" ] && [ "$up" = "${tot:-x}" ]; then
     say "Agent upgrade finished: the ${tot} agent(s) were already on Wazuh 5.0.0, so this run had nothing to upgrade."

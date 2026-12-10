@@ -49,8 +49,8 @@ Wazuh 4.x stays on its host. The export stops only its Wazuh manager and Filebea
    On the new host the file is then in your user's home. Delete both copies once the migration is checked. See also
    [Install Wazuh 5.0.0](./install-5x.md#on-the-same-machine).
 
-5. **Import, on the new host**, in the folder you copied the file to. The export printed this command with your file's
-   name:
+5. **Import, on the new host**, in the folder where you put `wazuh-migrate.sh` (for example `/root`; the import finds
+   the file in your home). The export printed this command with your file's name:
 
     ```bash
     sudo ./wazuh-migrate.sh import wazuh-export-wazuh-aio-20261130-102355.tar.gz.gpg

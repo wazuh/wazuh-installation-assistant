@@ -161,7 +161,7 @@ class ShortScreens(_ScreensLab):
         self.assertEqual(lines[10:13], [
             "Next: copy the file to your Wazuh 5.0.0 machine. On this machine, as root, since only root has access to the file "
             "(NEW-HOST: the address of your Wazuh 5.0.0 machine):", "  scp %s NEW-HOST:" % f,
-            "Then, on Wazuh 5.0.0, in the folder you copied the file to: sudo %s import %s" % (
+            "Then, on Wazuh 5.0.0, in the folder where you put wazuh-migrate.sh (for example /root; the import finds the file in your home): sudo %s import %s" % (
                 re.search(r"sudo (\S+) import", lines[12]).group(1), os.path.basename(f))])
         self.assertNotIn("off this one", out)
         self.assertRegex(lines[13], r"^Details: \S+/export-\d{8}-\d{6}/report\.md$")
@@ -589,6 +589,57 @@ class WordsAndSmall(_Lab):
         rc, out = self.import_(f)
         rep = open(os.path.join(self.lab.home(self.lab.v5root), "import", "report.md")).read()
         self.assertNotIn("Switch raw events on", rep)
+
+
+class RulesNotMigratedAreCounted(_Lab):
+    """RC 3 testing: an import whose only rules build on Wazuh 4.x content that Wazuh 5.0.0 does not have said "Your rules:
+    no rule of yours needed migrating", then listed them as not migrated; the rules line counted only the refused rules.
+    The line says how many of your rules are not migrated and why, the short screen's part line too, and never "needed
+    migrating" then."""
+
+    def test_rules_that_build_on_4x_content_are_counted(self):
+        f, _ = self.export()
+        rc, out = self.import_(f, FAKE_RMIG_STOCK="1", NX_PROMPT="")      # the default run, the long output
+        self.assertIn("Your rules: 2 of your 2 rules not migrated: 2 left out (see To do later); nothing to switch on", out)
+        self.assertNotIn("needed migrating", out)
+        self.assertIn("Not migrated: rule 100100, because it builds on the 4.x decoder sshd", out)
+        rep = open(os.path.join(self.lab.home(self.lab.v5root), "import", "report.md")).read()
+        self.assertIn("2 of your 2 rules not migrated: 2 left out (see To do later)", rep)
+        self.assertNotIn("needed migrating", rep)
+
+    def test_the_short_screen_says_it_on_the_part_line(self):
+        f, _ = self.export()
+        rc, out = self.import_(f, FAKE_RMIG_STOCK="1", NX_PROMPT="", NX_QUIET="1")
+        self.assertRegex(out, r"(?m)^  Your rules +done \(2 of your 2 not migrated, see To do later\)$")
+
+    def test_the_guide(self):
+        g = " ".join(guide("import").split())
+        self.assertIn("`Your rules done (2, switched on; 3 of your 5 not migrated, see To do later)`", g)
+        self.assertIn("left out (it builds on Wazuh 4.x content that Wazuh 5.0.0 does not have), to set up by hand, or refused "
+                      "by Wazuh 5.0.0", g)
+        self.assertNotIn('says "except"', g)
+
+    def test_unit_the_words_count_left_out_by_hand_and_refused(self):
+        MH = helpers.load(os.path.join(SRC, "mig_helper.py"), "mig_helper_b42_nm", extra_path=SRC)
+        d = tempfile.mkdtemp(prefix="b42-nm-")
+        self.addCleanup(shutil.rmtree, d, True)
+        open(os.path.join(d, "report.md"), "w").write(
+            "| Kind | Rules |\n| --- | --- |\n| covered by 5.0 stock | 1 |\n| migrate | 3 |\n| needs your decision | 2 |\n"
+            "| manual recipe | 1 |\n| not applicable | 0 |\n")
+        json.dump({"items": [{"kind": "rule", "ref": "rule:1", "state": "DECISION"}, {"kind": "rule", "ref": "rule:2", "state": "DECISION"}]},
+                  open(os.path.join(d, "report.json"), "w"))
+        flow = os.path.join(d, "decisions.json")
+        json.dump({"ruleset": {"stock": {"rule:5710": {"used_by": ["rule:1"], "leave_out": True},
+                                         "rule:5716": {"used_by": ["rule:2"], "integration": "x", "selection": {"a": "b"}}}}}, open(flow, "w"))
+        json.dump([{"id": "100101", "why": "x"}], open(os.path.join(d, "ruleset-refused-rules.json"), "w"))
+        with unittest.mock.patch.object(MH, "ruleset_kinds", lambda w: {"covered": {}}):
+            self.assertEqual(MH.not_migrated(d, flow, d), (1, 2, 0, 7))
+            r, o = quiet(MH.not_migrated_words, d, flow, d)
+        self.assertEqual(o.strip(), "3 of your 7 rules not migrated: 1 left out, 2 to set up by hand (see To do later)")
+        R = helpers.load(os.path.join(SRC, "report.py"), "report_b42_nm", extra_path=SRC)
+        s = "converted, checked against your old alerts (3 rule(s) gave the same alerts as on 4.x, 0 did not, 0 had no old alert) and active; " + o.strip()
+        with unittest.mock.patch.object(R, "note_of", lambda p: ({"carried": True, "summary": s}, None)):
+            self.assertEqual(R.import_status("ruleset"), "done (3, switched on; 3 of your 7 not migrated, see To do later)")
 
 
 class NothingMigratedSaysSo(_Lab):
@@ -1190,6 +1241,57 @@ if __name__ == "__main__":
 def _short_host():
     import socket
     return socket.gethostname().split(".")[0]
+
+
+class ANameOfThisMachineIsThisMachine(_ScreensLab):
+    """RC 3 testing: on a same-machine import, agents that dial a DNS name of this machine were said to "still report to
+    Wazuh 4.x", with a To do to point their address. A name the agents dial counts as this machine's when it resolves to
+    one of its addresses. Here the machine's address is 127.0.0.1 (a stand-in hostname -I) and the agents dial
+    localhost."""
+
+    def here_is_loopback(self):
+        fakehost.write(os.path.join(self.lab.bin, "hostname"),
+                       '#!/bin/sh\n[ "$1" = -I ] && { echo 127.0.0.1; exit 0; }\nexec %s "$@"\n' % shutil.which("hostname"), 0o755)
+
+    def test_agents_on_a_name_of_this_machine_have_nothing_to_point(self):
+        self.here_is_loopback()
+        self.lab.set_world(lambda w: w["v4"].__setitem__("dials", {i: ["localhost"] for i in w["v4"]["agents"]}))
+        f, _ = self.export()
+        rc, out = self.lab.import_(f, "--passphrase-file", self.pf, **SHORT)
+        self.assertEqual(rc, 0, out)
+        self.assertNotIn("Point your", out)
+        rep = open(self.home5("report.md")).read()
+        self.assertNotIn("still report to Wazuh 4.x", rep)
+        self.assertIn("they already use the address of this machine", rep)
+        self.assertNotIn("point the address they use to this machine", rep)
+
+    def test_a_name_of_another_machine_is_still_pointed(self):        # guard
+        self.here_is_loopback()
+        self.lab.set_world(lambda w: w["v4"].__setitem__("dials", {i: ["manager4.invalid"] for i in w["v4"]["agents"]}))
+        f, _ = self.export()
+        rc, out = self.lab.import_(f, "--passphrase-file", self.pf, **SHORT)
+        self.assertEqual(rc, 0, out)
+        self.assertIn("Point your Wazuh agents to Wazuh 5.0", out)
+
+    def test_unit_the_lookup(self):
+        R = helpers.load(os.path.join(SRC, "report.py"), "report_b42_names", extra_path=SRC)
+        dns = {"wazuh.acme.lab": "192.0.2.51", "old.acme.lab": "192.0.2.10"}
+
+        def gai(n, *a):
+            if n == "slow.acme.lab":
+                time.sleep(5)
+            if n not in dns:
+                raise OSError("no such name")
+            return [(2, 1, 6, "", (dns[n], 0))]
+        facts = {"001": {"dialed": ["wazuh.acme.lab"]}, "002": {"dialed": ["192.0.2.51"]}, "003": {"dialed": ["old.acme.lab"]},
+                 "004": {"dialed": ["slow.acme.lab"]}}
+        here = ["192.0.2.51", "wazuh-aio"]
+        with unittest.mock.patch("socket.getaddrinfo", gai):
+            self.assertTrue(R.same_address(["001", "002"], facts, here))
+            self.assertFalse(R.same_address(["001", "003"], facts, here))
+            t0 = time.time()
+            self.assertFalse(R.same_address(["004"], facts, here))
+            self.assertLess(time.time() - t0, 4)                     # a name that does not answer is not waited for
 
 
 class TheSameMachineHasNothingToPoint(_ScreensLab):
@@ -2581,6 +2683,33 @@ class TheHelpIsTheOptionsList(unittest.TestCase):
             self.assertIn(w, ref)
 
 
+class TheGuideAnswersTheRC3Questions(unittest.TestCase):
+    """RC 3 testing: where the CDB lists went, what an upgrade log naming the certificate at port 1517 means, what
+    becomes of a rule that only matches text, and whether the archive files are carried. One line each in the guide."""
+
+    def test_the_lists_are_named_in_the_full_report(self):
+        self.assertIn("Your CDB lists are loaded with the rules that use them. `/root/wazuh-migrate/import/reports/"
+                      "ruleset-report-full.md` names each list", guide("import"))
+
+    def test_the_certificate_at_1517_says_add_the_name_then_agents_moved(self):
+        g = guide("troubleshooting")
+        self.assertIn('the CA "does not verify the manager\'s certificate at NAME:1517"', g)
+        self.assertIn("[Adding an address to the Wazuh manager certificate](upgrade-agents.md#adding-an-address-to-the-wazuh-"
+                      "manager-certificate)", g)
+        self.assertIn("`sudo ./wazuh-migrate.sh import --upgrade-agents --agents-moved ID`", g)
+
+    def test_a_rule_that_only_matches_text_is_set_up_by_hand(self):
+        g = guide("before-you-start")
+        w = g[g.index("## What is not carried"):g.index("These are carried, but not quite as they were")]
+        self.assertIn("a rule of yours that only matches the text of the log (`<match>` or `<regex>`) with no decoder", w)
+        self.assertIn("to set it up by hand", w.split("only matches the text")[1])
+
+    def test_only_the_archive_indices_are_carried(self):
+        g = guide("old-alerts")
+        self.assertIn("Only the archive indices of the Wazuh 4.x indexer are carried, not the files in "
+                      "`/var/ossec/logs/archives`", g[:g.index("Every alert index")])
+
+
 class TheGuideSaysWhatTheTesterMissed(unittest.TestCase):
     """J1 (manual test): "i'm blocked here i dont know how to get the export" (all-in-one.md step 4 with `<your user>`,
     `<machine>`, `<time>`), "the user probably won't know the variables", and "there is no real explanation of how to
@@ -2602,7 +2731,7 @@ class TheGuideSaysWhatTheTesterMissed(unittest.TestCase):
         self.assertNotIn("To start it again meanwhile", g)
         self.assertNotIn("off this one if Wazuh 5.0.0 goes here", g)
         self.assertIn("The passphrase needs at least 12 characters (a few words work well). You type it twice.", g)
-        self.assertIn("in the folder you copied the file to: sudo ./wazuh-migrate.sh import wazuh-export-wazuh-aio-20261130-102355.tar.gz.gpg", g)
+        self.assertIn("in the folder where you put wazuh-migrate.sh (for example /root; the import finds the file in your home): sudo ./wazuh-migrate.sh import wazuh-export-wazuh-aio-20261130-102355.tar.gz.gpg", g)
         self.assertIn("sudo systemctl enable --now wazuh-manager filebeat", guide("export-again"))    # kept there only
 
     def test_pointing_the_agents_has_its_section(self):

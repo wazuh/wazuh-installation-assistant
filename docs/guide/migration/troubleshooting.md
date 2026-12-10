@@ -162,3 +162,7 @@ After an export or an import, whether it finished or failed:
   take, newest first.
 - **An agent that uses a name is not upgraded**: see
   [Agents that reach the manager by a name](upgrade-agents.md#agents-that-reach-the-manager-by-a-name).
+- **An agent's upgrade log says the CA "does not verify the manager's certificate at NAME:1517"**: the Wazuh 5.0.0
+  certificate does not carry the name NAME the agent uses. Add NAME to it (see
+  [Adding an address to the Wazuh manager certificate](upgrade-agents.md#adding-an-address-to-the-wazuh-manager-certificate)),
+  then run again with that agent's ID: `sudo ./wazuh-migrate.sh import --upgrade-agents --agents-moved ID`.

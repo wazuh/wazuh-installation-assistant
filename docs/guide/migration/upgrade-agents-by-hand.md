@@ -154,6 +154,11 @@ on the manager (`/root/agent.token`).
 Step 5 is needed: Wazuh 5.0.0 does not send its CA to an agent upgraded by hand.
 
 The agent's settings end as after the tool's upgrade: its `ossec.conf` stays the Wazuh 4.x one, with the new address.
+From its `<client>` block, Wazuh 5.0.0 reads only `<server>` and `<enrollment>`. Move `<config-profile>`,
+`<notify_time>` and `<auto_restart>` from `<client>` into an `<agent>` block, then restart the agent. Until you move
+`<config-profile>`, the `<agent_config profile="...">` blocks in its groups' `agent.conf` do not apply to it.
+`<time-reconnect>` and `<crypto_method>` have no effect on Wazuh 5.0.0. The example, the files on Linux, Windows and
+macOS, and how to restart: [After the upgrade](upgrade-agents.md#after-the-upgrade).
 A later `--upgrade-agents` shows the agent as "already on Wazuh 5.0.0 and connected securely to your manager" and never
 asks it again.
 

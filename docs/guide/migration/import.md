@@ -12,7 +12,7 @@ sudo ./wazuh-migrate.sh import wazuh-export-wazuh-aio-20261130-102355.tar.gz.gpg
 ```
 
 Use the name of your file, for example `wazuh-export-wazuh-aio-20261130-102355.tar.gz.gpg`: the export prints this
-command with it. Run it in the folder you copied the file to. When the file is not there, the import looks for it in
+command with it. Run it in the folder where you put `wazuh-migrate.sh`. When the file is not there, the import looks for it in
 `/root` and in the users' homes, and says where it found it. Without a file name, it takes the export file it finds
 there (`wazuh-export-*.tar.gz.gpg`); when it finds several, it lists them, newest first, and asks which one by its
 number. To load only some parts, add `--only`:
@@ -57,6 +57,9 @@ A rule that Wazuh 5.0.0 refuses (for example a condition with more than 128 `and
 own, before it is loaded: the rest of your rules are loaded and checked as usual, and the "To do later" list names that
 rule and says why, to set it up by hand.
 
+Your CDB lists are loaded with the rules that use them. `/root/wazuh-migrate/import/reports/ruleset-report-full.md`
+names each list and what it became on Wazuh 5.0.0.
+
 ## What you see
 
 ```
@@ -78,6 +81,10 @@ To do later:
   3. Install a Wazuh agent on this host to monitor it (guide "Monitoring the Wazuh manager host")
 Details: /root/wazuh-migrate/import/report.md
 ```
+
+When some of your rules are not migrated, the rules line says how many, for example
+`Your rules    done (2, switched on; 3 of your 5 not migrated, see To do later)`. The report says why for each:
+left out (it builds on Wazuh 4.x content that Wazuh 5.0.0 does not have), to set up by hand, or refused by Wazuh 5.0.0.
 
 The "To do later" list on the screen has one short line per item, the most urgent first: pointing and upgrading your
 agents. Each line says where its details are. The things the import did not carry, which ask nothing of you unless you
@@ -112,7 +119,8 @@ These never stop the import. Each one is one line on the screen and one in "To d
   machines). It is left out, and Wazuh 5.0.0 listens for agents on all of this machine's addresses; the line says where
   to set one.
 - **Rules Wazuh 5.0.0 refuses** (a CDB list larger than it accepts, for example). Those rules are not loaded: the rules
-  line on the screen says "except", and the line names them with Wazuh 5.0.0's own message and what to do.
+  line on the screen counts them among your rules not migrated, and the line names them with Wazuh 5.0.0's own message
+  and what to do.
 - **A setting written twice inside one section** of `ossec.conf` (Wazuh 5.0.0 does not accept that). Wazuh 5.0.0 keeps
   its own value; the line names the setting, to set it again in Wazuh 5.0.0.
 - **Server API users, roles and policies made on Wazuh 5.0.0** before a later import: see

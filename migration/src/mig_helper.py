@@ -556,8 +556,10 @@ def import_saved_objects(ndjson):
                 at["title"] = HISTORY_PATTERN
                 at["timeFieldName"] = "@timestamp"
                 at.pop("fields", None)
+                hidden = drop_source_filter(at, "@timestamp")
                 n["index-pattern"] += 1
-                say1(f"import-saved-objects: index pattern {o['id']}: title '{title}' -> '{HISTORY_PATTERN}', time field @timestamp")
+                say1(f"import-saved-objects: index pattern {o['id']}: title '{title}' -> '{HISTORY_PATTERN}', time field @timestamp"
+                     + (", @timestamp no longer hidden (its source filter on @timestamp removed)" if hidden else ""))
             elif k == "archives":
                 at["title"] = ARCHIVES_PATTERN
                 at["timeFieldName"] = "timestamp"
@@ -585,8 +587,9 @@ def import_saved_objects(ndjson):
         changed = {}
         for k in TOOL_ATTRS.get(o.get("type"), ()):
             b_, w_ = _attr(before, k), _attr(at, k)
-            if b_ != w_ and w_ is not _ABSENT:
-                changed[k] = {"before": None if b_ is _ABSENT else b_, "before_absent": b_ is _ABSENT, "written": w_}
+            if b_ != w_:     # an attribute the tool removed is recorded too (written_absent), so it can be put back
+                changed[k] = {"before": None if b_ is _ABSENT else b_, "before_absent": b_ is _ABSENT,
+                              "written": None if w_ is _ABSENT else w_, "written_absent": w_ is _ABSENT}
         prev = ledger.get(key) or {}
         # an update keeps what the first import recorded as before (a rollback goes back to before the tool)
         ledger[key] = {"type": o.get("type"), "id": o.get("id"), "created": True,
@@ -707,11 +710,35 @@ def index_pattern(title, time_field, pid):
 
 
 # the attributes the dashboard step rewrites, per type (rule 20: these and only these are ever reset)
-TOOL_ATTRS = {"index-pattern": ("title", "timeFieldName"),
+TOOL_ATTRS = {"index-pattern": ("title", "timeFieldName", "sourceFilters"),
               "visualization": ("visState", "kibanaSavedObjectMeta.searchSourceJSON"),
               "search": ("columns", "sort", "kibanaSavedObjectMeta.searchSourceJSON"),
               "dashboard": ("kibanaSavedObjectMeta.searchSourceJSON",)}
 _ABSENT = object()
+
+
+def drop_source_filter(at, field):
+    """The Wazuh 4.x app hides @timestamp in its wazuh-alerts-* pattern (sourceFilters [{"value":"@timestamp"}]), which
+    did no harm while the time field was timestamp. Once @timestamp is the time field, that filter empties the Time
+    column of every saved search on the pattern. Removes only the entries that name that field, keeps the person's own
+    filters, and removes the attribute when none is left. True when something was removed."""
+    raw = at.get("sourceFilters")
+    if raw is None:
+        return False
+    try:
+        flt = json.loads(raw) if isinstance(raw, str) else raw
+    except ValueError:
+        return False
+    if not isinstance(flt, list):
+        return False
+    keep = [f for f in flt if not (isinstance(f, dict) and f.get("value") == field)]
+    if len(keep) == len(flt):
+        return False
+    if keep:
+        at["sourceFilters"] = json.dumps(keep, separators=(",", ":")) if isinstance(raw, str) else keep
+    else:
+        at.pop("sourceFilters", None)
+    return True
 
 
 def source_digest(o):
@@ -1467,10 +1494,33 @@ def person_report(rwork, flow=None, activation=None):
     return out
 
 
+# The ruleset tool 1.0.1 writes a frequency rule's monitor filter as {"term": {"tags": "wazuh4.rule.<id>"}}, but Wazuh 5.0.0
+# findings carry that tag in wazuh.rule.tags: the monitor never fired. The published copies filter on wazuh.rule.tags.
+RULE_TAG_FIELD = "wazuh.rule.tags"
+_TAGS_TERM = re.compile(r'("term"\s*:\s*\{\s*)"tags"(\s*:\s*"wazuh4\.rule\.)')
+
+
+def monitor_tag_field(o):
+    """A monitor body with every {"term": {"tags": "wazuh4.rule.<id>"}} filtering on wazuh.rule.tags; the count changed."""
+    n = 0
+    if isinstance(o, dict):
+        t = o.get("term")
+        if isinstance(t, dict) and list(t) == ["tags"] and str(t["tags"]).startswith("wazuh4.rule."):
+            o["term"] = {RULE_TAG_FIELD: t["tags"]}
+            n += 1
+        for v in o.values():
+            n += monitor_tag_field(v)
+    elif isinstance(o, list):
+        for v in o:
+            n += monitor_tag_field(v)
+    return n
+
+
 def publish_recipes(rwork, reports):
     """E20-aio-same: the written steps for the rules to set up by hand, copied beside the plain report
-    (import/reports/recipes): the review question named the build's folder, the report the applied one. Its path, or
-    None when there are none."""
+    (import/reports/recipes): the review question named the build's folder, the report the applied one. The monitors the
+    recipes name (monitors/<rule>.json) go beside them, in recipes/monitors, with their rule tag filter on
+    wazuh.rule.tags (RC 3), in the recipes' text too. Its path, or None when there are none."""
     src = os.path.join(rwork, "out", "recipes")
     if not os.path.isdir(src):
         return None
@@ -1478,9 +1528,37 @@ def publish_recipes(rwork, reports):
     try:
         shutil.rmtree(dst, ignore_errors=True)
         shutil.copytree(src, dst)
+        mon = os.path.join(rwork, "out", "monitors")
+        if os.path.isdir(mon) and not os.path.exists(os.path.join(dst, "monitors")):
+            shutil.copytree(mon, os.path.join(dst, "monitors"))
+        for root, _, files in os.walk(dst):
+            for f in files:
+                p = os.path.join(root, f)
+                if f.endswith(".json") and os.path.basename(root) == "monitors":
+                    try:
+                        body = json.load(open(p))
+                    except (OSError, ValueError):
+                        continue
+                    if monitor_tag_field(body):
+                        with open(p, "w") as h:
+                            h.write(json.dumps(body, indent=2, sort_keys=True) + "\n")
+                elif f.endswith(".md"):
+                    t = open(p, errors="replace").read()
+                    t2 = _TAGS_TERM.sub(lambda m: m.group(1) + '"%s"' % RULE_TAG_FIELD + m.group(2), t)
+                    if t2 != t:
+                        with open(p, "w") as h:
+                            h.write(t2)
     except OSError:
         return None
     return dst
+
+
+def publish_recipes_cmd(rwork, reports):
+    """publish-recipes RWORK REPORTS: publish_recipes for migrate.sh; prints where they are."""
+    p = publish_recipes(rwork, reports)
+    if p:
+        print("recipes: %s" % p)
+    return 0
 
 
 def full_report_words(text):
@@ -1544,6 +1622,56 @@ def review_summary(rwork):
     if out.get("not_applicable"):
         out["not_applicable"] = max(0, out["not_applicable"] - len(not_applicable_items(rwork, stock_too=True)))
     return out
+
+
+RULE_GROUPS = ("covered", "migrate", "telemetry", "untagged", "finding_untagged", "decision", "recipe", "not_applicable")
+
+
+def not_migrated(rwork, flow="", home=""):
+    """RC 3 testing: the import said "no rule of yours needed migrating" while rules were left out or had to be set up by
+    hand, and its rules line counted only the rules Wazuh 5.0.0 refused. (left out, by hand, refused, your rules): left
+    out are the rules a question was about that were left out (each builds on Wazuh 4.x content Wazuh 5.0.0 does not
+    have; all of that row when the report names none); by hand are the manual recipes and the rules Wazuh 5.0.0 refuses
+    alone; refused are the rules of a file Wazuh 5.0.0 refused whole (set aside). Your rules: every custom rule in the
+    ruleset tool's review."""
+    s = review_summary(rwork)
+    mine = sum(int(s.get(k) or 0) for k in RULE_GROUPS)
+    named = [x for x in _named_items(rwork, "DECISION") if x.startswith("rule ")]
+    if named:
+        try:
+            stock = (json.load(open(flow)).get("ruleset") or {}).get("stock") or {} if flow else {}
+        except (OSError, ValueError, AttributeError):
+            stock = {}
+        out_ = {"rule " + str(u).split(":", 1)[-1] for e in stock.values() if isinstance(e, dict) and e.get("leave_out")
+                for u in e.get("used_by") or []}
+        left = len([r for r in named if r in out_])
+    else:
+        left = int(s.get("decision") or 0)
+    hand, refused = int(s.get("recipe") or 0), 0
+
+    def jl(name):
+        try:
+            return json.load(open(os.path.join(home, name))) if home else None
+        except (OSError, ValueError):
+            return None
+    d = jl("ruleset-refused-rules.json")
+    if isinstance(d, list):
+        hand += len([x for x in d if isinstance(x, dict)])
+    d = jl("ruleset-set-aside.json")
+    if isinstance(d, dict):
+        refused = sum(max(len(v.get("rules") or []), 1) for v in d.values() if isinstance(v, dict))
+    return left, hand, refused, max(mine, left + hand + refused)
+
+
+def not_migrated_words(rwork, flow="", home=""):
+    """not-migrated-words RWORK FLOW HOME: "N of your M rules not migrated: X left out, Y to set up by hand, Z refused by
+    Wazuh 5.0.0 (see To do later)", or nothing when every rule of yours is migrated, covered or not needed."""
+    left, hand, refused, mine = not_migrated(rwork, flow, home)
+    if left + hand + refused:
+        parts = (["%d left out" % left] if left else []) + (["%d to set up by hand" % hand] if hand else []) + \
+            (["%d refused by Wazuh 5.0.0" % refused] if refused else [])
+        print("%d of your %d rules not migrated: %s (see To do later)" % (left + hand + refused, mine, ", ".join(parts)))
+    return 0
 
 
 NOT_APPLICABLE_WHY = {"RM-R-GROUPING-ONLY": "it only groups other rules, which keep its conditions",
@@ -2834,7 +2962,7 @@ if __name__ == "__main__":
     cmd, args = (sys.argv[1] if len(sys.argv) > 1 else ""), sys.argv[2:]
     fn = {"export-saved-objects": export_saved_objects,
           "import-saved-objects": import_saved_objects, "feed-status": feed_status, "feed-wait": feed_wait, "sync-seen": sync_seen, "group-versions": group_versions, "retention-4x": retention_4x, "source-version": source_version,
-          "decisions-section": decisions_section, "wpk-repo": wpk_repo, "wpk-guess": wpk_guess, "repo-norm": repo_norm_cmd, "task-manager-repo": task_manager_repo, "rmig-check": rmig_check, "ruleset-review": ruleset_review, "ruleset-answers-differ": ruleset_answers_differ, "ruleset-open": ruleset_open, "ruleset-merge": ruleset_merge, "ruleset-hints": ruleset_hints, "rmig-outcome": rmig_outcome, "ruleset-set-aside": ruleset_set_aside, "ruleset-limits": ruleset_limits, "ruleset-refused-rule": ruleset_refused_rule, "ruleset-refused-copy": ruleset_refused_copy, "mask-commands": mask_commands, "ruleset-samples": ruleset_samples, "cluster-nodes": cluster_nodes, "dash-probe": dash_probe, "dash4-probe": dash4_probe, "login-check": login_check, "idx4-get": idx4_get, "agent-delete5": agent_delete5, "bundle-settle": bundle_settle, "hash-check": hash_check, "merged-sums": merged_sums, "index-pattern": index_pattern, "strip-stock-examples": stock_examples, "agents-state": agents_state, "ruleset-notes": cmd_ruleset_notes, "alert-levels": cmd_alert_levels, "alert-level-set": alert_level_set, "node-extract": node_extract, "conf-mask": conf_mask, }.get(cmd)
+          "decisions-section": decisions_section, "wpk-repo": wpk_repo, "wpk-guess": wpk_guess, "repo-norm": repo_norm_cmd, "task-manager-repo": task_manager_repo, "rmig-check": rmig_check, "ruleset-review": ruleset_review, "ruleset-answers-differ": ruleset_answers_differ, "ruleset-open": ruleset_open, "ruleset-merge": ruleset_merge, "ruleset-hints": ruleset_hints, "rmig-outcome": rmig_outcome, "ruleset-set-aside": ruleset_set_aside, "ruleset-limits": ruleset_limits, "ruleset-refused-rule": ruleset_refused_rule, "ruleset-refused-copy": ruleset_refused_copy, "not-migrated-words": not_migrated_words, "publish-recipes": publish_recipes_cmd, "mask-commands": mask_commands, "ruleset-samples": ruleset_samples, "cluster-nodes": cluster_nodes, "dash-probe": dash_probe, "dash4-probe": dash4_probe, "login-check": login_check, "idx4-get": idx4_get, "agent-delete5": agent_delete5, "bundle-settle": bundle_settle, "hash-check": hash_check, "merged-sums": merged_sums, "index-pattern": index_pattern, "strip-stock-examples": stock_examples, "agents-state": agents_state, "ruleset-notes": cmd_ruleset_notes, "alert-levels": cmd_alert_levels, "alert-level-set": alert_level_set, "node-extract": node_extract, "conf-mask": conf_mask, }.get(cmd)
     if not fn:
         sys.exit(__doc__)
     sys.exit(fn(*args) or 0)

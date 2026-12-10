@@ -381,6 +381,140 @@ class TheUpgradeWords(unittest.TestCase):
         self.assertNotIn("cannot see", line)
 
 
+class TheProfileMovesToAgent(_Upgrade):
+    """RC 3 testing: an upgraded agent keeps its Wazuh 4.x ossec.conf, and Wazuh 5.0.0 reads <config-profile> only under
+    <agent>: the <agent_config profile="..."> blocks of its groups stopped applying, and nothing said so. The guide says
+    what to move and how; the end of --upgrade-agents has one To do line for the upgraded agents whose profile (read on
+    Wazuh 4.x) a block of their groups names, and none when no block names it."""
+    CONF = '<agent_config profile="ubuntu24">\n  <syscheck><directories>/root/p</directories></syscheck>\n</agent_config>\n'
+
+    def seed(self, profiles, groups_conf):
+        """The captured <client> of each agent ({id: profile}) and the Wazuh 5.0.0 group files ({group: agent.conf})."""
+        f = os.path.join(self.lab.home(self.lab.v5root), "import", "preflight", "fleet-facts.json")
+        d = json.load(open(f))
+        for i, p in profiles.items():
+            d["agents"][i]["client"] = {"server": [{"address": "192.0.2.10"}], "config-profile": p}
+            d["agents"][i]["groups"] = ["default", "linux"]
+        json.dump(d, open(f, "w"))
+        for g, t in groups_conf.items():
+            fakehost.write(os.path.join(self.lab.v5root, "etc", "wazuh-manager", "shared", g, "agent.conf"), t)
+
+    def test_the_upgraded_agents_with_a_matching_profile_get_one_line(self):
+        self.seed({"001": "ubuntu, ubuntu24, ubuntu24.04", "002": "centos"}, {"linux": self.CONF})
+        self.connect("001", "002")
+        rc, scr = self.upgrade()
+        # the short screen: the action first, the rest in report.md; the tags are not reworded
+        self.assertRegex(scr, r"(?m)^  \d\. Move <config-profile> into <agent> on 1 upgraded Wazuh agent\(s\) \(001 web-01\) "
+                              r"\(report\.md, \"Agent upgrade\", item \d\)$")
+        rep = open(os.path.join(self.lab.home(self.lab.v5root), "import", "report.md")).read()
+        lines = [l for l in rep.splitlines() if "<config-profile>" in l]
+        self.assertEqual(len(lines), 1, rep)
+        self.assertRegex(lines[0], r"^\d\. Move <config-profile> into <agent> on 1 upgraded agent\(s\) \(001 web-01\): in each "
+                                   r"one's ossec\.conf, move it from <client> into an <agent> block, then restart the agent; until "
+                                   r"then the <agent_config profile=\.\.\.> blocks of their groups do not apply to them\.$")
+
+    def test_no_line_when_no_block_names_the_profile(self):
+        self.seed({"001": "ubuntu", "002": "centos"}, {"linux": self.CONF})
+        self.connect("001", "002")
+        rc, out = self.upgrade_long()
+        self.assertNotIn("<config-profile>", out)
+
+    def test_unit_a_profile_in_a_group_file_of_the_export(self):
+        R = helpers.load(os.path.join(SRC, "report.py"), "report_b42_profile", extra_path=SRC)
+        d = tempfile.mkdtemp(prefix="b42-prof-")
+        self.addCleanup(shutil.rmtree, d, True)
+        fakehost.write(os.path.join(d, "preflight", "fleet-facts.json"), json.dumps({"agents": {
+            "004": {"client": {"config-profile": "win, win2022"}, "groups": ["windows"]},
+            "005": {"client": {}, "groups": ["windows"]}, "006": {"groups": ["windows"]}}}))
+        fakehost.write(os.path.join(d, "groups4", "windows", "agent.conf"), '<agent_config os="Windows" profile="win2019|win2022">\n</agent_config>\n')
+        with mock.patch.dict(os.environ, {"WM_SHARED5": os.path.join(d, "none")}):
+            t = R.profile_todo(d, [("004", "dc-01"), ("005", "dc-02"), ("006", "")])
+        self.assertEqual(len(t), 1)
+        self.assertIn("on 1 upgraded agent(s) (004 dc-01)", t[0])
+        self.assertEqual(R.profile_todo(d, [("005", "dc-02")]), [])
+
+    def test_the_guide_says_what_to_move(self):
+        import cases
+        g = open(os.path.join(cases.DOCS, "guide", "migration", "upgrade-agents.md")).read()
+        s = g[g.index("## After the upgrade"):g.index("## Agents that reach the manager by a name")]
+        for w in ("keeps its Wazuh 4.x `ossec.conf`", "Wazuh 5.0.0 reads only `<server>` and\n`<enrollment>`",
+                  "`<config-profile>`. Until you move it", "`<notify_time>` and `<auto_restart>`",
+                  "`<time-reconnect>` and `<crypto_method>` have no effect on Wazuh 5.0.0",
+                  "<agent>\n  <config-profile>ubuntu, ubuntu24</config-profile>",
+                  "`/var/ossec/etc/ossec.conf` | `sudo systemctl restart wazuh-agent`",
+                  "`C:\\Program Files (x86)\\ossec-agent\\ossec.conf` | `Restart-Service WazuhSvc`",
+                  "`/Library/Ossec/etc/ossec.conf` | `sudo /Library/Ossec/bin/wazuh-control restart`"):
+            self.assertIn(w, s)
+        h = open(os.path.join(cases.DOCS, "guide", "migration", "upgrade-agents-by-hand.md")).read()
+        h = h[h.index("## After the upgrade"):]
+        for w in ("Move `<config-profile>`,\n`<notify_time>` and `<auto_restart>` from `<client>` into an `<agent>` block",
+                  "[After the upgrade](upgrade-agents.md#after-the-upgrade)"):
+            self.assertIn(w, h)
+
+
+class AFailedTrustAuditIsTriedAgain(_Upgrade):
+    """RC 3 testing: one HTTP 429 from the indexer during the trust audit ended its tries; the agents upgraded a moment
+    before were never proven, and the last line said they "keep running as Wazuh 4.x agents". A failed audit is tried
+    again, and the last line tells the agents upgraded but not yet proven from the failed ones."""
+
+    def test_an_audit_that_fails_once_then_answers_proves_every_agent(self):
+        self.connect("001", "002")
+        rc, scr = self.upgrade(FAKE_AUDIT_429="1", TRUST_TRIES="3", TRUST_WAIT="0")
+        self.assertEqual(rc, 0, scr)
+        self.assertIn("Agent upgrade finished: 2 of 2 agent(s) upgraded.", scr)
+        self.assertNotIn("Wazuh 4.x agents", scr)
+        self.assertEqual(open(os.path.join(self.lab.v5root, "fake", "trust-audit.count")).read(), "2")   # tried again
+
+    def test_an_audit_that_never_answers_says_not_yet_proven(self):
+        self.connect("001", "002")
+        rc, scr = self.upgrade(FAKE_AUDIT_429="9", TRUST_TRIES="2", TRUST_WAIT="0")
+        self.assertEqual(rc, 1, scr)
+        self.assertIn("Agent upgrade finished: 0 of 2 agent(s) upgraded and proven, 2 upgraded, not yet proven (run the same "
+                      "command again).", scr)
+        self.assertNotIn("keep running as Wazuh 4.x agents", scr)
+        self.assertNotIn("No agent was upgraded", scr)
+        rc, scr = self.upgrade(TRUST_TRIES="2", TRUST_WAIT="0")        # the same command again proves them
+        self.assertEqual(rc, 0, scr)
+        self.assertNotIn("not yet proven", scr)
+
+    def test_a_failed_agent_and_an_unproven_one_are_said_apart(self):
+        self.connect("001", "002")
+        rc, scr = self.upgrade(FAKE_UPGRADE_FAIL="002", FAKE_AUDIT_429="9", TRUST_TRIES="1", TRUST_WAIT="0")
+        self.assertEqual(rc, 1, scr)
+        self.assertIn("Agent upgrade finished: 0 of 2 agent(s) upgraded and proven, 1 failed (the failed ones keep running as "
+                      "Wazuh 4.x agents), 1 upgraded, not yet proven (run the same command again).", scr)
+
+    def test_the_guide(self):
+        import cases
+        g = " ".join(open(os.path.join(cases.DOCS, "guide", "migration", "upgrade-agents.md")).read().split())
+        self.assertIn('is said apart, as "upgraded, not yet proven": it runs Wazuh 5.0.0. Run the same command again to prove it.', g)
+
+    def test_the_tries_go_on_after_a_failed_audit(self):
+        sh = open(os.path.join(SRC, "migrate.sh")).read()
+        a = sh[sh.index("ag_trust() {"):sh.index("ag_gate() {")]
+        self.assertIn('rc=0; fu trust-audit > "$IMPORT_HOME/fleet/trust-audit.txt" 2>&1 || rc=$?', a)
+        self.assertNotIn("|| true", a.split("fleet-refresh")[0])
+
+
+class TheMacUpgradeLogIsNamed(unittest.TestCase):
+    """RC 3 testing: a macOS agent that did not upgrade was sent to the Linux and Windows upgrade logs only. The Mac's own
+    log, /Library/Ossec/logs/upgrade.log, is named next to them on the screen, in the last lines and in the guide."""
+    MAC = "/Library/Ossec/logs/upgrade.log"
+
+    def test_the_line_said_when_it_fails(self):
+        w = CON.failed_words("failed", "the agent reported upgrade result error 2: Upgrade failed; still on v4.14.11")
+        self.assertIn("on macOS, " + self.MAC, w)
+        self.assertIn("/var/ossec/logs/upgrade.log", w)
+
+    def test_the_guide(self):
+        import cases
+        g = open(os.path.join(cases.DOCS, "guide", "migration", "upgrade-agents.md")).read()
+        s = g[g.index("### The wait"):g.index("### The counts")]
+        for w in ("`/var/ossec/logs/upgrade.log` on Linux", "`upgrade\\upgrade.log` in the agent's folder on Windows",
+                  "`%s` on macOS" % self.MAC):
+            self.assertIn(w, s)
+
+
 class TheAgentLinesEndWithTheCommand(unittest.TestCase):
     """"...then run: sudo ... --agents-moved 003 (mgr2.acme.lab is not in the certificate); it stays on 4.x until then":
     the command mid-sentence, and a word the person does not need."""
@@ -1095,9 +1229,22 @@ class TheFirstImportSaysWhereToPointTheAgents(_Lab):
     def test_agents_still_on_4x_get_where_to_point_and_the_next_command(self):
         f, _ = self.export()
         rc, out = self.import_(f, FAKE_NEVER="001 002 003")      # The long output (the short screen: its To do list)
-        self.assertRegex(out, r"Agents: Agents management > Summary\. 2 still report to Wazuh 4\.x: point the address they use to this "
+        # RC 3 testing: Wazuh 4.x was on this machine and is gone: they are "not connected yet", not "still report to 4.x"
+        self.assertRegex(out, r"Agents: Agents management > Summary\. 2 not connected yet: point the address they use to this "
                               r"machine[^;]*; 1 never connected\.")       # never-01 never connected on 4.x either
+        self.assertNotIn("still report to Wazuh 4.x", out)
         self.assertIn("Next: once they show as connected in Wazuh 5.0.0, upgrade them to Wazuh 5.0.0: sudo", out)
+
+    def test_wazuh_4x_on_another_machine_still_has_them(self):          # guard: new machines
+        import shutil as sh
+        real = sh.which("hostname")
+        stand_in = os.path.join(self.lab.bin, "hostname")
+        fakehost.write(stand_in, '#!/bin/sh\ncase "$1" in -I) echo 192.0.2.200;; -s|-f|"") echo old-aio-4;; *) exec %s "$@";; esac\n' % real, 0o755)
+        f, _ = self.export()                                    # exported on "old-aio-4", 192.0.2.200
+        os.unlink(stand_in)
+        rc, out = self.import_(f, FAKE_NEVER="001 002 003")
+        self.assertRegex(out, r"Agents: Agents management > Summary\. 2 still report to Wazuh 4\.x: point the address they use to this "
+                              r"machine[^;]*; 1 never connected\.")
 
 
 class PlainAgentWords(_Lab):
@@ -1295,6 +1442,7 @@ class AFailedAgentSaysWhatToDoNext(_Upgrade):
         self.assertRegex(line[0], r"Next: fix what that log says \(most often: point it at an address in the Wazuh 5\.0\.0 certificate\), "
                                   r"then run again with --agents-moved 002$")
         self.assertIn("/var/ossec/logs/upgrade.log", line[0])
+        self.assertIn("on macOS, /Library/Ossec/logs/upgrade.log", line[0])          # RC 3: the Mac's log too
 
 
 class ThePackageLocationComparedNormalised(unittest.TestCase):

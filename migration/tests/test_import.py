@@ -252,6 +252,24 @@ class TheExportLogNeverContradictsWhatTheImportDoes(_Lab_2):
         self.assertIn("- group 'bad-xml': agent.conf is not well-formed XML: the import carries the group and its agents without it", said)
         self.assertIn("note: the 4.x enrollment password is shorter than 16 bytes", out)
 
+    def test_the_guide_pages_it_names_are_not_named(self):
+        """RC 3 testing: the identity tool's "See the migration guide "<title>"" named pages the published guide does not
+        have (Integratord to notifications plugin, Migrating Syslog Input to Logcollector with rsyslog, ...); the line now
+        says where the import says what to set up. Here an integration and a syslog listener."""
+        conf = os.path.join(self.lab.v4root, "var", "ossec", "etc", "ossec.conf")
+        with open(conf, "a") as h:
+            h.write("<ossec_config>\n  <integration>\n    <name>slack</name>\n    <hook_url>https://hooks.example/x</hook_url>\n"
+                    "  </integration>\n  <remote>\n    <connection>syslog</connection>\n    <port>514</port>\n"
+                    "    <allowed-ips>192.0.2.0/24</allowed-ips>\n  </remote>\n</ossec_config>\n")
+        f, out = self.export()
+        home = self.lab.home(self.lab.v4root)
+        said = "".join(open(os.path.join(r, n), errors="replace").read() for r, _, ns in os.walk(home) for n in ns
+                       if n == "identity-export.log")
+        for what in ("integrations (Slack, PagerDuty, VirusTotal...) stop", "the manager stops receiving syslog from network devices"):
+            self.assertRegex(said, r"(?m)^.*4\.x ossec\.conf: %s.*\(\d+ block\(s\)\)\. The import's To do list says what to set up on "
+                                   r"Wazuh 5\.0\.0\.$" % re.escape(what))
+        self.assertNotIn("See the migration guide", said + out)
+
     def test_other_lines_of_the_identity_tool_are_left_as_they_are(self):
         """guard: only those two lines are rewritten"""
         sh = open(os.path.join(SRC, "migrate.sh")).read()
@@ -1842,6 +1860,74 @@ class ALaterImportUpdatesTheToolsOwnDashboards(unittest.TestCase):
 
     def test_the_record_is_kept_with_the_import(self):
         self.assertIn('MIG_SO_LEDGER="$IMPORT_HOME/saved-objects-ledger.json"', open(os.path.join(SRC, "migrate.sh")).read())
+
+
+class TheOldAlertsTimeIsNotHidden(unittest.TestCase):
+    """RC 3 testing: the Wazuh 4.x app makes its wazuh-alerts-* pattern with sourceFilters [{"value":"@timestamp"}]
+    (harmless there: its time field is timestamp). The import made @timestamp the time field and kept the filter, so the
+    Time column of every migrated saved search was empty. Only the @timestamp entries go (the person's own filters stay,
+    the attribute goes when none is left), and the record keeps what it was, so it can be put back."""
+    APP = '[{"value":"@timestamp"}]'
+
+    def setUp(self):
+        import cases
+        self.h = helpers.load(os.path.join(SRC, "mig_helper.py"), "mig_helper_b42_sf", extra_path=SRC)
+        self.dash = cases._FakeDashboard()
+        self.d = tempfile.mkdtemp(prefix="b42-sf-")
+        self.addCleanup(shutil.rmtree, self.d, True)
+        self.ledger = os.path.join(self.d, "saved-objects-ledger.json")
+
+    def run_import(self, objs):
+        nd = os.path.join(self.d, "saved-objects.ndjson")
+        with open(nd, "w") as f:
+            f.write("".join(json.dumps(o) + "\n" for o in objs) + json.dumps({"exportedCount": len(objs)}) + "\n")
+        out = io.StringIO()
+        with mock.patch.object(self.h, "http", self.dash.http), mock.patch.object(self.h, "idx_password5", lambda: "x"), \
+                mock.patch.object(self.h, "idx", lambda m, p, pw, body=None, **k: (200, [{"alias": "a"}])), \
+                mock.patch.dict(os.environ, {"MIG_SO_LEDGER": self.ledger, "MIG_DASH5_URL": "https://dash5"}), \
+                contextlib.redirect_stdout(out):
+            rc = self.h.import_saved_objects(nd)
+        self.assertEqual(rc, 0, out.getvalue())
+        return out.getvalue(), json.load(open(self.ledger))
+
+    def pattern(self, filters=None, pid="wazuh-alerts-*", title="wazuh-alerts-*"):
+        at = {"title": title, "timeFieldName": "timestamp"}
+        if filters is not None:
+            at["sourceFilters"] = filters
+        return {"type": "index-pattern", "id": pid, "attributes": at}
+
+    SEARCH = {"type": "search", "id": "s-1", "attributes": {"title": "high", "columns": ["rule.level"]},
+              "references": [{"name": "kibanaSavedObjectMeta.searchSourceJSON.index", "type": "index-pattern", "id": "wazuh-alerts-*"}]}
+
+    def test_the_apps_own_filter_goes_and_the_record_can_put_it_back(self):
+        out, led = self.run_import([self.pattern(self.APP), self.SEARCH])
+        at = self.dash.objs[("index-pattern", "wazuh-alerts-*")]["attributes"]
+        self.assertEqual(at["timeFieldName"], "@timestamp")
+        self.assertNotIn("sourceFilters", at)
+        self.assertIn("@timestamp no longer hidden", out)
+        rec = led["index-pattern/wazuh-alerts-*"]["attributes"]["sourceFilters"]
+        self.assertEqual((rec["before"], rec["before_absent"], rec["written_absent"]), (self.APP, False, True))
+        self.assertIn("sourceFilters", self.h.TOOL_ATTRS["index-pattern"])
+
+    def test_your_own_filters_stay(self):
+        mine = '[{"value":"@timestamp"},{"value":"data.secret"}]'
+        out, led = self.run_import([self.pattern(mine), self.SEARCH])
+        at = self.dash.objs[("index-pattern", "wazuh-alerts-*")]["attributes"]
+        self.assertEqual(json.loads(at["sourceFilters"]), [{"value": "data.secret"}])
+        self.assertEqual(led["index-pattern/wazuh-alerts-*"]["attributes"]["sourceFilters"]["before"], mine)
+
+    def test_a_pattern_without_that_filter_is_not_touched(self):
+        mine = '[{"value":"data.secret"}]'
+        out, led = self.run_import([self.pattern(mine), self.SEARCH])
+        self.assertEqual(self.dash.objs[("index-pattern", "wazuh-alerts-*")]["attributes"]["sourceFilters"], mine)
+        self.assertNotIn("sourceFilters", led["index-pattern/wazuh-alerts-*"]["attributes"])
+        self.assertNotIn("no longer hidden", out)
+
+    def test_a_pattern_the_tool_makes_has_none(self):
+        out, led = self.run_import([self.SEARCH])
+        at = self.dash.objs[("index-pattern", "wazuh-alerts-*")]["attributes"]
+        self.assertEqual((at["title"], at["timeFieldName"]), ("wazuh-findings-v5*-legacy-4x", "@timestamp"))
+        self.assertNotIn("sourceFilters", at)
 
 
 class TheKeptDashboardsAreNamedNotCounted(_Lab):
