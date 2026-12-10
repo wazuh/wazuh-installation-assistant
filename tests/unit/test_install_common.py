@@ -401,6 +401,63 @@ class TestInstallCommonCreateInstallFiles:
         assert "LOG:-e Unable to create /tmp/wazuh-install-files" in result.stdout
         assert "CERTS_CREATED" not in result.stdout
 
+    @pytest.mark.parametrize("debug", ["", VERBOSE_DEBUG])
+    def test_fail_when_tar_fails(self, debug):
+        result = run_bash_function(
+            BASE_SOURCES,
+            "installCommon_createInstallFiles",
+            {
+                "common_logger": 'echo "LOG:$*"',
+                "mkdir": "true",
+                "installCommon_createCertificates": "true",
+                "installCommon_createPasswords": "true",
+                "cp": "true",
+                "chown": "true",
+                "tar": 'echo "tar: No space left on device" >&2; return 2',
+                "rm": 'echo "RM:$*"',
+                "common_caGetDir": 'echo "/fixture/ca"',
+            },
+            {
+                "debug": debug,
+                "config_file": "/fixture/config.yml",
+                "tar_file": "/tmp/wazuh-install-files.tar",
+                "tar_file_name": "wazuh-install-files.tar",
+            },
+        )
+        assert_failure(result)
+        assert "RM:-rf /tmp/wazuh-install-files" in result.stdout
+        assert "RM:-f /tmp/wazuh-install-files.tar" in result.stdout
+        assert "LOG:-e Unable to create wazuh-install-files.tar." in result.stdout
+        assert "Created wazuh-install-files.tar." not in result.stdout
+
+    @pytest.mark.parametrize("debug", ["", VERBOSE_DEBUG])
+    def test_success_when_tar_succeeds(self, debug):
+        result = run_bash_function(
+            BASE_SOURCES,
+            "installCommon_createInstallFiles",
+            {
+                "common_logger": 'echo "LOG:$*"',
+                "mkdir": "true",
+                "installCommon_createCertificates": "true",
+                "installCommon_createPasswords": "true",
+                "cp": "true",
+                "chown": "true",
+                "tar": "return 0",
+                "rm": 'echo "RM:$*"',
+                "common_caGetDir": 'echo "/fixture/ca"',
+            },
+            {
+                "debug": debug,
+                "config_file": "/fixture/config.yml",
+                "tar_file": "/tmp/wazuh-install-files.tar",
+                "tar_file_name": "wazuh-install-files.tar",
+            },
+        )
+        assert_success(result)
+        assert "RM:-rf /tmp/wazuh-install-files" in result.stdout
+        assert "RM:-f /tmp/wazuh-install-files.tar" not in result.stdout
+        assert "LOG:Created wazuh-install-files.tar." in result.stdout
+
 
 class TestInstallCommonDownloadArtifactURLs:
     """Tests for installCommon_downloadArtifactURLs.
