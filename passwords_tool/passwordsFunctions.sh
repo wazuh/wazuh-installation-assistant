@@ -452,6 +452,7 @@ function passwords_readPassword() {
     local password_confirmation
 
     if [ -t 0 ]; then
+        echo "The password must have between 12 and 64 characters, only these characters: A-Z a-z 0-9 . , _ + : @ % ^ = ~ -, and at least one upper case letter, one lower case letter, one digit and one symbol." >&2
         IFS= read -r -s -p "New password for user ${nuser}: " password
         echo >&2
         IFS= read -r -s -p "Repeat the new password: " password_confirmation

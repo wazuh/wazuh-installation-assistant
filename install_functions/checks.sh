@@ -25,7 +25,7 @@ function checks_arguments() {
 
     if [ -n "${development}" ]; then
         if [ -z "${AIO}" ] && [ -z "${dashboard}" ] && [ -z "${indexer}" ] && [ -z "${wazuh}" ] && [ -z "${start_indexer_cluster}" ] && [ -z "${download}" ]; then
-            common_logger -e "The -d|--development option must be used with -a, -wm, -s, -wi, -wd or -dw."
+            common_logger -e "The -d|--development option must be used with -a, -wm, -s, -wi, -wd or -dw. -g|--generate-config-files downloads no packages: run it without -d."
             exit 1
         fi
     fi
@@ -39,7 +39,7 @@ function checks_arguments() {
 
     if [ -n "${offline_install}" ]; then
         if [ -z "${AIO}" ] && [ -z "${dashboard}" ] && [ -z "${indexer}" ] && [ -z "${wazuh}" ] && [ -z "${start_indexer_cluster}" ]; then
-            common_logger -e "The -of|--offline-installation option must be used with -a, -wm, -s, -wi, or -wd."
+            common_logger -e "The -of|--offline-installation option must be used with -a, -wm, -s, -wi or -wd. -g|--generate-config-files downloads no packages: run it without -of."
             exit 1
         fi
     fi
@@ -185,7 +185,7 @@ function checks_arguments() {
     # -------------- Cluster start ----------------------------------
 
     if [[ -n "${start_indexer_cluster}" && ( -n "${AIO}" || -n "${indexer}" || -n "${dashboard}" || -n "${wazuh}" || -n "${overwrite}" || -n "${configurations}" || -n "${uninstall}") ]]; then
-        common_logger -e "The argument -s|--start-cluster can't be used with -a|--all-in-one, -g|--generate-config-files,-o|--overwrite , -u|--uninstall, -wi|--wazuh-indexer, -wd|--wazuh-dashboard, -s|--start-cluster, -wm|--wazuh-manager."
+        common_logger -e "The argument -s|--start-cluster can't be used with -a|--all-in-one, -g|--generate-config-files, -o|--overwrite, -u|--uninstall, -wi|--wazuh-indexer, -wd|--wazuh-dashboard or -wm|--wazuh-manager."
         exit 1
     fi
 
@@ -407,7 +407,13 @@ function checks_tarFiles() {
     members=$(tar -tf "${tar_file}" 2>/dev/null)
     for file in "$@"; do
         if ! grep -q -x -F "wazuh-install-files/${file}" <<< "${members}"; then
-            common_logger -e "There is no ${file} in ${tar_file}. Create the file again with -g|--generate-config-files."
+            case "${file}" in
+                config.yml|credentials.env|root-ca.pem|admin.pem|admin-key.pem)
+                    common_logger -e "There is no ${file} in ${tar_file}. Create the file again with -g|--generate-config-files." ;;
+                *)
+                    # A missing node file is most often a mistyped node name: -g again would make new certificates.
+                    common_logger -e "There is no ${file} in ${tar_file}. Check that the node name is written as in the config.yml used with -g|--generate-config-files. Run -g again only for a new deployment: it creates a new cluster key and new certificates." ;;
+            esac
             exit 1
         fi
     done
@@ -508,7 +514,7 @@ function check_versions() {
 function checks_localArtifactURLs_exists() {
     common_logger -d "Checking if ${artifact_urls_file_name} exists locally."
     if [ ! -f "${base_path}/${artifact_urls_file_name}" ]; then
-        common_logger -e "Cannot find ${artifact_urls_file_name} in ${base_path}."
+        common_logger -e "Cannot find ${artifact_urls_file_name} in ${base_path}. With -d local, the installation assistant reads the package download URLs from this file: place the ${artifact_urls_file_name} file of this pre-release next to the script, or run without -d local to download it."
         exit 1
     fi
 }
