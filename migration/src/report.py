@@ -1156,12 +1156,12 @@ def ruleset_notes_todo(home, cmd, infile, flow, not_loaded=()):
     sh, pos = n.get("shadowed") or {}, [p for p in n.get("possible") or [] if str(p) not in set(not_loaded)]
     if sh or pos:
         said = "; ".join("the events of rule %s also give a finding of rule %s" % (r, " and ".join(o)) for r, o in sorted(sh.items()))
-        if pos:
-            said += ("; " if said else "") + "rule%s %s can do the same" % ("" if len(pos) == 1 else "s", ", ".join(sorted(pos)))
-        out.append("Some events give a finding of two of your rules where Wazuh 4.x gave one alert: %s. Each migrated rule "
+        if pos:     # with none seen in the check, the rules that can do it are the list itself ("can do the same" of nothing)
+            said += ("; rule%s %s can do the same" if said else "rule%s %s") % ("" if len(pos) == 1 else "s", ", ".join(sorted(pos)))
+        out.append("Some events %s a finding of two of your rules where Wazuh 4.x gave one alert: %s. Each migrated rule "
                    "leaves out the events of its child rules and of the rules Wazuh 4.x tried before it, but not when the "
                    "other rule is a Wazuh 5.0.0 rule or its conditions cannot be left out. What to do: read \"Rules that "
-                   "can give a finding together\" in %s." % (said, rep))
+                   "can give a finding together\" in %s." % ("give" if sh else "can give", said, rep))
     lv = n.get("alert_levels") or {}
     if lv:
         levels = ", ".join(["the master %s" % lv.get("master")] + ["%s %s" % (k, v) for k, v in sorted((lv.get("nodes") or {}).items())])

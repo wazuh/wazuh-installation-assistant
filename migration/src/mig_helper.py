@@ -1261,6 +1261,11 @@ PLAIN_ROWS = (   # (count key of review_summary, row name, what it means) in the
 )
 
 
+# the note the ruleset tool writes on a rule it built from its stock equivalence table: what the Wazuh 5.0.0 version of the
+# stock rule, group or decoder matches differently from the Wazuh 4.x one
+STOCK_DIFFERENCE = re.compile(r"^Stock (rule|group|decoder) (\S+): (.+)$", re.S)
+
+
 def ruleset_notes(rwork):
     """What the person's rules do differently on Wazuh 5.0.0, from the ruleset tool's own files (never changed here):
     "shadowed": {4.x rule: [other rules of theirs whose finding the same old events also gave]} (verification.json,
@@ -1269,8 +1274,10 @@ def ruleset_notes(rwork):
     "not_stored": {decoder: [fields]} (report.json, RM-F-NOT-STORED: the decoder extracts the field, rules can check it,
     but its value is not kept in the event; a field answered in the decisions file is left out), with "proposed":
     {field: the Wazuh 5.0.0 field the decisions file proposes for it}; "alert_levels" (alert-levels.json beside the
-    build) when the Wazuh 4.x managers of a cluster alerted from different levels."""
-    out = {"shadowed": {}, "possible": [], "not_stored": {}, "proposed": {}, "checked": False,
+    build) when the Wazuh 4.x managers of a cluster alerted from different levels; "differs": {4.x rule: [what the
+    Wazuh 5.0.0 version of the stock rule it builds on matches differently]} (report.json, the notes the ruleset tool
+    writes for a rule it built from its stock equivalence table)."""
+    out = {"shadowed": {}, "possible": [], "not_stored": {}, "proposed": {}, "checked": False, "differs": {},
            "raised": raised_or_narrowed(rwork)}
     try:
         lv = json.load(open(os.path.join(rwork, "alert-levels.json")))
@@ -1295,6 +1302,13 @@ def ruleset_notes(rwork):
         answered, proposed = set(), {}
     for it in _report_items(rwork):
         ref = str(it.get("ref", "")).split(":", 1)[-1]
+        if it.get("kind") == "rule" and it.get("state") == "AUTO":
+            for n in it.get("notes") or []:
+                m = STOCK_DIFFERENCE.match(n) if isinstance(n, str) else None
+                if m and ref:
+                    w = "on the Wazuh 4.x %s %s: %s" % (m.group(1), m.group(2), m.group(3))
+                    if w not in out["differs"].setdefault(ref, []):
+                        out["differs"][ref].append(w)
         for c in it.get("codes") or []:
             # only a rule the build wrote (AUTO) can give a finding: one left out, answered out or set up by hand cannot
             if c.get("code") == "RM-R-SHADOWING" and it.get("kind") == "rule" and it.get("state") == "AUTO" \
@@ -1328,6 +1342,17 @@ def notes_words(notes, flow):
         out += ["What to do: count and search these events by the rule ID (rule.id) of the rule Wazuh 4.x alerted with; if "
                 "you do not want the other rule's findings for them, someone who knows Wazuh 5.0.0 rules can add to that rule "
                 "the conditions that leave these events out.", ""]
+    dif = notes.get("differs") or {}
+    if dif:
+        rules = sorted(dif, key=lambda r: (len(r), r))
+        out += ["## Rules on a Wazuh 4.x rule that Wazuh 5.0.0 matches differently", "",
+                "These rules of yours build on a Wazuh 4.x rule that Wazuh 5.0.0 also has, so they were migrated. The Wazuh "
+                "5.0.0 rule does not match exactly the same lines, so some of their findings can differ from the alerts "
+                "Wazuh 4.x gave:", ""]
+        out += ["- Rule %s, %s" % (r, "; ".join(dif[r])) for r in rules[:20]]
+        if len(rules) > 20:
+            out += ["- And %d more: see the full report named below." % (len(rules) - 20)]
+        out += ["", "What to do: nothing, unless those lines matter to you; then compare the rule's findings with your old alerts.", ""]
     lv = notes.get("alert_levels") or {}
     if lv:
         out += ["## Your managers alerted from different levels", "",
@@ -1387,51 +1412,85 @@ def _cond_words(c):
 
 
 def raised_or_narrowed(rwork):
-    """IDR review (RC 3): the rules of the person built on a Wazuh 4.x stock rule that raised its level or narrowed its
-    match, from what the ruleset tool read (work/inventory.json: the rule's level, its own conditions and fields, the rules
-    it builds on; work/stock-index.json: the stock rule's level). {rule id: plain words}. Only what the tool knows is said:
-    with no stock level known, a rule is "narrowed" only (never "raised"); a rule that only describes again, or lowers the
-    level (a narrowed rule at a lower level too), is not one of them."""
+    """IDR review (RC 3): the rules of the person built on Wazuh 4.x stock rules (<if_sid>, <if_matched_sid>) or a stock
+    group (<if_group>, <if_matched_group>: the stock rules in that group) that raised their level or narrowed their match,
+    from what the ruleset tool read (work/inventory.json: the rule's level, its own conditions and fields, the rules or
+    groups it builds on; work/stock-index.json: the stock rules' levels and groups). {rule id: plain words}. Only what the
+    tool knows is said: with no stock level known, a rule is "narrowed" only (never "raised"); a rule that only describes
+    again, or lowers the level (a narrowed rule below every level it builds on too), is not one of them. A group's rules
+    can have many levels: raised is above all of them, lowered below all of them. Whether Wazuh 5.0.0 has a rule of its
+    own for these events is not known here, so the words never say it gives them a finding. (<if_level> rules are never
+    left out: the ruleset tool writes steps for them.)"""
     try:
         inv = json.load(open(os.path.join(rwork, "work", "inventory.json")))
     except (OSError, ValueError):
         return {}
     try:
-        stock = {str(r.get("id")): r for r in (json.load(open(os.path.join(rwork, "work", "stock-index.json"))).get("rules") or [])
-                 if isinstance(r, dict)}
+        srules = [r for r in (json.load(open(os.path.join(rwork, "work", "stock-index.json"))).get("rules") or [])
+                  if isinstance(r, dict)]
     except (OSError, ValueError, AttributeError):
-        stock = {}
+        srules = []
+    stock = {str(r.get("id")): r for r in srules}
+
+    def level(r):
+        return int(r["level"]) if str(r.get("level", "")).isdigit() else None
+
     out = {}
     for r in inv.get("rules") or [] if isinstance(inv, dict) else []:
         if not isinstance(r, dict):
             continue
         rid, par = str(r.get("id") or ""), (r.get("parents") or {}) if isinstance(r.get("parents"), dict) else {}
         on = [str(p) for k in ("if_sid", "if_matched_sid") for p in (par.get(k) or []) if str(p) in stock]
-        if not rid or not on:
+        groups = []
+        for k in ("if_group", "if_matched_group"):
+            v = par.get(k) or []
+            for g in re.split(r"[\s,|]+", " ".join(v) if isinstance(v, list) else str(v)):
+                members = [x for x in srules if g and g in (x.get("groups") or [])]
+                if members and g not in [x[0] for x in groups]:
+                    groups.append((g, members))
+        if not rid or not (on or groups):
             continue
         try:
             lv = int(r.get("level"))
         except (TypeError, ValueError):
             continue
-        plv = [int(stock[p]["level"]) for p in on if str(stock[p].get("level", "")).isdigit()]
+        plv = [level(stock[p]) for p in on]
+        glv = [level(x) for _, m in groups for x in m]
         conds = [w for w in (_cond_words(c) for c in (r.get("conditions") or []) + (r.get("fields") or [])) if w]
         if r.get("lists"):
             conds.append("a CDB list")
-        top = max(plv) if len(plv) == len(on) and plv else None
+        known = [x for x in plv + glv if x is not None]
+        top = max(known) if known and None not in plv + glv else None
+        # the lowest level it builds on: a stock rule's own, or a group's lowest level that gives an alert (above 0)
+        lows = [x for x in plv if x is not None] + ([min(x for x in glv if x)] if any(glv) else [])
+        low = max(lows) if lows and None not in plv else None
         raised = top is not None and lv > top
-        narrowed = bool(conds) and (top is None or lv >= top)
+        narrowed = bool(conds) and (low is None or lv >= low)
         if not (raised or narrowed):
             continue
-        base = "the 4.x rule%s %s" % ("s" if len(on) > 1 else "", " and ".join(on))
+        parts = []
+        if on:
+            parts.append("the 4.x rule%s %s" % ("s" if len(on) > 1 else "", " and ".join(on)))
+        for g, m in groups:
+            ls = sorted({level(x) for x in m if level(x)}) or sorted({level(x) for x in m if level(x) is not None})   # those that alert
+            if len(m) <= 3:
+                what = "rule%s %s" % ("s" if len(m) > 1 else "", ", ".join(str(x.get("id")) for x in m))
+                what += (", level %d" % ls[0]) if len(ls) == 1 else (", levels %d to %d" % (ls[0], ls[-1]) if ls else "")
+            else:
+                what = "%d rules, %s" % (len(m), ("level %d" % ls[0]) if len(ls) == 1 else ("levels %d to %d" % (ls[0], ls[-1])) if ls else "levels not known")
+            parts.append("the 4.x group %s (%s)" % (g, what))
+        base = " and ".join(parts)
         cw = " and ".join(conds[:4]) + (" and %d more condition(s)" % (len(conds) - 4) if len(conds) > 4 else "")
-        if raised:
+        if raised and not groups:
             w = "rule %s raised %s to level %d (%s %s)%s" % (rid, base, lv, "it has" if len(on) == 1 else "they have",
                                                              "level %d" % top if len(set(plv)) == 1 else "levels up to %d" % top,
                                                              " for %s" % cw if conds else "")
+        elif raised:
+            w = "rule %s raised %s to level %d%s" % (rid, base, lv, " for %s" % cw if conds else "")
         else:
             w = "rule %s narrowed %s to %s, at level %d" % (rid, base, cw, lv)
-        w += (": on Wazuh 5.0.0 these events get only what Wazuh 5.0.0's own rules give, at their own level%s"
-              % (", with no condition on %s" % cw if conds else ""))
+        w += (": on Wazuh 5.0.0 that alert is lost, and these events get a finding only from one of Wazuh 5.0.0's own rules, "
+              "if one matches them, at that rule's level%s" % (", with no condition on %s" % cw if conds else ""))
         out[rid] = w
     return out
 
@@ -1490,7 +1549,7 @@ def _decision_rows(rwork, flow, n):
     lost = raised_or_narrowed(rwork)
     gone = [r for r in named if r in left and r.split(" ", 1)[-1] in lost]
     if gone:
-        rows.append((LOST_ROW, len(gone), "Each builds on a Wazuh 4.x rule that Wazuh 5.0.0 does not have, and asked more of "
+        rows.append((LOST_ROW, len(gone), "Each builds on a Wazuh 4.x rule or group that Wazuh 5.0.0 does not have, and asked more of "
                      "it: %s. Set them up again on Wazuh 5.0.0 if you need them." % "; ".join(
                          lost[r.split(" ", 1)[-1]] for r in gone[:20]) + (" And %d more: see %s." % (len(gone) - 20, flow or "the decisions file")
                                                                            if len(gone) > 20 else "")))
@@ -1498,7 +1557,7 @@ def _decision_rows(rwork, flow, n):
     for label, lo in (("Left out by the tool (recommended)", [r for r in named if r in left and r in by_tool and r not in gone]),
                       ("Left out, as you chose", [r for r in named if r in left and r not in by_tool and r not in gone])):
         if lo:
-            rows.append((label, len(lo), "Each builds on a Wazuh 4.x rule that Wazuh 5.0.0 does not have: %s. "
+            rows.append((label, len(lo), "Each builds on a Wazuh 4.x rule or group that Wazuh 5.0.0 does not have: %s. "
                          "Set them up again on Wazuh 5.0.0 if you need them." % "; ".join("%s (on the 4.x %s)" % (r, left[r]) for r in lo[:20])))
     an = [r for r in named if r in answered and r not in left]
     if an:
@@ -1509,7 +1568,8 @@ def _decision_rows(rwork, flow, n):
     return rows
 
 
-LOST_ROW = "Left out: Wazuh 5.0.0 gives these events at its own level"
+# its title says only what is sure: whether Wazuh 5.0.0 has a rule of its own for these events is not known here
+LOST_ROW = "Left out: their level or condition is lost"
 
 
 # E20-aio-same: the Migrated row at the activation question said the import "switches them on" while the person could
@@ -1657,8 +1717,9 @@ def person_report(rwork, flow=None, activation=None):
 def publish_recipes(rwork, reports):
     """E20-aio-same: the written steps for the rules to set up by hand, copied beside the plain report
     (import/reports/recipes): the review question named the build's folder, the report the applied one. The monitors the
-    recipes name (monitors/<rule>.json) go beside them, in recipes/monitors, as the ruleset tool wrote them. Its path,
-    or None when there are none."""
+    recipes name (monitors/<rule>.json) come with them: the ruleset tool writes them in out/recipes/monitors (1.1.0 and
+    later); one built with an older ruleset tool, for testing, has them in out/monitors, copied to the same place. Its
+    path, or None when there are none."""
     src = os.path.join(rwork, "out", "recipes")
     if not os.path.isdir(src):
         return None

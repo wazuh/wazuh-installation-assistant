@@ -48,10 +48,11 @@ The reports hold what left the screen:
     never said as "as you chose".
   - `ruleset-report.md`: what happened to your rules, in plain words. It names the rules converted, the rules to set up
     by hand and those left out: "Left out by the tool (recommended)" when the tool took its recommended answer, "as you
-    chose" only when you answered. A rule left out that raised the level of the Wazuh 4.x rule it builds on, or asked
-    more of it (a user, an address, a field), has its own row, "Left out: Wazuh 5.0.0 gives these events at its own
-    level", which says what changes. Set those up again if you need them; the To do later list names them too. The
-    questions and their "Details:" point to it.
+    chose" only when you answered. A rule left out that raised the level of the Wazuh 4.x rule or group it builds on
+    (`<if_sid>`, `<if_group>`), or asked more of it (a user, an address, a field), has its own row, "Left out: their
+    level or condition is lost", which says what changes: its alert is lost, and those events get a finding only from
+    one of Wazuh 5.0.0's own rules, if one matches them, at that rule's level. Set those up again if you need them; the
+    To do later list names them too. The questions and their "Details:" point to it.
   - `ruleset-report-full.md`: the ruleset tool's own report, for someone who knows Wazuh 5.0.0.
   - `recipes/`: the written steps for the rules to set up by hand. It is the one folder the questions and the report
     name.

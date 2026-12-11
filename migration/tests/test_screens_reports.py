@@ -1591,7 +1591,7 @@ class TheGuideSaysWhatTheImportDoesNow(unittest.TestCase):
         t = guide("before-you-start")
         self.assertIn("The released file says `the pinned version`. A file that says `NOT the pinned version` was built with "
                       "another ruleset tool, for testing: do not use it for your migration", t)
-        self.assertIn("tools/ruleset-migration 1.0.2 at commit 94d96498e6d2b78532bbb6a4acb60961a6b64fd5 (tag rmig-v1.0.2, the "
+        self.assertIn("tools/ruleset-migration 1.2.0 at commit ccfb4de1f5b0dd3113c2118805c4d6fc8750ffeb (tag rmig-v1.2.0, the "
                       "pinned version): embedded", t)
         self.assertNotIn("fetched at main", t)
         self.assertNotIn("so each file carries the current one", t)
@@ -2972,7 +2972,7 @@ class TheBuildDoesNotClaimToRunTheTests(unittest.TestCase):
         self.assertIn("the build workflow runs no tests", r["checked"])
         self.assertIn("5_check_migration_tool.yaml", r["checked"])
         self.assertIn(r["checked"].rsplit("(", 1)[1].rstrip(")"), r)        # the tests line it names is there
-        self.assertIn("586 run, OK", r["tests_1_0_2"])
+        self.assertIn("617 run, OK", r["tests_1_2_0"])
         texts = [json.dumps(r)] + [open(os.path.join(_DOCS, "dev", "migration", p)).read() for p in ("build.md", "run-tests.md")]
         for t in texts:
             self.assertNotRegex(" ".join(t.split()), r"(?i)build workflow runs (the|this|its|the same) [^.]*tests|tests before (each|every) build|"
@@ -3127,9 +3127,12 @@ class TheGuideAnswersTheExperienceTeam(unittest.TestCase):
     def test_the_ruleset_report_rows(self):
         t = re.sub(r"\s+", " ", guide("troubleshooting"))
         self.assertIn("It names the rules converted, the rules to set up by hand and those left out", t)
-        self.assertIn("A rule left out that raised the level of the Wazuh 4.x rule it builds on, or asked more of it (a user, an "
-                      "address, a field), has its own row, \"Left out: Wazuh 5.0.0 gives these events at its own level\", which "
-                      "says what changes. Set those up again if you need them; the To do later list names them too.", t)
+        self.assertIn("A rule left out that raised the level of the Wazuh 4.x rule or group it builds on (`<if_sid>`, "
+                      "`<if_group>`), or asked more of it (a user, an address, a field), has its own row, \"Left out: their "
+                      "level or condition is lost\", which says what changes: its alert is lost, and those events get a "
+                      "finding only from one of Wazuh 5.0.0's own rules, if one matches them, at that rule's level. Set those "
+                      "up again if you need them; the To do later list names them too.", t)
+        self.assertNotIn("gives these events at its own level", t)      # a finding is not sure: 5.0.0 may have no rule for them
 
     def test_the_export_screen_is_the_terminal_one(self):
         g = guide("export")

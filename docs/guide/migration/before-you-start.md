@@ -190,7 +190,7 @@ carries, for example:
 
 ```
 wazuh-migrate.sh b8c216b32bfbba37 (tool fingerprint)
-ruleset tool wazuh/intelligence-data tools/ruleset-migration 1.0.2 at commit 94d96498e6d2b78532bbb6a4acb60961a6b64fd5 (tag rmig-v1.0.2, the pinned version): embedded
+ruleset tool wazuh/intelligence-data tools/ruleset-migration 1.2.0 at commit ccfb4de1f5b0dd3113c2118805c4d6fc8750ffeb (tag rmig-v1.2.0, the pinned version): embedded
 identity tool embedded: wazuh/wazuh tools/migration/wazuh-migrate-identity.py at f3da36e4fda342bab5949897fe1b7ef2eec1c58b (sha256 dff28a0fa5f58bf2)
 ```
 

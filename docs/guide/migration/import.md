@@ -269,6 +269,14 @@ Count and search these events by the rule ID (`rule.id`) of the rule Wazuh 4.x a
 other rule's findings for them, someone who knows Wazuh 5.0.0 rules can add to that rule the conditions that leave
 these events out.
 
+### Rules on a Wazuh 4.x rule that Wazuh 5.0.0 matches differently
+
+Your rules that build on the Wazuh 4.x sshd rules 5710, 5715, 5716 and 5760, or on the sudo rules 5401 and 5402, are
+migrated on the Wazuh 5.0.0 rule that stands for that rule, with no question. That rule does not match exactly the same
+lines as on Wazuh 4.x, so some findings of your rule can differ from the alerts it gave. The ruleset report names each
+of these rules and what changes, in "Rules on a Wazuh 4.x rule that Wazuh 5.0.0 matches differently". A rule that
+builds on another Wazuh 4.x rule that Wazuh 5.0.0 does not have is left out, and the report says why.
+
 ### Rules below the Wazuh 4.x alert level
 
 On Wazuh 4.x, a rule whose level is below the manager's `<log_alert_level>` (in `<alerts>` of `ossec.conf`, 3 in the
