@@ -1896,8 +1896,10 @@ class TheGuideNamesWhatIsNotQuiteCarried(unittest.TestCase):
 
     def test_fts_decoders(self):
         t = self.section()
-        self.assertIn("a decoder of yours that declares first-time-seen fields (`<fts>`), and the rules under it", t)
-        self.assertIn("\"To do later\" points to the written steps to set them up by hand", t)
+        self.assertIn("a rule of yours that uses first-time-seen fields (`<if_fts>`)", t)
+        self.assertIn("\"To do later\" points to the written steps to set it up by hand", t)
+        self.assertIn("the decoder that declares the fields, `<fts>`, and the other rules under it are migrated", t)
+        self.assertNotIn("and the rules under it:", t)
 
     def test_the_words_match_the_tool(self):
         """The guide quotes the tool: the alerts' log line, the archives' words, the index pattern and time field the
