@@ -131,7 +131,7 @@ function dashboard_initialize() {
     if [ -z "${AIO}" ]; then
         password_source="${tar_file_name}"
         credentials_file="wazuh-install-files/credentials.env of ${tar_file_name}"
-        password_command="sudo tar -xOf ${tar_file_name} wazuh-install-files/credentials.env | grep '^WAZUH_INDEXER_ADMIN_PASSWORD=' | cut -d= -f2-"
+        password_command="sudo tar -xOf ${tar_file} wazuh-install-files/credentials.env | grep '^WAZUH_INDEXER_ADMIN_PASSWORD=' | cut -d= -f2-"
     fi
 
     # The password goes to an interactive terminal only, never to the log or redirected output.
@@ -153,6 +153,7 @@ function dashboard_initialize() {
     fi
     common_logger "        ${password_command}"
     common_logger "The passwords of the other users are in ${credentials_file}."
+    common_logger "Change the admin password with wazuh-passwords-tool.sh in /usr/share/wazuh-indexer/tools/ on a Wazuh indexer node, and create a named user for daily work. See Password management in the Wazuh documentation."
 
     # Agents enroll only with a token, created on the manager master node.
     local token_node="this server"
