@@ -98,23 +98,23 @@ INFO: Installation finished.
 
 Disable the scheduled synchronization of the Wazuh indexer content, which needs Internet access. Offline, it runs every hour, tries to reach Wazuh CTI for about 30 minutes and logs `WARN` and `ERROR` lines in `/var/log/wazuh-indexer/wazuh-cluster.log`. Instead, you update the content on demand, as described in [Offline content updates](https://github.com/wazuh/wazuh-indexer-plugins/blob/v5.0.0/docs/ref/modules/content-manager/offline-update.md).
 
-1. Add these settings to `/etc/wazuh-indexer/opensearch.yml`. The second one is optional: it stops the daily update check, which also needs Internet access.
+The settings are dynamic, so you apply them with one request, with no restart. Enter the `WAZUH_INDEXER_ADMIN_PASSWORD` value of `/etc/wazuh-indexer/export/credentials.env` when `curl` asks for the password. The `plugins.content_manager.telemetry.enabled` line is optional: it stops the daily update check, which also needs Internet access. To keep that check, remove the line.
 
-    ```yaml
-    plugins.content_manager.catalog.update_on_schedule: false
-    # Optional: stops the daily update check.
-    plugins.content_manager.telemetry.enabled: false
-    ```
+```bash
+sudo curl --cacert /etc/wazuh-indexer/export/ca.pem -u admin -X PUT "https://127.0.0.1:9200/_cluster/settings" -H 'Content-Type: application/json' -d '
+{
+  "persistent": {
+    "plugins.content_manager.telemetry.enabled": false,
+    "plugins.content_manager.catalog.update_on_schedule": false
+  }
+}'
+```
 
-    Do not set `plugins.content_manager.catalog.update_on_start` to `false`: the content update at start is what loads the snapshots shipped in the package. Without it, the Wazuh indexer ends with no rules, decoders or CVE documents, and logs no error.
+The output starts with `{"acknowledged":true`.
 
-2. Restart the Wazuh indexer.
+Do not set `plugins.content_manager.catalog.update_on_start` to `false` in `/etc/wazuh-indexer/opensearch.yml`: the content update at start is what loads the snapshots shipped in the package. Without it, the Wazuh indexer ends with no rules, decoders or CVE documents, and logs no error.
 
-    ```bash
-    systemctl restart wazuh-indexer
-    ```
-
-After the restart, the content update at start still tries to reach Wazuh CTI for about 30 minutes and logs `WARN` and `ERROR` lines. They are expected, and they do not affect the content loaded from the snapshots. It ends with `Immediate retry also failed; waiting for the next scheduled run.`, and no scheduled synchronization follows. For more information, see [Offline installations](https://github.com/wazuh/wazuh-indexer-plugins/blob/v5.0.0/docs/ref/modules/content-manager/configuration.md#offline-installations) in the Content Manager documentation.
+The content update that ran when the Wazuh indexer started is not stopped by these settings. It still tries to reach Wazuh CTI for about 30 minutes after the start and logs `WARN` and `ERROR` lines. They are expected, and they do not affect the content loaded from the snapshots. It ends with `Immediate retry also failed; waiting for the next scheduled run.`, and no scheduled synchronization follows. For more information, see [Offline installations](https://github.com/wazuh/wazuh-indexer-plugins/blob/v5.0.0/docs/ref/modules/content-manager/configuration.md#offline-installations) and [Disabling automatic updates](https://github.com/wazuh/wazuh-indexer-plugins/blob/v5.0.0/docs/ref/modules/content-manager/configuration.md#disabling-automatic-updates) in the Content Manager documentation.
 
 ### Accessing the Wazuh Dashboard
 
@@ -232,33 +232,23 @@ The following dependencies must be installed on the Wazuh indexer nodes, besides
 
 Disable the scheduled synchronization of the Wazuh indexer content, which needs Internet access. Offline, it runs every hour, tries to reach Wazuh CTI for about 30 minutes and logs `WARN` and `ERROR` lines in `/var/log/wazuh-indexer/wazuh-cluster.log`. Instead, you update the content on demand, as described in [Offline content updates](https://github.com/wazuh/wazuh-indexer-plugins/blob/v5.0.0/docs/ref/modules/content-manager/offline-update.md).
 
-1. On every Wazuh indexer node, add these settings to `/etc/wazuh-indexer/opensearch.yml`. The second one is optional: it stops the daily update check, which also needs Internet access.
+The settings are dynamic, so you apply them with one request on any Wazuh indexer node, with no restart. The cluster stores them and applies them to every Wazuh indexer node at once. Replace `<WAZUH_INDEXER_IP_ADDRESS>` with the IP address or DNS name of that node in `config.yml`. Enter the `WAZUH_INDEXER_ADMIN_PASSWORD` value of `/etc/wazuh-indexer/export/credentials.env` when `curl` asks for the password. The `plugins.content_manager.telemetry.enabled` line is optional: it stops the daily update check, which also needs Internet access. To keep that check, remove the line.
 
-    ```yaml
-    plugins.content_manager.catalog.update_on_schedule: false
-    # Optional: stops the daily update check.
-    plugins.content_manager.telemetry.enabled: false
-    ```
+```bash
+sudo curl --cacert /etc/wazuh-indexer/export/ca.pem -u admin -X PUT "https://<WAZUH_INDEXER_IP_ADDRESS>:9200/_cluster/settings" -H 'Content-Type: application/json' -d '
+{
+  "persistent": {
+    "plugins.content_manager.telemetry.enabled": false,
+    "plugins.content_manager.catalog.update_on_schedule": false
+  }
+}'
+```
 
-    Do not set `plugins.content_manager.catalog.update_on_start` to `false`: the content update at start is what loads the snapshots shipped in the package. Without it, the Wazuh indexer ends with no rules, decoders or CVE documents, and logs no error.
+The output starts with `{"acknowledged":true`.
 
-2. Find the elected cluster manager. Its name is in the `node` column. Replace `<WAZUH_INDEXER_IP_ADDRESS>` with the IP address or DNS name of a Wazuh indexer node in `config.yml`, and enter the `WAZUH_INDEXER_ADMIN_PASSWORD` value of `/etc/wazuh-indexer/export/credentials.env` when `curl` asks for the password.
+Do not set `plugins.content_manager.catalog.update_on_start` to `false` in `/etc/wazuh-indexer/opensearch.yml`: the content update at start is what loads the snapshots shipped in the package. Without it, the Wazuh indexer ends with no rules, decoders or CVE documents, and logs no error.
 
-    ```bash
-    sudo curl --cacert /etc/wazuh-indexer/export/ca.pem -u admin https://<WAZUH_INDEXER_IP_ADDRESS>:9200/_cat/cluster_manager?v
-    ```
-
-3. Restart the Wazuh indexer nodes one at a time, the elected cluster manager last. The content update at start runs on the elected cluster manager, so restarting it last runs it only once more. Wait until the cluster is `green` before you restart the next one.
-
-    ```bash
-    systemctl restart wazuh-indexer
-    ```
-
-    ```bash
-    sudo curl --cacert /etc/wazuh-indexer/export/ca.pem -u admin https://<WAZUH_INDEXER_IP_ADDRESS>:9200/_cluster/health?pretty
-    ```
-
-After the restart, the content update at start still tries to reach Wazuh CTI for about 30 minutes and logs `WARN` and `ERROR` lines. They are expected, and they do not affect the content loaded from the snapshots. It ends with `Immediate retry also failed; waiting for the next scheduled run.`, and no scheduled synchronization follows. For more information, see [Offline installations](https://github.com/wazuh/wazuh-indexer-plugins/blob/v5.0.0/docs/ref/modules/content-manager/configuration.md#offline-installations) in the Content Manager documentation.
+The content update that ran when the Wazuh indexer started is not stopped by these settings. It still tries to reach Wazuh CTI for about 30 minutes after the start and logs `WARN` and `ERROR` lines. They are expected, and they do not affect the content loaded from the snapshots. It ends with `Immediate retry also failed; waiting for the next scheduled run.`, and no scheduled synchronization follows. For more information, see [Offline installations](https://github.com/wazuh/wazuh-indexer-plugins/blob/v5.0.0/docs/ref/modules/content-manager/configuration.md#offline-installations) and [Disabling automatic updates](https://github.com/wazuh/wazuh-indexer-plugins/blob/v5.0.0/docs/ref/modules/content-manager/configuration.md#disabling-automatic-updates) in the Content Manager documentation.
 
 ### Installing the Wazuh manager
 
