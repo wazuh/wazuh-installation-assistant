@@ -153,7 +153,7 @@ function dashboard_initialize() {
     fi
     common_logger "        ${password_command}"
     common_logger "The passwords of the other users are in ${credentials_file}."
-    common_logger "Change the admin password with wazuh-passwords-tool.sh in /usr/share/wazuh-indexer/tools/ on a Wazuh indexer node, and create a named user for daily work. See Password management in the Wazuh documentation."
+    common_logger "Change the admin password with wazuh-passwords-tool.sh in /usr/share/wazuh-indexer/tools/ on a Wazuh indexer node (see Password management), and create a named user for daily work (see Wazuh RBAC - How to create and map internal users in the Wazuh documentation)."
 
     # Agents enroll only with a token, created on the manager master node.
     local token_node="this server"
