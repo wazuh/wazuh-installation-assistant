@@ -73,6 +73,23 @@ function installCommon_aptInstall() {
 
 }
 
+# Prints in plain words why a curl download failed, from its exit code and the log.
+function installCommon_downloadErrorCause() {
+    local http_status
+    case "${1}" in
+        22)
+            http_status=$(grep -o 'returned error: [0-9]*' "${logfile}" 2>/dev/null | tail -n 1 | grep -o '[0-9]*$')
+            echo "the server answered with HTTP error ${http_status:-(see the log)}"
+            ;;
+        6|7|28|35|52|55|56)
+            echo "a network error or timeout (curl exit code ${1})"
+            ;;
+        *)
+            echo "curl exit code ${1}"
+            ;;
+    esac
+}
+
 function installCommon_createCertificates() {
 
     common_logger -d "Creating Wazuh certificates."
@@ -238,7 +255,7 @@ function installCommon_createInstallFiles() {
         eval "tar -zcf '${tar_file}' -C '/tmp/' wazuh-install-files/ ${debug}"
         eval "rm -rf '/tmp/wazuh-install-files' ${debug}"
         common_logger "Created ${tar_file_name}. It contains the Wazuh cluster key, the passwords and the certificates necessary for installation. Remove it from every node once the installation finishes."
-        common_logger "Keeping ${config_file}: the copy used for installation is the one inside ${tar_file_name}."
+        common_logger "Keeping ${config_file}: the installation uses the copy inside ${tar_file_name}, so later changes to ${config_file} are not used. To change it before any node is installed, remove ${tar_file_name} and run -g|--generate-config-files again on this host."
         common_logger "The root CA, its private key and the passwords are in $(common_caGetDir). Back them up: they are needed to add nodes or renew certificates."
     else
         common_logger -e "Unable to create /tmp/wazuh-install-files"
@@ -274,12 +291,12 @@ function installCommon_downloadArtifactURLs() {
     eval "common_curl -sSo ${base_path}/${artifact_urls_file_name} ${artifact_url} --max-time 300 --retry 5 --retry-delay 5 --fail ${debug}; curl_exit_code=\${PIPESTATUS[0]}"
 
     if [ "${curl_exit_code}" -ne 0 ]; then
-        common_logger -e "Failed to download artifact URLs from ${artifact_url}. Exit code: ${curl_exit_code}"
+        common_logger -e "Failed to download the artifact URLs file from ${artifact_url}: $(installCommon_downloadErrorCause "${curl_exit_code}"). Check that this host can reach the URL (proxy, firewall) and run the installation assistant again. Details: ${logfile}"
         exit 1
     fi
 
     if [ ! -f "${artifact_urls_file_name}" ]; then
-        common_logger -e "Failed to download artifact URLs from ${artifact_url}."
+        common_logger -e "Failed to download the artifact URLs file from ${artifact_url}. Run the installation assistant again. Details: ${logfile}"
         exit 1
     fi
 
@@ -352,7 +369,8 @@ function installCommon_downloadComponent() {
 
     # Check if download was successful
     if [ "${curl_exit_code}" -ne 0 ]; then
-        common_logger -e "Failed to download ${component} from ${component_url}. Curl exit code: ${curl_exit_code}"
+        # The query string of a pre-signed URL is a credential: never print it.
+        common_logger -e "Failed to download ${component} from ${component_url%%\?*}: $(installCommon_downloadErrorCause "${curl_exit_code}"). Check the network of this host and run the same command again. Details: ${logfile}"
         # Remove incomplete file if it exists
         if [ -f "${component_filepath}" ]; then
             common_logger -d "Removing incomplete download: ${component_filepath}"
@@ -362,7 +380,7 @@ function installCommon_downloadComponent() {
     fi
 
     if [ ! -f "${component_filepath}" ]; then
-        common_logger -e "Failed to download ${component} from ${component_url}."
+        common_logger -e "Failed to download ${component} from ${component_url%%\?*}. Run the same command again. Details: ${logfile}"
         exit 1
     fi
 

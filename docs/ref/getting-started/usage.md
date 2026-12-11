@@ -132,7 +132,7 @@ See the [Installation Assistant Installation](../installation/installation-assis
 
     This command will generate the `wazuh-install-files.tar` file which contains the necessary certificates for offline installation. An all-in-one installation does not need it: the Wazuh packages create the root CA, the certificates and the passwords on the host.
 
-3. Transfer all files (`wazuh-offline.tar.gz`, `wazuh-install-files.tar` for a distributed deployment, and `wazuh-install-5.0.0.sh`) to the offline system where you want to install Wazuh using your preferred method (USB, SCP, etc).
+3. Transfer all files (`wazuh-offline.tar.gz`, `wazuh-install-files.tar` for a distributed deployment, and `wazuh-install-5.0.0.sh`) to the offline system where you want to install Wazuh using your preferred method (USB, SCP, etc). The assistant runs as root, so `wazuh-offline.tar.gz` and `wazuh-install-files.tar` are owned by `root` with mode `0600`: copy them with `sudo`, for example `sudo scp`.
 
 #### Perform the offline installation
 

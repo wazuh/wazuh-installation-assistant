@@ -184,7 +184,7 @@ function main() {
                 ;;
             "-wd"|"--wazuh-dashboard")
                 if [ -z "${2}" ]; then
-                    common_logger -e "Error on arguments. Probably missing <node-name> after -wd|---wazuh-dashboard"
+                    common_logger -e "Arguments contain errors. Probably missing <node-name> after -wd|--wazuh-dashboard."
                     getHelp
                     exit 1
                 fi
@@ -238,7 +238,8 @@ function main() {
         esac
     done
 
-    if [ -z "${download}" ] && [ -z "${showVersion}" ]; then
+    # -dw needs root too: every command writes to the log in /var/log
+    if [ -z "${showVersion}" ]; then
         common_checkRoot
     fi
 
@@ -283,7 +284,7 @@ function main() {
         checks_uninstallComponents && uninstall_found=1
         installCommon_rollBack
         if [ -n "${uninstall_found}" ]; then
-            common_logger "Uninstall finished."
+            common_logger "Uninstall finished. The logs ${logfile} and /var/log/wazuh-passwords-tool.log stay on this host."
         else
             common_logger "Nothing to uninstall."
         fi
