@@ -199,7 +199,7 @@ class RetentionSaidWithARealOption(_Lab):
                               r"--alerts-retention 400d")
         self.assertEqual(sum(len(t["docs"]) for t in self.v5()["history"].values()), 2)
         rc, out = self.import_(f, "--alerts-retention", "400d", FAKE_EXPIRED_MONTH="2026.10")
-        self.assertIn("Old alerts: 5 alert(s), kept 400 days", out)
+        self.assertIn("Old alerts: 5 alert(s) (3 new, 2 already there), kept 400 days", out)     # the 2 of the first run counted once
         self.assertEqual(sum(len(t["docs"]) for t in self.v5()["history"].values()), 5)
         p = os.path.join(SRC, "migrate.sh")
         import subprocess

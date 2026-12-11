@@ -19,7 +19,7 @@ failed. Keep it if you report the problem.
 | 2 | Refused before anything was changed. The line says why: the version, the file, the passphrase, the place. | Fix what the line says, then run the same command again. |
 | 3 | A question is open (without a terminal), you chose to stop at one, or the recommended answer was to stop. The line says what to fix. | Answer the question or fix what the line says, then run the same command again. |
 | 4 | The import stopped part-way. The screen says which parts are loaded and which are not yet. `import --upgrade-agents` exits 4 when it upgraded some agents and others stay on Wazuh 4.x (not connected, or waiting for something you do). | Run the same command again, after fixing what the screen says when it names a cause. What is loaded is not loaded again. For the agent upgrade, do what the "To do later" list says for each agent left, then run it again. |
-| 130 | Stopped with Ctrl-C. The screen says "Stopping" at once, then what is loaded and the command to go on (with the file as you gave it). | Run that command: it goes on, and what is loaded is not loaded again. |
+| 130 | Stopped with Ctrl-C. The screen says "Stopping" at once, then what is loaded and the command to go on (with the file as you gave it). An export says whether Wazuh 4.x is stopped, and how to start it. | Run that command: it goes on, and what is loaded is not loaded again. An export run again makes a new export from the start. |
 
 ## The screen, the reports and the logs
 

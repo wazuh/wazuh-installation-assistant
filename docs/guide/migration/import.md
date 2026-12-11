@@ -57,8 +57,9 @@ A rule that Wazuh 5.0.0 refuses (for example a condition with more than 128 `and
 own, before it is loaded: the rest of your rules are loaded and checked as usual, and the "To do later" list names that
 rule and says why, to set it up by hand.
 
-Your CDB lists are loaded with the rules that use them. `/root/wazuh-migrate/import/reports/ruleset-report-full.md`
-names each list and what it became on Wazuh 5.0.0.
+Your CDB lists are loaded with the rules that use them. `/root/wazuh-migrate/import/reports/ruleset-report.md` names
+each of your lists, and says when one works differently on Wazuh 5.0.0;
+`/root/wazuh-migrate/import/reports/ruleset-report-full.md` has the details.
 
 ## What you see
 
@@ -85,6 +86,20 @@ Details: /root/wazuh-migrate/import/report.md
 When some of your rules are not migrated, the rules line says how many, for example
 `Your rules    done (2, switched on; 3 of your 5 not migrated, see To do later)`. The report says why for each:
 left out (it builds on Wazuh 4.x content that Wazuh 5.0.0 does not have), to set up by hand, or refused by Wazuh 5.0.0.
+
+A rule gives findings on Wazuh 5.0.0 only when a detector runs it. When a rule is loaded but no detector runs it, the
+rules line says so, for example `Your rules    done (3 loaded: 2 switched on, 1 not running: no detector, see To do later)`,
+and the "To do later" list names the rule: it gives no findings until a detector runs it. That item says what to do:
+first `sudo ./wazuh-migrate.sh import --rules-on`, which runs the activation again.
+
+The findings of your migrated rules are in the Wazuh 5.0.0 dashboard, Threat Hunting > Findings. Each one carries the
+tag of its Wazuh 4.x rule: search `wazuh.rule.tags: wazuh4.rule.*` for all of them, or
+`wazuh.rule.tags: wazuh4.rule.100104` for one.
+
+When you import a later export file of the same host over an earlier import, a part says what it added and what was
+already there, for example `Agents        done (3: 1 new, 2 already there)` and
+`Old alerts    done (6: 1 new, 5 already there)`. A part with nothing new says `unchanged`; for your rules, it also
+says whether they are switched on: `Your rules    unchanged (switched on)`.
 
 The "To do later" list on the screen has one short line per item, the most urgent first: pointing and upgrading your
 agents. Each line says where its details are. The things the import did not carry, which ask nothing of you unless you
@@ -322,21 +337,51 @@ sudo ./wazuh-migrate.sh import wazuh-export-wazuh-aio-20261130-102355.tar.gz.gpg
 It asks them one at a time, in plain words. Enter takes the recommended answer. The answers stay in
 `/root/wazuh-migrate/import/decisions.json` for the next runs.
 
+`--ask` acts on the steps not done yet, so give it on the first import of a file. A later run skips the steps an
+earlier one did, and asks nothing for them: when every step is done, it says `Nothing was asked: every step of this
+file was done by an earlier run.` To bring back a rule left out after that, change its answer in the decisions file
+(see below).
+
 A rule of yours that builds on a Wazuh 4.x stock rule (with `<if_sid>`, `<if_group>`, `<if_level>` or `overwrite`, for
 example) is left out by the default run, unless the tool can propose the Wazuh 5.0.0 integration that stands for that
-stock rule; the "To do later" list names it. To migrate it, run the import with `--ask` and choose "stop here" at its
-question: someone who knows Wazuh 5.0.0 then names that integration in the decisions file (the screen says where and
-how), and runs the same command again.
+stock rule; the "To do later" list names it. To migrate it, run the first import with `--ask` and choose "stop here"
+at its question: someone who knows Wazuh 5.0.0 then names that integration in the decisions file (the screen says
+where and how), and runs the same command again.
 
 A recommended answer can be "stop here", for example when indexer roles would lose access to your old alerts. Then
 the run stops with one line that says what to fix. To switch the old alerts on anyway, run it with `--ask` and choose
 that answer: "To do later" then names the roles that lost access, and how to give it back.
 
+### Bring back a rule the tool left out
+
+A rule left out stays in the "To do later" list as "Rule N was not migrated" until a run migrates it. To bring it back
+after the import:
+
+1. Open `/root/wazuh-migrate/import/decisions.json` and find, under `"ruleset"` > `"stock"`, the entry whose `"used_by"`
+   names the rule, for example `"rule:5503"` for a rule on the Wazuh 4.x rule 5503.
+2. Set `"leave_out"` to `false`, `"decided_by"` to `"user"`, and give the Wazuh 5.0.0 integration and the selection
+   that stand for that stock rule (someone who knows Wazuh 5.0.0 names them), for example:
+
+   ```
+   "rule:5503": {"decided_by": "user", "leave_out": false, "integration": "system-auth",
+                 "selection": {"event.action": "authentication-failure"}, "used_by": ["rule:100120"]}
+   ```
+
+3. Run the same import with `--only ruleset`:
+
+   ```
+   sudo ./wazuh-migrate.sh import wazuh-export-wazuh-aio-20261130-102355.tar.gz.gpg --only ruleset
+   ```
+
+   The changed answer makes the run convert, load and switch on your rules again, with that rule. When the file and
+   your answers are as at the last import, the run converts nothing and says so:
+   `Your rules were not converted again: the file and your answers are as at the last import.`
+
 ## Stop and go on
 
 Ctrl-C at a question changes nothing. Once parts are loaded, what is loaded stays. One line says which parts are
-loaded (rules that are loaded and checked but not switched on are said as such) and gives the command to go on. Run
-that command: what is loaded is not loaded again.
+loaded (rules that are loaded and checked but not switched on are said as such; a part found unchanged is said
+"already there, unchanged") and gives the command to go on. Run that command: what is loaded is not loaded again.
 
 ## Log in to the dashboard
 

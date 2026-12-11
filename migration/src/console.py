@@ -297,7 +297,7 @@ def failed_words(state, reason):
     m = re.search(r"upgrade result error (\d+)", reason or "")
     if m and m.group(1) == "2":
         return ("its installer stopped and it stays on Wazuh 4.x: most often the address it uses for the manager is not "
-                "one the Wazuh 5.0.0 certificate carries, or it cannot reach the manager on port 1517; its upgrade log on the "
+                "in the Wazuh 5.0.0 certificate, or it cannot reach the manager on port 1517; its upgrade log on the "
                 "agent says why (/var/ossec/logs/upgrade.log; on Windows, upgrade\\upgrade.log in the agent's folder; on "
                 "macOS, /Library/Ossec/logs/upgrade.log)")      # E18-cluster-rpm R2: not ossec.log
     return "it stays on Wazuh 4.x: %s" % re.sub(r";\s*still on \S+$", "", reason or "no reason given")

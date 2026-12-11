@@ -58,6 +58,7 @@ At a terminal, the screen is short:
 
 ```
 Exporting Wazuh 4.14.11 from wazuh-aio (Wazuh 4.x is stopped before the copy)
+When you give the passphrase, Wazuh 4.x stops: the events your agents produce from then until the import are lost. To stop here: Ctrl-C (nothing is changed).
 The passphrase needs at least 12 characters (a few words work well). You type it twice.
 Passphrase for the export file:
 Type it again:
@@ -65,7 +66,7 @@ Keep this passphrase safe: the file cannot be opened without it.
   Agents        done (3)
   Users         done
   Settings      done
-  Your rules    done (3 files)
+  Your rules    done (3 files of rules, decoders and lists)
   Dashboards    done (2)
   Old alerts    done (5)
   Archives      done (4)

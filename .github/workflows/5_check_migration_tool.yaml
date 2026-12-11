@@ -8,6 +8,7 @@ name: (5.x) PR Check - Migration Tool
 # build (builder.sh -m) is made and checked. Without it those cases are skipped and say so. The identity tool
 # (wazuh/wazuh tools/migration/wazuh-migrate-identity.py, public) is downloaded at the commit migration/src/manifest/
 # builds.json pins and checked against the sha256 it pins, so the cases that need it run.
+# The test files run in four jobs at the same time (about a quarter of the time each); one of them also builds the file.
 
 on:
   pull_request:
@@ -27,9 +28,24 @@ env:
 
 jobs:
   migration_tests:
+    name: migration_tests (${{ matrix.part }})
     # As the other pull request checks: not while the pull request is a draft.
     if: ${{ !github.event.pull_request.draft }}
     runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        # Every test file of migration/tests/run_tests.sh, in exactly one part (test_tool checks it).
+        include:
+          - part: agents
+            modules: test_agents_upgrade
+          - part: import
+            modules: test_import test_settings test_tool
+            build: true
+          - part: clusters-ruleset
+            modules: test_clusters test_ruleset
+          - part: screens-export
+            modules: test_screens_reports test_export test_alerts_archives
     env:
       HAS_RULESET_TOKEN: ${{ secrets.GH_CLONE_TOKEN != '' }}
 
@@ -97,10 +113,10 @@ jobs:
           if [ "${{ env.HAS_RULESET_TOKEN }}" == "true" ]; then
             export MIG_TEST_RMIG_DIR="${{ github.workspace }}/${{ env.RULESET_TOOL_PATH }}"
           fi
-          bash migration/tests/run_tests.sh
+          bash migration/tests/run_tests.sh ${{ matrix.modules }}
 
       - name: Build and check the migration tool file
-        if: ${{ env.HAS_RULESET_TOKEN == 'true' }}
+        if: ${{ env.HAS_RULESET_TOKEN == 'true' && matrix.build }}
         env:
           RMIG_SRC_DIR: ${{ github.workspace }}/${{ env.RULESET_TOOL_PATH }}
           RMIG_REQUIRE_PIN: "1"
@@ -113,7 +129,7 @@ jobs:
         if: always()
         shell: bash
         run: |
-          echo "## 🧪 Migration Tool Unit Tests" >> $GITHUB_STEP_SUMMARY
+          echo "## 🧪 Migration Tool Unit Tests (${{ matrix.part }}: ${{ matrix.modules }})" >> $GITHUB_STEP_SUMMARY
           echo "" >> $GITHUB_STEP_SUMMARY
           OUT=migration/tests/OUTPUT.txt
           if [ -f "$OUT" ]; then
@@ -132,6 +148,6 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: migration-tests-output
+          name: migration-tests-output-${{ matrix.part }}
           path: migration/tests/OUTPUT*.txt
           if-no-files-found: ignore

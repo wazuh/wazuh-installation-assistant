@@ -105,6 +105,24 @@ def rules_count(s):
     return sum(int(x) for x in m.groups() if x) if m else None
 
 
+def ruleset_on_words():
+    """RC 3 test (slot 10): a rerun said "Your rules unchanged" and nothing on whether they are on. What an earlier import
+    left: " (switched on)", " (not switched on)" (import/ruleset.off), with the rules no detector runs; nothing when it
+    had no rule to switch on."""
+    home = env("IMPORT_HOME")
+    if os.path.exists(os.path.join(home, "ruleset.off")):
+        return " (not switched on)"
+    rec = ((jload(os.path.join(home, "imported.json"), {}) or {}).get("ruleset") or {}).get("summary") or ""
+    if not rec or "nothing to switch on" in rec:
+        return ""
+    loaded, nr = not_running(os.path.join(home, "ruleset-no-detector.json"))
+    if nr:
+        if loaded is not None and len(nr) < loaded:
+            return " (switched on, except %d not running: no detector, see To do later)" % len(nr)
+        return " (loaded, not running: no detector, see To do later)"
+    return " (switched on)"
+
+
 def import_status(part):
     n, _ = note_of(part)
     if n is None:
@@ -112,7 +130,7 @@ def import_status(part):
     s = n.get("summary") or ""
     if n.get("carried") is not True:
         if "unchanged since" in s:
-            return "unchanged"
+            return "unchanged%s" % (ruleset_on_words() if part == "ruleset" else "")
         return "not loaded (see To do later)"
     if part == "agents":
         if s.startswith("no agents"):
@@ -120,6 +138,9 @@ def import_status(part):
         k = num(r"^(\d+) agents?\b", s)
         if "nothing written" in s:       # E17 S5: no line claims work that was not done
             return "unchanged (%s)" % big(k) if k is not None else "unchanged"
+        m = re.match(r"^(\d+) agents? with their IDs and keys \((\d+) new, (\d+) already there\)", s)
+        if m:       # after an earlier import: added or already there
+            return "done (%s: %s new, %s already there)" % tuple(big(int(x)) for x in m.groups())
     elif part == "users":
         if "(unchanged, kept as they were)" in s and "mappings (unchanged)" in s:
             return "unchanged"
@@ -134,18 +155,30 @@ def import_status(part):
             return "done (%s)" % nm
         k = rules_count(s)
         on = "not switched on" if "not active" in s else "switched on"
+        if "no detector runs" in s and "not active" not in s:
+            # a rule no detector runs gives no finding: never counted as switched on
+            loaded, nr = not_running(os.path.join(env("IMPORT_HOME"), "ruleset-no-detector.json"))
+            if nr:
+                tail = "; " + nm if nm else ", see To do later"
+                if loaded is not None and len(nr) < loaded:
+                    return "done (%d loaded: %d switched on, %d not running: no detector%s)" % (loaded, loaded - len(nr), len(nr), tail)
+                return "done (%d loaded, not running: no detector%s)" % (len(nr), tail)
         return "done (%s%s)" % ("%d, %s" % (k, on) if k is not None else on, "; " + nm if nm else "")
     elif part == "dashboards":
         k = num(r"^(\d+) (?:dashboard|saved object)", s)
     elif part == "alerts":
         k = num(r"^(\d+) alert", s)
+        m = re.match(r"^(\d+) alert\(s\) \((\d+) new, (\d+) already there\)", s)
+        new = ": %s new, %s already there" % (big(int(m.group(2))), big(int(m.group(3)))) if m else ""
         # B11 (E23-cluster-rpm F9): the export said 102,206 and the import 97,515: the alerts older than the 4.x
         # retention were said only in the report
         old = num(r"not loaded: (\d+) alert\(s\) of [^;]*?, older than the retention", s)
         if k is not None and old:
             # the retention kept: Wazuh 4.x's or the one given (not "your 4.x retention"); none deleted on 4.x: none here
             kept = re.search(r"\bkept (\d+ (?:days|hours|minutes))\b", s)
-            return "done (%s; %s older than the retention%s were not loaded)" % (big(k), big(old), " (%s)" % kept.group(1) if kept else "")
+            return "done (%s%s; %s older than the retention%s were not loaded)" % (big(k), new, big(old), " (%s)" % kept.group(1) if kept else "")
+        if new and k is not None:
+            return "done (%s%s)" % (big(k), new)
     elif part == "archives":
         k = num(r"^(\d+) archived event", s)
     else:
@@ -174,7 +207,8 @@ def export_status(part):
     k = num(k, s) if k else None
     if k is None:
         return "done"
-    return "done (%d file%s)" % (k, "" if k == 1 else "s") if part == "ruleset" else "done (%s)" % big(k)
+    # RC 3 test (slot 10): "done (4 files)" did not say what the files are
+    return "done (%d file%s of rules, decoders and lists)" % (k, "" if k == 1 else "s") if part == "ruleset" else "done (%s)" % big(k)
 
 
 def cmd_point_now(facts_path, rest):
@@ -624,7 +658,7 @@ def named_items(items):
 def own_rule_items(d, home):
     """The rules that have a "To do later" item of their own (rules_left, rules_refused), as the ruleset tool names its
     items ("rule 100203"): a grouped item does not list them again."""
-    own = {r for r in rules_left_by(d)}
+    own = {r for r in rules_left_by(d, home)}
     r = jload(os.path.join(home, "ruleset-set-aside.json")) if home else None
     for v in (r or {}).values() if isinstance(r, dict) else []:
         own |= {"rule %s" % x for x in (v.get("rules") or [] if isinstance(v, dict) else [])}
@@ -716,15 +750,31 @@ def group_files_left(d, home=""):
     return out
 
 
-def rules_left_by(d):
+def built_left(home):
+    """The rules the ruleset tool did not build in the rules the import last loaded (its report.json, state DECISION:
+    a stock question answered "leave out"), as "rule 100203"; None when no load left a readable report."""
+    r = jload(os.path.join(home, "work", "ruleset-migration", "report.json")) if home else None
+    if not isinstance(r, dict) or not isinstance(r.get("items"), list):
+        return None
+    return {"rule " + str(it.get("ref", "")).split(":", 1)[-1] for it in r["items"]
+            if isinstance(it, dict) and it.get("kind") == "rule" and it.get("state") == "DECISION"}
+
+
+def rules_left_by(d, home=""):
     """{"rule 100203": [the Wazuh 4.x stock items it builds on that Wazuh 5.0.0 does not have]}: the custom rules the import
-    left out (rules_left)."""
+    left out (rules_left). RC 3 test (slot 13): an answer changed to bring a rule back took the item away while the rule
+    was still not loaded. What the last load built decides: a rule it did not build stays here whatever the answer says
+    now; one it built is gone (the answers alone count when no load left its report)."""
     rs = d.get("ruleset") if isinstance(d.get("ruleset"), dict) else {}
+    held = built_left(home)
     on = {}
     for k, e in sorted((rs.get("stock") or {}).items()):
-        if isinstance(e, dict) and e.get("leave_out"):
-            for u in e.get("used_by") or ["a rule of yours"]:
-                on.setdefault(u.replace("rule:", "rule "), []).append(k)
+        if not isinstance(e, dict):
+            continue
+        for u in e.get("used_by") or ["a rule of yours"]:
+            r = u.replace("rule:", "rule ")
+            if (r in held) if held is not None else e.get("leave_out"):
+                on.setdefault(r, []).append(k)
     return on
 
 
@@ -733,7 +783,7 @@ def rules_left(d, recipes=(), home=""):
     line per custom rule (the rules that build on the same stock items share it), the stock items named in short. One
     rule with <if_level> builds on some 200 stock rules: one line per stock item buried the rest of the list. A rule the
     ruleset tool wrote steps for (recipes: "rule 100806") is named with them, never "set it up again" alone."""
-    on = rules_left_by(d)
+    on = rules_left_by(d, home)
     recipes = {str(x) for x in recipes or []}
     # IDR review (RC 3): a rule that raised its 4.x rule's level or narrowed its match: its own line, what is lost
     lost = ((jload(os.path.join(home, "ruleset-notes.json"), {}) if home else {}) or {}).get("raised") or {}
@@ -1366,6 +1416,11 @@ def short_todo(pairs, cmd):
         elif g == "ruleset" and l.startswith("Set up by hand on Wazuh 5.0.0 your rule "):
             m = re.match(r"^Set up by hand on Wazuh 5\.0\.0 your rule (\S+)", l)
             t = "Set up rule %s by hand: Wazuh 5.0 refuses it (%s)" % (m.group(1), at)
+        elif g == "ruleset" and re.match(r"^Your rules? [\d, ]+(?: and \d+ more)?(?: \(of [^)]*\))? (?:is|are) loaded, but no detector runs", l):
+            m = re.match(r"^Your (rules?) ([\d, ]+(?: and \d+ more)?)", l)
+            one = m.group(1) == "rule"
+            t = "Your %s %s %s no findings: no detector runs %s (%s)" % (m.group(1), m.group(2).strip(), "gives" if one else "give",
+                                                                       "it" if one else "them", at)
         elif g == "ruleset" and l.startswith("Switch your rules on: "):
             t = "Switch your rules on when ready: %s (%s)" % ("sudo " + l.rsplit("sudo ", 1)[1], at)
         elif g in ("agents.notloaded", "parts.notloaded") and "sudo " in l:
@@ -1505,6 +1560,38 @@ def rules_left_alone(home):
                        x.get("id") or "?", " (%s)" % x["title"] if x.get("title") else "", x.get("integration") or "?",
                        re.sub(r"^Wazuh 5\.0\.0 refused it: ", "Wazuh 5.0.0 said: ", str(x.get("why") or "it is refused")),
                        os.path.join(home, "reports", "ruleset-report.md")))
+    return out
+
+
+def not_running(path):
+    """The rules switched on that no detector runs (mig_helper ruleset-held): (rules loaded or None, [entries])."""
+    d = jload(path) if path else None
+    if not isinstance(d, dict):
+        return None, []
+    return d.get("loaded"), [x for x in d.get("not_running") or [] if isinstance(x, dict)]
+
+
+def rules_no_detector(home, cmd):
+    """The rules loaded and switched on that no detector runs (the ruleset tool skipped their detector, or left them
+    out of it, and still said "ok"): they give no findings. One line per integration: the rules, the ruleset tool's
+    status, the command that tries again and, if that does not help, the detector to create by hand."""
+    _, nr = not_running(os.path.join(home, "ruleset-no-detector.json")) if home else (None, [])
+    by = {}
+    for x in nr:
+        by.setdefault((x.get("integration") or "", x.get("detector") or "", x.get("index") or "", x.get("status") or ""), []).append(str(x.get("id") or "?"))
+    out = []
+    for (integ, det, index, st), ids in sorted(by.items()):
+        one = len(ids) == 1
+        named = "%s %s%s" % ("rule" if one else "rules", ", ".join(ids[:10]), " and %d more" % (len(ids) - 10) if len(ids) > 10 else "")
+        out.append("Your %s%s %s loaded, but no detector runs %s, so %s no findings on Wazuh 5.0.0 (the ruleset tool said: %s). "
+                   "Try again with: sudo %s import --rules-on. If it still says no detector runs %s, create a detector for %s in "
+                   "the Wazuh 5.0.0 dashboard (Security Analytics > Detectors)%s, with %s %s. Details: %s, table \"Detector, Status, "
+                   "Rules, Index\"." % (
+                       named, " (of %s)" % integ if integ else "", "is" if one else "are", "it" if one else "them",
+                       "it gives" if one else "they give", st or "no detector", cmd, "it" if one else "them",
+                       "it" if one else "them", " on the index %s" % index if index else "",
+                       "the rule tagged" if one else "the rules tagged", ", ".join("wazuh4.rule.%s" % i for i in ids[:10]),
+                       os.path.join(home, "reports", "ruleset-report-full.md")))
     return out
 
 
@@ -1750,6 +1837,7 @@ def cmd_import_end(summary_path, *kept):
         todo += rules_left(dec, rv.get("recipe_items"), home)
         todo += rules_refused(home)
         todo += rules_left_alone(home)
+        todo += rules_no_detector(home, cmd)
         own = own_rule_items(dec, home)
         todo += recipe_todo(rv, own, home)
         # a rule that is not on Wazuh 5.0.0 (left out, refused, written steps) gives no finding with another one
@@ -1787,10 +1875,11 @@ def cmd_import_end(summary_path, *kept):
         w = [n for n, c, _ in managers4(bundle) if watched(c)]
         if len(w) > 1:       # B11 (E23-cluster-deb D6): a cluster: the 4.x manager machines by name
             groups.setdefault("settings.agent000", []).append("Wazuh 5.0.0 does not watch its manager machines as 4.x did (agent 000 on %s). To keep watching them, install "
-                        "a Wazuh agent on each." % (", ".join(w[:-1]) + " and " + w[-1]))
+                        "a Wazuh agent on each (migration guide, \"Monitoring the Wazuh manager host\")." % (", ".join(w[:-1]) + " and " + w[-1]))
         else:
             groups.setdefault("settings.agent000", []).append(
-                "Wazuh 5.0.0 does not watch its own machine as 4.x did (agent 000). To keep watching it, install a Wazuh agent on it.")
+                "Wazuh 5.0.0 does not watch its own machine as 4.x did (agent 000). To keep watching it, install a Wazuh agent on it "
+                "(migration guide, \"Monitoring the Wazuh manager host\").")
     if "agents" in loaded and not os.path.exists(os.path.join(bundle, "identity-noagents", "MANIFEST")):
         groups["agents"] = agents_todo(cmd, cluster, env("NODES_FILE"), ip, state, os.path.join(home, "preflight", "fleet-facts.json"),
                                        env("WM_HOST_ADDRS").split(), env("WM_REMOTED_PEM"))
@@ -1830,8 +1919,10 @@ def cmd_import_end(summary_path, *kept):
             took.append(l.strip())
     if decided or took:
         r += ["## What the tool decided for you", "",
-              "The import asks no question it can answer itself: it takes its recommended answer (run it with --ask to "
-              "answer them yourself; the answers are kept in %s)." % env("MIGRATION_DECISIONS"), ""]
+              "The import asks no question it can answer itself: it takes its recommended answer (to answer them "
+              "yourself, run the first import of a file with --ask: a later run asks only for the steps not done yet). The "
+              "answers are kept in %s. To bring back a rule left out, change its answer there, under \"ruleset\" > "
+              "\"stock\", then run: sudo %s import %s --only ruleset." % (env("MIGRATION_DECISIONS"), cmd, env("IN_FILE") or "FILE"), ""]
         r += ["- " + l for l in decided] + ["- " + l for l in took] + [""]
     notes = log_lines(env("RUNLOG"), WARN)
     fin = [l for l in read(os.path.join(state, "finish-notes.txt")).splitlines() if l.strip()]
@@ -1903,8 +1994,9 @@ NAME_LEFT = re.compile(r"^change its manager address to (\S+) and run again with
 
 def todo_agent(i, name, words, cmd):
     """B11 (E23-cluster-rpm F8): an agent's "To do later" line: what to do first, the command alone at the end of the line
-    (a person copying it takes nothing else), no "certificate". An agent on a name gets both ways, each with its command:
-    its manager address changed, or the name added to the certificate (nothing changed on the agent, no restart)."""
+    (a person copying it takes nothing else). An agent on a name, or one whose installer stopped, gets both ways, each with
+    its command: its manager address changed, or the address added to the certificate (nothing changed on the agent, no
+    restart; the guide names the procedure)."""
     who = "%s%s" % (i, " (%s)" % name if name else "")
     up = "sudo %s import --upgrade-agents" % cmd
     # a command on the line is built from the tool's own values only: this agent's ID, never a word of the text (which
@@ -1916,8 +2008,7 @@ def todo_agent(i, name, words, cmd):
                 "change on the agent, add %s to the Wazuh 5.0.0 certificate "
                 "(migration guide, \"Adding an address to the Wazuh manager certificate\"), then run: %s" % (
                     who, m.group(3), m.group(1), moved, m.group(3), up))
-    w = re.sub(r"is not (?:in the Wazuh 5\.0\.0 certificate|one the Wazuh 5\.0\.0 certificate carries)", "is not one Wazuh 5.0.0 accepts", words)
-    w = re.sub(r"\(([^()]*?) is not in the certificate\)", r"(it uses the name \1)", w)
+    w = re.sub(r"\(([^()]*?) is not in the certificate\)", r"(it uses the name \1)", words)
     w = w.replace("point it at an address in the Wazuh 5.0.0 certificate", "point it at the manager's IP address")
     w = re.sub(r";\s*it stays on 4\.x until then$", "", w)
     # the ";" that ends the tool's own words after the agent's ID stays (the next way follows it); anything else after

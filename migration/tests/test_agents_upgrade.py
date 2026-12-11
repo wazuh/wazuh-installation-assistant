@@ -138,7 +138,7 @@ class Agent000(_ScreensLab):
         f, _ = self.export()
         rc, out = self.lab.import_(f, "--passphrase-file", self.pf, **DEFAULT)
         self.assertEqual(rc, 0, out)
-        self.assertIn("Wazuh 5.0.0 does not watch its own machine as 4.x did (agent 000). To keep watching it, install a Wazuh agent on it.", out)
+        self.assertIn("Wazuh 5.0.0 does not watch its own machine as 4.x did (agent 000). To keep watching it, install a Wazuh agent on it (migration guide, \"Monitoring the Wazuh manager host\").", out)
         rep = open(self.home5("report.md")).read()
         self.assertIn("## Wazuh 4.x watched its own machine (agent 000)", rep)
         # the fixture's own localfile, not in the 4.x package's: listed, its command line not written (it can hold a
@@ -601,13 +601,25 @@ class TheAgentLinesEndWithTheCommand(unittest.TestCase):
                             "the agent, add mgr2.acme.lab to the Wazuh 5.0.0 certificate (migration guide, \"Adding an address "
                             "to the Wazuh manager certificate\"), then run: sudo ./wazuh-migrate.sh import --upgrade-agents")
         for words in ("not upgraded, still on Wazuh 4.x: it did not check in before the request ran out; run the upgrade again once it is connected",
-                      "not connected, still on 4.x: its upgrade waits for it to connect (run again once it is back)",
-                      "not upgraded, still on Wazuh 4.x: its installer stopped; most often the address it uses for the manager is not in the "
-                      "Wazuh 5.0.0 certificate; its upgrade log on the agent says why (x). Next: fix what that log says (most often: point it "
-                      "at an address in the Wazuh 5.0.0 certificate), then run again with --agents-moved 002"):
+                      "not connected, still on 4.x: its upgrade waits for it to connect (run again once it is back)"):
             t = R.todo_agent("002", "db-01", words, "./wazuh-migrate.sh")
             self.assertRegex(t, r"run: sudo \./wazuh-migrate\.sh import --upgrade-agents( --agents-moved 002)?$")
             self.assertNotIn("certificate", t)
+        # RC 3 test (slot 9): an agent whose installer stopped gets the reason and both ways, as an agent on a name, the
+        # certificate way with the guide's procedure
+        t = R.todo_agent("002", "db-01", "not upgraded, still on Wazuh 4.x: its installer stopped; most often the address it uses "
+                         "for the manager (mgr.acme.lab) is not in the Wazuh 5.0.0 certificate, or it cannot reach the manager on port "
+                         "1517; its upgrade log on the agent says why (x). Next: fix what that log says. For the certificate: change "
+                         "its manager address to 10.0.0.5, then run again with --agents-moved 002; or, with nothing to change on the "
+                         "agent, add mgr.acme.lab to the Wazuh 5.0.0 certificate (migration guide, \"Adding an address to the Wazuh "
+                         "manager certificate\"), then run again", "./wazuh-migrate.sh")
+        self.assertEqual(t, "002 (db-01): not upgraded, still on Wazuh 4.x: its installer stopped; most often the address it uses "
+                            "for the manager (mgr.acme.lab) is not in the Wazuh 5.0.0 certificate, or it cannot reach the manager on "
+                            "port 1517; its upgrade log on the agent says why (x). Next: fix what that log says. For the certificate: "
+                            "change its manager address to 10.0.0.5, then run: sudo ./wazuh-migrate.sh import --upgrade-agents "
+                            "--agents-moved 002; or, with nothing to change on the agent, add mgr.acme.lab to the Wazuh 5.0.0 "
+                            "certificate (migration guide, \"Adding an address to the Wazuh manager certificate\"), then run: sudo "
+                            "./wazuh-migrate.sh import --upgrade-agents")
 
 
 class ReportJsonRefreshed(unittest.TestCase):
@@ -1506,13 +1518,18 @@ class AFailedAgentSaysWhatToDoNext(_Upgrade):
         rc, out = self.upgrade_long(FAKE_UPGRADE_FAIL="002")
         self.assertEqual(rc, 1, out)
         # the long output's To do list, with the whole command
-        self.assertRegex(out, r"  1\. 002 \(db-01\): not upgraded, still on Wazuh 4\.x: its installer stopped; .*Next: fix what that log "
-                              r"says \(most often: point it at the manager's IP address\), then run: sudo \S+ import "
-                              r"--upgrade-agents --agents-moved 002\n")
+        self.assertRegex(out, r"  1\. 002 \(db-01\): not upgraded, still on Wazuh 4\.x: its installer stopped; most often the address "
+                              r"it uses for the manager is not in the Wazuh 5\.0\.0 certificate, or it cannot reach the manager on port "
+                              r"1517; .*Next: fix what that log says\. For the certificate: point it at the manager's IP address, then "
+                              r"run: sudo \S+ import --upgrade-agents --agents-moved 002; or, with nothing to change on the agent, add "
+                              r"the address it uses to the Wazuh 5\.0\.0 certificate \(migration guide, \"Adding an address to the "
+                              r"Wazuh manager certificate\"\), then run: sudo \S+ import --upgrade-agents\n")
         line = [l for l in out.splitlines() if "002 (db-01): not upgraded" in l and "  1. 002" not in l]
         self.assertEqual(len(line), 1, out)
-        self.assertRegex(line[0], r"Next: fix what that log says \(most often: point it at an address in the Wazuh 5\.0\.0 certificate\), "
-                                  r"then run again with --agents-moved 002$")
+        self.assertRegex(line[0], r"Next: fix what that log says\. For the certificate: point it at the manager's IP address, then run "
+                                  r"again with --agents-moved 002; or, with nothing to change on the agent, add the address it uses to "
+                                  r"the Wazuh 5\.0\.0 certificate \(migration guide, \"Adding an address to the Wazuh manager "
+                                  r"certificate\"\), then run again$")
         self.assertIn("/var/ossec/logs/upgrade.log", line[0])
         self.assertIn("on macOS, /Library/Ossec/logs/upgrade.log", line[0])          # RC 3: the Mac's log too
 
@@ -1840,6 +1857,31 @@ class TheListYouGave(_Upgrade):
         self.assertIn("Not started: %s, the list you gave, does not say where the agent upgrade packages are." % p, out)
         self.assertNotIn("the list Wazuh 5.0.0 was installed from", out)
         self.assertIn("most likely in %s/wpk/" % H, out)
+
+    def test_one_package_file(self):
+        """RC 3 test (slot 11): --packages wazuh-agent_5.0.0-rc3_amd64.deb was called "the list you gave"."""
+        p = os.path.join(self.lab.v5root, "root", "wazuh-agent_5.0.0-rc3_amd64.deb")
+        open(p, "w").write("not a list\n")
+        self.connect("001")
+        rc, out = self.upgrade("--packages", p)
+        self.assertEqual(rc, 2, out)
+        self.assertIn("Not started: %s is one package file: --packages takes the web address of the agent upgrade (WPK) "
+                      "packages, or the artifact_urls.yaml list Wazuh 5.0.0 was installed from." % p, out)
+        self.assertIn("   Give their web address: sudo ", out)
+        self.assertNotIn("the list you gave", out)
+        self.assertNotIn("earlier run", out)
+
+    def test_a_package_file_of_an_earlier_run(self):
+        """RC 3 test (slot 11): the next run without --packages used that file again with no word"""
+        p = os.path.join(self.lab.v5root, "root", "wazuh-agent_5.0.0-rc3_amd64.deb")
+        open(p, "w").write("not a list\n")
+        fl = os.path.join(self.lab.home(self.lab.v5root), "import", "fleet")
+        os.makedirs(fl, exist_ok=True)
+        open(os.path.join(fl, "packages-location"), "w").write(p + "\ngiven\nupgrade\n")
+        self.connect("001")
+        rc, out = self.upgrade()
+        self.assertEqual(rc, 2, out)
+        self.assertIn("Not started: %s (given in an earlier run) is one package file: --packages takes" % p, out)
 
     def test_the_list_found_by_itself(self):
         """guard"""
@@ -2176,11 +2218,13 @@ class AnAgentWhoseAddressTheCertificateCarriesIsNotToldToMove(_Upgrade):
     def test_without_the_address_the_words_stay_as_they_were(self):
         self.connect("001", "002")
         rc, out = self.upgrade_long(FAKE_UPGRADE_FAIL="002")
-        self.assertIn("most often: point it at the manager's IP address", out)
+        self.assertIn("For the certificate: point it at the manager's IP address", out)
 
     def test_the_live_line_and_the_guide_name_1517(self):
         w = CON.failed_words("failed", "the agent reported upgrade result error 2: Upgrade failed; still on v4.14.11")
         self.assertIn("or it cannot reach the manager on port 1517", w)
+        # the same reason as the agent's own line and its To do line
+        self.assertIn("most often the address it uses for the manager is not in the Wazuh 5.0.0 certificate, or it cannot reach", w)
         self.assertIn("A load balancer, proxy or firewall in front of the Wazuh manager 5.0.0 nodes must forward `1514`, "
                       "`1515` and `1517` to them", guide("before-you-start"))
         self.assertIn("forwards `1514`, `1515` and `1517`", guide("clusterized"))

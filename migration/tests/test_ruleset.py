@@ -21,7 +21,7 @@ import unittest
 import unittest.mock
 
 from cases import (_Ruleset, RMIG, STOCK_2, _ScreensLab, _Lab, answer_all, CONSOLE, DEFAULT, LAB_REPORT, MH, MH_2, newer_4x, NF_8 as NF, quiet, quiet_2,
-    rmig_server, SHORT, SRC, SYNC_LINE)
+    rmig_server, SHORT, SRC, SYNC_LINE, DOCS)
 
 
 class EveryRulesetFolderIsCarried(_Lab):
@@ -2118,3 +2118,291 @@ class TheMigratedRowNamesItsRules(unittest.TestCase):
         rows = [l for l in open(MH_.person_report(w, flow)).read().splitlines() if l.startswith("| Migrated |")]
         self.assertEqual(len(rows), 1, rows)
         self.assertTrue(rows[0].startswith("| Migrated | 1 | Converted for Wazuh 5.0.0 (rule 100201). "), rows[0])
+
+
+class ARuleNoDetectorRunsIsNotSaidSwitchedOn(_ScreensLab):
+    """RC 3 test (slot 10): rule 100104 gave no finding on Wazuh 5.0.0 while the import said "Your rules done (1, switched
+    on)". The ruleset tool switches the rules on and then makes one Security Analytics detector per integration, the only
+    thing that runs them; it skips a detector (none of its rules reached the custom space) or leaves rules out of one, and
+    still ends "activate: ok", exit 0. A rule no detector runs is never said switched on: the screen line counts it, To do
+    later names it with what to do, both reports say it, and import --rules-on says it."""
+
+    def two_rules(self):
+        p = os.path.join(self.lab.v4root, "var", "ossec", "etc", "rules", "local_rules.xml")
+        open(p, "w").write('<group name="local,"><rule id="100100" level="5"><if_sid>5716</if_sid><description>x</description></rule>'
+                           '<rule id="100101" level="6"><if_sid>5716</if_sid><description>y</description></rule></group>\n')
+
+    def run_import(self, nod):
+        self.two_rules()
+        f, _ = self.export()
+        rc, out = self.lab.import_(f, "--passphrase-file", self.pf, FAKE_RMIG_NO_DETECTOR=nod, FAKE_RMIG_REPRODUCED="2",
+                                   FAKE_RMIG_NO_SAMPLE="0", **SHORT)
+        self.assertEqual(rc, 0, out)
+        return f, out, open(self.home5("report.md")).read(), open(self.home5("reports", "ruleset-report.md")).read()
+
+    def test_no_detector_at_all(self):
+        f, out, rep, rr = self.run_import("1")
+        line = [l for l in out.splitlines() if l.startswith("  Your rules ")]
+        self.assertEqual(line, ["  Your rules    done (2 loaded, not running: no detector, see To do later)"], out)
+        self.assertNotIn("switched on", line[0])
+        todo = rep.split("## To do later", 1)[1].split("\n## ", 1)[0]
+        cmd = os.path.join(SRC, "migrate.sh")
+        self.assertIn("Your rules 100100, 100101 (of wazuh4-local) are loaded, but no detector runs them, so they give no "
+                      "findings on Wazuh 5.0.0 (the ruleset tool said: skipped (no rule in custom)). Try again with: sudo %s "
+                      "import --rules-on. If it still says no detector runs them, create a detector for them in the Wazuh 5.0.0 "
+                      "dashboard (Security Analytics > Detectors) on the index wazuh-events-v5-other, with the rules tagged "
+                      "wazuh4.rule.100100, wazuh4.rule.100101. Details: %s, table \"Detector, Status, Rules, Index\"." % (
+                          cmd, self.home5("reports", "ruleset-report-full.md")), todo)
+        k = re.search(r"(?m)^(\d+)\. Your rules 100100, 100101 \(of", todo).group(1)
+        self.assertRegex(out, r"(?m)^  \d+\. Your rules 100100, 100101 give no findings: no detector runs them \(report\.md, item %s\)$" % k)
+        # what was loaded, and the plain ruleset report: no "active", no "switched on" for them
+        self.assertIn("- Your rules: converted, checked against your old alerts (2 rule(s) gave the same alerts as on 4.x, 0 did "
+                      "not, 0 had no old alert to check with) and loaded, but not running: no detector runs them (rules 100100, "
+                      "100101; see To do later)", rep)
+        self.assertIn("| Loaded, but no detector runs them | 2 | Converted for Wazuh 5.0.0 and loaded, but no detector runs them, "
+                      "so they give no findings: rule 100100, rule 100101. Try again with: sudo %s import --rules-on." % cmd, rr)
+        self.assertNotIn("switched on", rr)
+        # import --rules-on runs the activation again: it says what is still not running
+        rc, on = self.lab.run(self.lab.v5root, "import", "--rules-on", NX_PROMPT="", FAKE_RMIG_NO_DETECTOR="1")
+        self.assertEqual(rc, 0, on)
+        self.assertNotIn("Your rules are switched on.", on)
+        self.assertIn("Your rules are loaded, but no detector runs them (rules 100100, 100101): they give no findings until one does.", on)
+        # and once the detector is there, it says they are on, and the plain report no longer names them
+        rc, on = self.lab.run(self.lab.v5root, "import", "--rules-on", NX_PROMPT="")
+        self.assertEqual(rc, 0, on)
+        self.assertIn("Your rules are switched on.", on)
+        self.assertNotIn("no detector runs", open(self.home5("reports", "ruleset-report.md")).read())
+        self.assertEqual(json.load(open(self.home5("ruleset-no-detector.json")))["not_running"], [])
+
+    def test_one_rule_left_out_of_its_detector(self):
+        f, out, rep, rr = self.run_import("one")
+        self.assertIn("  Your rules    done (2 loaded: 1 switched on, 1 not running: no detector, see To do later)", out.splitlines())
+        self.assertIn("Your rule 100100 (of wazuh4-local) is loaded, but no detector runs it, so it gives no findings on Wazuh "
+                      "5.0.0 (the ruleset tool said: not in the custom space, left out of its detector).", rep)
+        self.assertIn("and active, except 1 of the 2 loaded: not running, no detector runs it (rule 100100; see To do later)", rep)
+        self.assertIn("| Migrated | 1 | Converted for Wazuh 5.0.0, checked against your old alerts and switched on. |", rr)
+        self.assertIn("| Loaded, but no detector runs them | 1 |", rr)
+
+    def test_every_rule_runs(self):
+        """guard: nothing is said when every rule has its detector"""
+        f, out, rep, rr = self.run_import("")
+        self.assertIn("  Your rules    done (2, switched on)", out.splitlines())
+        self.assertNotIn("no detector", out + rep + rr)
+
+
+class TheRulesetReportNamesYourLists(unittest.TestCase):
+    """RC 3 test (slot 9): a migrated CDB list of the person's was named only in the ruleset tool's full report, and a list
+    that works differently on Wazuh 5.0.0 was said nowhere else. The plain report names each list of the person's, with
+    the ruleset tool's words when it is not exact; the package's own lists are left out. Items as the ruleset tool 1.2.0
+    writes them."""
+    ITEMS = [
+        {"codes": [{"code": "RM-L-PREFIX-KEYS", "details": ["1 prefix key(s)"], "state": "AUTO", "text": "The list has network "
+                    "prefix keys (ending in '.'): they become ip_cidr_match lookups (IPv4 only)."}], "fidelity": "approximate",
+         "file": "etc/lists/bad-hosts", "kind": "list", "line": 1, "ref": "list:etc/lists/bad-hosts", "state": "AUTO"},
+        {"codes": [{"code": "RM-X-TRANSLATED", "details": [], "state": "AUTO", "text": "Translated with no difference from 4.x "
+                    "that the tool knows of."}], "fidelity": "exact", "file": "etc/lists/test-bad-ips", "kind": "list", "line": 1,
+         "ref": "list:etc/lists/test-bad-ips", "state": "AUTO"},
+        {"codes": [{"code": "RM-X-TRANSLATED", "details": [], "state": "AUTO", "text": "Translated with no difference."}],
+         "fidelity": "exact", "file": "etc/lists/audit-keys", "kind": "list", "line": 1, "ref": "list:etc/lists/audit-keys", "state": "AUTO"}]
+
+    def report(self, items):
+        mh = helpers.load(os.path.join(SRC, "mig_helper.py"), "b46_mig_helper_lists", extra_path=SRC)
+        d = tempfile.mkdtemp(prefix="b46-lists-")
+        self.addCleanup(shutil.rmtree, d, True)
+        open(os.path.join(d, "report.md"), "w").write(LAB_REPORT.replace("{D}", d))
+        json.dump({"items": items}, open(os.path.join(d, "report.json"), "w"))
+        with mock.patch.object(mh, "ruleset_kinds", lambda w: {"covered": {}}):
+            return open(mh.person_report(d, None, "on")).read()
+
+    def test_each_list_of_yours_is_named(self):
+        t = self.report(self.ITEMS)
+        self.assertIn("Your lists, migrated with the rules that use them: etc/lists/bad-hosts (approximate: The list has network "
+                      "prefix keys (ending in '.'): they become ip_cidr_match lookups (IPv4 only)); etc/lists/test-bad-ips.", t)
+        self.assertNotIn("audit-keys", t)
+
+    def test_no_line_without_a_list_of_yours(self):
+        """guard"""
+        self.assertNotIn("Your lists", self.report(self.ITEMS[2:]))
+
+    def test_the_guide_points_to_the_plain_report(self):
+        g = open(os.path.join(DOCS, "guide", "migration", "import.md")).read()
+        self.assertIn("`/root/wazuh-migrate/import/reports/ruleset-report.md` names\neach of your lists", g)
+
+
+class TheFindingsOfYourRulesAreWhereTheyLand(_Lab):
+    """Since the ruleset tool 1.2.0, rules on the sshd and sudo stock rules are built on the integration system-auth, so
+    their findings land in wazuh-findings-v5-system-activity, not -other (each rule's findings go to the findings index of
+    its integration's category). Every migrated rule carries the tag wazuh4.rule.<its 4.x ID>, and its findings with it;
+    the dashboard shows them in Threat Hunting > Findings. No line points a migrated rule at one index."""
+
+    def test_no_line_names_one_index_for_every_migrated_rule(self):
+        for f in ("migrate.sh", "next_flow.py", "report.py", "mig_helper.py"):
+            self.assertNotIn("wazuh-findings-v5-other", open(os.path.join(SRC, f)).read(), f)
+            self.assertNotIn("detector view does not count", open(os.path.join(SRC, f)).read(), f)
+        self.assertNotIn("wazuh-findings-v5-other", open(os.path.join(DOCS, "guide", "migration", "import.md")).read())
+
+    def test_the_finish_note_says_where_and_how_to_search(self):
+        nf = helpers.load(os.path.join(SRC, "next_flow.py"), "nf_findings", extra_path=SRC)
+        with tempfile.TemporaryDirectory() as t:
+            p = os.path.join(t, "decisions.json")
+            json.dump({"ruleset-hints": {"review": {"migrate": [{"rule": "100110", "integration": "wazuh4-on-system-auth"}]}}}, open(p, "w"))
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                nf.cmd_finish_notes(p)
+        self.assertIn("The findings of your migrated rules are in the Wazuh 5.0.0 dashboard, Threat Hunting > Findings: search "
+                      "wazuh.rule.tags: wazuh4.rule.* for all of them, or wazuh4.rule.ID for one (ID: its Wazuh 4.x rule ID).",
+                      buf.getvalue())
+
+    def test_the_report_says_where_to_look(self):
+        f, _ = self.export()
+        self.import_(f)
+        rep = open(os.path.join(self.lab.home(self.lab.v5root), "import", "report.md")).read()
+        self.assertIn("- Findings of your own rules: Threat Hunting > Findings, search wazuh.rule.tags: wazuh4.rule.* (one rule: "
+                      "wazuh4.rule.ID, its Wazuh 4.x ID).", rep)
+        self.assertNotIn("wazuh-findings-v5-other", rep)
+
+
+class BringBackARuleLeftOut(_Lab):
+    """RC 3 test (slot 13), second part: a rule left out (it builds on a Wazuh 4.x stock rule) could not be brought back.
+    Its answer changed in the decisions file ("ruleset" > "stock") left the ruleset part's digest equal, so `import FILE
+    --only ruleset` skipped convert, load and activate as done, said "done", and the "Rule N was not migrated" item went
+    away while the rule was still missing. A changed stock answer now converts, loads and activates again (the rules
+    already loaded and active are updated in place, the new one added); a run that changes nothing says so, with the
+    way to bring the rule back; the item stays until a load builds the rule."""
+
+    def dec_path(self):
+        return os.path.join(self.lab.home(self.lab.v5root), "import", "decisions.json")
+
+    def report(self):
+        return open(os.path.join(self.lab.home(self.lab.v5root), "import", "report.md")).read()
+
+    def first_import(self):
+        f, _ = self.export()
+        rc, out = self.import_(f, FAKE_RMIG_STOCK_ONE="1", NX_PROMPT="")      # the default run: the tool's recommended answers
+        self.assertIn("Rule 100101 was not migrated", self.report())
+        self.assertTrue(json.load(open(self.dec_path()))["ruleset"]["stock"]["rule:5710"].get("leave_out"))
+        self.assertNotIn("were not converted again", out)          # guard: the first import converts
+        custom = dict(rmig_server(self.lab)["custom"])
+        self.assertEqual(len(custom), 1, custom)
+        return f, custom
+
+    def only_ruleset(self, f):
+        rc, out = self.lab.import_(f, "--passphrase-file", self.pf, "--only", "ruleset", FAKE_RMIG_STOCK_ONE="1", **SHORT)
+        self.assertEqual(rc, 0, out)
+        return out
+
+    def test_the_same_answers_say_so_with_the_way_back(self):
+        f, custom = self.first_import()
+        out = self.only_ruleset(f)
+        self.assertRegex(out, r"Your rules were not converted again: the file and your answers are as at the last import\. To "
+                              r"bring back a rule left out: change its answer in \S+/import/decisions\.json, \"ruleset\" > "
+                              r"\"stock\", then run: sudo \S+ import \S+ --only ruleset")
+        self.assertIn("Rule 100101 was not migrated", self.report())          # the item stays
+        self.assertEqual(rmig_server(self.lab)["custom"], custom)
+
+    def test_a_changed_answer_brings_the_rule_back(self):
+        f, custom = self.first_import()
+        d = json.load(open(self.dec_path()))
+        d["ruleset"]["stock"]["rule:5710"].update(decided_by="user", leave_out=False, integration="system-auth",
+                                                  selection={"event.action": "authentication-failure"})
+        json.dump(d, open(self.dec_path(), "w"), indent=1)
+        out = self.only_ruleset(f)
+        self.assertNotIn("were not converted again", out)
+        self.assertRegex(out, r"(?m)^  Your rules +done \(2, switched on\)$")
+        self.assertNotIn("Rule 100101 was not migrated", self.report())
+        after = rmig_server(self.lab)["custom"]
+        self.assertEqual(len(after), 2, after)
+        for k in custom:                     # the rule already loaded and active: the same copy, updated in place
+            self.assertIn(k, after)
+        # nothing changed since: not converted again, and no line about a rule left out (none is)
+        out = self.only_ruleset(f)
+        self.assertNotIn("were not converted again", out)
+        logs = sorted(glob.glob(os.path.join(self.lab.home(self.lab.v5root), "import", "logs", "run-*.log")))
+        self.assertNotIn("   step  ruleset: convert", open(logs[-1]).read())       # the steps done stay done
+        self.assertEqual(rmig_server(self.lab)["custom"], after)
+
+    def test_unit_the_item_stays_until_a_load_builds_the_rule(self):
+        home = os.path.join(self.lab.tmp, "home-e")
+        fakehost.write(os.path.join(home, "work", "ruleset-migration", "report.json"), json.dumps(
+            {"items": [{"kind": "rule", "ref": "rule:100101", "state": "DECISION"}, {"kind": "rule", "ref": "rule:100100", "state": "AUTO"}]}))
+        changed = {"ruleset": {"stock": {"rule:5710": {"used_by": ["rule:100101"], "decided_by": "user", "leave_out": False,
+                                                       "integration": "system-auth", "selection": {"a": "b"}}}}}
+        self.assertTrue(any(l.startswith("Rule 100101 was not migrated") for l in cases.REPORT.rules_left(changed, (), home)))
+        fakehost.write(os.path.join(home, "work", "ruleset-migration", "report.json"), json.dumps(
+            {"items": [{"kind": "rule", "ref": "rule:100101", "state": "AUTO"}]}))
+        self.assertEqual(cases.REPORT.rules_left(changed, (), home), [])
+
+
+class AHandStockAnswerOnTheRealRulesetTool(unittest.TestCase):
+    """The same, with the real ruleset tool 1.2.0 and the 4.14.10 stock ruleset: rule 100120 on the PAM rule 5503 (not in
+    the tool's stock table) is left at DECISION; the answer written by hand, with our own keys (decided_by, leave_out),
+    changes the ruleset part's digest, and rmig plan + build take it and build the rule; the "not migrated" item follows
+    what was built."""
+    RULES = """<group name="local,">
+  <rule id="100120" level="10">
+    <if_sid>5503</if_sid>
+    <user>root</user>
+    <description>PAM: login failure for root</description>
+  </rule>
+  <rule id="100121" level="3">
+    <if_sid>5715</if_sid>
+    <description>sshd: a login we track</description>
+  </rule>
+</group>
+"""
+
+    @unittest.skipUnless(RMIG and STOCK_2, "needs MIG_TEST_RMIG_DIR and MIG_TEST_STOCK_RULESET")
+    def setUp(self):
+        self.t = tempfile.mkdtemp(prefix="b46-hand-")
+        self.addCleanup(shutil.rmtree, self.t, True)
+        self.src, self.w = os.path.join(self.t, "src", "etc"), os.path.join(self.t, "home", "work", "ruleset-migration")
+        fakehost.write(os.path.join(self.src, "ossec.conf"), cases.OSSEC_CONF)
+        fakehost.write(os.path.join(self.src, "rules", "local_rules.xml"), self.RULES)
+        os.makedirs(os.path.join(self.src, "decoders"))
+        os.makedirs(os.path.join(self.src, "lists"))
+        self.rmig("migrate", "--source", self.src, "--stock-dir", STOCK_2, "--workdir", self.w, "--engine-helpers", "5.0", "--findings", "all")
+
+    def rmig(self, *a):
+        r = subprocess.run([sys.executable, "-m", "rmig"] + list(a), cwd=RMIG, capture_output=True, text=True, timeout=300)
+        self.assertIn(r.returncode, (0, 1), r.stdout + r.stderr)       # 1: done, with a question open
+        return r.returncode
+
+    def states(self):
+        return {i["ref"]: i["state"] for i in json.load(open(os.path.join(self.w, "report.json")))["items"] if i.get("kind") == "rule"}
+
+    def digest(self, flow):
+        """migrate.sh's part_digest ruleset, the function alone, on an empty file manifest and these answers"""
+        b = os.path.join(self.t, "bundle")
+        os.makedirs(b, exist_ok=True)
+        open(os.path.join(b, "MANIFEST.sha256"), "w").write("")
+        p = os.path.join(self.t, "flow.json")
+        json.dump(flow, open(p, "w"))
+        text = open(os.path.join(SRC, "migrate.sh")).read()
+        fn = text[text.index("part_digest() {"):]
+        fn = fn[:fn.index("\n}\n") + 3]
+        r = subprocess.run(["bash", "-c", fn + "\npart_digest ruleset\n"], capture_output=True, text=True, timeout=60,
+                           env=dict(os.environ, HERE=SRC, BUNDLE_DIR=b, MIGRATION_DECISIONS=p))
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        return r.stdout.strip()
+
+    def test_the_answer_builds_the_rule_and_the_item_follows(self):
+        self.assertEqual(self.states(), {"rule:100120": "DECISION", "rule:100121": "AUTO"})
+        entry = json.load(open(os.path.join(self.w, "decisions.json")))["stock"]["rule:5503"]
+        self.assertEqual(entry["used_by"], ["rule:100120"])
+        left = {"ruleset": {"stock": {"rule:5503": dict(entry, decided_by="tool-recommended", leave_out=True)}}}
+        home = os.path.join(self.t, "home")
+        self.assertTrue(any(l.startswith("Rule 100120 was not migrated") for l in cases.REPORT.rules_left(left, (), home)))
+        back = {"ruleset": {"stock": {"rule:5503": dict(entry, decided_by="user", leave_out=False, integration="system-auth",
+                                                         selection={"event.action": "authentication-failure"})}}}
+        self.assertNotEqual(self.digest(left), self.digest(back))          # the changed answer reopens the ruleset steps
+        self.assertEqual(self.digest(back), self.digest(json.loads(json.dumps(back))))     # guard: the same answers, the same digest
+        # not built yet: the item stays, whatever the answer says now
+        self.assertTrue(any(l.startswith("Rule 100120 was not migrated") for l in cases.REPORT.rules_left(back, (), home)))
+        d = json.load(open(os.path.join(self.w, "decisions.json")))
+        d["stock"] = back["ruleset"]["stock"]
+        json.dump(d, open(os.path.join(self.w, "decisions.json"), "w"), indent=1)
+        self.rmig("plan", "--workdir", self.w, "--findings", "all")
+        self.rmig("build", "--workdir", self.w, "--source", self.src, "--stock-dir", STOCK_2, "--engine-helpers", "5.0", "--findings", "all")
+        self.assertEqual(self.states(), {"rule:100120": "AUTO", "rule:100121": "AUTO"})
+        self.assertTrue(glob.glob(os.path.join(self.w, "out", "integrations", "*", "rules", "100120.json")))
+        self.assertEqual(cases.REPORT.rules_left(back, (), home), [])

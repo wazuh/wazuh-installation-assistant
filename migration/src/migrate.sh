@@ -64,6 +64,7 @@ HISTORY_PROCS="${HISTORY_PROCS:-$_hp}"           # processes shaping the old ale
 WPK_REPO="${WPK_REPO-}"
 FEED_WAIT_MAX="${FEED_WAIT_MAX:-0}"              # seconds to wait for the vulnerability feed after the upgrade (0: report only)
 PACKAGES_GIVEN="${PACKAGES_GIVEN:-0}"
+ASK_GIVEN="${ASK_GIVEN:-0}"
 FORCE_BUILDS="${FORCE_BUILDS:-0}"                # 1: go on with an identity tool that is not the pinned file
 FLEET_ARGS="${FLEET_ARGS:-}"; AGENTS_MOVED="${AGENTS_MOVED:-}"; AGENTS_MOVED_BARE="${AGENTS_MOVED_BARE:-}"; NODE_ADDRESSES="${NODE_ADDRESSES:-}"
 WORK_DIR="${WORK_DIR:-$WAZUH_MIGRATE_HOME/work}"
@@ -126,7 +127,7 @@ case "$CMD" in
       --packages) WPK_REPO="${2:-}"; PACKAGES_GIVEN=1; shift;; --packages=*) WPK_REPO="${1#*=}"; PACKAGES_GIVEN=1;;
       --alerts-retention) HISTORY_RETENTION="${2:-}"; shift;; --alerts-retention=*) HISTORY_RETENTION="${1#*=}";;
       --archives-retention) ARCHIVES_RETENTION="${2:-}"; shift;; --archives-retention=*) ARCHIVES_RETENTION="${1#*=}";;
-      --no-prompt) NX_PROMPT=0;; --prompt|--ask) NX_PROMPT=1;; --verbose) NX_QUIET=0;; --quiet) NX_QUIET=1;;
+      --no-prompt) NX_PROMPT=0;; --prompt|--ask) NX_PROMPT=1; ASK_GIVEN=1;; --verbose) NX_QUIET=0;; --quiet) NX_QUIET=1;;
       -h|--help) usage; exit 0;;
       -*) echo "unknown option $1 (see $ME --help)" >&2; exit 2;;
       *) if [ "$CMD" = import ] && [ -z "$IN_FILE" ]; then IN_FILE="$1"; else echo "unexpected argument $1 (see $ME --help)" >&2; exit 2; fi;;
@@ -161,7 +162,7 @@ if [ -z "$NX_QUIET" ]; then if [ -t 1 ]; then NX_QUIET=1; else NX_QUIET=0; fi; f
 export WAZUH_MIGRATE_HOME WM_ROOT V4_INSTALL_FILES_TAR IDENTITY_TOOL RMIG_DIR RMIG_FINDINGS RMIG_ENGINE_LIMITS RMIG_DECISIONS \
        RMIG_ENGINE_HELPERS RMIG_SAMPLES HISTORY_RETENTION ARCHIVES_RETENTION ACCEPT_ROLE_LOSS IDENTITY_LIMIT_MODE HISTORY_PROCS \
        WPK_REPO FEED_WAIT_MAX FORCE_BUILDS FLEET_ARGS AGENTS_MOVED AGENTS_MOVED_BARE NODE_ADDRESSES WORK_DIR MIGRATION_DECISIONS ONLY OUT_FILE IN_FILE PASSFILE UPGRADE RULES_ON NX_PROMPT NX_QUIET \
-       DASHBOARD4_URL DASHBOARD5_URL MIG_SSH IDXETC PACKAGES_GIVEN
+       DASHBOARD4_URL DASHBOARD5_URL MIG_SSH IDXETC PACKAGES_GIVEN ASK_GIVEN
 
 # ------------------------------------------------------------------------------------------------ the steps
 ts()   { date -u +%Y-%m-%dT%H:%M:%SZ; }
@@ -233,7 +234,7 @@ unexpected_stop() { # unexpected_stop <exit> <line> <function> <command>
     *) trap - ERR
        [ -z "${RUNLOG:-}" ] || printf '[%s] RUN STOPPED: %s: the command "%s"\n' "$(ts)" "$w" "$(cut -c1-300 <<<"$4")" >> "$RUNLOG" 2>/dev/null || true
        say "Stopped: the tool met an error it did not expect ($w).${RUNLOG:+ Its log: $RUNLOG}"
-       say "   Run the same command again: what is done is not done again. If it stops at the same place, the log names the command that failed.";;
+       say "   $(rerun_words "Run the same command again: what is done is not done again.") If it stops at the same place, the log names the command that failed.";;
   esac; }
 step() { # step <marker> <description> <function>: run once, skip when the marker exists; result file and journal either way.
   # The body runs in a fresh bash process with errexit (a function reached from an if, a "!" or an && list would run
@@ -377,10 +378,14 @@ v4_passwords_asked() {
       if [ "$u" = admin ]; then
         V4_INDEXER_ADMIN_PASSWORD="$pw" python3 "$HELPER" login-check indexer "https://$([ "$CLUSTER" = 1 ] && python3 -I -c 'import sys; sys.path.insert(0, sys.argv[1]); import next_flow as N; print((N.filebeat_hosts(sys.argv[2]) or ["127.0.0.1"])[0])' "$HERE" "$fb" || idxhost):9200" >> "$RUNLOG" 2>&1 || rc=$?
       else V4_API_PASSWORD="$pw" python3 "$HELPER" login-check api >> "$RUNLOG" 2>&1 || rc=$?; fi
-      if [ "$rc" = 1 ]; then say "   Not accepted: type it again."; pw=""; continue; fi
+      # RC 3 test (slot 11): the refusal gave no way to get or reset the password; said once, at the first refusal
+      if [ "$rc" = 1 ]; then
+        if [ "$i" = 1 ]; then say "   Not accepted: type it again. If you do not know it, stop here (Ctrl-C), set a new one with the Wazuh 4.x passwords tool (wazuh-passwords-tool.sh), then run the export again."
+        else say "   Not accepted: type it again."; fi
+        pw=""; continue; fi
       break   # taken, or not checkable from here (the run says so later if it is wrong)
     done
-    [ -n "$pw" ] || { say "Not started: the Wazuh 4.x password of $([ "$u" = admin ] && echo "the indexer's admin user" || echo "the Server API user wazuh") was not given, or not accepted three times. Nothing was changed."; exit 2; }
+    [ -n "$pw" ] || { say "Not started: the Wazuh 4.x password of $([ "$u" = admin ] && echo "the indexer's admin user" || echo "the Server API user wazuh") was not given, or not accepted three times. Nothing was changed."; say "   If you do not know it, set a new one with the Wazuh 4.x passwords tool (wazuh-passwords-tool.sh), then run the export again."; exit 2; }
     if [ "$u" = admin ]; then V4_INDEXER_ADMIN_PASSWORD="$pw"; else V4_API_PASSWORD="$pw"; fi
     pw=""
   done
@@ -1482,6 +1487,7 @@ cmd_export() {
   # plant one) is refused below, never written through
   OUT_FILE="$(readlink -m "$(dirname "$OUT_FILE")")/$(basename "$OUT_FILE")"; export OUT_FILE
   trap 'export_cleanup' EXIT
+  trap 'export_interrupted' INT
   detail "Exporting Wazuh 4.x into one encrypted file. Once the checks pass, it stops the Wazuh 4.x manager and Filebeat, so nothing arrives after the copy."
   detail "The whole output of this run is written to $RUNLOG"
   ( ex_check ) >> "$RUNLOG" 2>&1 || { local rc=$?; say_refusal "$RUNLOG"; exit "$rc"; }
@@ -1571,6 +1577,8 @@ cmd_export() {
     python3 "$HERE/export_file.py" check-passphrase-file "$PASSFILE" 2>> "$RUNLOG" || refuse "$(python3 "$HERE/export_file.py" check-passphrase-file "$PASSFILE" 2>&1 | sed 's/^REFUSED: //')"
     detail "   The passphrase is taken from $PASSFILE."
   else
+    # RC 3 test (slot 10): the passphrase is the last point to stop with nothing changed, and the screen did not say so
+    say "When you give the passphrase, Wazuh 4.x stops: the events your agents produce from then until the import are lost. To stop here: Ctrl-C (nothing is changed)."
     # its refusal (three tries, no terminal) is said once, with its own reason, by refuse
     pw=$(python3 "$HERE/export_file.py" ask-passphrase --twice 2> "$LOGS/passphrase.err") || { local rc=$?; [ "$rc" = 130 ] && exit 130
       local why; why=$(sed -n 's/^REFUSED: //p' "$LOGS/passphrase.err" | tail -n1); cat "$LOGS/passphrase.err" >> "$RUNLOG"; rm -f "$LOGS/passphrase.err"
@@ -1591,6 +1599,7 @@ cmd_export() {
       say "The file could not be written: $(dirname "$OUT_FILE") is full. Free some space there, or choose another place (-o FILE), then run the same command again."
     else say "The file could not be written: $(grep -h 'REFUSED' "$RUNLOG" | tail -n1 | sed 's/^.*REFUSED: //')"; fi
     exit "$rc"; fi
+  EXPORT_WRITTEN=1   # a Ctrl-C from here on stops the last lines only
   export_summary > "$STATE/summary.txt"
   local size stopl=""; size=$(du -h "$OUT_FILE" | cut -f1); [ ! -e "$STATE/stopped4" ] || stopl=$(stop_line4 end)
   WM_TOOL_FP="$(tool_fingerprint)" python3 "$HERE/report.py" export-end "$STATE/summary.txt" "$OUT_FILE" "$size" "$stopl" > "$STATE/todo.txt" 2>> "$RUNLOG" || true
@@ -1730,6 +1739,16 @@ if sys.argv[2] == "ruleset":
     ans = sorted((k, e.get("action"), e.get("wcs")) for k, e in fl.items() if isinstance(e, dict) and e.get("action"))
     if ans:
         h.update(json.dumps(ans).encode())
+    # the answers about the 4.x stock content a rule builds on ("ruleset" > "stock": left out, or the Wazuh 5.0.0
+    # integration and selection that stand for it): a rule left out is brought back by changing its answer, then
+    # running the import again (--only ruleset); the ruleset tool takes such an answer over its own table
+    try:
+        st = (json.load(open(os.environ.get("MIGRATION_DECISIONS", ""))).get("ruleset") or {}).get("stock") or {}
+    except (OSError, ValueError, AttributeError):
+        st = {}
+    sa = sorted((k, bool(e.get("leave_out")), e.get("integration"), e.get("selection")) for k, e in st.items() if isinstance(e, dict))
+    if sa:
+        h.update(json.dumps(sa, sort_keys=True, default=str).encode())
     # a cluster's workers that alerted from a lower level than the master change the rules (ruleset_source)
     import mig_helper as M
     b = os.path.dirname(sys.argv[1])
@@ -1817,7 +1836,15 @@ none=["%03d" % x["id"] for x in ags if not x.get("groups")]
 print("%d agent%s with their IDs and keys, %d group%s%s" % (a, "" if a==1 else "s", g, "" if g==1 else "s",
       ("; %s had no group on Wazuh 4.x: Wazuh 5.0.0 puts every agent in a group, so %s in the group default" % (", ".join(none[:10]) + (" and others" if len(none) > 10 else ""), "it is" if len(none)==1 else "they are")) if none else ""))' "$BUNDLE_DIR/identity/manifest.json")
   if grep -q 'manager restart skipped: this run wrote nothing' "$LOGS/identity-stage-run.log" 2>/dev/null && ! grep -q 'inserts: [1-9]' "$LOGS/identity-stage-run.log"; then
-    same_note; s="$s (already registered as in the file: nothing written)"; fi
+    same_note; s="$s (already registered as in the file: nothing written)"
+  elif [ -n "$(imported get agents | cut -f2)" ]; then
+    # RC 3 test (slot 10): after an earlier import, "Agents done (1)" said neither added nor already there. The identity
+    # stage says how many agents it inserts (those Wazuh 5.0.0 does not have yet); the others were registered already
+    # (their groups or files may have changed: the stage counts those per group, not per agent)
+    local ins tot; ins=$(sed -n 's/^.*inserts: \([0-9][0-9]*\) agents to insert.*$/\1/p' "$LOGS/identity-stage-run.log" | tail -n1)
+    tot=${s%% *}
+    if [ -n "$ins" ] && [[ "$tot" =~ ^[0-9]+$ ]] && [ "$ins" -le "$tot" ]; then
+      s=$(sed -E "s/^([0-9]+ agents?) with their IDs and keys/\1 with their IDs and keys ($ins new, $((tot - ins)) already there)/" <<<"$s"); fi; fi
   # agents that enrolled by themselves before the import wrote them (an earlier run): kept with the ID they hold now
   local again; again=$(grep -c 'enrolled again: agent .* is kept as' "$LOGS/identity-stage-run.log" 2>/dev/null || true)
   [ "${again:-0}" = 0 ] || s="$s; $again of them enrolled again by themselves before the import wrote them: kept with the new ID they hold now (their old alerts stay under the 4.x ID; the IDs are in $LOGS/identity-stage-run.log)"
@@ -2553,6 +2580,7 @@ im_ruleset() { # load the rules (not active yet), verify with the 4.x alerts
     [ ! -f "$w/work/mapping-applied.csv" ] || cp -p "$w/work/mapping-applied.csv" "$w.new/work/"
     echo "your rules of an earlier import: kept and updated in place"; fi
   rm -rf "$w"; mv "$w.new" "$w"
+  rm -f "$IMPORT_HOME/ruleset-no-detector.json"   # the rules no detector ran: said again after this load's activation
   # RC3: one rule Wazuh 5.0.0 refuses made the ruleset tool set its whole integration aside (142 of 152 rules out). A rule
   # over Wazuh 5.0.0's limits is left out alone before the apply; one it refuses at the apply is left out alone and the
   # apply runs again; the rest of the integration is loaded and checked as usual
@@ -2601,6 +2629,13 @@ verify_masked() { # verify_masked <workdir>: the ruleset tool's verification cop
 rules_switched() { # B12 (E24-events): when this run switched the person's rules on (the sync wait reads it); not when Wazuh 5.0.0
   # already had them as they are (nothing for the manager to synchronize)
   grep -q 'already match' "$LOGS/rmig-7-activate.log" 2>/dev/null || echo "$1" > "$STATE/ruleset.switched"; }
+rules_held() { # rules_held <workdir>: the rules switched on that no detector runs (they give no findings): listed in
+  # import/ruleset-no-detector.json, which the screen line, the reports and To do later read; the ruleset tool ends "ok" then
+  python3 "$HELPER" ruleset-held "$1" "$IMPORT_HOME/ruleset-no-detector.json" || rm -f "$IMPORT_HOME/ruleset-no-detector.json"; }
+held_words() { # held_words [short]: "active", or what the rules no detector runs make of it (mig_helper held-words);
+  # short: nothing, or what follows "activated" or "switched on"
+  local t; t=$(python3 "$HELPER" held-words "$IMPORT_HOME/ruleset-no-detector.json" ${1:-} 2>/dev/null) || t=""
+  if [ -n "${1:-}" ]; then printf '%s' "$t"; else printf '%s' "${t:-active}"; fi; }
 rmig_activate() { # rmig_activate <workdir> <ca> [--force]: 0 activated; 3 rmig waits for an answer; 1 another stop
   local w=$1 ca=$2 rc=0 orc=0 t0; shift 2; t0=$(date +%s)
   rmig activate --workdir "$w" --ca $ca --yes $(rmig_limits) "$@" > "$LOGS/rmig-7-activate.log" 2>&1 || rc=$?
@@ -2620,9 +2655,9 @@ rmig_activate() { # rmig_activate <workdir> <ca> [--force]: 0 activated; 3 rmig 
     rc=0; rmig activate --workdir "$w" --ca $ca --yes $(rmig_limits) "$@" > "$LOGS/rmig-7-activate.log" 2>&1 || rc=$?
     tail -n 4 "$LOGS/rmig-7-activate.log"
   fi
-  [ "$rc" = 0 ] && { rules_switched "$t0"; return 0; }
+  [ "$rc" = 0 ] && { rules_switched "$t0"; rules_held "$w"; return 0; }
   python3 "$HELPER" rmig-outcome activate "$LOGS/rmig-7-activate.log" || orc=$?
-  [ "$rc" = 1 ] && [ "$orc" = 0 ] && { rules_switched "$t0"; ruleset_reports "$w" on; echo "WARNING: your rules are on, but some of them still need a step by hand: see $IMPORT_HOME/reports/ruleset-report.md"; return 0; }
+  [ "$rc" = 1 ] && [ "$orc" = 0 ] && { rules_switched "$t0"; rules_held "$w"; ruleset_reports "$w" on; echo "WARNING: your rules are on, but some of them still need a step by hand: see $IMPORT_HOME/reports/ruleset-report.md"; return 0; }
   if [ "$orc" != 3 ]; then local rest; rest=$(parts_after ruleset)
     stop_words "Wazuh 5.0.0 refused to switch on your rules: they are loaded, not on (rules an earlier import switched on stay as they were)." \
       "Running the same command again meets the same refusal; its log says why. $([ -n "$rest" ] && echo "To load the rest of the file without them: $ME import $(printf %q "$IN_FILE") --only $rest")"; fi
@@ -2677,14 +2712,14 @@ print("earlier" if a and calendar.timegm(time.strptime(a, "%Y-%m-%dT%H:%M:%SZ"))
     [ "$(python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); e=[x for x in (d.get("ruleset-activate") or []) if isinstance(x, dict) and x.get("id") == "activate"]; print(e[-1].get("decided_by", "") if e else "")' "$MIGRATION_DECISIONS" 2>/dev/null)" != tool-recommended ] || chose="as the tool recommends"
     case "$ans" in
       activate) rmig_activate "$w" "$ca" --force || return $?
-        if [ "$when" = earlier ]; then echo "your rules: activated, $chose on an earlier import"; else echo "your rules: activated, $chose"; fi;;
+        if [ "$when" = earlier ]; then echo "your rules: activated, $chose on an earlier import$(held_words short)"; else echo "your rules: activated, $chose$(held_words short)"; fi;;
       *) rm -rf "$IMPORT_HOME/ruleset-tool"   # an earlier tool kept a copy to switch them on by hand: --rules-on does it
         : > "$IMPORT_HOME/ruleset.off"   # kept until they are switched on: every later import says they are off
         echo "your rules: loaded but not active, $chose (to switch them on later: sudo $ME import --rules-on)"; ruleset_reports "$w" off; loaded ruleset "loaded but not active ($chose); checked against your old alerts: $(plain_verify "$sum")$(aside_words)"; part_digest ruleset > "$IMPORT_HOME/ruleset.digest"; return 0;;
     esac
   fi
   part_digest ruleset > "$IMPORT_HOME/ruleset.digest"; rm -f "$IMPORT_HOME/ruleset.off"
-  loaded ruleset "converted, checked against your old alerts ($(plain_verify "$sum")) and active$(aside_words)"
+  loaded ruleset "converted, checked against your old alerts ($(plain_verify "$sum")) and $(held_words)$(aside_words)"
   ruleset_reports "$w" on
 }
 rules_off_now_on() { # 0 when an earlier import left the rules off and the answer to "switch them on?" is now "activate"
@@ -2705,22 +2740,30 @@ if e:
     e[-1].update(action="activate", decided_by="person", answered=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()))
     N.save(sys.argv[1], d)
 PY
-  python3 -I - "$IMPORT_HOME/imported.json" <<'PY' || true
-import json, os, sys
-p = sys.argv[1]
+  python3 -I - "$IMPORT_HOME/imported.json" "$(held_words)" "$(held_words short)" <<'PY' || true
+import json, os, re, sys
+p, hw, short = sys.argv[1:4]
 try:
     d = json.load(open(p))
 except (OSError, ValueError):
     sys.exit(0)
 e = d.get("ruleset")
-if isinstance(e, dict) and "not active" in (e.get("summary") or ""):
-    e["summary"] = "switched on after the import; before: " + e["summary"].replace("not active", "not active then")
-    json.dump(d, open(p + ".tmp", "w"), indent=1)
-    os.replace(p + ".tmp", p)
+s = (e.get("summary") or "") if isinstance(e, dict) else ""
+# the rules no detector runs, as this activation found them: never "active" for them, never a list an earlier one gave
+held = re.compile(r"\band (?:active(?:, except \d+ of the \S+ loaded: not running, no detector runs (?:it|them) \([^)]*\))?|"
+                  r"loaded, but not running: no detector runs (?:it|them) \([^)]*\))")
+if "not active" in s:
+    e["summary"] = "switched on after the import%s; before: %s" % (short, s.replace("not active", "not active then"))
+elif held.search(s):
+    e["summary"] = held.sub(lambda m: "and " + hw, s, 1)
+else:
+    sys.exit(0)
+json.dump(d, open(p + ".tmp", "w"), indent=1)
+os.replace(p + ".tmp", p)
 PY
   rm -f "$IMPORT_HOME/ruleset.off"
   ruleset_reports "$w" on
-  echo "your rules: switched on"; }
+  echo "your rules: switched on$(held_words short)"; }
 cmd_rules_on() { # import --rules-on: the rules an earlier import loaded but left off, switched on
   [ -z "$IN_FILE" ] || refuse "--rules-on takes no file: it switches on the rules an earlier import loaded"
   if [ ! -s "$(RWORK)/work/state.json" ]; then
@@ -2740,7 +2783,8 @@ cmd_rules_on() { # import --rules-on: the rules an earlier import loaded but lef
   local rc=0; ( rules_on_now ) >> "$RUNLOG" 2>&1 || rc=$?
   rm -f "$IMPORT_HOME/state/run.pid"
   if [ "$rc" = 0 ]; then
-    say "Your rules are switched on. Wazuh 5.0.0 uses them within about 2 minutes."
+    local hw; hw=$(python3 "$HELPER" held-words "$IMPORT_HOME/ruleset-no-detector.json" rules-on 2>/dev/null) || hw=""
+    say "${hw:-Your rules are switched on. Wazuh 5.0.0 uses them within about 2 minutes.}"
     say "Details: $IMPORT_HOME/reports/ruleset-report.md"; exit 0; fi
   say "Your rules were not switched on: Wazuh 5.0.0 refused it. Its answer is in $LOGS/rmig-7-activate.log (and in $RUNLOG)."
   say "Read it, correct what it names, then run the same command again: sudo $ME import --rules-on"
@@ -2917,6 +2961,11 @@ im_alerts_on() { # only after the proof, and only after the roles that would los
     sn=$(sed -E 's/^NOT LOADED ([^:]*): ([0-9]+) alert\(s\): (.*)$/\1 (\2, \3)/' "$STATE/alerts.skipped" | paste -sd ';' | sed 's/;/; /g')
     n=$(( n - ${sk:-0} ))
     x="$x; also not loaded: $sn"; fi
+  # RC 3 test (slot 10): after an earlier import, "Old alerts done (2,655)" said neither added nor already there: the
+  # loader's own counts, when they add up to the alerts said
+  local cr="" ex="" nw=""
+  read -r cr ex < <(sed -n 's/^.*loaded [0-9]* docs (\([0-9]*\) created, \([0-9]*\) already there.*$/\1 \2/p' "$STATE/alerts.apply.out" 2>/dev/null | tail -n1) || true
+  if [ -n "$(imported get alerts | cut -f2)" ] && [ -n "$cr" ] && [ -n "$ex" ] && [ "$((cr + ex))" = "$n" ]; then nw=" ($cr new, $ex already there)"; fi
   local kept="as on Wazuh 4.x" span
   case "$(retention_of "$BUNDLE_DIR/retention-4x.json" "$HISTORY_RETENTION" | tail -n1)" in
     "set explicitly"*) kept="as you set it";; esac
@@ -2929,7 +2978,7 @@ im_alerts_on() { # only after the proof, and only after the roles that would los
   # dashboards part already loaded with that title is never said to be missing
   if MIG_IDX5_PASSWORD="$(idx5pw)" python3 "$HELPER" index-pattern 'wazuh-findings-v5*-legacy-4x' @timestamp wazuh-legacy-4x-alerts \
      || [ -e "$IMPORT_HOME/alerts-pattern-by-dashboards" ]; then echo made > "$STATE/alerts.pattern"; else echo none > "$STATE/alerts.pattern"; fi
-  loaded alerts "$n alert(s), $span$(oldest_words "$STATE/alerts.oldest")$(later_words "$STATE/alerts.later")$(foreign_words "$STATE/alerts.foreign")$x$(soon_words "$STATE/alerts.oldest" --alerts-retention)"
+  loaded alerts "$n alert(s)$nw, $span$(oldest_words "$STATE/alerts.oldest")$(later_words "$STATE/alerts.later")$(foreign_words "$STATE/alerts.foreign")$x$(soon_words "$STATE/alerts.oldest" --alerts-retention)"
 }
 im_archives() { # the 4.x archives, unchanged, in monthly indices wazuh-legacy-4x-archives-YYYY.MM, with the 4.x retention
   idx_ready idx5 || return 1
@@ -3323,7 +3372,10 @@ if any(k == "archives" for k, _ in done + earlier):
 if any(k == "dashboards" for k, _ in done + earlier):
     print("   Your dashboards: Dashboards, under their 4.x names.")
 if any(k == "ruleset" for k, _ in done + earlier):
-    print("   Alerts of your own rules: Discover, index wazuh-findings-v5-other.")
+    # a migrated rule's findings go to the findings index of its integration's category (the "other" one for a
+    # rule on a decoder of yours, "system-activity" for one on the sshd or sudo stock rules); each carries the tag
+    # wazuh4.rule.<its 4.x ID>
+    print("   Findings of your own rules: Threat Hunting > Findings, search wazuh.rule.tags: wazuh4.rule.* (one rule: wazuh4.rule.ID, its Wazuh 4.x ID).")
 PY
 }
 im_find_file() { # the export file to import: the one given; with none given, or a bare name that is not in this folder, the
@@ -3421,11 +3473,11 @@ PY
   PARTS_SEL=$(python3 -I -c 'import json,sys; f=json.load(open(sys.argv[1])); print(" ".join(k for k in sys.argv[2].split() if (f["parts"].get(k) or {}).get("carried")))' "$BUNDLE_DIR/FORMAT.json" "$PARTS_SEL"); export PARTS_SEL
   if part_on ruleset; then inputs_or_ask RMIG_DIR; fi
   AUTO_LOG="$IMPORT_HOME/answers-by-tool.txt"; export AUTO_LOG   # B10 (J-A): the answers the tool took, for the report
-  # rules this file loaded before, whose field answers changed since (a field mapped in the decisions file): converted,
-  # loaded and checked again
+  # rules this file loaded before, whose answers changed since (a field mapped in the decisions file, or the answer for
+  # the 4.x stock content a rule builds on): converted, loaded and checked again
   if part_on ruleset && [ -e "$STATE/ruleset.apply" ] && [ -n "$(imported get ruleset | cut -f1)" ] \
      && [ "$(imported get ruleset | cut -f1)" != "$(part_digest ruleset)" ]; then
-    log "your answers about the rules' fields changed since this file's rules were loaded: they are converted and loaded again" >> "$RUNLOG"
+    log "your answers about the rules (their fields, or the stock content they build on) changed since this file's rules were loaded: they are converted and loaded again" >> "$RUNLOG"
     rm -f "$STATE/plan.ruleset" "$STATE/ruleset.apply" "$STATE/ruleset.activate" "$STATE/ruleset.sync" "$STATE/ruleset.skip"; fi
   trap 'import_interrupted' INT
   im_limits_early
@@ -3466,6 +3518,15 @@ for k in sys.argv[2].split():
         print("  %-13s not in the file" % {"agents": "Agents", "users": "Users", "settings": "Settings", "ruleset": "Your rules",
                                             "dashboards": "Dashboards", "alerts": "Old alerts", "archives": "Archives"}[k])
 PY
+  # RC 3 test (slot 13): --ask on a file every step of which an earlier run did asked nothing, skipped every step and
+  # said "done", with no word that --ask changed nothing
+  if [ "${ASK_GIVEN:-0}" = 1 ] && ! grep -q '^\[[^]]*\]   step  ' "$RUNLOG" 2>/dev/null; then
+    say "Nothing was asked: every step of this file was done by an earlier run."; fi
+  # RC 3 test (slot 13): a rule left out stays out on a rerun with the same answers (the rules are not converted again);
+  # the way to bring it back is its answer in the decisions file, said when this run converted nothing
+  if part_on ruleset && { [ -e "$STATE/ruleset.skip" ] || ! grep -q '^\[[^]]*\]   step  ruleset: convert' "$RUNLOG" 2>/dev/null; } \
+     && [[ "$(not_migrated_words)" == *" left out"* ]]; then
+    say "Your rules were not converted again: the file and your answers are as at the last import. To bring back a rule left out: change its answer in $MIGRATION_DECISIONS, \"ruleset\" > \"stock\", then run: sudo $ME import ${IN_FILE:-FILE} --only ruleset"; fi
   # every part of this file that no run of it loaded is named in the last line (report.py import-end writes it)
   if [ -s "$STATE/end-line.txt" ]; then say "$(head -n1 "$STATE/end-line.txt")"
   elif grep -q '^Your agents are not loaded yet' "$STATE/todo.txt" 2>/dev/null; then say "Import finished, except your agents: they are not loaded yet (see To do later)."
@@ -3721,10 +3782,17 @@ for i, a in sorted(ags.items()):
                   "says, then run: sudo %s import --upgrade-agents" % (", ".join(a["dialed"]), UPGRADE_LOG, sys.argv[4]))
     elif s == "failed" and re.search(r"upgrade result error 2\b", a.get("reason", "")):
         # E19-cluster-rpm R3: the last line says what to do next (the address the certificate carries, when known)
-        bad[i] = ("not upgraded, still on Wazuh 4.x: its installer stopped; most often the address it uses for the manager "
-                  "is not in the Wazuh 5.0.0 certificate; %s. Next: fix what that log says (most often: %s), then run again "
-                  "with --agents-moved %s" % (UPGRADE_LOG, "change its manager address to %s" % a["give"] if a.get("give")
-                                              else "point it at an address in the Wazuh 5.0.0 certificate", i))
+        # RC 3 test (slot 9): the reason and both ways, as for an agent on a name; the agent reached Wazuh 5.0.0 through
+        # that address (it took the upgrade from it), so adding it to the certificate is safe
+        dl = ", ".join(a.get("dialed") or [])
+        bad[i] = ("not upgraded, still on Wazuh 4.x: its installer stopped; most often the address it uses for the manager%s "
+                  "is not in the Wazuh 5.0.0 certificate, or it cannot reach the manager on port 1517; %s. Next: fix what that "
+                  "log says. For the certificate: %s, then run again with --agents-moved %s; or, with nothing to change on the "
+                  "agent, add %s to the Wazuh 5.0.0 certificate "
+                  "(migration guide, \"Adding an address to the Wazuh manager certificate\"), then run again" % (
+                      " (%s)" % dl if dl else "", UPGRADE_LOG,
+                      "change its manager address to %s" % a["give"] if a.get("give") else "point it at the manager's IP address",
+                      i, dl or "the address it uses"))
     elif s == "expired":
         bad[i] = "not upgraded, still on Wazuh 4.x: it did not check in before the request ran out; run the upgrade again once it is connected"
     elif s in ("skipped", "held", "planned") and "never reported to this manager" in a.get("reason", ""):
@@ -3887,8 +3955,14 @@ upgrade_end() { # B10 (J-C): the agents left on Wazuh 4.x and what to do, the by
   detail "The whole output of this run: $RUNLOG"; }
 wpk_stop() { # wpk_stop <list> <rc>: E19-aio-same A1, E19-cluster-deb E1: the list Wazuh 5.0.0 was installed from names no
   # single place for the agent upgrade packages: said in plain words, with where they most likely are when it can tell
-  local f=$1 rc=$2 g m="" w="the list Wazuh 5.0.0 was installed from"; [ -z "$AGENTS_MOVED" ] || m=" --agents-moved $AGENTS_MOVED"
+  local f=$1 rc=$2 g m="" w="the list Wazuh 5.0.0 was installed from" e=""; [ -z "$AGENTS_MOVED" ] || m=" --agents-moved $AGENTS_MOVED"
   [ "${LIST_GIVEN:-0}" != 1 ] || w="the list you gave"     # E21-aio-same 2: a list given with --packages (or as the answer) may be a copy
+  # RC 3 test (slot 11): a value of an earlier run was used again with no word, and one package file was called a list
+  [ "${WPK_EARLIER:-0}" != 1 ] || { e=" (given in an earlier run)"; w="the list you gave in an earlier run"; }
+  case "${f,,}" in *.deb|*.rpm|*.msi|*.pkg|*.wpk|*.tar.gz|*.zip)
+    say "Not started: $f$e is one package file: --packages takes the web address of the agent upgrade (WPK) packages, or the artifact_urls.yaml list Wazuh 5.0.0 was installed from."
+    say "   Give their web address: sudo $ME import --upgrade-agents --packages URL$m (migration guide, \"Migration tool reference\" > \"Options\")."
+    exit 2;; esac
   if [ "$rc" = 1 ]; then say "Not started: $f, $w, does not say where the agent upgrade packages are."
   else say "Not started: $f, $w, names more than one place for the agent upgrade packages."; fi
   if [ "$rc" = 1 ] && g=$(python3 "$HELPER" wpk-guess "$f" 2>> "$RUNLOG"); then
@@ -3901,11 +3975,11 @@ ag_packages() { # where the Wazuh 5.0.0 agent packages are: --packages (a URL, o
   # in this folder or in /root (a Wazuh 5.0.0 installed from development packages), else the manager's own default
   local f="" r kept=""
   WPK_FROM=given; export WPK_FROM
-  LIST_GIVEN=$PACKAGES_GIVEN
-  [ -n "$WPK_REPO" ] || { WPK_REPO=$(packages_answer); [ -z "$WPK_REPO" ] || LIST_GIVEN=1; }   # the answer to the question below, from an earlier run
+  LIST_GIVEN=$PACKAGES_GIVEN; WPK_EARLIER=0
+  [ -n "$WPK_REPO" ] || { WPK_REPO=$(packages_answer); [ -z "$WPK_REPO" ] || { LIST_GIVEN=1; WPK_EARLIER=1; }; }   # the answer to the question below, from an earlier run
   # E19-cluster-rpm R2: the location an earlier run gave (with --packages or read from a file) and set on the managers
   if [ -z "$WPK_REPO" ] && [ -s "$IMPORT_HOME/fleet/packages-location" ]; then WPK_REPO=$(head -n1 "$IMPORT_HOME/fleet/packages-location"); kept=1
-    WPK_FROM=$(sed -n 2p "$IMPORT_HOME/fleet/packages-location"); fi
+    WPK_FROM=$(sed -n 2p "$IMPORT_HOME/fleet/packages-location"); WPK_EARLIER=1; fi
   if [ -n "$WPK_REPO" ] && [ -f "$WPK_REPO" ]; then f=$WPK_REPO
   elif [ -z "$WPK_REPO" ]; then for r in "$PWD/artifact_urls.yaml" "$R/root/artifact_urls.yaml"; do [ -s "$r" ] || continue
       if [ "$r" = "$PWD/artifact_urls.yaml" ] && ! own_file "$r"; then say "   $r is not taken: root does not own it, or others can write it."; continue; fi
@@ -3992,8 +4066,26 @@ questions_or_stop() { # the open questions: at the prompt in a terminal (then th
   printf '%s\n' "$qt"; printf '%s\n' "$qt" >> "$RUNLOG"
   say "Paused for the question above. Answer it in $MIGRATION_DECISIONS, then run the same command again: it goes on from here."
   exit 3; }
+rerun_words() { # rerun_words <an import's words>: the line on running the same command again. An export does not go on
+  # from where it stopped: each run makes a new export folder and starts from the beginning
+  if [ "${CMD:-}" = export ]; then
+    echo "Run the same command again: it makes a new export from the start${STATE:+ (the folder of the stopped export, $(dirname "$STATE"), can be removed)}."
+  else echo "$1"; fi; }
+export_interrupted() { # Ctrl-C during an export: whether Wazuh 4.x is stopped (and how to start it), that no file was
+  # written, and that a new export starts from the beginning; said once (the cleanup's stop line is not said again)
+  trap - INT; STOP_SAID=1
+  if [ "${EXPORT_WRITTEN:-0}" = 1 ]; then
+    say "Stopped (Ctrl-C) after the file was written: $OUT_FILE."
+    [ ! -e "${STATE:-/nonexistent}/stopped4" ] || say "$(stop_line4 end 2>/dev/null || true)"
+  elif [ -e "${STATE:-/nonexistent}/stopped4" ]; then
+    say "Stopped (Ctrl-C): no file was written. Wazuh 4.x is stopped: to start it again meanwhile, $(stop_cmd4)."
+    say "   $(rerun_words "")"
+  else say "Stopped (Ctrl-C) before anything was copied: nothing was changed, and Wazuh 4.x still runs."; fi
+  exit 130; }
 child_failed() { # a step failed: which one, its log, its last lines; the same command goes on from it
   local rc=$1 what desc slog unexp=0
+  # RC 3 test (slot 10): an export's step stopped by Ctrl-C took the "without a reason" branch, with the trace of its log
+  if [ "$CMD" = export ] && [ "$rc" = 130 ]; then export_interrupted; fi
   what=$(python3 "$HERE/next_flow.py" last-failure "$RESULTS" 2>/dev/null || true)
   local plain=""
   if [ -n "$what" ]; then desc="${what%%$'\t'*}"; slog="${what#*$'\t'}"; plain="${slog%.log}.plain"
@@ -4024,9 +4116,9 @@ child_failed() { # a step failed: which one, its log, its last lines; the same c
     done_parts=${ln%%$'\t'*}; left=${ln#*$'\t'}
     [ -z "$done_parts" ] || say "   Loaded from this file: $done_parts. Not loaded yet: ${left:-none}."; fi
   if [ -s "$plain" ] && grep -q '^DO' "$plain"; then sed -n 's/^DO\t/   /p' "$plain" | say_lines
-  elif [ "$unexp" = 1 ]; then say "   Run the same command again: what is done is not done again. If it stops at the same place, the log names the command that failed."
+  elif [ "$unexp" = 1 ]; then say "   $(rerun_words "Run the same command again: what is done is not done again.") If it stops at the same place, the log names the command that failed."
   elif [ "$rc" = 2 ]; then say "   Fix what the lines above say, then run the same command again: what is loaded is not loaded again."
-  else say "   Run the same command again: it goes on from the part that failed (what is done is not done again)."; fi
+  else say "   $(rerun_words "Run the same command again: it goes on from the part that failed (what is done is not done again).")"; fi
   if [ -n "$done_parts" ]; then rc=4
   elif [ "$CMD" = export ] && [ "$rc" = 2 ] && [ ! -e "${STATE:-/nonexistent}/stopped4" ]; then rc=2   # refused before the stop: nothing changed
   else rc=1; fi
@@ -4034,9 +4126,18 @@ child_failed() { # a step failed: which one, its log, its last lines; the same c
 file_parts() { # "<parts this file put in>\t<parts not loaded yet>", in plain part names
   # E15: what THIS file put in: a part counts when this run found it already there unchanged, or this file's own
   # record says it loaded it (this run or an earlier run of the same file); a part an earlier file loaded does not
-  python3 -I - "$BUNDLE_DIR/FORMAT.json" "$IMPORT_HOME/imported.json" "${PARTNOTES:-}" "$(run_order)" <<'PY'
+  python3 -I - "$BUNDLE_DIR/FORMAT.json" "$IMPORT_HOME/imported.json" "${PARTNOTES:-}" "$(run_order)" "${STATE:-}" "${RESULTS:-}" <<'PY'
 import json, os, sys
 eid = json.load(open(sys.argv[1])).get("export_id")
+# the steps that find a part unchanged (unchanged() in them leaves <step>.same in the results): a part an earlier run of
+# this file found unchanged has that step done and no note in this run (the screen says "unchanged" for it, report.py
+# note_of): counted as there, never "not loaded yet"
+mark = {"users": ("users.api",), "settings": ("settings.apply", "settings.convert"), "ruleset": ("ruleset.apply",)}
+st = sys.argv[5] if len(sys.argv) > 5 else ""
+res = sys.argv[6] if len(sys.argv) > 6 else ""
+def found_unchanged(k):
+    return bool(st and res) and any(os.path.exists(os.path.join(st, m)) and os.path.exists(os.path.join(res, m + ".same"))
+                                    for m in mark.get(k, ()))
 try:
     rec = json.load(open(sys.argv[2]))
 except (OSError, ValueError):
@@ -4053,6 +4154,8 @@ for k in sys.argv[4].split():
         done.append(words[k] + " (already there, unchanged)")
     elif n.get("carried") is True or (rec.get(k) or {}).get("export_id") == eid:
         done.append(words[k])
+    elif not n and rec.get(k) and found_unchanged(k):
+        done.append(words[k] + " (already there, unchanged)")
     else:
         left.append(words[k])
 print("%s\t%s" % (", ".join(done), ", ".join(left)))
@@ -4073,7 +4176,8 @@ import_interrupted() { # E16-aio-same A3: Ctrl-C during an import: what is loade
   # E19-aio-same A3: at a question, the one stop line says the answers were not saved (ask_terminal says nothing more)
   [ -z "${WM_ASKING:-}" ] || q=" at a question: these answers were not saved"
   # E19-aio-same A4: rules loaded and checked but not switched on (the activation question) are not "not loaded yet"
-  if [[ ", ${l:-}, " == *", your rules, "* ]] && [ -e "${STATE:-/nonexistent}/ruleset.apply" ]; then
+  # (rules found unchanged are not this case: they are what an earlier import left, on or off as it left them)
+  if [[ ", ${l:-}, " == *", your rules, "* ]] && [ -e "${STATE:-/nonexistent}/ruleset.apply" ] && [ ! -e "$STATE/ruleset.skip" ]; then
     l=$(sed -E 's/(^|, )your rules(, |$)/\1/; s/, $//' <<<"$l"); r="; your rules: loaded, not switched on yet"; fi
   if [ -n "${d:-}" ]; then
     say "Stopped (Ctrl-C)$q. Loaded from this file: $d$r.$([ -z "$l" ] || echo " Not loaded yet: $l.") Nothing is lost: to go on, run the same command again: $c"

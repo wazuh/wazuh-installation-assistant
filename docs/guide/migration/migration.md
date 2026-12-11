@@ -108,13 +108,16 @@ Rehearse the migration before the real switch, with new hosts for Wazuh 5.0.0:
 
 The rehearsal also tells you how long your stop lasts. The events of that time are lost (see
 [Keep the stop short](before-you-start.md#keep-the-stop-short)). The stop grows with your alert history: each export
-copies every old alert again while the Wazuh 4.x manager is stopped. Times measured in labs, as examples only:
+copies every old alert again while the Wazuh 4.x manager is stopped. That takes about a quarter of an hour for each 50
+million old alerts on the hardware of the scale test below, and longer on smaller machines. Times measured in labs, as
+examples only:
 
 | Deployment | Old alerts | Export | Import | Without events |
 | - | - | - | - | - |
 | Cluster behind a load balancer, new hosts, 5,009 agents | 192,787 | about 2.5 minutes, with the copy | about 7 minutes | about 7 minutes: the agents were pointed while the old alerts still loaded |
 | Cluster, new hosts | 102,145 | 1 min 45 s | 4 min 49 s | not measured |
 | All in one, same host | 554,044 | 58 s | 8 min 29 s | about 10 minutes, with the removal of Wazuh 4.x and the install of Wazuh 5.0.0: the agents came back 3 minutes into the import |
+| Scale test, new host; each host 8 vCPU, 61 GiB, local NVMe | 100,100,185 | 27 min, the copy of the old alerts | 1 h 36 min to load the old alerts, while new events came in | the 27 min of the copy, plus the time to point the agents (not measured) |
 
 Your own times depend on your machines and your history.
 

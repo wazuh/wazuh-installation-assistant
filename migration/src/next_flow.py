@@ -253,8 +253,10 @@ def cmd_finish_notes(path):
     if items:
         print("Not needed on Wazuh 5.0.0: %s." % "; ".join(items))
     if r.get("migrate"):
-        print("The alerts of your migrated rules are stored in the index wazuh-findings-v5-other: search it in the "
-              "dashboard's Discover page (the Security Analytics detector view does not count them).")
+        # each migrated rule's findings go to the findings index of its integration's category, not one index for all,
+        # and carry the tag wazuh4.rule.<its 4.x ID>
+        print("The findings of your migrated rules are in the Wazuh 5.0.0 dashboard, Threat Hunting > Findings: search "
+              "wazuh.rule.tags: wazuh4.rule.* for all of them, or wazuh4.rule.ID for one (ID: its Wazuh 4.x rule ID).")
     return 0
 
 

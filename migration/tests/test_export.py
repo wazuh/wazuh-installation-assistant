@@ -54,8 +54,19 @@ class ThePassphraseScreensSayItOnce(_Lab):
         self.assertEqual(rc, 2, ex)
         self.assertEqual(ex.count("REFUSED"), 1, ex)
         self.assertIn("no passphrase was given after three tries: nothing was written", ex)
-        self.assertEqual(ex.count("Use at least 12 characters (a few words work well). Type it again."), 3, ex)
+        # RC 3 test (slot 9): "Type it again" after the first try read as the confirmation, which is asked only after a
+        # passphrase long enough
+        self.assertEqual(ex.count("Too short: use at least 12 characters (a few words work well).\n"), 3, ex)
+        self.assertNotIn("Type it again", ex)
         self.assertNotIn("again", ex[:ex.index("Passphrase for the export file:")])     # the first prompt of all
+
+    def test_an_empty_passphrase_at_the_import_is_asked_once_more(self):
+        f, _ = self.export()
+        rc, out = self.lab.tty(self.lab.v5root, ["import", f, "--only", "agents"],
+                               [(r"Passphrase of the export file: ", ""), (r"Passphrase of the export file: ", PASS)])
+        self.assertEqual(rc, 0, out)
+        self.assertIn("No passphrase was typed.", out)
+        self.assertNotIn("Type it again", out)
 
     def test_a_wrong_passphrase_at_the_terminal_says_what_to_do(self):
         f, _ = self.export()
@@ -569,7 +580,10 @@ class ExportAndImportInATerminal(_Lab_2):
         # J1: the passphrase's rule said before the first try; the copy and the import commands (two lines more)
         self.assertLess(ex.index("The passphrase needs at least 12 characters (a few words work well). You type it twice."),
                         ex.index("Passphrase for the export file:"))
-        self.assertLessEqual(len(ex_lines), 18)
+        # RC 3 test (slot 10): before the passphrase, that it stops Wazuh 4.x, what is lost, and how to stop with nothing changed
+        self.assertEqual(ex_lines[1], "When you give the passphrase, Wazuh 4.x stops: the events your agents produce from then until "
+                                      "the import are lost. To stop here: Ctrl-C (nothing is changed).")
+        self.assertLessEqual(len(ex_lines), 19)     # that line is one more
         # A second export and import of the same 4.x (new alerts, a rule's text changed), as the person runs them;
         # The first export left Wazuh 4.x stopped, and the second one works on it
         o = os.path.join(self.lab.v4root, "var", "ossec")
@@ -1079,6 +1093,9 @@ class ExportWithoutInstallFiles(_Lab_2):
                       "passwords it cannot read. They are used by this run only and written nowhere.", out)
         self.assertNotIn("indexer user admin", out)              # Filebeat's settings gave it
         self.assertEqual(out.count("Not accepted: type it again."), 1)
+        # RC 3 test (slot 11): the refusal says how to get a password the user does not know
+        self.assertIn("   Not accepted: type it again. If you do not know it, stop here (Ctrl-C), set a new one with the Wazuh "
+                      "4.x passwords tool (wazuh-passwords-tool.sh), then run the export again.", out)
         self.assertNotIn("fake-v4-api-password", out)
         self.assertEqual(self.secrets_written(), [])
 
@@ -2377,3 +2394,36 @@ class TheSavedObjectsAreCountedTogether(_Lab):
         self.assertRegex(out2, r"\d+ saved object\(s\) \(dashboards, visualizations and saved searches\)")
         for t in (out, out2):
             self.assertNotIn("dashboard(s), visualization(s)", t)
+
+
+class CtrlCDuringAnExport(_Lab):
+    """RC 3 test (slot 10): Ctrl-C during an export printed a Python trace, "Stopped (exit 130) without a reason", the
+    stop line twice and "Run the same command again: what is done is not done again", while a new export starts over in
+    a new folder. One line says it was stopped, whether Wazuh 4.x is stopped and how to start it; one says what running
+    the same command does."""
+
+    def test_ctrl_c_during_the_copy(self):
+        rc, ex = self.lab.tty(self.lab.v4root, ["export", "--passphrase-file", self.pf], [(r"  Dashboards    done", "\x03")],
+                              FAKE_DUMP_SLEEP="40")
+        self.assertEqual(rc, 130, ex)
+        for w in ("Traceback", "KeyboardInterrupt", "without a reason", "what is done is not done again"):
+            self.assertNotIn(w, ex)
+        self.assertEqual(ex.split("Stopping (Ctrl-C)")[-1].count("Wazuh 4.x is stopped"), 1, ex)     # the stop said once
+        self.assertIn("Stopped (Ctrl-C): no file was written. Wazuh 4.x is stopped: to start it again meanwhile, sudo systemctl "
+                      "enable --now wazuh-manager filebeat.", ex)
+        self.assertRegex(ex, r"Run the same command again: it makes a new export from the start \(the folder of the stopped "
+                             r"export, \S+/export-\d{8}-\d{6}, can be removed\)\.")
+
+    def test_ctrl_c_at_the_passphrase(self):
+        rc, ex = self.lab.tty(self.lab.v4root, ["export"], [(r"Passphrase for the export file: ", "\x03")])
+        self.assertEqual(rc, 130, ex)
+        self.assertIn("Stopped (Ctrl-C) before anything was copied: nothing was changed, and Wazuh 4.x still runs.", ex)
+        self.assertFalse(os.path.exists(os.path.join(self.lab.v4root, "fake", "stopped")) and
+                         "wazuh-manager" in open(os.path.join(self.lab.v4root, "fake", "stopped")).read().split())
+
+    def test_the_rerun_line_of_a_failed_export(self):
+        rc, ex = self.lab.export("--passphrase-file", self.pf, FAKE_DUMP_FAIL="1")
+        self.assertNotEqual(rc, 0, ex)
+        self.assertNotIn("what is done is not done again", ex)
+        self.assertNotIn("it goes on from the part that failed", ex)
+        self.assertIn("Run the same command again: it makes a new export from the start", ex)

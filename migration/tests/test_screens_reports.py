@@ -118,7 +118,7 @@ class ShortScreens(_ScreensLab):
             self.assertLessEqual(len(l), 115, l)
         todo = re.search(r"## To do later\n\n(.*?)\n\n", open(self.home5("report.md")).read(), re.S).group(1).splitlines()
         self.assertEqual(todo[0], "1. %s" % REDO_LINE)        # every setting to set up again, in one line
-        self.assertEqual(todo[1], "2. Wazuh 5.0.0 does not watch its own machine as 4.x did (agent 000). To keep watching it, install a Wazuh agent on it.")
+        self.assertEqual(todo[1], "2. Wazuh 5.0.0 does not watch its own machine as 4.x did (agent 000). To keep watching it, install a Wazuh agent on it (migration guide, \"Monitoring the Wazuh manager host\").")
         self.assertRegex(todo[2], r"^3\. Point your agents to this machine( \(\S+\))?, then run: sudo \S+ import --upgrade-agents$")
         for w in ("The passphrase is asked on every run", "Kept to go back", "Where to look", "The tool decided", "== ", "Loaded:"):
             self.assertNotIn(w, out)
@@ -151,7 +151,7 @@ class ShortScreens(_ScreensLab):
         lines = screen_lines(out)
         self.assertRegex(lines[0], r"^Exporting Wazuh 4\.14\.11 from \S+ \(Wazuh 4\.x is stopped before the copy\)$")
         self.assertEqual(lines[1:8], ["  Agents        done (3)", "  Users         done", "  Settings      done",
-                                      "  Your rules    done (3 files)", "  Dashboards    done (2)", "  Old alerts    done (5)",
+                                      "  Your rules    done (3 files of rules, decoders and lists)", "  Dashboards    done (2)", "  Old alerts    done (5)",
                                       "  Archives      done (4)"])
         self.assertRegex(lines[8], r"^Export finished\. The file: \S+\.tar\.gz\.gpg \(\S+\)\.$")
         # The short stop in one sentence; J1: no offer to start Wazuh 4.x again (the guide's "Export again" page has it)
@@ -308,6 +308,8 @@ class ToDoOnlyWhatAPersonDoes(unittest.TestCase):
         src = open(os.path.join(SRC, "report.py")).read()
         self.assertNotIn('todo.append("New events are not archived', src)
         self.assertIn("Wazuh 5.0.0 does not watch its manager machines as 4.x did (agent 000 on %s)", src)
+        # the To do line names the guide section, as the screen's short line does
+        self.assertIn('a Wazuh agent on each (migration guide, \\"Monitoring the Wazuh manager host\\").', src)
 
 
 class GuideAgent000AndHandUpgradeToken(unittest.TestCase):
@@ -655,13 +657,15 @@ class RulesNotMigratedAreCounted(_Lab):
                                          "rule:5716": {"used_by": ["rule:2"], "integration": "x", "selection": {"a": "b"}}}}}, open(flow, "w"))
         json.dump([{"id": "100101", "why": "x"}], open(os.path.join(d, "ruleset-refused-rules.json"), "w"))
         with unittest.mock.patch.object(MH, "ruleset_kinds", lambda w: {"covered": {}}):
-            self.assertEqual(MH.not_migrated(d, flow, d), (1, 2, 0, 7))
+            # rule 2's answer names an integration, but the build loaded (report.json) left it undone: it is still
+            # left out until a load builds it (slot 13, second part)
+            self.assertEqual(MH.not_migrated(d, flow, d), (2, 2, 0, 7))
             r, o = quiet(MH.not_migrated_words, d, flow, d)
-        self.assertEqual(o.strip(), "3 of your 7 rules not migrated: 1 left out, 2 to set up by hand (see To do later)")
+        self.assertEqual(o.strip(), "4 of your 7 rules not migrated: 2 left out, 2 to set up by hand (see To do later)")
         R = helpers.load(os.path.join(SRC, "report.py"), "report_b42_nm", extra_path=SRC)
         s = "converted, checked against your old alerts (3 rule(s) gave the same alerts as on 4.x, 0 did not, 0 had no old alert) and active; " + o.strip()
         with unittest.mock.patch.object(R, "note_of", lambda p: ({"carried": True, "summary": s}, None)):
-            self.assertEqual(R.import_status("ruleset"), "done (3, switched on; 3 of your 7 not migrated, see To do later)")
+            self.assertEqual(R.import_status("ruleset"), "done (3, switched on; 4 of your 7 not migrated, see To do later)")
 
 
 class NothingMigratedSaysSo(_Lab):
@@ -1639,7 +1643,7 @@ class TheGuideSaysTheSameAboutKeptEventsAndAgent000(unittest.TestCase):
         t = guide("import")
         self.assertIn("A rule of yours that builds on a Wazuh 4.x stock rule", t)
         self.assertIn("is left out by the default run", t)
-        self.assertIn("run the import with `--ask` and choose \"stop here\" at its question", t)
+        self.assertIn("run the first import with `--ask` and choose \"stop here\" at its question", t)
 
     def test_agent_000_download_lines_and_the_host_key_question(self):
         t = guide("agent-000")
@@ -2607,7 +2611,7 @@ J1_TODO = [
     ("ruleset", "1 of your rules cannot be written as Wazuh 5.0.0 rules (rule 100203): set it up by hand with the written steps in /root/wazuh-migrate/import/reports/recipes."),
     ("ruleset", "Some fields of your decoders are not kept on Wazuh 5.0.0 (decoder acmeshop-login: acmeshop.tenant; decoder acmeshop-payment: acmeshop.amount, acmeshop.currency, acmeshop.merchant): your rules still check them, but their values are not stored in the events, and finding titles leave them out. To keep one, map it to a Wazuh 5.0.0 field in /root/wazuh-migrate/import/decisions.json (section \"ruleset\", \"fields\": \"action\": \"map\", \"wcs\": the field; the field names are in /root/wazuh-migrate/import/reports/wazuh-5.0.0-fields.csv), then run: sudo ./wazuh-migrate.sh import /home/ubuntu/wazuh-export-wazuh-aio-20261204-114301.tar.gz.gpg --only ruleset (migration guide, \"Differences in rule behavior\")."),
     ("dashboards.left", "Your Wazuh 4.x dashboard's Advanced settings are not carried: metaFields, timelion:max_buckets, timepicker:timeDefaults. Set them again on Wazuh 5.0.0 if you need them (Dashboards Management > Advanced settings)."),
-    ("settings.agent000", "Wazuh 5.0.0 does not watch its own machine as 4.x did (agent 000). To keep watching it, install a Wazuh agent on it."),
+    ("settings.agent000", "Wazuh 5.0.0 does not watch its own machine as 4.x did (agent 000). To keep watching it, install a Wazuh agent on it (migration guide, \"Monitoring the Wazuh manager host\")."),
     ("agents", "Point your agents to this machine: move the address they use (192.0.2.10) to it, for example an Elastic IP, a NAT rule or a DNS name, then run: sudo ./wazuh-migrate.sh import --upgrade-agents; or change it on each agent to 192.0.2.51, then run: sudo ./wazuh-migrate.sh import --upgrade-agents --agents-moved 001,003"),
     ("agents", "Windows event logs from your Windows agents are not analysed until those agents are upgraded (sudo ./wazuh-migrate.sh import --upgrade-agents). An upgraded agent cannot go back to Wazuh 4.x: upgrade them once you no longer need the rollback."),
     ("oldhosts", "Wazuh 4.x on wazuh-aio (the machine the file was exported from) stays as the export left it: the manager and Filebeat stopped and disabled, the indexer, the dashboard and the data still there. Once Wazuh 5.0.0 works as you want, remove Wazuh 4.x from it, or retire the machine; until then it is your way back."),
@@ -2737,8 +2741,9 @@ class TheGuideAnswersTheRC3Questions(unittest.TestCase):
     becomes of a rule that only matches text, and whether the archive files are carried. One line each in the guide."""
 
     def test_the_lists_are_named_in_the_full_report(self):
+        # the plain report names each list of the person's (the full one keeps the details)
         self.assertIn("Your CDB lists are loaded with the rules that use them. `/root/wazuh-migrate/import/reports/"
-                      "ruleset-report-full.md` names each list", guide("import"))
+                      "ruleset-report.md` names each of your lists", guide("import"))
 
     def test_the_certificate_at_1517_says_add_the_name_then_agents_moved(self):
         g = guide("troubleshooting")
@@ -2824,6 +2829,8 @@ class TheGuideSaysWhatTheTesterMissed(unittest.TestCase):
         self.assertNotIn("To start it again meanwhile", g)
         self.assertNotIn("off this one if Wazuh 5.0.0 goes here", g)
         self.assertIn("The passphrase needs at least 12 characters (a few words work well). You type it twice.", g)
+        self.assertIn("(Wazuh 4.x is stopped before the copy)\nWhen you give the passphrase, Wazuh 4.x stops: the events your agents "
+                      "produce from then until the import are lost. To stop here: Ctrl-C (nothing is changed).\nThe passphrase", g)
         self.assertIn("in the folder where you put wazuh-migrate.sh (for example /root; the import finds the file in your home): sudo ./wazuh-migrate.sh import wazuh-export-wazuh-aio-20261130-102355.tar.gz.gpg", g)
         self.assertIn("sudo systemctl enable --now wazuh-manager filebeat", guide("export-again"))    # kept there only
 
@@ -3188,3 +3195,84 @@ class TheGuideAnswersTheExperienceTeam(unittest.TestCase):
                       "on every Wazuh 5.0.0 manager node, and leaves it there", g)
         self.assertIn("remove that line on each manager node and restart the manager there", g)
         self.assertIn("`/root/wazuh-migrate/import/fleet/packages-location`", g)
+
+
+class ASecondImportSaysWhatIsNewAndWhatWasThere(_ScreensLab):
+    """RC 3 test (slot 10): a second import of a later file said "Agents done (1)" and "Old alerts done (2,655)": neither
+    what it added nor what Wazuh 5.0.0 already had. After an earlier import, the lines say both: the agents the identity
+    stage inserted and those already registered, the alerts the loader created and those already there."""
+
+    def test_the_second_file(self):
+        f, _ = self.export()
+        rc, out = self.lab.import_(f, "--passphrase-file", self.pf, **SHORT)
+        self.assertEqual(rc, 0, out)
+        self.assertIn("  Agents        done (3)", out.splitlines())          # a first import: as before
+        self.assertIn("  Old alerts    done (5)", out.splitlines())
+        newer_4x(self.lab, "second")
+        self.lab.set_world(lambda w: w["v5"]["agents"].pop("002"))       # one agent no longer on Wazuh 5.0.0
+        f2, _ = self.export()
+        rc, out = self.lab.import_(f2, "--passphrase-file", self.pf, **SHORT)
+        self.assertEqual(rc, 0, out)
+        self.assertIn("  Agents        done (3: 1 new, 2 already there)", out.splitlines())
+        self.assertIn("  Old alerts    done (6: 1 new, 5 already there)", out.splitlines())
+        rep = open(self.home5("report.md")).read()
+        self.assertIn("- Agents: 3 agents with their IDs and keys (1 new, 2 already there), ", rep)
+        self.assertIn("- Old alerts: 6 alert(s) (1 new, 5 already there), kept ", rep)
+
+
+class CtrlCAfterPartsFoundUnchanged(_ScreensLab):
+    """RC 3 test (slot 10): file B imported over file A, stopped, then run again and stopped with Ctrl-C: the screen said
+    "Settings unchanged" and "Your rules unchanged", the stop line "your rules: loaded, not switched on yet. Not loaded
+    yet: settings", and the rerun never said the rules were on. The stop line counts the parts an earlier run of this file
+    found unchanged, and the rules line says whether they are on."""
+
+    def test_the_stop_line_matches_the_screen(self):
+        f, _ = self.export()
+        rc, out = self.lab.import_(f, "--passphrase-file", self.pf, **SHORT)
+        self.assertEqual(rc, 0, out)
+        o = os.path.join(self.lab.v4root, "var", "ossec")        # a new alert on Wazuh 4.x; the rules as they were
+        with open(os.path.join(o, "logs", "alerts", "alerts.json"), "a") as a_:
+            a_.write(json.dumps({"rule": {"id": "100100"}, "id": "b-1"}) + "\n")
+        self.lab.set_world(lambda w: w["v4"]["indices"]["wazuh-alerts-4.x-2026.11.26"].append("b-1"))
+        f2, _ = self.export()
+        rc, out = self.lab.import_(f2, "--passphrase-file", self.pf, FAKE_HISTORY_FAIL="1", **SHORT)
+        self.assertNotEqual(rc, 0, out)
+        self.assertIn("  Your rules    unchanged (switched on)", out.splitlines())
+        rc, scr = self.lab.tty(self.lab.v5root, ["import", f2, "--passphrase-file", self.pf],
+                               [(r"Loading your old alerts|  Agents        ", "\x03")], FAKE_HISTORY_SLEEP="40")
+        self.assertEqual(rc, 130, scr)
+        self.assertIn("  Settings      unchanged", scr)
+        self.assertIn("  Your rules    unchanged (switched on)", scr)
+        stop = [l for l in scr.splitlines() if l.startswith("Stopped (Ctrl-C)")]
+        self.assertEqual(len(stop), 1, scr)
+        self.assertIn("settings (already there, unchanged)", stop[0])
+        self.assertIn("your rules (already there, unchanged)", stop[0])
+        self.assertNotIn("not switched on", stop[0])
+        self.assertNotRegex(stop[0], r"Not loaded yet: [^.]*\b(settings|your rules)\b")
+
+
+class AskOnAFileAlreadyImported(_ScreensLab):
+    """RC 3 test (slot 13): the same import run again with --ask asked nothing, skipped every step and said "done", with
+    no word that --ask changed nothing. The screen says so in one line; the report says when --ask works."""
+
+    def test_nothing_was_asked(self):
+        f, _ = self.export()
+        rc, out = self.lab.import_(f, "--passphrase-file", self.pf, **SHORT)
+        self.assertEqual(rc, 0, out)
+        self.assertNotIn("Nothing was asked", out)
+        rep = open(self.home5("report.md")).read()
+        self.assertIn("run the first import of a file with --ask: a later run asks only for the steps not done yet). The "
+                      "answers are kept in ", rep)
+        self.assertRegex(" ".join(rep.split()), r"To bring back a rule left out, change its answer there, under \"ruleset\" > "
+                                                r"\"stock\", then run: sudo \S+ import \S+ --only ruleset\.")
+        rc, out = self.lab.import_(f, "--passphrase-file", self.pf, "--ask", **SHORT)
+        self.assertEqual(rc, 0, out)
+        self.assertIn("Nothing was asked: every step of this file was done by an earlier run.", out.splitlines())
+        self.assertLess(out.index("Nothing was asked"), out.index("Import finished"))
+
+    def test_a_first_import_with_ask_says_nothing_of_it(self):
+        """guard"""
+        f, _ = self.export()
+        rc, out = self.lab.import_(f, "--passphrase-file", self.pf, "--ask", **SHORT)
+        self.assertIn("Question 1 of ", out)       # it asks (no terminal here: it stops at the questions)
+        self.assertNotIn("Nothing was asked", out)

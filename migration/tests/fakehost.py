@@ -130,6 +130,8 @@ FAKES = {
 out, pats = arg("--out"), arg("--indices", "wazuh-alerts-4.x-*").split(",")
 if os.environ.get("FAKE_DUMP_FAIL") and "alerts" in pats[0]:
     sys.exit("dump: HTTP 500 from the indexer (a test's failure)")
+if os.environ.get("FAKE_DUMP_SLEEP") and "alerts" in pats[0]:     # a long copy of the old alerts, for Ctrl-C
+    import time; time.sleep(float(os.environ["FAKE_DUMP_SLEEP"]))
 w = world()
 idx = {n: d for n, d in w["v4"]["indices"].items() if any(fnmatch.fnmatchcase(n, p) for p in pats)}
 os.makedirs(os.path.join(out, "data"), exist_ok=True); os.makedirs(os.path.join(out, "indices"), exist_ok=True)
@@ -355,7 +357,7 @@ if cmd == "run":
     if os.environ.get("FAKE_MERGED_SAME"):        # every group's 5.x merged sum is the 4.x one
         print("shared files: %d group(s) as on Wazuh 4.x (%s): their 4.x agents keep their settings and the events they kept"
               % (len(m["groups"]), ", ".join(g["name"] for g in m["groups"])))
-    save(w); print("inserts: %d agents inserted" % len(new))
+    save(w); print("inserts: %d agents to insert, 1 workers" % len(new)); print("inserts: %d agents inserted" % len(new))
     if os.environ.get("FAKE_IDENTITY_RESTART_BEFORE") and new:   # as the real stage: restarts before the agents only
         print("manager restart (limit raised to 1000): exit 0, API answering after 3s")
         print("manager restart (apply rbac.db, before the agents): exit 0, API answering after 3s")
@@ -691,13 +693,23 @@ if cmd == "migrate":
         d0["stock"] = {"decoder:sshd": {"used_by": ["rule:100100"], "integration": None},
                        "rule:5710": {"used_by": ["rule:100101"], "integration": None, "selection": None}}
         json.dump(d0, open(os.path.join(w, "decisions.json"), "w"))
+    if os.environ.get("FAKE_RMIG_STOCK_ONE"):   # one rule on a 4.x stock rule no table holds (rule 100101 on 5710): not built
+        # until its stock answer names the integration and selection; rule 100100 is built
+        rep_ = rep_.replace("| migrate | 2 |", "| migrate | 1 |").replace("| needs your decision | 0 |", "| needs your decision | 1 |")
+        items += [{"kind": "rule", "ref": "rule:100100", "state": "AUTO"}, {"kind": "rule", "ref": "rule:100101", "state": "DECISION"}]
+        d0 = json.load(open(os.path.join(w, "decisions.json")))
+        d0["stock"] = {"rule:5710": {"used_by": ["rule:100101"], "integration": None, "selection": None}}
+        json.dump(d0, open(os.path.join(w, "decisions.json"), "w"))
     if os.environ.get("FAKE_RMIG_SHADOW"):      # B28: a child rule that can fire with its parent (RM-R-SHADOWING)
         items.append({"kind": "rule", "ref": "rule:100101", "state": "AUTO", "codes": [{"code": "RM-R-SHADOWING", "details": []}]})
     open(os.path.join(w, "report.md"), "w").write(rep_)
     json.dump({"items": items}, open(os.path.join(w, "report.json"), "w"))
     import glob, re
     ids = sorted({"rule-" + x for f in glob.glob(os.path.join(arg("--source") or "", "rules", "*.xml")) for x in re.findall(r'rule id="(\d+)"', open(f).read())})
-    json.dump(ids or ["rule-100100", "rule-100101"], open(os.path.join(w, "out", "local-ids.json"), "w"))
+    ids = ids or ["rule-100100", "rule-100101"]
+    if os.environ.get("FAKE_RMIG_STOCK_ONE"):   # as the real one: a rule left at DECISION is not in the build
+        ids = [x for x in ids if x != "rule-100101"]
+    json.dump(ids, open(os.path.join(w, "out", "local-ids.json"), "w"))
     big, refuse = os.environ.get("FAKE_RMIG_BIG"), os.environ.get("FAKE_RMIG_APPLY_REFUSE")
     if big or refuse:   # the build's rule files, as the real one writes them; one rule over Wazuh 5.0.0's 128 operators
         rd = os.path.join(w, "out", "integrations", "wazuh4-local", "rules")
@@ -711,6 +723,30 @@ if cmd == "migrate":
         open(os.path.join(w, "out", "mapping.csv"), "w").write("rule_id_4x,local_id\n100100,rule-100100\n100101,rule-100101\n")
     print("migrate: 2 rules, 1 decoder, 1 list"); sys.exit(0)
 if cmd in ("plan", "build"):
+    # as the ruleset tool 1.2.0: a stock answer written by hand (an integration, and a selection for a rule) builds the
+    # rules that use it; one left out (or unanswered) stays at DECISION, outside the build
+    import re
+    d0 = json.load(open(os.path.join(w, "decisions.json"))) if os.path.isfile(os.path.join(w, "decisions.json")) else {}
+    got = {u.split(":", 1)[-1] for k, e in (d0.get("stock") or {}).items() if isinstance(e, dict) and not e.get("leave_out")
+           and e.get("integration") and (k.startswith("decoder:") or e.get("selection")) for u in e.get("used_by") or []}
+    rp = os.path.join(w, "report.json")
+    if got and os.path.isfile(rp):
+        r0 = json.load(open(rp))
+        for it in r0.get("items") or []:
+            if it.get("kind") == "rule" and it.get("state") == "DECISION" and it.get("ref", "").split(":", 1)[-1] in got:
+                it["state"] = "AUTO"
+        json.dump(r0, open(rp, "w"))
+        n_dec = sum(1 for it in r0.get("items") or [] if it.get("kind") == "rule" and it.get("state") == "DECISION")
+        rm = os.path.join(w, "report.md")
+        if os.path.isfile(rm):
+            t0 = open(rm).read()
+            t0 = re.sub(r"\| needs your decision \| \d+ \|", "| needs your decision | %d |" % n_dec, t0)
+            t0 = re.sub(r"\| migrate \| \d+ \|", "| migrate | %d |" % sum(1 for it in r0.get("items") or []
+                        if it.get("kind") == "rule" and it.get("state") == "AUTO"), t0)
+            open(rm, "w").write(t0)
+        li = os.path.join(w, "out", "local-ids.json")
+        if os.path.isfile(li):
+            json.dump(sorted(set(json.load(open(li))) | {"rule-" + x for x in got}), open(li, "w"))
     print("%s: done" % cmd); sys.exit(0)
 # E15: the 5.x content manager's spaces as the real one keeps them (draft -> test -> custom, each a copy), the tool's
 # detector over its rules of custom, and a workdir's state (local id -> server id). A promotion test -> custom that
@@ -779,6 +815,11 @@ if cmd == "apply":
             "100100,MIGRATED,,%s,r1,rule-100100,\n100101,MIGRATED,,%s,r2,rule-100101,\n" % (key, key))
         save_server(v); save_state(st)
         print("apply: the engine refused %s; setting it aside: %s" % (key, msg)); print("apply: set aside: 1"); sys.exit(1)
+    # as the real one: each rule applied with its server id (work/mapping-applied.csv)
+    os.makedirs(os.path.join(w, "work"), exist_ok=True)
+    open(os.path.join(w, "work", "mapping-applied.csv"), "w").write(
+        "rule_id_4x,state,reasons,integration,resource_title,local_id,server_id\n" + "".join(
+            "%s,AUTO,,wazuh4-local,r,%s,%s\n" % (l.split("-", 1)[-1], l, st["resources"][l]) for l in lids if st["resources"].get(l)))
     save_server(v); save_state(st); print("apply: ok"); sys.exit(0)
 if cmd == "verify":
     if "--alerts" in a and not os.environ.get("FAKE_RMIG_SHADOW"):   # as the real one: each sample alert's location is kept
@@ -844,9 +885,22 @@ if cmd == "activate":
                         f.write(time.strftime("%Y/%m/%d %H:%M:%S") + " wazuh-manager-analysisd: INFO: [CM::Sync] Successfully synchronized space 'custom'\n")
     v["custom"] = new
     ids = sorted(st["resources"][l] for l in lids if st["resources"].get(l) in v["custom"])
-    if ids:
+    # FAKE_RMIG_NO_DETECTOR=1, the detector is skipped (no rule in custom); =one, it is created without one of its
+    # rules; as the real one, "activate: ok" and exit 0 either way, and the state's detectors keep the real shape
+    nod = os.environ.get("FAKE_RMIG_NO_DETECTOR")
+    det = {"name": DET, "integration": "wazuh4-local", "index": "wazuh-events-v5-other", "rules": 0, "status": ""}
+    if nod == "one" and ids:
+        ids = ids[1:]
+    if ids and nod != "1":
         print("%s detector %s (%d rules)" % ("update" if DET in v["detectors"] else "create", DET, len(ids)))
-        v["detectors"][DET] = ids; st["detectors"][DET] = ids
+        det.update(rules=len(ids), status="updated" if DET in v["detectors"] else "created")
+        v["detectors"][DET] = ids; st["detectors"][DET] = {"id": "det-0001", "rules": ids, "index": det["index"]}
+    elif nod:
+        det["status"] = "skipped (no rule in custom)"
+    rp = os.path.join(w, "report.json")
+    rep = json.load(open(rp)) if os.path.isfile(rp) else {}
+    rep["activate"] = {"detectors": [det], "result": "ok"}
+    json.dump(rep, open(rp, "w"))
     save_server(v); save_state(st); print("activate: ok"); sys.exit(0)
 if cmd == "rollback":
     v, st, lids = server(), state(), local_ids()

@@ -233,11 +233,11 @@ def ask_passphrase(twice):
                 getpass.getpass("Passphrase of the export file: ", stream=t)
             if not twice:
                 if not pw:
-                    t.write("The passphrase is empty. Type it again.\n")
+                    t.write("No passphrase was typed.\n")     # the next line asks for it: no "again" (it reads as the check)
                     continue
                 return pw
             if len(pw) < MIN_PASSPHRASE:
-                t.write("Use at least %d characters (a few words work well). Type it again.\n" % MIN_PASSPHRASE)
+                t.write("Too short: use at least %d characters (a few words work well).\n" % MIN_PASSPHRASE)
                 continue
             again = getpass.getpass("Type it again: ", stream=t)
             if again != pw:

@@ -14,6 +14,7 @@ Wazuh 5.0.0 side (import)
   rmig-outcome                  the ruleset tool's questions and outcomes
   ruleset-set-aside             the rules Wazuh 5.0.0 refused at the apply
   ruleset-limits, ruleset-refused-rule   one rule Wazuh 5.0.0 refuses is left out alone, before or at the apply
+  ruleset-held                  the rules switched on that no detector runs (they give no findings)
   mask-commands                 the 4.x <command> values masked in the ruleset tool's verification files
   ruleset-samples               the 4.x alerts the verification picks, read one line at a time, in one small file
 Clusters (B2)
@@ -1648,6 +1649,11 @@ def person_report(rwork, flow=None, activation=None):
         refused = []
     if refused and counts.get("migrate"):
         counts["migrate"] = max(0, counts["migrate"] - len(refused))
+    # switched on, but no detector runs them: their own row, never "switched on"
+    _, idle = not_running(os.path.join(rwork, NO_DETECTOR)) if activation == "on" else (None, [])
+    idle_ids = [str(x.get("id")) for x in idle]
+    if idle and counts.get("migrate"):
+        counts["migrate"] = max(0, counts["migrate"] - len(idle))
     if counts.get("not_applicable"):
         counts["not_applicable"] = max(0, counts["not_applicable"] - len(not_applicable_items(rwork, stock_too=True)))
     lines = ["# Your rules on Wazuh 5.0.0", "",
@@ -1670,7 +1676,7 @@ def person_report(rwork, flow=None, activation=None):
                 rows += dr
                 continue
         if k == "migrate":      # S13-005: the Migrated row names its rules, as the other rows do
-            mig = migrated_rules(rwork, {str(x.get("id")) for x in refused})
+            mig = migrated_rules(rwork, {str(x.get("id")) for x in refused} | set(idle_ids))
             if mig:
                 what = what.replace("Converted for Wazuh 5.0.0", "Converted for Wazuh 5.0.0 (%s%s)" % (
                     ", ".join(mig[:20]), " and %d more" % (len(mig) - 20) if len(mig) > 20 else ""), 1)
@@ -1689,6 +1695,13 @@ def person_report(rwork, flow=None, activation=None):
                      "loaded; the other rules that came with them are. Set them up by hand on Wazuh 5.0.0: "
                      + "; ".join(refused_words(x) for x in refused[:20]) + (" and %d more" % (len(refused) - 20) if len(refused) > 20 else "")
                      + "."))
+    if idle:
+        rows.append(("Loaded, but no detector runs them", len(idle), "Converted for Wazuh 5.0.0 and loaded, but no detector runs "
+                     "them, so they give no findings: %s. Try again with: sudo %s import --rules-on. If it still names them, "
+                     "create a detector for them in the Wazuh 5.0.0 dashboard (Security Analytics > Detectors), on the index the "
+                     "full report's table \"Detector, Status, Rules, Index\" gives." % (
+                         ", ".join("rule " + i for i in idle_ids[:20]) + (" and %d more" % (len(idle_ids) - 20) if len(idle_ids) > 20 else ""),
+                         os.environ.get("WM_SELF_CMD", "./wazuh-migrate.sh"))))
     if rows:
         lines += ["| Your rules | How many | What it means |", "|---|---:|---|"] + ["| %s | %d | %s |" % r for r in rows] + [""]
     else:
@@ -1702,6 +1715,9 @@ def person_report(rwork, flow=None, activation=None):
                                                     for r, st in cov[:20]) + ".", ""]
     if na:
         lines += ["Not needed on Wazuh 5.0.0: " + "; ".join(na) + ".", ""]
+    cl = custom_lists(rwork)
+    if cl:      # a migrated list was named only in the ruleset tool's full report
+        lines += ["Your lists, migrated with the rules that use them: " + "; ".join(cl) + ".", ""]
     lines += verify_failures_words(rwork)
     lines += notes_words(ruleset_notes(rwork), flow)
     lines += ["For someone who knows Wazuh 5.0.0, the ruleset tool's full report: %s" % rep, ""]
@@ -1824,8 +1840,9 @@ def not_migrated(rwork, flow="", home=""):
             stock = (json.load(open(flow)).get("ruleset") or {}).get("stock") or {} if flow else {}
         except (OSError, ValueError, AttributeError):
             stock = {}
-        out_ = {"rule " + str(u).split(":", 1)[-1] for e in stock.values() if isinstance(e, dict) and e.get("leave_out")
-                for u in e.get("used_by") or []}
+        # a rule on 4.x stock content that the build left undone is left out, whatever its answer says now (an answer
+        # changed to bring it back counts once a load built the rule)
+        out_ = {"rule " + str(u).split(":", 1)[-1] for e in stock.values() if isinstance(e, dict) for u in e.get("used_by") or []}
         left = len([r for r in named if r in out_])
     else:
         left = int(s.get("decision") or 0)
@@ -1882,6 +1899,23 @@ def not_applicable_items(rwork, stock_too=False):
         why = next((NOT_APPLICABLE_WHY[c.get("code")] for c in it.get("codes") or [] if c.get("code") in NOT_APPLICABLE_WHY),
                    "nothing in it changes how Wazuh 5.0.0 works")
         out.append("%s %s (%s)" % (kind, ref, why))
+    return out[:20]
+
+
+def custom_lists(rwork):
+    """The person's own CDB lists the ruleset tool migrated (report.json, kind list, state AUTO; the package's own lists
+    left out): "etc/lists/bad-hosts (approximate: <the ruleset tool's words>)"; an exact one by its name alone."""
+    out = []
+    for it in _report_items(rwork):
+        if it.get("kind") != "list" or it.get("state") != "AUTO":
+            continue
+        ref = str(it.get("ref", "")).split(":", 1)[-1]
+        if not ref or STOCK_LISTS.search(ref):
+            continue
+        how = it.get("fidelity") or ""
+        why = "; ".join(" ".join(str(c.get("text") or "").split()).rstrip(".") for c in it.get("codes") or []
+                        if isinstance(c, dict) and c.get("code") != "RM-X-TRANSLATED" and c.get("text"))
+        out.append("%s (%s%s)" % (ref, how, ": " + why if why else "") if how and how != "exact" else ref)
     return out[:20]
 
 
@@ -2380,6 +2414,121 @@ def ruleset_refused_copy(work, out):
     except (OSError, ValueError, TypeError):
         r = []
     durable_json(out, r)
+    return 0
+
+
+NO_DETECTOR = "ruleset-no-detector.json"      # in the ruleset tool's work folder and in import/: the rules no detector runs
+
+
+def ruleset_held(work, out):
+    """ruleset-held WORKDIR OUT: after the ruleset tool switched the rules on, the loaded rules that no Security Analytics
+    detector runs. A rule gives findings on Wazuh 5.0.0 only through a detector; the ruleset tool skips a detector (none
+    of its rules reached the custom space, its integration was set aside) or leaves some rules out of one, and still ends
+    "ok" with exit 0, so the import said "switched on" for rules that give nothing. Read from the ruleset tool's own files:
+    work/mapping-applied.csv (each 4.x rule and its server id), work/state.json "detectors" (name -> {id, rules: server ids,
+    index}) and report.json "activate" "detectors" (this run's status of each one). A rule with a server id that no detector
+    of this run holds is listed with its integration, detector, index and the ruleset tool's status. Written as {"loaded":
+    N, "not_running": [...]} to WORKDIR and to OUT; one WARNING line when some are listed."""
+    import csv
+    def jl(p):
+        try:
+            return json.load(open(p))
+        except (OSError, ValueError):
+            return None
+    try:
+        with open(os.path.join(work, "work", "mapping-applied.csv"), newline="") as f:
+            rows = [r for r in csv.DictReader(f) if (r.get("server_id") or "").strip()]
+    except OSError:
+        rows = None
+    state = jl(os.path.join(work, "work", "state.json"))
+    state = state if isinstance(state, dict) else {}
+    rep = jl(os.path.join(work, "report.json"))
+    act = rep.get("activate") if isinstance(rep, dict) else None
+    runs = [d for d in act.get("detectors") or [] if isinstance(d, dict)] if isinstance(act, dict) else []
+    skipped = {d.get("name") for d in runs if str(d.get("status") or "").startswith("skipped")}
+    held = set()
+    for name, d in (state.get("detectors") or {}).items():
+        if isinstance(d, dict) and name not in skipped:
+            held |= {str(x) for x in d.get("rules") or []}
+    plan = {}     # local id -> (detector name, index), from the build's detector files
+    for p in sorted(glob.glob(os.path.join(work, "out", "detectors", "*.json"))):
+        d = jl(p)
+        if isinstance(d, dict):
+            for lid in d.get("rules") or []:
+                plan[str(lid)] = (d.get("name") or "", d.get("index") or "")
+    res = {"loaded": len(rows or []), "not_running": []}
+    for r in rows or []:
+        if r["server_id"].strip() in held:
+            continue
+        name, index = plan.get(r.get("local_id") or "", ("", ""))
+        run = next((d for d in runs if d.get("name") == name), None) if name else None
+        if run is None:
+            run = next((d for d in runs if d.get("integration") == r.get("integration")), None)
+        st = str((run or {}).get("status") or "")
+        if not st or not st.startswith("skipped"):
+            st = "not in the custom space, left out of its detector" if run else "no detector"
+        res["not_running"].append({"id": r.get("rule_id_4x") or "?", "integration": r.get("integration") or "",
+                                   "detector": name or (run or {}).get("name") or "", "index": index or (run or {}).get("index") or "",
+                                   "status": st})
+    if rows is None:
+        res["loaded"] = None      # no record of the rules applied: nothing can be said
+    durable_json(os.path.join(work, NO_DETECTOR), res)
+    durable_json(out, res)
+    nr = res["not_running"]
+    if nr:
+        ids = [x["id"] for x in nr]
+        print("WARNING: no detector runs %d of your %d rules loaded on Wazuh 5.0.0 (%s %s): %s no findings (see To do later)"
+              % (len(nr), res["loaded"], "rule" if len(nr) == 1 else "rules",
+                 ", ".join(ids[:10]) + (" and %d more" % (len(ids) - 10) if len(ids) > 10 else ""),
+                 "it gives" if len(nr) == 1 else "they give"))
+    return 0
+
+
+def not_running(path):
+    """The rules no detector runs, from a ruleset-held file: (rules loaded or None, [entries])."""
+    try:
+        d = json.load(open(path))
+    except (OSError, ValueError):
+        return None, []
+    if not isinstance(d, dict):
+        return None, []
+    return d.get("loaded"), [x for x in d.get("not_running") or [] if isinstance(x, dict)]
+
+
+def rule_ids_words(ids, limit=10):
+    """ "rule 100104" or "rules 100100, 100101" (and N more)."""
+    return "%s %s%s" % ("rule" if len(ids) == 1 else "rules", ", ".join(ids[:limit]),
+                        " and %d more" % (len(ids) - limit) if len(ids) > limit else "")
+
+
+def held_words(path, short=""):
+    """held-words FILE [short]: what the ruleset line says of the rules switched on, from a ruleset-held file. Nothing when
+    every rule loaded runs. Else, for the summary: "loaded, but not running: no detector runs them (rules ...; see To do
+    later)" when none runs, "active, except 1 of the 3 loaded: not running, no detector runs it (rule ...; see To do
+    later)" when some do; short: what follows "activated" or "switched on" ("; but no detector runs them, ..." or ", except
+    1 of the 3 loaded: ...")."""
+    loaded, nr = not_running(path)
+    if not nr:
+        return 0
+    ids = [str(x.get("id")) for x in nr]
+    it = "it" if len(nr) == 1 else "them"
+    if short == "rules-on":     # import --rules-on's own lines
+        if loaded is not None and len(nr) >= loaded:
+            print("Your rules are loaded, but no detector runs %s (%s): %s no findings until one does." % (
+                it, rule_ids_words(ids), "it gives" if len(nr) == 1 else "they give"))
+        else:
+            print("Your rules are switched on, except %d that no detector runs (%s): %s no findings until one does. "
+                  "Wazuh 5.0.0 uses the others within about 2 minutes." % (len(nr), rule_ids_words(ids), "it gives" if len(nr) == 1 else "they give"))
+        return 0
+    if loaded is not None and len(nr) >= loaded:
+        if short:
+            print("; but no detector runs %s, so %s no findings (%s; see To do later)" % (
+                it, "it gives" if len(nr) == 1 else "they give", rule_ids_words(ids)))
+        else:
+            print("loaded, but not running: no detector runs %s (%s; see To do later)" % (it, rule_ids_words(ids)))
+    else:
+        print("%s, except %d of the %s loaded: not running, no detector runs %s (%s; see To do later)" % (
+            "" if short else "active", len(nr), loaded if loaded is not None else "rules", it, rule_ids_words(ids)))
     return 0
 
 
@@ -3144,7 +3293,7 @@ if __name__ == "__main__":
     cmd, args = (sys.argv[1] if len(sys.argv) > 1 else ""), sys.argv[2:]
     fn = {"export-saved-objects": export_saved_objects,
           "import-saved-objects": import_saved_objects, "feed-status": feed_status, "feed-wait": feed_wait, "sync-seen": sync_seen, "group-versions": group_versions, "retention-4x": retention_4x, "source-version": source_version,
-          "decisions-section": decisions_section, "wpk-repo": wpk_repo, "wpk-guess": wpk_guess, "repo-norm": repo_norm_cmd, "task-manager-repo": task_manager_repo, "rmig-check": rmig_check, "ruleset-review": ruleset_review, "ruleset-answers-differ": ruleset_answers_differ, "ruleset-open": ruleset_open, "ruleset-merge": ruleset_merge, "ruleset-hints": ruleset_hints, "rmig-outcome": rmig_outcome, "ruleset-set-aside": ruleset_set_aside, "ruleset-limits": ruleset_limits, "ruleset-refused-rule": ruleset_refused_rule, "ruleset-refused-copy": ruleset_refused_copy, "not-migrated-words": not_migrated_words, "publish-recipes": publish_recipes_cmd, "mask-commands": mask_commands, "ruleset-samples": ruleset_samples, "cluster-nodes": cluster_nodes, "dash-probe": dash_probe, "dash4-probe": dash4_probe, "login-check": login_check, "idx4-get": idx4_get, "agent-delete5": agent_delete5, "bundle-settle": bundle_settle, "hash-check": hash_check, "merged-sums": merged_sums, "index-pattern": index_pattern, "strip-stock-examples": stock_examples, "agents-state": agents_state, "ruleset-notes": cmd_ruleset_notes, "alert-levels": cmd_alert_levels, "alert-level-set": alert_level_set, "node-extract": node_extract, "conf-mask": conf_mask, }.get(cmd)
+          "decisions-section": decisions_section, "wpk-repo": wpk_repo, "wpk-guess": wpk_guess, "repo-norm": repo_norm_cmd, "task-manager-repo": task_manager_repo, "rmig-check": rmig_check, "ruleset-review": ruleset_review, "ruleset-answers-differ": ruleset_answers_differ, "ruleset-open": ruleset_open, "ruleset-merge": ruleset_merge, "ruleset-hints": ruleset_hints, "rmig-outcome": rmig_outcome, "ruleset-set-aside": ruleset_set_aside, "ruleset-limits": ruleset_limits, "ruleset-refused-rule": ruleset_refused_rule, "ruleset-refused-copy": ruleset_refused_copy, "ruleset-held": ruleset_held, "held-words": held_words, "not-migrated-words": not_migrated_words, "publish-recipes": publish_recipes_cmd, "mask-commands": mask_commands, "ruleset-samples": ruleset_samples, "cluster-nodes": cluster_nodes, "dash-probe": dash_probe, "dash4-probe": dash4_probe, "login-check": login_check, "idx4-get": idx4_get, "agent-delete5": agent_delete5, "bundle-settle": bundle_settle, "hash-check": hash_check, "merged-sums": merged_sums, "index-pattern": index_pattern, "strip-stock-examples": stock_examples, "agents-state": agents_state, "ruleset-notes": cmd_ruleset_notes, "alert-levels": cmd_alert_levels, "alert-level-set": alert_level_set, "node-extract": node_extract, "conf-mask": conf_mask, }.get(cmd)
     if not fn:
         sys.exit(__doc__)
     sys.exit(fn(*args) or 0)

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# run_tests.sh [--serial | -j N] - every unit test of the migration tool (standard library unittest); the output is kept
-# in tests/OUTPUT.txt.
+# run_tests.sh [--serial | -j N] [MODULE...] - every unit test of the migration tool (standard library unittest), or
+# only the test files named (for example test_import test_tool); the output is kept in tests/OUTPUT.txt.
 #   (default)   the test classes run in parallel, one process per class, as many at a time as there are CPUs
 #               (run_parallel.py); each class's output is printed whole when it ends
 #   -j N        at most N classes at a time
@@ -10,13 +10,15 @@
 set -uo pipefail
 T="$(cd "$(dirname "$0")" && pwd)"
 MODULES=(test_export test_import test_settings test_ruleset test_alerts_archives test_clusters test_agents_upgrade test_screens_reports test_tool)
-MODE=parallel; JOBS=()
+MODE=parallel; JOBS=(); PICK=()
 while [ $# -gt 0 ]; do case "$1" in
   --serial) MODE=serial;;
   -j) JOBS=(-j "${2:?-j needs a number}"); shift;;
   -h|--help) sed -n '2,9p' "$0"; exit 0;;
-  *) echo "unknown option $1 (--serial or -j N)" >&2; exit 2;;
+  test_*) case " ${MODULES[*]} " in *" $1 "*) PICK+=("$1");; *) echo "no test file $1 (one of: ${MODULES[*]})" >&2; exit 2;; esac;;
+  *) echo "unknown option $1 (--serial, -j N or test file names)" >&2; exit 2;;
 esac; shift; done
+if [ ${#PICK[@]} -gt 0 ]; then MODULES=("${PICK[@]}"); fi
 mkdir -p "$T/.tmp"
 export TMPDIR="$T/.tmp" PYTHONDONTWRITEBYTECODE=1
 {

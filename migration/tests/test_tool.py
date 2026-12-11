@@ -657,6 +657,21 @@ class TheWorkflowsTakeThePinnedRulesetTool(unittest.TestCase):
         self.assertIn("ref: ${{ steps.rmig.outputs.ref }}", w)
         self.assertIn('RMIG_REQUIRE_PIN: "1"', w)
 
+    def test_the_pull_request_check_runs_every_test_file_once(self):
+        """The check took an hour with every test file in one job: the files run in parallel jobs, each file of
+        run_tests.sh in exactly one job, and one job builds the file."""
+        w = self.wf("5_check_migration_tool.yaml")
+        named = [m for part in re.findall(r"(?m)^\s+modules: (.+)$", w) for m in part.split()]
+        every = re.search(r"(?m)^MODULES=\((.*)\)$", open(os.path.join(_HERE, "run_tests.sh")).read()).group(1).split()
+        self.assertEqual(sorted(named), sorted(every))
+        self.assertEqual(w.count("build: true"), 1)
+        self.assertIn("run_tests.sh ${{ matrix.modules }}", w)
+
+    def test_the_runner_takes_test_file_names(self):
+        rc, out = _run(["bash", os.path.join(_HERE, "run_tests.sh"), "test_nothing"])
+        self.assertEqual(rc, 2, out)
+        self.assertIn("no test file test_nothing", out)
+
 
 class TheParallelRunnerGivesTheSerialResult(unittest.TestCase):
     """run_parallel.py (one process per class) runs the same tests as a serial unittest run and ends with the same count

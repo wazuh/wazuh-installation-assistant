@@ -37,6 +37,7 @@ Other ways:
 ```bash
 bash migration/tests/run_tests.sh --serial    # one process, every test one after the other
 bash migration/tests/run_tests.sh -j 4        # at most 4 test classes at a time
+bash migration/tests/run_tests.sh test_import test_tool   # only these test files
 ```
 
 Both ways run the same tests and give the same result. The output is also kept in `migration/tests/OUTPUT.txt`.
@@ -74,7 +75,7 @@ small stand-in that the tests write when they start, so they need no network.
 The workflow `PR Check - Migration Tool` (`.github/workflows/5_check_migration_tool.yaml`) runs these tests on pull
 requests that change `migration/`, `builder.sh` or the migration tool workflows (not while the pull request is a
 draft, as the other checks). When the repository secret `GH_CLONE_TOKEN` is available, it also checks out the
-ruleset tool at the pinned version, so the ruleset cases run, and builds and checks `wazuh-migrate.sh`. On pull requests from forks the
+ruleset tool at the pinned version, so the ruleset cases run, and builds and checks `wazuh-migrate.sh`. The test files run in four jobs at the same time, `migration_tests (<part>)`, one of which builds the file. On pull requests from forks the
 secret is not available: those cases are skipped and the summary says so.
 
 The build workflow runs no tests: it checks only the file it builds (`--self-test` and `--version`). See
