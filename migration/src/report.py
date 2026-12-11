@@ -778,6 +778,16 @@ def rules_left_by(d, home=""):
     return on
 
 
+def left_out_since_built(line, d, home):
+    """True for a recommended answer "leave rule N out for now" whose rules a later load built: the person changed the
+    answer (RC 3 test: the line stayed in "What the tool decided for you" after the rule was migrated)."""
+    m = re.search(r"leave rules? (\d+(?:(?:, | and )\d+)*) out for now", line)
+    if not m:
+        return False
+    ids = {"rule " + x for x in re.findall(r"\d+", m.group(1))}
+    return not ids & set(rules_left_by(d, home))
+
+
 def rules_left(d, recipes=(), home=""):
     """The custom rules the import left out (they build on a 4.x stock rule or decoder Wazuh 5.0.0 does not have): one
     line per custom rule (the rules that build on the same stock items share it), the stock items named in short. One
@@ -1917,6 +1927,7 @@ def cmd_import_end(summary_path, *kept):
     for l in read(env("AUTO_LOG")).splitlines():
         if l.strip() and l.strip() not in took:
             took.append(l.strip())
+    took = [l for l in took if not left_out_since_built(l, dec, home)]
     if decided or took:
         r += ["## What the tool decided for you", "",
               "The import asks no question it can answer itself: it takes its recommended answer (to answer them "

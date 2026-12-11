@@ -2298,6 +2298,7 @@ class BringBackARuleLeftOut(_Lab):
                               r"bring back a rule left out: change its answer in \S+/import/decisions\.json, \"ruleset\" > "
                               r"\"stock\", then run: sudo \S+ import \S+ --only ruleset")
         self.assertIn("Rule 100101 was not migrated", self.report())          # the item stays
+        self.assertIn("leave rule 100101 out for now", self.report())         # and the answer taken, still true
         self.assertEqual(rmig_server(self.lab)["custom"], custom)
 
     def test_a_changed_answer_brings_the_rule_back(self):
@@ -2310,6 +2311,8 @@ class BringBackARuleLeftOut(_Lab):
         self.assertNotIn("were not converted again", out)
         self.assertRegex(out, r"(?m)^  Your rules +done \(2, switched on\)$")
         self.assertNotIn("Rule 100101 was not migrated", self.report())
+        # the tool's answer the person replaced is no longer said as taken (RC 3 test: it stayed after the route)
+        self.assertNotIn("leave rule 100101 out for now", self.report())
         after = rmig_server(self.lab)["custom"]
         self.assertEqual(len(after), 2, after)
         for k in custom:                     # the rule already loaded and active: the same copy, updated in place
@@ -2320,6 +2323,21 @@ class BringBackARuleLeftOut(_Lab):
         logs = sorted(glob.glob(os.path.join(self.lab.home(self.lab.v5root), "import", "logs", "run-*.log")))
         self.assertNotIn("   step  ruleset: convert", open(logs[-1]).read())       # the steps done stay done
         self.assertEqual(rmig_server(self.lab)["custom"], after)
+
+    def test_unit_the_answer_taken_goes_once_a_load_builds_the_rule(self):
+        home = os.path.join(self.lab.tmp, "home-e2")
+        line = ("one of your rules depends on a Wazuh 4.x rule that Wazuh 5.0.0 does not have: leave rule 100101, 100102 out "
+                "for now: it is listed at the end, to set up again on Wazuh 5.0.0 (recommended)")
+        dec = {"ruleset": {"stock": {"rule:5710": {"used_by": ["rule:100101", "rule:100102"], "leave_out": True}}}}
+        fakehost.write(os.path.join(home, "work", "ruleset-migration", "report.json"), json.dumps(
+            {"items": [{"kind": "rule", "ref": "rule:100101", "state": "DECISION"}, {"kind": "rule", "ref": "rule:100102", "state": "DECISION"}]}))
+        self.assertFalse(cases.REPORT.left_out_since_built(line, dec, home))
+        dec["ruleset"]["stock"]["rule:5710"].update(leave_out=False, integration="system-auth", selection={"a": "b"})
+        self.assertFalse(cases.REPORT.left_out_since_built(line, dec, home))     # answered, not built yet: still true
+        fakehost.write(os.path.join(home, "work", "ruleset-migration", "report.json"), json.dumps(
+            {"items": [{"kind": "rule", "ref": "rule:100101", "state": "AUTO"}, {"kind": "rule", "ref": "rule:100102", "state": "AUTO"}]}))
+        self.assertTrue(cases.REPORT.left_out_since_built(line, dec, home))
+        self.assertFalse(cases.REPORT.left_out_since_built("users: keep (recommended)", dec, home))      # guard: other answers stay
 
     def test_unit_the_item_stays_until_a_load_builds_the_rule(self):
         home = os.path.join(self.lab.tmp, "home-e")
