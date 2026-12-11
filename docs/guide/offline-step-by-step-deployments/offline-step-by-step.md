@@ -33,7 +33,7 @@ apt install ./wazuh-offline/wazuh-packages/wazuh-dashboard*.deb
 
 Check the package signatures first, as described in [Verify the package signatures](#verify-the-package-signatures). Install one package at a time, in the order and at the step of the guide where it is installed.
 
-When you configure the Wazuh indexer, you can also stop its daily update check, as described in [Installing the Wazuh indexer](#installing-the-wazuh-indexer), step 5.
+When you configure the Wazuh indexer, disable its scheduled content synchronization, and optionally its daily update check, as described in [Installing the Wazuh indexer](#installing-the-wazuh-indexer), step 5.
 
 > [!NOTE]
 > Each Wazuh indexer package ships a snapshot of the ruleset, IoCs and vulnerabilities content, and loads it on its first start without Internet access, so vulnerability detection works offline. The content is as recent as the package. To update it later, see [Offline content updates](https://github.com/wazuh/wazuh-indexer-plugins/blob/v5.0.0/docs/ref/modules/content-manager/offline-update.md).
@@ -178,13 +178,17 @@ Follow these steps on every Wazuh indexer node.
         - "C=US,L=California,O=Wazuh,OU=Wazuh,CN=indexer-2"
         ```
 
-5. Optionally, stop the daily update check, which needs Internet access. Add this setting to `/etc/wazuh-indexer/opensearch.yml`:
+5. Disable the scheduled synchronization of the content, which needs Internet access. Offline, it runs every hour, tries to reach Wazuh CTI for about 30 minutes and logs `WARN` and `ERROR` lines in `/var/log/wazuh-indexer/wazuh-cluster.log`. Instead, you update the content on demand, as described in [Offline content updates](https://github.com/wazuh/wazuh-indexer-plugins/blob/v5.0.0/docs/ref/modules/content-manager/offline-update.md). Add these settings to `/etc/wazuh-indexer/opensearch.yml`. The second one is optional: it stops the daily update check, which also needs Internet access.
 
     ```yaml
+    plugins.content_manager.catalog.update_on_schedule: false
+    # Optional: stops the daily update check.
     plugins.content_manager.telemetry.enabled: false
     ```
 
     Do not set `plugins.content_manager.catalog.update_on_start` to `false`: the first content update, at start, is what loads the snapshots shipped in the package. Without it, the Wazuh indexer ends with no rules, decoders or CVE documents, and logs no error.
+
+    The content update at start still tries to reach Wazuh CTI for about 30 minutes and logs `WARN` and `ERROR` lines. They are expected, and they do not affect the content loaded from the snapshots. It ends with `Immediate retry also failed; waiting for the next scheduled run.`, and no scheduled synchronization follows. For more information, see [Offline installations](https://github.com/wazuh/wazuh-indexer-plugins/blob/v5.0.0/docs/ref/modules/content-manager/configuration.md#offline-installations) in the Content Manager documentation.
 
 6. Set the Java heap of the Wazuh indexer. The package sets 1 GB, which is not enough: the Wazuh dashboard fails on its first start with `circuit_breaking_exception`. On a host dedicated to the Wazuh indexer, use half of the memory of the host:
 
