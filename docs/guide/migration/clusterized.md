@@ -1,115 +1,233 @@
-# Clusterized
+# Distributed deployment
 
-Migrate a distributed deployment installed with the 4.x installation assistant to 5.0: one or more Wazuh indexer nodes, a Wazuh manager cluster with a master node and worker nodes, and a Wazuh dashboard. Read [Migration from 4.x](./migration.md) first: it lists what is kept and the differences between the two paths. The steps are the ones of [All in one](./all-in-one.md), which explains each of them, with these differences:
+Migrate a distributed deployment (one or more Wazuh indexer nodes, a Wazuh manager cluster with a master node and worker
+nodes, and a Wazuh dashboard) to Wazuh 5.0.0 with the migration tool. Read [Migration guide](./migration.md) first. The steps
+are the ones of [All in one](./all-in-one.md), with these differences:
 
-- The agents are exported from the 4.x master node and imported on the 5.0 master node. The 5.0 worker nodes receive the agent keys and the groups from the master node.
-- The Server API users live in the master node, so the passwords are set back on the master node.
-- Every 4.x Wazuh manager node is stopped, so no agent stays connected to 4.x.
+- Run every command on the cluster's **master**: the export on the 4.x master, and the import and `--upgrade-agents` on
+  the Wazuh 5.0.0 master. On a worker, the tool refuses in one line and names the master.
+- The tool reaches the other nodes over SSH from the master (see [SSH](#ssh)). It stops the Wazuh manager and Filebeat
+  on every 4.x manager node, so no agent stays connected to 4.x.
+- The Wazuh 5.0.0 worker nodes receive the agent keys and the groups from the master node. For a few seconds after the import,
+  a worker node can log that an agent `is not registered`, until it receives the keys from the master node.
 
 > [!NOTE]
-> You need root user privileges to run all the commands described below.
-
-The steps use `wazuh-migrate-identity.py` with `--with-rbac`, which also carries the Server API users, roles and policies. Leave it out on both commands if you don't need them. If 4.x agents must still enroll after the migration with the 4.x enrollment password, add `--with-password` to both commands too.
+> You need root user privileges to run all the commands described below. The examples put `sudo` in front.
 
 ## New hosts
 
-1. **Install 5.0 on the new hosts.** Follow [Clusterized](../installation-assistant-deployments/clusterized.md). If the agents will reach the Wazuh manager nodes through a load balancer or a DNS name, add it with `-as|--agent-san` when you run `-g`, so it is in the certificate of every Wazuh manager node. Do not point any agent to the new hosts yet.
+1. **Get ready.** Read [Before you start](./before-you-start.md): get `wazuh-migrate.sh` on the 4.x master and on the
+   Wazuh 5.0.0 master, and check it against its published checksum before you run it (see
+   [Check the tool](./before-you-start.md#check-the-tool)). Before you run the export, set up SSH from the 4.x master to
+   every other node of the 4.x deployment, the Wazuh indexer nodes and the Wazuh dashboard included, and record each
+   node's host key on that master (when the dashboard runs on the master, record the master's own key too). Without
+   it the export stops before it changes anything. Before the import, do the same on the Wazuh 5.0.0 master for its
+   workers and its Wazuh indexer nodes (see [SSH](#ssh)).
 
-2. **Stop the 4.x Wazuh manager nodes and export the agents.** Stop and disable the Wazuh manager on every 4.x Wazuh manager node, workers first:
+2. **Install Wazuh 5.0.0 on the new hosts.** Follow [Clusterized](../installation-assistant-deployments/clusterized.md). If the
+   agents will reach the Wazuh manager nodes through a load balancer or a DNS name, add it with `-as|--agent-san` when
+   you run `-g`, so it is in the certificate of every Wazuh manager node. Do not point any agent to the new hosts yet.
 
-    ```bash
-    systemctl stop wazuh-manager
-    systemctl disable wazuh-manager
-    ```
-
-    On the 4.x master node, download the tool and export the agents, first with `--dry-run`:
-
-    ```bash
-    curl -fsSLo /root/wazuh-migrate-identity.py https://raw.githubusercontent.com/wazuh/wazuh/v5.0.0/tools/migration/wazuh-migrate-identity.py
-    /var/ossec/framework/python/bin/python3 /root/wazuh-migrate-identity.py export /root/wazuh-4x-bundle --with-rbac --dry-run
-    /var/ossec/framework/python/bin/python3 /root/wazuh-migrate-identity.py export /root/wazuh-4x-bundle --with-rbac
-    ```
-
-    Copy `/root/wazuh-4x-bundle` and `/root/wazuh-migrate-identity.py` to `/root` of the 5.0 master node. The bundle holds the agent keys and the password hashes of the Server API users: handle it like a password.
-
-3. **Import the agents** on the 5.0 master node, first with `--dry-run`:
+3. **Export, on the 4.x master.**
 
     ```bash
-    /var/wazuh-manager/framework/python/bin/python3 /root/wazuh-migrate-identity.py import /root/wazuh-4x-bundle --with-rbac --dry-run
-    /var/wazuh-manager/framework/python/bin/python3 /root/wazuh-migrate-identity.py import /root/wazuh-4x-bundle --with-rbac
+    sudo ./wazuh-migrate.sh export
     ```
 
-4. **Restart the master node and check the import.** On the 5.0 master node, restart the Wazuh manager, set the `wazuh` and `wazuh-internal-client` users back to the passwords of the 5.0 installation, and compare it with the bundle:
+    It shows the node list, asks once for the SSH access to the other nodes, stops `wazuh-manager` and `filebeat` on
+    every manager, and writes one file. Its last lines name each stopped manager with its address, and give the copy
+    and import commands with your file's name and your user filled in.
+
+4. **Copy the file to the Wazuh 5.0.0 master** and **import there**, in the folder where you put `wazuh-migrate.sh` (the
+   import finds the file in your home). For example, as
+   the user `ubuntu` on the 4.x master (only `NEW-HOST`, the address of the Wazuh 5.0.0 master, is left to fill in):
 
     ```bash
-    systemctl restart wazuh-manager
-    sed -n 's/^WAZUH_MANAGER_API_PASSWORD=//p' /etc/wazuh-manager/export/credentials.env | /var/wazuh-manager/bin/rbac_control change-password -u wazuh -p -
-    sed -n 's/^WAZUH_MANAGER_WUI_PASSWORD=//p' /etc/wazuh-manager/export/credentials.env | /var/wazuh-manager/bin/rbac_control change-password -u wazuh-internal-client -p -
-    /var/wazuh-manager/framework/python/bin/python3 /root/wazuh-migrate-identity.py check /root/wazuh-4x-bundle
+    scp /home/ubuntu/wazuh-export-master-4-20261130-102355.tar.gz.gpg ubuntu@NEW-HOST:
     ```
 
-    The output ends with `The target matches the bundle.`
+    Then, on the Wazuh 5.0.0 master:
 
-5. **Point the agents to the new hosts.** Change the DNS name or the load balancer the agents use, or edit `<client><server><address>` in the `ossec.conf` of each agent and restart it. For a few seconds after the import, a worker node can log that an agent `is not registered`, until it receives the keys from the master node. See [Check the migration](./all-in-one.md#check-the-migration), on the master node.
+    ```bash
+    sudo ./wazuh-migrate.sh import wazuh-export-master-4-20261130-102355.tar.gz.gpg
+    ```
 
-6. **Migrate the configuration** of every Wazuh manager node, as described in the Wazuh manager guide [Migrating a Wazuh manager from 4.x to 5.0](https://github.com/wazuh/wazuh/blob/v5.0.0/docs/guide/migration/manager-4x-to-5x.md#4-migrate-the-configuration). The 4.x files are still in `/var/ossec` on the 4.x nodes. To keep the rootcheck files of the `default` group for the 4.x agents, copy the `*.txt` files of `/var/ossec/etc/shared/default/` on the 4.x master node to `/etc/wazuh-manager/shared/default/` on the 5.0 master node, with owner `wazuh-manager:wazuh-manager` and mode `0660`.
+    Delete both copies of the file once the migration is checked.
 
-To roll back, stop the 5.0 Wazuh manager nodes, start the 4.x ones again with `systemctl enable --now wazuh-manager`, master first, and point the agents back to them. This works only for agents that still run 4.x. When you no longer need the 4.x deployment, remove it with `bash wazuh-install.sh -u` on every 4.x node.
+    It asks the passphrase and, once, the SSH access to the Wazuh 5.0.0 workers and one indexer node.
+
+    That indexer node is the first `<host>` of `<indexer><hosts>` in `/etc/wazuh-manager/wazuh-manager.conf` on the
+    Wazuh 5.0.0 master. The import reads that node's admin certificate and password over SSH, and loads the indexer
+    users, the old alerts and the archives through it, so it must be up for the whole import. It does not use another
+    node in its place. If that node is down, the steps that need it stop, and nothing is lost: start it
+    (`sudo systemctl start wazuh-indexer` on that node), wait until it answers, and run the same command again.
+
+5. **Point the agents to the new hosts.** Move the DNS name or the load balancer the agents use: they reconnect by
+   themselves, without a restart. A load balancer (or a proxy or firewall in front of the managers) forwards `1514`,
+   `1515` and `1517` to the Wazuh manager 5.0.0 nodes: the agents upgraded to Wazuh 5.0.0 use `1517`. Editing `<client><server><address>` in the `ossec.conf` of each agent works too, but
+   the agent restart it needs drops the events the agent kept. Either way, each agent reloads its settings once on its
+   first connection, and can lose the events it kept then (see
+   [The agents come in last](./import.md#the-agents-come-in-last)). The file, the line and the restart on Linux,
+   Windows and macOS are in [Pointing the Wazuh agents to Wazuh 5.0](./upgrade-agents.md#pointing-the-wazuh-agents-to-wazuh-50).
+
+6. **Upgrade the agents** on the Wazuh 5.0.0 master, once they show as connected: `sudo ./wazuh-migrate.sh import --upgrade-agents`.
+   It upgrades the agents of every manager. Agents that reach Wazuh 5.0.0 at the same address as on 4.x need nothing
+   more. So do agents behind a load balancer whose address the Wazuh 5.0.0 certificate carries, or that other agents
+   already came back through: some can still be reconnecting when the import ends, and the import says there is nothing
+   to change on them. Wait until they show as connected. An agent whose manager address you changed (by name or IP address) needs `--agents-moved` with its ID: the
+   tool cannot see the change. For example: `sudo ./wazuh-migrate.sh import --upgrade-agents --agents-moved 002,003`.
+
+7. **Do what the "To do later" list says.** See [After the migration](./all-in-one.md#after-the-migration).
+
+To roll back, stop the Wazuh manager 5.0.0 nodes, start the 4.x ones again with
+`sudo systemctl enable --now wazuh-manager filebeat`, master first, and point the agents back to them. This works only for
+agents that still run 4.x. Stopping the Wazuh manager 5.0.0 nodes drops the events they received in their last seconds
+(Wazuh 5.0.0 does not keep its queues on disk). When you no longer need the 4.x deployment, remove it with `bash wazuh-install.sh -u` on
+every 4.x node.
 
 ## Same hosts
 
-On the same hosts, 4.x is removed from every node before 5.0 is installed. Check the costs of this path in [All in one](./all-in-one.md#same-host): downtime, no simple rollback, an operating system that 5.0 supports on every node, and the 4.x data lost without a snapshot.
+On the same hosts, 4.x is removed from every node before Wazuh 5.0.0 is installed. Check the costs of this path in
+[All in one](./all-in-one.md#same-host): downtime, no simple rollback, an operating system that Wazuh 5.0.0 supports on every
+node, and the export file as the only copy of the 4.x data.
 
-1. **Back up the 4.x deployment.** See [Before you start](./migration.md#before-you-start).
+1. **Get ready and back up**, as for new hosts: SSH from the 4.x master to every other node, the Wazuh indexer nodes
+   and the Wazuh dashboard included, with each host key recorded, before you run the export (see [SSH](#ssh)).
+2. **Export, on the 4.x master, as the very last step before the removal**, and copy the file, the passphrase and
+   `wazuh-install-files.tar` off the hosts. Step 3 removes 4.x from every node, so before it copy off the hosts too:
+   - the backup of every node: the 4.x backup guide keeps it on each node, in `/root/wazuh_files_backup/` (the
+     indexer snapshot and certificates on the Wazuh indexer nodes, the settings on the Wazuh dashboard node, its own
+     files on each Wazuh manager node);
+   - the `<localfile>` blocks with a `<command>` in `/var/ossec/etc/ossec.conf` of every Wazuh manager node (see
+     [Monitoring the Wazuh manager host](./agent-000.md)).
+3. **Remove 4.x** from every node with the 4.x installation assistant: `bash wazuh-install.sh -u`. If you no longer have
+   `wazuh-install.sh`, download it again with `curl -sO https://packages.wazuh.com/4.14/wazuh-install.sh`.
+4. **Install Wazuh 5.0.0.** Follow [Clusterized](../installation-assistant-deployments/clusterized.md), with a new Wazuh 5.0.0
+   `config.yml`.
+5. **Import, on the Wazuh 5.0.0 master.** Copy the file back to your home on the master if you moved it. Then, in the
+   folder where you put `wazuh-migrate.sh` (for example `/root`), run the command the export printed: the import finds
+   the file in your home.
+6. **Open `1517/tcp` on every Wazuh manager node**, once the import is done, as [Before you start](./before-you-start.md)
+   says. The host firewall of Wazuh 4.x stays, and it opens only the 4.x ports; the agents upgraded to Wazuh 5.0.0 connect
+   on `1517`. A load balancer in front of the managers forwards it too.
+7. **Upgrade the agents** and **do what the "To do later" list says**, as for new hosts.
 
-2. **Take a snapshot of the 4.x indices.** Skip this step if you don't need the 4.x alerts and inventory in 5.0. With one Wazuh indexer node, create `/var/backups/wazuh-4x-snapshots` on it as in step 2 of [All in one](./all-in-one.md#same-host). With more than one, every Wazuh indexer node writes its own part of the snapshot, so all of them must reach the same directory at the same path: mount a shared file system, such as NFS, at `/var/backups/wazuh-4x-snapshots` on every Wazuh indexer node, outside the directories that the uninstall removes. Then, on every Wazuh indexer node, add it to `path.repo` and restart the Wazuh indexer, one node at a time. Before you restart the next node, wait until the restarted one is ready, with the wait command of step 2 of [All in one](./all-in-one.md#same-host) and the address of the node instead of `127.0.0.1`:
+## The nodes
 
-    ```bash
-    chown wazuh-indexer:wazuh-indexer /var/backups/wazuh-4x-snapshots
-    printf '\npath.repo: ["/var/backups/wazuh-4x-snapshots"]\n' >> /etc/wazuh-indexer/opensearch.yml
-    systemctl restart wazuh-indexer
-    ```
+- **Export.** It reads the cluster's managers from the 4.x Server API, and the indexer and dashboard nodes from the
+  `config.yml` inside `wazuh-install-files.tar`. Without that file or its `config.yml` (a cluster deployed with Ansible,
+  for example), it takes the indexers the master's Filebeat sends to, and asks for the dashboard's address before it
+  stops anything. To give it without the question, put `DASHBOARD4_URL` after `sudo` (a variable set before `sudo` does
+  not reach the tool):
 
-    On one Wazuh indexer node, register the directory and take the snapshot as in step 2 of [All in one](./all-in-one.md#same-host), with the address of that node instead of `127.0.0.1`. The `admin` password is in the `wazuh-install-files.tar` file of the 4.x deployment.
+  ```
+  sudo DASHBOARD4_URL=https://ADDRESS ./wazuh-migrate.sh export
+  ```
 
-3. **Stop the 4.x Wazuh manager nodes and export the agents.** Stop the Wazuh manager on every 4.x Wazuh manager node, workers first, with `systemctl stop wazuh-manager`. On the 4.x master node, export the agents as in step 2 of [New hosts](#new-hosts). On every Wazuh manager node, keep the 4.x files you need to rewrite the configuration, because the uninstall removes `/var/ossec`:
+  The export checks that this dashboard answers before it stops Wazuh 4.x, as on an all-in-one.
 
-    ```bash
-    tar -czf /root/wazuh-4x-config.tar.gz -C /var/ossec etc/ossec.conf etc/local_internal_options.conf etc/rules etc/decoders etc/lists etc/shared api/configuration/api.yaml
-    ```
+- **Import.** It reads the Wazuh 5.0.0 managers from the Wazuh 5.0.0 Server API, and the indexers from the master's `<indexer><hosts>`.
+  It finds the Wazuh 5.0.0 dashboard in the Wazuh 5.0.0 installation files on the master (`/root/wazuh-install-files.tar`, its
+  `config.yml`), where the 4.x one was, on the master, or on another node of the cluster. When none of them answers as
+  a dashboard, it uses the dashboard its own node list names (those installation files, or an earlier run of this
+  import). Only when nothing names one (a dashboard on a host of its own, deployed with Ansible for example) does it
+  ask for its address, once, and load your dashboards in the same run. To give it without the question, put
+  `DASHBOARD5_URL` after `sudo` (a variable set before `sudo` does not reach the tool):
 
-4. **Remove 4.x** from every node with the 4.x installation assistant: `bash wazuh-install.sh -u`. If you no longer have `wazuh-install.sh`, download it again with `curl -sO https://packages.wazuh.com/4.14/wazuh-install.sh`.
+  ```
+  sudo DASHBOARD5_URL=https://ADDRESS ./wazuh-migrate.sh import FILE
+  ```
 
-5. **Install 5.0 with the agent ports closed.** Follow [Clusterized](../installation-assistant-deployments/clusterized.md), with a new 5.0 `config.yml`. On every Wazuh manager node, master and workers, run the installation assistant with the two variables that keep the agents away until the import:
+  The address is kept for the next runs.
 
-    ```bash
-    sudo WAZUH_REMOTE_HTTPS_BIND_ADDR='127.0.0.1' WAZUH_REMOTE_LEGACY_ENABLED='no' bash ./wazuh-install-5.0.0.sh -wm <MANAGER_NODE_NAME>
-    ```
+Both show the node list before they start.
 
-6. **Import the agents** on the 5.0 master node, as in step 3 of [New hosts](#new-hosts).
+## SSH
 
-7. **Open the agent ports and check the import.** On every Wazuh manager node, master first, set `<bind_addr>` of the `<https>` block back to `0.0.0.0` and `<enabled>` of the `<legacy>` block to `yes` in `/etc/wazuh-manager/wazuh-manager.conf`, as in step 7 of [All in one](./all-in-one.md#same-host), and restart the Wazuh manager:
+At a terminal, the tool asks once for the SSH user, private key and port this master uses to reach the other nodes,
+also when its output goes to a pipe or a file (`| tee`). With `--no-prompt`, or with no terminal at all (cron, a CI
+job, `ssh` without `-t`), it stops with exit code 3 and names the `ssh-access` entry to fill in (see
+[Troubleshooting](troubleshooting.md#without-a-terminal)). The user is root, or a user who can use sudo without a
+password. It tries the answer on every node at once:
 
-    ```bash
-    sed -i -e '/<https>/,/<\/https>/s|<bind_addr>.*</bind_addr>|<bind_addr>0.0.0.0</bind_addr>|' \
-    -e '/<legacy>/,/<\/legacy>/s|<enabled>.*</enabled>|<enabled>yes</enabled>|' /etc/wazuh-manager/wazuh-manager.conf
-    /var/wazuh-manager/bin/wazuh-manager-conf validate
-    systemctl restart wazuh-manager
-    ```
+- a key that a node refuses is asked again right away,
+- a node that cannot be reached stops the run, with one line naming it,
+- a node whose host key root has not recorded, or whose host key changed, stops the run before anything is stopped or
+  copied (see below).
 
-    Then, on the master node, set the `wazuh` and `wazuh-internal-client` passwords back and compare it with the bundle, as in step 4 of [New hosts](#new-hosts), without the restart.
+The tool connects only to a node whose SSH host key root on this master has already recorded (in
+`/root/.ssh/known_hosts`), for the address the node list shows and the SSH port you answer. It never records, removes or
+replaces a key itself. Record each node's key once, on the master, before the export (on the 4.x master) and before
+the import (on the Wazuh 5.0.0 master), with the same user, key, port and address the tool uses:
 
-8. **Restore the snapshot.** Skip this step if you did not take the snapshot of step 2. The Wazuh indexer 5.0 lists `/var/lib/wazuh-indexer/backup` in `path.repo`. Do not add another `path.repo` line: the Wazuh indexer refuses to start with `Duplicate field 'path.repo'`. With one Wazuh indexer node, move the snapshot to `/var/lib/wazuh-indexer/backup/wazuh-4x` as in step 8 of [All in one](./all-in-one.md#same-host), and restore it from there.
+```bash
+sudo ssh -p PORT -i KEY USER@ADDRESS true
+```
 
-    With more than one, the shared file system of step 2 is still mounted at `/var/backups/wazuh-4x-snapshots` on every Wazuh indexer node. Keep it there: the Wazuh indexer [backup guide](https://github.com/wazuh/wazuh-indexer-plugins/blob/v5.0.0/docs/ref/backup-restore.md#backing-up-the-data) asks for a shared repository outside the directories of the Wazuh indexer package. Make sure the `wazuh-indexer` user of every node can read it. Then, on every Wazuh indexer node, add it to the existing `path.repo` line and restart the Wazuh indexer, one node at a time, waiting until each one is ready as in step 2, with the 5.0 `admin` password:
+The first time, `ssh` shows the node's key fingerprint and asks whether to continue connecting. On that node, run the
+command below and check that the fingerprint is the same. Only then answer `yes`:
 
-    ```bash
-    sed -i 's|^path.repo:.*|path.repo: ["/var/lib/wazuh-indexer/backup", "/var/backups/wazuh-4x-snapshots"]|' /etc/wazuh-indexer/opensearch.yml
-    systemctl restart wazuh-indexer
-    ```
+```bash
+ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub
+```
 
-    On one Wazuh indexer node, register the directory as read-only and restore the indices as in step 8 of [All in one](./all-in-one.md#same-host), with `/var/backups/wazuh-4x-snapshots` as `location` and the address of that node instead of `127.0.0.1`. The `admin` password is the `WAZUH_INDEXER_ADMIN_PASSWORD` value of `/etc/wazuh-indexer/export/credentials.env`.
+When the Wazuh indexer or the Wazuh dashboard runs on the master, the tool reaches the master too, by the address the
+node list shows for it, and asks for its key like any other node's: record the master's own address the same way, on
+the master itself.
 
-9. **Migrate the configuration** of every Wazuh manager node, as described in the Wazuh manager guide [Migrating a Wazuh manager from 4.x to 5.0](https://github.com/wazuh/wazuh/blob/v5.0.0/docs/guide/migration/manager-4x-to-5x.md#4-migrate-the-configuration). The 4.x files are in `/root/wazuh-4x-config.tar.gz` of each node. To keep the rootcheck files of the `default` group for the 4.x agents, copy them on the master node as in step 9 of [All in one](./all-in-one.md#same-host).
+When a key is missing, the run stops, names each node and gives this command for each one. When a node's key is not the
+one recorded (it changed), the run stops and says so. Find out why before you replace the key: a node installed again
+has a new key, but so does another machine answering for that address.
 
-Then continue with [After the migration](./all-in-one.md#after-the-migration).
+The answer is kept in the decisions file for the next runs. At export the tool reaches every node: the 4.x workers, the
+Wazuh indexer nodes and the Wazuh dashboard (the master itself when the dashboard runs there). At import it reaches the
+Wazuh 5.0.0 workers and one Wazuh indexer node; record the key of every indexer node, so any of them can be that one.
+
+Each command it runs on a 4.x node goes through `sudo` (unless the user is root). So Wazuh 4.x on that node raises its
+usual "successful sudo to ROOT" alert for each one. That is the export, not an intrusion.
+
+## What each node gives
+
+**Export:**
+
+- It checks that every node runs a Wazuh 4.14.x.
+- It reads each worker's own settings over SSH.
+- It reads the agents, users, rules, alerts, archives and dashboards through the master and the APIs.
+- It writes nothing on any node.
+- Before it copies, it stops and disables `wazuh-manager` and `filebeat` on every manager, and leaves them so. The
+  last lines name the managers with their addresses, the master as "this machine". To start them again, see
+  [Export again before you switch Wazuh 4.x off](export-again.md).
+- An export of a cluster that an earlier export stopped uses the node list that export kept.
+
+**Import:**
+
+- It loads the agents, users, rules, alerts, archives and dashboards through the Wazuh 5.0.0 APIs, from the master.
+- It reads the indexer's admin certificate and password from an indexer node. They are kept in a private folder for
+  the run, then deleted.
+- It converts **each manager's settings against the files Wazuh 5.0.0 installed on that manager**.
+- It checks every converted file against the others (one cluster name and key, one master, the master's address on
+  every node) before it applies any.
+- Then it applies the master's settings and, over SSH, each worker's. The tool is copied to a work folder on the
+  worker for this, and removed at the end.
+- A manager that does not start with its new settings gets its installed files back.
+
+## Different clusters
+
+The 4.x and Wazuh 5.0.0 clusters may have other names, other addresses and another number of workers.
+
+- The Wazuh 5.0.0 install keeps its own `<cluster>` section on every node.
+- The master gets the 4.x master's settings, and the workers get the 4.x workers' settings, in order.
+- When the numbers of workers differ, the tool decides when it can (one 4.x worker, or 4.x workers with the same
+  settings). Otherwise it asks which settings go to each Wazuh 5.0.0 worker.
+- Questions that a worker shares with the master (the same 4.x settings) are asked once.
+
+## All-in-one and cluster
+
+- An all-in-one export into a Wazuh 5.0.0 cluster: every manager gets the all-in-one's settings.
+- A cluster export into a Wazuh 5.0.0 all-in-one: it gets the master's settings. The workers' settings do not carry, and the
+  import says so.
+
+## Agents
+
+The agents show as disconnected until they reach the Wazuh 5.0.0 cluster. Point the addresses they use to its managers; the
+import lists them. `--upgrade-agents` on the Wazuh 5.0.0 master upgrades the agents of every manager.
