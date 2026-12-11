@@ -2418,6 +2418,32 @@ def ruleset_refused_copy(work, out):
 
 
 NO_DETECTOR = "ruleset-no-detector.json"      # in the ruleset tool's work folder and in import/: the rules no detector runs
+# the ruleset tool's reasons (1.3.0, report.json activate.rules_without_detector[].reason), in plain words
+NO_DETECTOR_WORDS = {"integration set aside": "its integration was set aside when it was loaded",
+                     "integration missing": "its integration is missing from the converted rules",
+                     "no detector file": "no detector was planned for it",
+                     "not in custom": "it is not in the custom space",
+                     "detector name taken": "a detector that is not the tool's has the name of its detector"}
+
+
+def activate_exit1(work, log):
+    """activate-exit1 WORKDIR LOG: what an exit 1 of the ruleset tool's activate means. Since 1.3.0 it exits 1, with no
+    stop, when it names rules no detector runs (report.json activate.rules_without_detector): the rules are switched on
+    and those give no findings; exit 0 then. Exit 1: any other exit 1 (a stop, or no rule named): a failure. Exit 4: an
+    older ruleset tool (no such field): rmig-outcome decides, as before."""
+    try:
+        lines = open(log, errors="replace").read().splitlines()
+    except OSError:
+        lines = []
+    if any(l.startswith("activate: stopped") for l in lines):
+        return 1
+    try:
+        act = json.load(open(os.path.join(work, "report.json"))).get("activate")
+    except (OSError, ValueError, AttributeError):
+        act = None
+    if not isinstance(act, dict) or "rules_without_detector" not in act:
+        return 4
+    return 0 if act.get("rules_without_detector") else 1
 
 
 def ruleset_held(work, out):
@@ -2457,6 +2483,25 @@ def ruleset_held(work, out):
             for lid in d.get("rules") or []:
                 plan[str(lid)] = (d.get("name") or "", d.get("index") or "")
     res = {"loaded": len(rows or []), "not_running": []}
+    if isinstance(act, dict) and isinstance(act.get("rules_without_detector"), list):
+        # the ruleset tool 1.3.0 and later names each rule no detector runs (and exits 1): read from it, never guessed.
+        # A rule set aside whose detector of an earlier activate still runs its earlier version gives findings: kept
+        # apart (on_earlier_version). The detector check below stays for an older ruleset tool.
+        earlier = {str(x) for x in act.get("rules_on_earlier_version") or []}
+        index = {}
+        for lid, (name, idx) in plan.items():
+            index.setdefault(name, idx)
+        for d in runs:
+            index.setdefault(d.get("name") or "", d.get("index") or "")
+        res["on_earlier_version"] = sorted(earlier)
+        for e in act["rules_without_detector"]:
+            if not isinstance(e, dict) or str(e.get("rule")) in earlier:
+                continue
+            res["not_running"].append({"id": str(e.get("rule") or "?"), "integration": e.get("integration") or "",
+                                       "detector": e.get("detector") or "", "index": index.get(e.get("detector") or "", ""),
+                                       "status": NO_DETECTOR_WORDS.get(e.get("reason"), e.get("reason") or "no detector"),
+                                       "table": "Rules with no detector"})
+        rows = None if rows is None else []
     for r in rows or []:
         if r["server_id"].strip() in held:
             continue
@@ -2470,7 +2515,7 @@ def ruleset_held(work, out):
         res["not_running"].append({"id": r.get("rule_id_4x") or "?", "integration": r.get("integration") or "",
                                    "detector": name or (run or {}).get("name") or "", "index": index or (run or {}).get("index") or "",
                                    "status": st})
-    if rows is None:
+    if rows is None and not res["not_running"]:
         res["loaded"] = None      # no record of the rules applied: nothing can be said
     durable_json(os.path.join(work, NO_DETECTOR), res)
     durable_json(out, res)
@@ -3293,7 +3338,7 @@ if __name__ == "__main__":
     cmd, args = (sys.argv[1] if len(sys.argv) > 1 else ""), sys.argv[2:]
     fn = {"export-saved-objects": export_saved_objects,
           "import-saved-objects": import_saved_objects, "feed-status": feed_status, "feed-wait": feed_wait, "sync-seen": sync_seen, "group-versions": group_versions, "retention-4x": retention_4x, "source-version": source_version,
-          "decisions-section": decisions_section, "wpk-repo": wpk_repo, "wpk-guess": wpk_guess, "repo-norm": repo_norm_cmd, "task-manager-repo": task_manager_repo, "rmig-check": rmig_check, "ruleset-review": ruleset_review, "ruleset-answers-differ": ruleset_answers_differ, "ruleset-open": ruleset_open, "ruleset-merge": ruleset_merge, "ruleset-hints": ruleset_hints, "rmig-outcome": rmig_outcome, "ruleset-set-aside": ruleset_set_aside, "ruleset-limits": ruleset_limits, "ruleset-refused-rule": ruleset_refused_rule, "ruleset-refused-copy": ruleset_refused_copy, "ruleset-held": ruleset_held, "held-words": held_words, "not-migrated-words": not_migrated_words, "publish-recipes": publish_recipes_cmd, "mask-commands": mask_commands, "ruleset-samples": ruleset_samples, "cluster-nodes": cluster_nodes, "dash-probe": dash_probe, "dash4-probe": dash4_probe, "login-check": login_check, "idx4-get": idx4_get, "agent-delete5": agent_delete5, "bundle-settle": bundle_settle, "hash-check": hash_check, "merged-sums": merged_sums, "index-pattern": index_pattern, "strip-stock-examples": stock_examples, "agents-state": agents_state, "ruleset-notes": cmd_ruleset_notes, "alert-levels": cmd_alert_levels, "alert-level-set": alert_level_set, "node-extract": node_extract, "conf-mask": conf_mask, }.get(cmd)
+          "decisions-section": decisions_section, "wpk-repo": wpk_repo, "wpk-guess": wpk_guess, "repo-norm": repo_norm_cmd, "task-manager-repo": task_manager_repo, "rmig-check": rmig_check, "ruleset-review": ruleset_review, "ruleset-answers-differ": ruleset_answers_differ, "ruleset-open": ruleset_open, "ruleset-merge": ruleset_merge, "ruleset-hints": ruleset_hints, "rmig-outcome": rmig_outcome, "ruleset-set-aside": ruleset_set_aside, "ruleset-limits": ruleset_limits, "ruleset-refused-rule": ruleset_refused_rule, "ruleset-refused-copy": ruleset_refused_copy, "ruleset-held": ruleset_held, "activate-exit1": activate_exit1, "held-words": held_words, "not-migrated-words": not_migrated_words, "publish-recipes": publish_recipes_cmd, "mask-commands": mask_commands, "ruleset-samples": ruleset_samples, "cluster-nodes": cluster_nodes, "dash-probe": dash_probe, "dash4-probe": dash4_probe, "login-check": login_check, "idx4-get": idx4_get, "agent-delete5": agent_delete5, "bundle-settle": bundle_settle, "hash-check": hash_check, "merged-sums": merged_sums, "index-pattern": index_pattern, "strip-stock-examples": stock_examples, "agents-state": agents_state, "ruleset-notes": cmd_ruleset_notes, "alert-levels": cmd_alert_levels, "alert-level-set": alert_level_set, "node-extract": node_extract, "conf-mask": conf_mask, }.get(cmd)
     if not fn:
         sys.exit(__doc__)
     sys.exit(fn(*args) or 0)

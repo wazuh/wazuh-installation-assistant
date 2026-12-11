@@ -480,15 +480,15 @@ class TheRunUsesTheEmbeddedRulesetTool(unittest.TestCase):
         self.assertIn('WM_RMIG_COMMIT="%s"' % _COMMIT, launcher)
 
     def test_version_from_the_source_tree(self):
-        rc, v = _run(["bash", os.path.join(SRC, "migrate.sh"), "--version"], {"WM_RMIG_COMMIT": _COMMIT, "WM_RMIG_VERSION": "1.2.0",
+        rc, v = _run(["bash", os.path.join(SRC, "migrate.sh"), "--version"], {"WM_RMIG_COMMIT": _COMMIT, "WM_RMIG_VERSION": "1.3.0",
                                                                                "WM_RMIG_PIN": "pinned"})
         self.assertEqual(rc, 0, v)
-        self.assertIn("ruleset tool (rmig) 1.2.0 at commit %s, the pinned version;" % _COMMIT, v)
+        self.assertIn("ruleset tool (rmig) 1.3.0 at commit %s, the pinned version;" % _COMMIT, v)
         rc, v = _run(["bash", os.path.join(SRC, "migrate.sh"), "--version"], {"WM_RMIG_COMMIT": _COMMIT, "WM_RMIG_VERSION": "0.1.0",
                                                                                "WM_RMIG_PIN": "override"})
-        self.assertIn("ruleset tool (rmig) 0.1.0 at commit %s, NOT the pinned version 1.2.0 (tag rmig-v1.2.0, commit " % _COMMIT, v)
+        self.assertIn("ruleset tool (rmig) 0.1.0 at commit %s, NOT the pinned version 1.3.0 (tag rmig-v1.3.0, commit " % _COMMIT, v)
         rc, v = _run(["bash", os.path.join(SRC, "migrate.sh"), "--version"], {"WM_RMIG_COMMIT": None})
-        self.assertIn("ruleset tool (rmig) not carried (run from the source tree; the build pins 1.2.0 (tag rmig-v1.2.0, commit ", v)
+        self.assertIn("ruleset tool (rmig) not carried (run from the source tree; the build pins 1.3.0 (tag rmig-v1.3.0, commit ", v)
 
     def test_the_check_names_the_embedded_commit(self):
         t = _tmpdir(self)
@@ -512,8 +512,8 @@ class TheManifestPinsTheRulesetTool(unittest.TestCase):
         m = json.load(open(os.path.join(SRC, "manifest", "builds.json")))
         r = m["ruleset_tool"]
         self.assertEqual((r["repository"], r["path"]), ("wazuh/intelligence-data", "tools/ruleset-migration"))
-        self.assertEqual((r["version"], r["tag"]), ("1.2.0", "rmig-v1.2.0"))
-        self.assertEqual(r["commit"], "ccfb4de1f5b0dd3113c2118805c4d6fc8750ffeb")
+        self.assertEqual((r["version"], r["tag"]), ("1.3.0", "rmig-v1.3.0"))
+        self.assertEqual(r["commit"], "63a9d52cd3b273e14f891c431269193d593277d2")
         self.assertRegex(r["fingerprint"], r"^[0-9a-f]{16}$")
         self.assertNotIn("no commit is pinned", json.dumps(r))
         self.assertIn("validated by QA", r["embedded"])

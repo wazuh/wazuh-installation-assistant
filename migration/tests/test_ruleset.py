@@ -2148,10 +2148,10 @@ class ARuleNoDetectorRunsIsNotSaidSwitchedOn(_ScreensLab):
         todo = rep.split("## To do later", 1)[1].split("\n## ", 1)[0]
         cmd = os.path.join(SRC, "migrate.sh")
         self.assertIn("Your rules 100100, 100101 (of wazuh4-local) are loaded, but no detector runs them, so they give no "
-                      "findings on Wazuh 5.0.0 (the ruleset tool said: skipped (no rule in custom)). Try again with: sudo %s "
+                      "findings on Wazuh 5.0.0 (the ruleset tool said: it is not in the custom space). Try again with: sudo %s "
                       "import --rules-on. If it still says no detector runs them, create a detector for them in the Wazuh 5.0.0 "
                       "dashboard (Security Analytics > Detectors) on the index wazuh-events-v5-other, with the rules tagged "
-                      "wazuh4.rule.100100, wazuh4.rule.100101. Details: %s, table \"Detector, Status, Rules, Index\"." % (
+                      "wazuh4.rule.100100, wazuh4.rule.100101. Details: %s, table \"Rules with no detector\"." % (
                           cmd, self.home5("reports", "ruleset-report-full.md")), todo)
         k = re.search(r"(?m)^(\d+)\. Your rules 100100, 100101 \(of", todo).group(1)
         self.assertRegex(out, r"(?m)^  \d+\. Your rules 100100, 100101 give no findings: no detector runs them \(report\.md, item %s\)$" % k)
@@ -2178,16 +2178,86 @@ class ARuleNoDetectorRunsIsNotSaidSwitchedOn(_ScreensLab):
         f, out, rep, rr = self.run_import("one")
         self.assertIn("  Your rules    done (2 loaded: 1 switched on, 1 not running: no detector, see To do later)", out.splitlines())
         self.assertIn("Your rule 100100 (of wazuh4-local) is loaded, but no detector runs it, so it gives no findings on Wazuh "
-                      "5.0.0 (the ruleset tool said: not in the custom space, left out of its detector).", rep)
+                      "5.0.0 (the ruleset tool said: it is not in the custom space).", rep)
         self.assertIn("and active, except 1 of the 2 loaded: not running, no detector runs it (rule 100100; see To do later)", rep)
         self.assertIn("| Migrated | 1 | Converted for Wazuh 5.0.0, checked against your old alerts and switched on. |", rr)
         self.assertIn("| Loaded, but no detector runs them | 1 |", rr)
+
+    def test_the_ruleset_tool_exits_1_and_names_them(self):
+        """Since the ruleset tool 1.3.0, activate exits 1 and names each rule no detector runs (report.json
+        activate.rules_without_detector): the import does not fail, reads the rules from that list, and the ruleset
+        tool's own advice (run apply, verify and activate) never reaches the screen"""
+        f, out, rep, rr = self.run_import("one")
+        self.assertNotIn("failed", out.lower())
+        self.assertNotIn("refused", out)
+        self.assertNotIn("run apply", out)
+        self.assertNotIn("activate again", out + rep)
+        held = json.load(open(self.home5("ruleset-no-detector.json")))
+        self.assertEqual([(x["id"], x["status"], x["table"]) for x in held["not_running"]],
+                         [("100100", "it is not in the custom space", "Rules with no detector")])
+        self.assertIn("(the ruleset tool said: it is not in the custom space). ", rep)
+        self.assertIn("table \"Rules with no detector\".", rep)
+
+    def test_any_other_exit_1_is_a_failure(self):
+        """guard: an activate exit 1 that names no rule is not taken as switched on"""
+        self.two_rules()
+        f, _ = self.export()
+        rc, out = self.lab.import_(f, "--passphrase-file", self.pf, FAKE_RMIG_ACTIVATE_EXIT1="1", FAKE_RMIG_REPRODUCED="2",
+                                   FAKE_RMIG_NO_SAMPLE="0", **SHORT)
+        self.assertNotEqual(rc, 0, out)
+        self.assertNotIn("Your rules    done", out)
+        self.assertIn("Wazuh 5.0.0 refused to switch on your rules", out)
 
     def test_every_rule_runs(self):
         """guard: nothing is said when every rule has its detector"""
         f, out, rep, rr = self.run_import("")
         self.assertIn("  Your rules    done (2, switched on)", out.splitlines())
         self.assertNotIn("no detector", out + rep + rr)
+
+
+class TheRulesNoDetectorRunsAreReadFromTheRulesetTool(unittest.TestCase):
+    """Since the ruleset tool 1.3.0, report.json activate.rules_without_detector names each rule no detector runs, and
+    activate.rules_on_earlier_version the rules set aside that the detector of an earlier activate still runs (they give
+    findings, on that version): only the first are said not running. Exit 1 that names no rule is a failure."""
+
+    def setUp(self):
+        self.mh = helpers.load(os.path.join(SRC, "mig_helper.py"), "mh_b48_held", extra_path=SRC)
+
+    def work(self, act, log="activate: done\n"):
+        w = tempfile.mkdtemp(prefix="b48-held-")
+        self.addCleanup(shutil.rmtree, w, True)
+        os.makedirs(os.path.join(w, "work"))
+        open(os.path.join(w, "work", "mapping-applied.csv"), "w").write(
+            "rule_id_4x,state,reasons,integration,resource_title,local_id,server_id\n"
+            "100100,AUTO,,acme,r,l-100100,s1\n100101,AUTO,,acme,r,l-100101,s2\n100102,AUTO,,acme,r,l-100102,s3\n")
+        json.dump({"activate": act}, open(os.path.join(w, "report.json"), "w"))
+        open(os.path.join(w, "activate.log"), "w").write(log)
+        return w
+
+    def test_read_from_the_list(self):
+        w = self.work({"detectors": [{"name": "d-acme", "index": "wazuh-events-v5-other", "status": "created"}],
+                       "rules_without_detector": [
+                           {"rule": "100100", "detector": "d-acme", "integration": "acme", "reason": "detector name taken"},
+                           {"rule": "100101", "detector": "d-acme", "integration": "acme", "reason": "integration set aside"}],
+                       "rules_on_earlier_version": ["100101"]})
+        out = os.path.join(w, "held.json")
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.mh.ruleset_held(w, out)
+        d = json.load(open(out))
+        self.assertEqual(d["loaded"], 3)
+        self.assertEqual(d["on_earlier_version"], ["100101"])
+        self.assertEqual([(x["id"], x["index"], x["status"]) for x in d["not_running"]],
+                         [("100100", "wazuh-events-v5-other", "a detector that is not the tool's has the name of its detector")])
+        self.assertEqual(self.mh.activate_exit1(w, os.path.join(w, "activate.log")), 0)
+
+    def test_an_exit_1_that_names_no_rule(self):
+        w = self.work({"detectors": [], "rules_without_detector": [], "rules_on_earlier_version": []})
+        self.assertEqual(self.mh.activate_exit1(w, os.path.join(w, "activate.log")), 1)
+        w = self.work({"detectors": [], "rules_without_detector": [{"rule": "100100", "reason": "not in custom"}]},
+                      "activate: stopped: The promotion test -> custom failed.\n")
+        self.assertEqual(self.mh.activate_exit1(w, os.path.join(w, "activate.log")), 1)
+        w = self.work({"detectors": [], "result": "detectors left out: d-acme"})      # an older ruleset tool
+        self.assertEqual(self.mh.activate_exit1(w, os.path.join(w, "activate.log")), 4)
 
 
 class TheRulesetReportNamesYourLists(unittest.TestCase):
@@ -2352,7 +2422,7 @@ class BringBackARuleLeftOut(_Lab):
 
 
 class AHandStockAnswerOnTheRealRulesetTool(unittest.TestCase):
-    """The same, with the real ruleset tool 1.2.0 and the 4.14.10 stock ruleset: rule 100120 on the PAM rule 5503 (not in
+    """The same, with the real ruleset tool at the pinned version and the 4.14.10 stock ruleset: rule 100120 on the PAM rule 5503 (not in
     the tool's stock table) is left at DECISION; the answer written by hand, with our own keys (decided_by, leave_out),
     changes the ruleset part's digest, and rmig plan + build take it and build the rule; the "not migrated" item follows
     what was built."""

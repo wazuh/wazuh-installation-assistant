@@ -2656,8 +2656,12 @@ rmig_activate() { # rmig_activate <workdir> <ca> [--force]: 0 activated; 3 rmig 
     tail -n 4 "$LOGS/rmig-7-activate.log"
   fi
   [ "$rc" = 0 ] && { rules_switched "$t0"; rules_held "$w"; return 0; }
+  # since the ruleset tool 1.3.0, activate exits 1 when it names rules no detector runs: the rules are switched on, and
+  # those are said not running (rules_held reads its list); any other exit 1 is a failure
+  local x1=4; [ "$rc" != 1 ] || { x1=0; python3 "$HELPER" activate-exit1 "$w" "$LOGS/rmig-7-activate.log" || x1=$?; }
+  [ "$x1" = 0 ] && { rules_switched "$t0"; rules_held "$w"; return 0; }
   python3 "$HELPER" rmig-outcome activate "$LOGS/rmig-7-activate.log" || orc=$?
-  [ "$rc" = 1 ] && [ "$orc" = 0 ] && { rules_switched "$t0"; rules_held "$w"; ruleset_reports "$w" on; echo "WARNING: your rules are on, but some of them still need a step by hand: see $IMPORT_HOME/reports/ruleset-report.md"; return 0; }
+  [ "$rc" = 1 ] && [ "$orc" = 0 ] && [ "$x1" = 4 ] && { rules_switched "$t0"; rules_held "$w"; ruleset_reports "$w" on; echo "WARNING: your rules are on, but some of them still need a step by hand: see $IMPORT_HOME/reports/ruleset-report.md"; return 0; }
   if [ "$orc" != 3 ]; then local rest; rest=$(parts_after ruleset)
     stop_words "Wazuh 5.0.0 refused to switch on your rules: they are loaded, not on (rules an earlier import switched on stay as they were)." \
       "Running the same command again meets the same refusal; its log says why. $([ -n "$rest" ] && echo "To load the rest of the file without them: $ME import $(printf %q "$IN_FILE") --only $rest")"; fi

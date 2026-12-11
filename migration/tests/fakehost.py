@@ -886,8 +886,11 @@ if cmd == "activate":
     v["custom"] = new
     ids = sorted(st["resources"][l] for l in lids if st["resources"].get(l) in v["custom"])
     # FAKE_RMIG_NO_DETECTOR=1, the detector is skipped (no rule in custom); =one, it is created without one of its
-    # rules; as the real one, "activate: ok" and exit 0 either way, and the state's detectors keep the real shape
+    # rules; as the real one since 1.3.0, each rule no detector runs is named on screen and in report.json
+    # activate.rules_without_detector, and the run exits 1 ("activate: done, ..."); the state's detectors keep the real
+    # shape. FAKE_RMIG_ACTIVATE_EXIT1=1: an exit 1 that names no rule (any other exit 1)
     nod = os.environ.get("FAKE_RMIG_NO_DETECTOR")
+    before = list(ids)
     det = {"name": DET, "integration": "wazuh4-local", "index": "wazuh-events-v5-other", "rules": 0, "status": ""}
     if nod == "one" and ids:
         ids = ids[1:]
@@ -899,9 +902,19 @@ if cmd == "activate":
         det["status"] = "skipped (no rule in custom)"
     rp = os.path.join(w, "report.json")
     rep = json.load(open(rp)) if os.path.isfile(rp) else {}
-    rep["activate"] = {"detectors": [det], "result": "ok"}
+    rid = {sid: l.split("-", 1)[-1] for l, sid in st["resources"].items()}
+    found = [{"rule": rid.get(sid, sid), "detector": DET, "integration": "wazuh4-local", "reason": "not in custom"}
+             for sid in before if sid not in ids or nod == "1"]
+    result = "done, %d rule(s) with no detector: %s" % (len(found), ", ".join(f["rule"] for f in found)) if found else "ok"
+    if os.environ.get("FAKE_RMIG_ACTIVATE_EXIT1"):
+        result = "done, something the tool does not name"
+    rep["activate"] = {"detectors": [det], "result": result, "rules_without_detector": found, "rules_on_earlier_version": []}
     json.dump(rep, open(rp, "w"))
-    save_server(v); save_state(st); print("activate: ok"); sys.exit(0)
+    save_server(v); save_state(st)
+    if found:
+        print("activate: rules not in the custom space after the promotion, so no detector runs them: %s (run apply, then "
+              "verify and activate again)." % ", ".join(f["rule"] for f in found))
+    print("activate: %s" % result); sys.exit(0 if result == "ok" else 1)
 if cmd == "rollback":
     v, st, lids = server(), state(), local_ids()
     known = set(lids) | set(st["resources"])

@@ -1588,20 +1588,20 @@ def rules_no_detector(home, cmd):
     _, nr = not_running(os.path.join(home, "ruleset-no-detector.json")) if home else (None, [])
     by = {}
     for x in nr:
-        by.setdefault((x.get("integration") or "", x.get("detector") or "", x.get("index") or "", x.get("status") or ""), []).append(str(x.get("id") or "?"))
+        by.setdefault((x.get("integration") or "", x.get("detector") or "", x.get("index") or "", x.get("status") or "",
+                       x.get("table") or "Detector, Status, Rules, Index"), []).append(str(x.get("id") or "?"))
     out = []
-    for (integ, det, index, st), ids in sorted(by.items()):
+    for (integ, det, index, st, table), ids in sorted(by.items()):
         one = len(ids) == 1
         named = "%s %s%s" % ("rule" if one else "rules", ", ".join(ids[:10]), " and %d more" % (len(ids) - 10) if len(ids) > 10 else "")
         out.append("Your %s%s %s loaded, but no detector runs %s, so %s no findings on Wazuh 5.0.0 (the ruleset tool said: %s). "
                    "Try again with: sudo %s import --rules-on. If it still says no detector runs %s, create a detector for %s in "
-                   "the Wazuh 5.0.0 dashboard (Security Analytics > Detectors)%s, with %s %s. Details: %s, table \"Detector, Status, "
-                   "Rules, Index\"." % (
+                   "the Wazuh 5.0.0 dashboard (Security Analytics > Detectors)%s, with %s %s. Details: %s, table \"%s\"." % (
                        named, " (of %s)" % integ if integ else "", "is" if one else "are", "it" if one else "them",
                        "it gives" if one else "they give", st or "no detector", cmd, "it" if one else "them",
                        "it" if one else "them", " on the index %s" % index if index else "",
                        "the rule tagged" if one else "the rules tagged", ", ".join("wazuh4.rule.%s" % i for i in ids[:10]),
-                       os.path.join(home, "reports", "ruleset-report-full.md")))
+                       os.path.join(home, "reports", "ruleset-report-full.md"), table))
     return out
 
 
