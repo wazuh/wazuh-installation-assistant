@@ -74,7 +74,9 @@ class Client(object):
         else:
             self.conn = http.client.HTTPConnection(self.host, self.port, timeout=self.timeout)
 
-    def request(self, method, path, body=None, ok=(200,), retries=10):
+    def request(self, method, path, body=None, ok=(200,), retries=10, resend=True):
+        """resend=False: a request that must not be sent twice (the next scroll page): after a connection problem the
+        indexer may have served the page already, and the same request would return the page after it."""
         data = None if body is None else json.dumps(body).encode()
         headers = {"Authorization": self.auth, "Content-Type": "application/json", "Accept-Encoding": "identity"}
         delay = 1.0
@@ -88,6 +90,8 @@ class Client(object):
                 status = resp.status
             except (OSError, http.client.HTTPException) as e:
                 self.conn = None
+                if not resend:
+                    raise PageLost("connection problem (%s) while reading a scroll page" % e)
                 if attempt == retries:
                     raise
                 log("connection problem (%s), retry in %.0fs" % (e, delay))
@@ -96,11 +100,17 @@ class Client(object):
                 continue
             if status in ok:
                 return status, (json.loads(raw) if raw else {})
+            if status in (502, 504) and not resend:     # a proxy's answer: the indexer may have served the page
+                raise PageLost("HTTP %s while reading a scroll page" % status)
             if status in (429, 502, 503, 504) and attempt < retries:
                 time.sleep(delay)
                 delay = min(delay * 2, 30)
                 continue
             raise RuntimeError("%s %s -> HTTP %s: %s" % (method, path, status, raw[:500]))
+
+
+class PageLost(Exception):
+    """A scroll page that may have been served and not received: its file is written again from the start."""
 
 
 def q(name):
@@ -227,7 +237,7 @@ def scan_scroll(c, index, query, extra, size, preference):
             if not hits:
                 break
             yield hits
-            _, r = c.request("POST", "/_search/scroll?" + fp, {"scroll": "10m", "scroll_id": sid})
+            _, r = c.request("POST", "/_search/scroll?" + fp, {"scroll": "10m", "scroll_id": sid}, resend=False)
             sid = r.get("_scroll_id", sid)
     finally:
         if sid:
@@ -265,7 +275,24 @@ def scan_pit(c, index, query, size, slice_):
             pass
 
 
+PAGE_LOST_TRIES = 5
+
+
 def run_unit(u):
+    """One file (an index's slice, or a shard's delta). A scroll page lost to a connection problem is never asked for
+    again (the same request returns the next page, and the lost one would be missing from the file): the whole file is
+    written again from the start, a few times at most."""
+    for attempt in range(PAGE_LOST_TRIES):
+        try:
+            return _run_unit(u)
+        except PageLost as e:
+            if attempt == PAGE_LOST_TRIES - 1:
+                raise RuntimeError("%s: %s, %d times: the copy stopped" % (u["path"], e, PAGE_LOST_TRIES))
+            log("%s; writing %s again from the start" % (e, os.path.relpath(u["path"], u["out"])))
+            time.sleep(min(2 ** attempt, 30))
+
+
+def _run_unit(u):
     c = Client(**u["conn"])
     path = u["path"]
     if u["kind"] == "delta":
@@ -282,18 +309,22 @@ def run_unit(u):
     f = open_private(tmp, "wb")
     hf = HashingFile(f)
     gz = gzip.GzipFile(fileobj=hf, mode="wb", compresslevel=u["level"], mtime=0)
-    for hits in gen:
-        buf = []
-        for h in hits:
-            meta = {"_id": h["_id"]}
-            if "_routing" in h:
-                meta["_routing"] = h["_routing"]
-            a, b = dumps(meta), dumps(h["_source"])
-            buf.append(a)
-            buf.append(b)
-            raw += len(a) + len(b) + 2
-        gz.write(b"\n".join(buf) + b"\n")
-        docs += len(hits)
+    try:
+        for hits in gen:
+            buf = []
+            for h in hits:
+                meta = {"_id": h["_id"]}
+                if "_routing" in h:
+                    meta["_routing"] = h["_routing"]
+                a, b = dumps(meta), dumps(h["_source"])
+                buf.append(a)
+                buf.append(b)
+                raw += len(a) + len(b) + 2
+            gz.write(b"\n".join(buf) + b"\n")
+            docs += len(hits)
+    except BaseException:
+        f.close()           # the .part is written again from the start (or removed by the next run)
+        raise
     gz.close()
     f.flush()
     os.fsync(f.fileno())

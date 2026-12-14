@@ -3200,14 +3200,18 @@ def dash4_probe(url):
     return 0 if code else 1
 
 
-def bundle_settle(bundle):
-    """bundle-settle DIR: a dump bundle (alerts or archives) made from a RUNNING 4.x, made consistent (E14 gaps 1, 2).
+def bundle_settle(bundle, mode=None):
+    """bundle-settle DIR [export]: a dump bundle (alerts or archives) made from a RUNNING 4.x, made consistent (E14 gaps 1, 2).
     Each index's expected count becomes the number of distinct documents its files hold (a document read twice while
     the index was written counts once; the load writes by id, so it lands once), and an index still being written at
     the dump is accepted as cut at the dump's start: what arrived after it is not in the file, and is said (one line per
-    index on standard output, the total last: "CUT <time> <after>"). Idempotent: an import settles an older file too."""
+    index on standard output, the total last: "CUT <time> <after>"). Idempotent: an import settles an older file too.
+    An index that was not written during the copy and whose files hold fewer documents than it held (a page the copy
+    missed) is never accepted silently: with "export", nothing is changed and each is said ("SHORT <index> <missing>
+    <held>"), exit 1; at the import (4.x may be gone), the file loads and the shortfall is kept ("missed") and said."""
     mp = os.path.join(bundle, "manifest.json")
     man = json.load(open(mp))
+    short = []
     started, ncut = None, 0
     try:
         runs = sorted(x for x in os.listdir(os.path.join(bundle, "runs")) if x.endswith(".json"))
@@ -3225,13 +3229,23 @@ def bundle_settle(bundle):
         if "docs_counted_end" not in ent:           # first settle: what the index held when the dump ended
             ent["docs_counted_end"] = ent.get("docs_expected", len(ids))
         after = max(0, int(ent["docs_counted_end"]) - len(ids)) if not ent.get("complete", True) or ent.get("cut") else 0
+        missed = 0
         if not ent.get("complete", True) or ent.get("cut"):
             ent["cut"] = {"at": ent.get("cut", {}).get("at") or started, "after": after}
             ncut += 1
+        elif len(ids) < int(ent["docs_counted_end"]):
+            missed = int(ent["docs_counted_end"]) - len(ids)
+            short.append((n, missed, int(ent["docs_counted_end"])))
+            ent["missed"] = missed
         ent["docs_expected"] = len(ids)
         ent["complete"] = True
         after_tot += after
-        print("settled %s: %d document(s) in the file%s" % (n, len(ids), ("; %d written after the copy started are not in it" % after) if after else ""))
+        print("settled %s: %d document(s) in the file%s%s" % (n, len(ids), ("; %d written after the copy started are not in it" % after) if after else "",
+                                                             ("; %d of the %d the index held are not in it (the copy missed them)" % (missed, missed + len(ids))) if missed else ""))
+    if short and mode == "export":
+        for n, missed, held in short:
+            print("SHORT %s %d %d" % (n, missed, held))
+        return 1
     durable_json(mp, man)
     # E15-cluster: the third field counts the indices still written at the copy: alerts can reach the indexer after the
     # dump's last count (a worker's Filebeat), so a cut is said even when none was counted after it

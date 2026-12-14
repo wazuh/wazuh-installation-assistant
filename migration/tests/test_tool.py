@@ -288,6 +288,8 @@ class Python38(unittest.TestCase):
                     for n in ast.walk(t):   # 3.9+ library calls the grammar check does not see
                         if isinstance(n, ast.Attribute) and n.attr in ("removeprefix", "removesuffix", "is_relative_to"):
                             bad.append("%s:%d uses %s (3.9+)" % (p, n.lineno, n.attr))
+                        if isinstance(n, ast.Attribute) and n.attr == "indent" and isinstance(n.value, ast.Name) and n.value.id == "ET":
+                            bad.append("%s:%d uses ElementTree.indent (3.9+)" % (p, n.lineno))
                         anns = []
                         if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)):
                             anns = [x.annotation for x in n.args.args + n.args.kwonlyargs if x.annotation] + ([n.returns] if n.returns else [])
@@ -299,6 +301,67 @@ class Python38(unittest.TestCase):
                                         or (isinstance(m, ast.BinOp) and isinstance(m.op, ast.BitOr)):
                                     bad.append("%s:%d annotation needs 3.9+/3.10+" % (p, n.lineno))
         self.assertEqual(bad, [])
+
+
+class TheSettingsConverterIndentsOnPython38(unittest.TestCase):
+    """ElementTree.indent came with Python 3.9; on 3.8 the converter's own steps give the same file. The fallback is
+    checked against the expected file on every Python, and against ElementTree.indent where there is one."""
+    XML = ("<ossec_config><global><jsonout_output>yes</jsonout_output><email_notification>no</email_notification>"
+           "</global><!-- a comment --><remote><connection>secure</connection><port>1514</port></remote>"
+           "<syscheck>  <directories check_all='yes'>/etc</directories>\n  <ignore>/etc/mtab</ignore></syscheck>"
+           "<empty/><text>kept <b>mixed</b> tail</text></ossec_config>")
+    CASES = (("  ", 0), ("\t", 0), ("    ", 2))
+
+    @staticmethod
+    def expected(space, level):
+        """XML indented with space, from level (what ElementTree.indent gives on 3.9+): mixed content is left as it is."""
+        i = ["\n" + space * (level + n) for n in range(3)]
+        return ("<ossec_config>{1}<global>{2}<jsonout_output>yes</jsonout_output>{2}<email_notification>no</email_notification>"
+                "{1}</global>{1}<!-- a comment -->{1}<remote>{2}<connection>secure</connection>{2}<port>1514</port>{1}</remote>"
+                "{1}<syscheck>{2}<directories check_all=\"yes\">/etc</directories>{2}<ignore>/etc/mtab</ignore>{1}</syscheck>"
+                "{1}<empty />{1}<text>kept <b>mixed</b> tail</text>{0}</ossec_config>").format(*i).encode()
+
+    def setUp(self):
+        import importlib.util
+        import xml.etree.ElementTree as ET
+        spec = importlib.util.spec_from_file_location("migration_common_py38", os.path.join(SRC, "converter", "migration_common.py"))
+        self.MC = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.MC)
+        self.ET = ET
+
+    def parse(self):
+        ET = self.ET
+        return ET.fromstring(self.XML, ET.XMLParser(target=ET.TreeBuilder(insert_comments=True)))
+
+    def without_elementtree_indent(self):
+        """As on Python 3.8, where ElementTree has no indent (create: on 3.8 there is none to replace)."""
+        return mock.patch.object(self.ET, "indent", None, create=True)
+
+    def test_the_fallback_gives_the_expected_file(self):
+        for space, level in self.CASES:
+            got = self.parse()
+            with self.without_elementtree_indent():
+                self.MC.indent(got, space=space, level=level)
+            self.assertEqual(self.ET.tostring(got), self.expected(space, level), (space, level))
+        with self.without_elementtree_indent():
+            self.assertEqual(self.MC.xml_bytes(self.parse()),
+                             b"<?xml version='1.0' encoding='utf-8'?>\n" + self.expected("  ", 0) + b"\n")
+
+    def test_the_same_output_without_elementtree_indent(self):
+        std = getattr(self.ET, "indent", None)
+        if std is None:
+            self.skipTest("ElementTree.indent came with Python 3.9: test_the_fallback_gives_the_expected_file checks the fallback here")
+        for space, level in self.CASES:
+            want, got = self.parse(), self.parse()
+            std(want, space=space, level=level)
+            with self.without_elementtree_indent():
+                self.MC.indent(got, space=space, level=level)
+            self.assertEqual(self.ET.tostring(got), self.ET.tostring(want), (space, level))
+            self.assertEqual(self.ET.tostring(want), self.expected(space, level), (space, level))
+        want = self.parse()
+        std(want, space="  ")
+        with self.without_elementtree_indent():
+            self.assertEqual(self.MC.xml_bytes(self.parse()), self.ET.tostring(want, encoding="utf-8", xml_declaration=True) + b"\n")
 
 
 class Manifest(unittest.TestCase):
@@ -657,15 +720,42 @@ class TheWorkflowsTakeThePinnedRulesetTool(unittest.TestCase):
         self.assertIn("ref: ${{ steps.rmig.outputs.ref }}", w)
         self.assertIn('RMIG_REQUIRE_PIN: "1"', w)
 
+    @staticmethod
+    def matrix_entries(w):
+        """Each entry of the check's matrix (from "- part:" to the next one) as {key: value}."""
+        block = w[w.index("        include:\n"):w.index("\n    env:\n")]
+        return [dict(re.findall(r"(?m)^\s*(\w+): (.+?)\s*$", "part: " + e)) for e in block.split("- part: ")[1:]]
+
     def test_the_pull_request_check_runs_every_test_file_once(self):
         """The check took an hour with every test file in one job: the files run in parallel jobs, each file of
-        run_tests.sh in exactly one job, and one job builds the file."""
+        run_tests.sh in exactly one job, and one job builds the file. An entry on another Python runs again test files
+        that have their job (an extra run, not their home) and builds nothing."""
         w = self.wf("5_check_migration_tool.yaml")
-        named = [m for part in re.findall(r"(?m)^\s+modules: (.+)$", w) for m in part.split()]
+        entries = self.matrix_entries(w)
         every = re.search(r"(?m)^MODULES=\((.*)\)$", open(os.path.join(_HERE, "run_tests.sh")).read()).group(1).split()
+        homes = [e for e in entries if "python" not in e]
+        named = [m for e in homes for m in e["modules"].split()]
         self.assertEqual(sorted(named), sorted(every))
+        self.assertEqual(len(set(e["part"] for e in entries)), len(entries))
+        self.assertEqual([e.get("build") for e in entries].count("true"), 1)
         self.assertEqual(w.count("build: true"), 1)
+        for e in entries:
+            if "python" in e:
+                self.assertNotIn("build", e, e)
+                self.assertTrue(e["modules"].split(), e)
+                self.assertLessEqual(set(e["modules"].split()), set(every), e)
+                self.assertEqual(len(set(e["modules"].split())), len(e["modules"].split()), e)
         self.assertIn("run_tests.sh ${{ matrix.modules }}", w)
+
+    def test_the_pull_request_check_runs_on_the_oldest_python_the_tool_takes(self):
+        """The tool runs on Python 3.8 and the check ran only 3.12: a call that needs 3.9+ got in unseen. One entry runs
+        the settings (the converters' own tests among them), import and tool tests on 3.8, the others on 3.12."""
+        w = self.wf("5_check_migration_tool.yaml")
+        old = [e for e in self.matrix_entries(w) if e.get("python") == "'3.8'"]
+        self.assertEqual(len(old), 1, w)
+        self.assertEqual(sorted(old[0]["modules"].split()), ["test_import", "test_settings", "test_tool"])
+        self.assertIn("python-version: ${{ matrix.python || '3.12' }}", w)
+        self.assertEqual(re.findall(r"(?m)^\s+python-version: (.+)$", w), ["${{ matrix.python || '3.12' }}"])
 
     def test_the_runner_takes_test_file_names(self):
         rc, out = _run(["bash", os.path.join(_HERE, "run_tests.sh"), "test_nothing"])

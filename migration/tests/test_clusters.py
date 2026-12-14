@@ -395,7 +395,30 @@ class ClusterImport(_C):
         self.assertEqual(rc, 4, out)
         self.assertIn('worker-5: settings: apply on the worker', out)
         self.assertEqual(open(conf).read(), before)
+        self.assertIn("Stopped: Wazuh 5.0.0 did not start on worker-5 with its converted settings, so they are refused there", out)
         self.assertEqual(open(os.path.join(w5, "fake", "calls.log")).read().count("systemctl restart wazuh-manager"), 2)
+
+    def test_a_worker_whose_restart_fails_gets_its_installed_files_back(self):
+        """A restart that itself fails (the unit's start fails or times out) ended the worker's run before the installed
+        files went back: it takes the same way back now, and the screen says the converted settings were refused there."""
+        f, _ = self.export()
+        w5 = self.lab.node_root("5", "worker-5")
+        conf = os.path.join(w5, "etc/wazuh-manager/wazuh-manager-internal-options.conf")
+        before = open(conf).read()
+        fakehost.write(os.path.join(w5, "fake", "restart-fail"), "1\n")     # the first restart fails, the next works
+        for _ in range(6):
+            rc, out = self.lab.import_(f, "--passphrase-file", self.pf)
+            if rc != 3:
+                break
+            answer_all(self.lab)
+        self.assertEqual(rc, 4, out)
+        self.assertEqual(open(conf).read(), before)       # restored
+        self.assertEqual(open(os.path.join(w5, "fake", "calls.log")).read().count("systemctl restart wazuh-manager"), 2)
+        self.assertIn("Stopped: Wazuh 5.0.0 did not start on worker-5 with its converted settings, so they are refused there: its "
+                      "installed settings are back and its manager runs on them.", out)
+        self.assertIn("Its manager log on worker-5 (/var/wazuh-manager/logs/wazuh-manager.log) says why.", out)
+        self.assertNotIn("something went wrong", out)
+        self.assertNotIn("RUN STOPPED", out)
 
     def test_the_upgrade_runs_from_the_master_for_the_agents_of_every_manager(self):
         f, _ = self.export()
@@ -729,6 +752,27 @@ class EveryManagerGetsThePackageRepository(_C):
             self.assertIn("packages.example/wpk/", conf, root)
             self.assertFalse(os.path.exists(os.path.join(root, "etc", "wazuh-manager", "wazuh-manager.conf.pre-wpk")))
         self.assertFalse(os.path.exists(os.path.join(w5, "root", "wazuh-migrate")))     # item 35
+
+
+    def test_a_worker_whose_restart_fails_gets_the_earlier_file_back(self):
+        """The restart after <wpk_repository> was set failed on a worker: its run ended there with the new file in place
+        and its copy left behind. The earlier file goes back, the manager restarts on it, and the line says so."""
+        f, _ = self.export()
+        self.import_ok(f)
+        self.lab.set_world(lambda w: w["v5"].__setitem__("connected", ["001", "002"]))
+        w5 = self.lab.roots[("5", "worker-5")]
+        conf = os.path.join(w5, "etc", "wazuh-manager", "wazuh-manager.conf")
+        before = open(conf).read()
+        fakehost.write(os.path.join(w5, "fake", "restart-fail"), "1\n")
+        open(os.path.join(w5, "fake", "calls.log"), "w").close()
+        rc, out = self.lab.run(self.lab.v5root, "import", "--upgrade-agents", "--packages", "https://packages.example/wpk/")
+        self.assertNotEqual(rc, 0, out)
+        self.assertEqual(open(conf).read(), before)
+        self.assertFalse(os.path.exists(conf + ".pre-wpk"))
+        self.assertEqual(open(os.path.join(w5, "fake", "calls.log")).read().count("systemctl restart wazuh-manager"), 2)
+        self.assertIn("the manager did not come back after the agent package repository was set: the earlier file is back and the "
+                      "manager runs on it", out)
+        self.assertIn("worker-5: the agent package repository could not be set", out)
 
 
 class IndexPatternsOnACluster(_C):

@@ -9,6 +9,7 @@ name: (5.x) PR Check - Migration Tool
 # (wazuh/wazuh tools/migration/wazuh-migrate-identity.py, public) is downloaded at the commit migration/src/manifest/
 # builds.json pins and checked against the sha256 it pins, so the cases that need it run.
 # The test files run in four jobs at the same time (about a quarter of the time each); one of them also builds the file.
+# A fifth job runs the settings, import and tool tests again on Python 3.8, the oldest Python the tool runs on.
 
 on:
   pull_request:
@@ -35,7 +36,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Every test file of migration/tests/run_tests.sh, in exactly one part (test_tool checks it).
+        # Every test file of migration/tests/run_tests.sh, in exactly one part (test_tool checks it). An entry with its
+        # own python is an extra run, on that version, of test files that already have a part; it builds nothing.
         include:
           - part: agents
             modules: test_agents_upgrade
@@ -46,6 +48,10 @@ jobs:
             modules: test_clusters test_ruleset
           - part: screens-export
             modules: test_screens_reports test_export test_alerts_archives
+          # Python 3.8, the oldest the tool runs on: a call that needs a newer Python fails here.
+          - part: python-3.8
+            python: '3.8'
+            modules: test_settings test_import test_tool
     env:
       HAS_RULESET_TOKEN: ${{ secrets.GH_CLONE_TOKEN != '' }}
 
@@ -86,7 +92,7 @@ jobs:
       - name: Set up Python
         uses: actions/setup-python@v6
         with:
-          python-version: '3.12'
+          python-version: ${{ matrix.python || '3.12' }}
 
       # The identity tool at the commit the build manifest pins (no token: wazuh/wazuh is public), checked against the
       # pinned sha256; a different file stops the check.

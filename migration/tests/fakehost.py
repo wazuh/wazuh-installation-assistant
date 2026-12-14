@@ -33,6 +33,14 @@ TOOL = helpers.TOOL
 REFS = os.path.join(os.path.dirname(TOOL), "refs")
 IDENTITY = os.environ.get("MIG_TEST_IDENTITY_TOOL") or os.path.join(REFS, "wazuh-docs-5.0.0", "wazuh-migrate-identity.py")
 FX = helpers.fixture_dir("settings")
+
+
+def exit_code(status):
+    """os.waitstatus_to_exitcode, which came with Python 3.9: the exit code of a wait status, or minus the signal that
+    ended the process."""
+    if os.WIFSIGNALED(status):
+        return -os.WTERMSIG(status)
+    return os.WEXITSTATUS(status)
 PASS = "correct horse battery staple"
 
 # ------------------------------------------------------------------------------------------------ system stubs
@@ -48,6 +56,10 @@ echo "systemctl $*" >> "$WM_ROOT/fake/calls.log"
 # B10 (J-B): the units stopped on this host, kept in fake/stopped (start and restart bring them back)
 st="$WM_ROOT/fake/stopped"; touch "$st"
 op=$1; shift; units=(); for a in "$@"; do case "$a" in -*) ;; *) units+=("${a%.service}");; esac; done
+# fake/restart-fail holds N: the next N restarts fail (exit 1), as a unit whose start fails or times out
+rf="$WM_ROOT/fake/restart-fail"
+if [ "$op" = restart ] && [ -s "$rf" ] && [ "$(cat "$rf")" -gt 0 ]; then echo $(( $(cat "$rf") - 1 )) > "$rf"
+  echo "Job for ${units[0]}.service failed because the control process exited with error code." >&2; exit 1; fi
 case "$op" in
   is-active) q=""; for a in "$@"; do [ "$a" != --quiet ] || q=1; done
      for u in "${units[@]}"; do if grep -qx "$u" "$st"; then [ -n "$q" ] || echo inactive; exit 3; fi; done; [ -n "$q" ] || echo active;;
@@ -149,7 +161,9 @@ for n, docs in sorted(idx.items()):
             g.write(json.dumps({"_id": d}).encode() + b"\n" + json.dumps({"rule": {"id": "5501"}, "id": d}).encode() + b"\n")
     raw = open(os.path.join(out, f), "rb").read()
     # E14 gap 1; E15-cluster: FAKE_LIVE=late, the late alerts reach the indexer after the dump's last count
-    man["indices"][n] = {"docs_expected": len(docs) + (2 if n == live and os.environ.get("FAKE_LIVE") != "late" else 0), "complete": n != live,
+    # FAKE_DUMP_SHORT=N: the first alert index held N more alerts than its file (a page the copy missed), not written meanwhile
+    short = int(os.environ.get("FAKE_DUMP_SHORT") or 0) if "alerts" in pats[0] and n == sorted(idx)[0] else 0
+    man["indices"][n] = {"docs_expected": len(docs) + short + (2 if n == live and os.environ.get("FAKE_LIVE") != "late" else 0), "complete": n != live,
 
                          "files": [{"file": f, "docs": len(rows), "bytes": len(raw), "sha256": hashlib.sha256(raw).hexdigest()}]}
     json.dump({"settings": {"index": {}}, "mappings": {}}, open(os.path.join(out, "indices", n + ".json"), "w"))
@@ -385,6 +399,9 @@ print("%d agents written to %s" % (len(agents), out))
 print("distinct manager addresses the fleet dials:", ", ".join(sorted({d for x in agents.values() for d in x["dialed"]})) or "(none readable)")
 for i, x in sorted(agents.items()):
     print("  %s %-24s %-16s dials=%s" % (i, x["name"], x["version"], ",".join(x["dialed"]) or "?"))
+# the connected agents whose live client configuration the 4.x Server API did not give (world v4 "client_unread")
+if w["v4"].get("client_unread"):
+    print("CLIENT NOT READ %d: %s" % (len(w["v4"]["client_unread"]), ", ".join(w["v4"]["client_unread"])))
 ''',
     "fleet-upgrade.py": COMMON + r'''
 cmd = sys.argv[1]; w = world(); reg = w["v5"].get("agents", {})
@@ -1141,7 +1158,7 @@ class Lab:
                     os.write(fd, (text + "\r").encode())
         _, st = os.waitpid(pid, 0)
         self._mark = 0
-        return os.waitstatus_to_exitcode(st), screen.decode(errors="replace").replace("\r\n", "\n")
+        return exit_code(st), screen.decode(errors="replace").replace("\r\n", "\n")
 
     def tty_piped(self, root, args, answers, timeout=300, background=False, **extra):
         """migrate.sh with a terminal, its output into a pipe, as `sudo ./wazuh-migrate.sh export 2>&1 | tee LOG` runs it:
@@ -1165,7 +1182,7 @@ class Lab:
                     os.setpgid(0, 0)
                     os.execve("/bin/bash", argv, self.env(root, **extra))
                 _, st = os.waitpid(k, 0)
-                os._exit(os.waitstatus_to_exitcode(st) & 0xff)
+                os._exit(exit_code(st) & 0xff)
             os.execve("/bin/bash", argv, self.env(root, **extra))
         os.close(w)
         term, piped, todo, t0, mark, open_ = b"", b"", list(answers), time.time(), 0, {fd, r}
@@ -1195,7 +1212,7 @@ class Lab:
                     os.write(fd, (text + "\r").encode())
         os.close(r)
         _, st = os.waitpid(pid, 0)
-        return (os.waitstatus_to_exitcode(st), term.decode(errors="replace").replace("\r\n", "\n"),
+        return (exit_code(st), term.decode(errors="replace").replace("\r\n", "\n"),
                 piped.decode(errors="replace"))
 
     def world_(self):

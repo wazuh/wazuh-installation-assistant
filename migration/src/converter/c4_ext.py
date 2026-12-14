@@ -1,5 +1,5 @@
 """Additions to the settings converter: the installed 5.0 base, the 5.0 schema, the stock 4.x files and the 5.0
-internal-option range table. Python 3.9+, standard library only.
+internal-option range table. Python 3.8+, standard library only.
 
 Why each exists:
 - base: the 5.0 install owns the cluster key, the cluster topology, the listener sections and the certificate
@@ -169,7 +169,8 @@ def merge(base, out, skip):
             if old != value:
                 changes.append((tags, old if old else None, value))
                 node.text = value
-    ET.indent(root, space='  ')
+    from migration_common import indent   # here, not at the top: this module is also loaded on its own
+    indent(root, space='  ')
     body = ET.tostring(root, encoding='unicode')
     # Keep the installer's leading comment block (outside the root).
     head = base.conf_bytes.decode('utf-8').split('<wazuh_config', 1)[0]
