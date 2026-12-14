@@ -2822,3 +2822,383 @@ class TheGuideSaysTheChecksComeFirst(unittest.TestCase):
         self.assertIn("before it loads anything, the import checks that three times the uncompressed size of the alerts it "
                       "loads is free there", guide("before-you-start"))
 
+
+
+class FakeServerApi:
+    """The Wazuh 5.0.0 Server API as identity_stage.py uses it, on a local HTTP port: login, paged agent and group lists,
+    group creation and agent.conf upload, agent insert (which writes the manager's client.keys, as the manager does) and
+    group assignment in bulk. `stored_key` / `stored_name` make the manager keep another key or name than the one sent for
+    an id; `refuse_group` makes it refuse assigning a group (failed_items). Every request is recorded."""
+
+    TOKEN = "fake-token-for-tests"
+
+    def __init__(self, conf, shared, agents=None, stored_key=None, stored_name=None, refuse_group=None):
+        import threading
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+        self.conf, self.shared = conf, shared
+        self.agents = dict(agents or {})          # id: {"name", "key", "groups"}
+        self.groups = {"default"}
+        self.stored_key, self.stored_name = dict(stored_key or {}), dict(stored_name or {})
+        self.refuse_group = set(refuse_group or ())
+        self.requests, self.unknown, self.lock = [], [], threading.Lock()
+        os.makedirs(os.path.join(shared, "default"), exist_ok=True)
+        self.write_keys()
+        fake = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def reply(self, code, body, ctype="application/json"):
+                data = body.encode() if isinstance(body, str) else json.dumps(body).encode()
+                self.send_response(code)
+                self.send_header("Content-Type", ctype)
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+            def handle_any(self):
+                n = int(self.headers.get("Content-Length") or 0)
+                raw = self.rfile.read(n) if n else b""
+                u = urllib.parse.urlsplit(self.path)
+                qs = dict(urllib.parse.parse_qsl(u.query))
+                with fake.lock:
+                    fake.requests.append((self.command, u.path, qs))
+                    if u.path == "/security/user/authenticate":
+                        return self.reply(200, fake.TOKEN, "text/plain")
+                    if self.headers.get("Authorization") != "Bearer " + fake.TOKEN:
+                        return self.reply(401, {"title": "Unauthorized", "error": 6000})
+                    code, body = fake.route(self.command, u.path, qs, raw)
+                return self.reply(code, body)
+
+            do_GET = do_POST = do_PUT = do_DELETE = handle_any
+
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.url = "http://127.0.0.1:%d" % self.server.server_address[1]
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+
+    def close(self):
+        self.server.shutdown()
+        self.server.server_close()
+
+    def write_keys(self):
+        with open(os.path.join(self.conf, "client.keys"), "w") as h:
+            for i in sorted(self.agents):
+                h.write("%s %s any %s\n" % (i, self.agents[i]["name"], self.agents[i]["key"]))
+
+    @staticmethod
+    def page(items, qs):
+        off, lim = int(qs.get("offset", 0)), int(qs.get("limit", 500))
+        return 200, {"data": {"affected_items": items[off:off + lim], "total_affected_items": len(items),
+                              "failed_items": [], "total_failed_items": 0}, "error": 0}
+
+    def writes(self):
+        return [r for r in self.requests if r[0] in ("POST", "PUT", "DELETE") and r[1] != "/security/user/authenticate"]
+
+    def route(self, method, path, qs, raw):
+        if method == "GET" and path == "/agents":
+            items = [{"id": "000", "name": "manager", "group": None}] + \
+                    [{"id": i, "name": a["name"], "group": list(a["groups"])} for i, a in sorted(self.agents.items())]
+            return self.page(items, qs)
+        if method == "GET" and path == "/groups":
+            return self.page([{"name": g} for g in sorted(self.groups)], qs)
+        if method == "POST" and path == "/groups":
+            g = json.loads(raw)["group_id"]
+            if g in self.groups:
+                return 400, {"title": "Bad Request", "detail": "Group already exists", "error": 1711}
+            self.groups.add(g)
+            os.makedirs(os.path.join(self.shared, g), exist_ok=True)
+            with open(os.path.join(self.shared, g, "agent.conf"), "w") as h:
+                h.write("<agent_config>\n\n  <!-- Shared agent configuration here -->\n\n</agent_config>\n")
+            return 200, {"data": {"affected_items": [g], "failed_items": []}, "message": "Group created", "error": 0}
+        if method == "PUT" and path.startswith("/groups/") and path.endswith("/configuration"):
+            g = urllib.parse.unquote(path.split("/")[2])
+            with open(os.path.join(self.shared, g, "agent.conf"), "w") as h:
+                h.write(raw.decode())
+            return 200, {"data": {"affected_items": [g], "failed_items": []}, "error": 0}
+        if method == "POST" and path == "/agents/insert":
+            b = json.loads(raw)
+            if b["id"] in self.agents:
+                return 400, {"title": "Bad Request", "detail": "Agent ID already exists", "error": 1708}
+            self.agents[b["id"]] = {"name": self.stored_name.get(b["id"], b["name"]),
+                                    "key": self.stored_key.get(b["id"], b["key"]), "groups": ["default"]}
+            self.write_keys()
+            return 200, {"data": {"id": b["id"], "key": "base64"}, "error": 0}
+        if method == "PUT" and path == "/agents/group":
+            g, ids = qs["group_id"], [x for x in qs.get("agents_list", "").split(",") if x]
+            ok, bad = [], []
+            for i in ids:
+                if i not in self.agents or g not in self.groups or g in self.refuse_group:
+                    bad.append({"error": {"code": 1751, "message": "refused by the fake"}, "id": [i]})
+                    continue
+                a = self.agents[i]
+                if qs.get("force_single_group") == "true":
+                    a["groups"] = [g]
+                elif g not in a["groups"]:
+                    a["groups"].append(g)
+                ok.append(i)
+            return 200, {"data": {"affected_items": ok, "failed_items": bad, "total_failed_items": len(bad)},
+                         "error": 0 if not bad else 2}
+        self.unknown.append((method, path))
+        return 404, {"title": "Not Found", "detail": "%s %s is not served by the fake" % (method, path), "error": 404}
+
+
+class TheAgentsImportIsCheckedForReal(unittest.TestCase):
+    """identity_stage.py run, unmocked from the command line to the gate: do_inserts, plan_memberships, do_memberships and
+    compare run against a fake Server API and a temporary client.keys that the fake manager writes. The gate must say
+    PASS (exit 0) only when Wazuh 5.0.0 holds every agent with the file's ID, name, key and groups."""
+
+    K1, K2, K3 = "a" * 64, "b" * 64, "c" * 64
+
+    def setUp(self):
+        self.mod = helpers.load(os.path.join(SRC, "identity_stage.py"), "b50_identity_stage_real", extra_path=SRC)
+        self.t = tempfile.mkdtemp(prefix="b50-identity-")
+        self.addCleanup(shutil.rmtree, self.t, True)
+        self.conf, self.bundle = os.path.join(self.t, "etc"), os.path.join(self.t, "bundle")
+        self.shared = os.path.join(self.conf, "shared")
+        os.makedirs(self.shared)
+        os.makedirs(self.bundle)
+        self.api_yaml = os.path.join(self.t, "api.yaml")
+        with open(self.api_yaml, "w") as h:
+            h.write("access:\n  max_request_per_minute: 300\n")
+        self.verify = os.path.join(self.t, "verify-agent-conf")       # the manager's validator: accepts every file
+        with open(self.verify, "w") as h:
+            h.write("#!/bin/sh\nexit 0\n")
+        os.chmod(self.verify, 0o755)
+        self.agents = [{"id": 1, "name": "web-01", "key": self.K1, "ip": "any", "groups": ["default", "web", "pci"]},
+                       {"id": 2, "name": "db-01", "key": self.K2, "ip": "any", "groups": ["db"]},
+                       {"id": 3, "name": "lap-01", "key": self.K3, "ip": "any", "groups": ["default"]}]
+        self.web_conf = "<agent_config>\n  <labels>\n    <label key=\"tier\">web</label>\n  </labels>\n</agent_config>\n"
+        json.dump({"agents": self.agents,
+                   "groups": [{"name": "web", "agent_conf": self.web_conf}, {"name": "pci", "agent_conf": ""},
+                              {"name": "db", "agent_conf": ""}]},
+                  open(os.path.join(self.bundle, "manifest.json"), "w"))
+
+    def fake(self, **k):
+        f = FakeServerApi(self.conf, self.shared, **k)
+        self.addCleanup(f.close)
+        return f
+
+    def run_stage(self, fake, *extra):
+        mod, real_api = self.mod, self.mod.Api
+        argv = ["identity_stage.py", "run", self.bundle, "--state", os.path.join(self.t, "state"), "--max-passes", "2",
+                "--cooldown-wait", "0"] + list(extra)
+        plans = []
+        real_plan = mod.plan_memberships
+
+        class Pointed(real_api):
+            """the module's own client, pointed at the fake (its static Api.ok stays the real one)"""
+            def __init__(self, per_minute, *a, **k):
+                real_api.__init__(self, per_minute, url=fake.url, password="test-only")
+
+        def plan(want, have):
+            p = real_plan(want, have)
+            plans.append(p)
+            return p
+        with mock.patch.object(sys, "argv", argv), mock.patch.object(mod, "CONF", self.conf), \
+                mock.patch.object(mod, "SHARED", self.shared), mock.patch.object(mod, "API_YAML", self.api_yaml), \
+                mock.patch.object(mod, "VERIFY_CONF", self.verify), mock.patch.object(mod, "plan_memberships", plan), \
+                mock.patch.object(mod, "Api", Pointed):
+            rc, out = quiet(mod.main)
+        self.assertEqual(fake.unknown, [], out)       # every request the stage sent is one the fake knows
+        st = json.load(open(os.path.join(self.t, "state", "state.json")))
+        return rc, out, plans, st["runs"][-1]
+
+    def keys_on_disk(self):
+        return self.mod.registry_keys(os.path.join(self.conf, "client.keys"))
+
+    def test_a_matching_import_passes_and_writes_every_agent_as_the_file_says(self):
+        fake = self.fake()
+        rc, out, plans, run = self.run_stage(fake)
+        self.assertEqual(rc, 0, out)
+        self.assertIn("GATE PASS: target equals the bundle True", out)
+        self.assertEqual(run["result"], "PASS")
+        self.assertEqual(run["gate"]["differences"], {k: 0 for k in run["gate"]["differences"]}, out)
+        self.assertEqual(self.keys_on_disk(), {"001": ("web-01", self.K1), "002": ("db-01", self.K2), "003": ("lap-01", self.K3)})
+        self.assertEqual({i: a["groups"] for i, a in fake.agents.items()},
+                         {"001": ["default", "web", "pci"], "002": ["db"], "003": ["default"]})
+        self.assertEqual(open(os.path.join(self.shared, "web", "agent.conf")).read(), self.web_conf)
+        # after the inserts every agent is in default only: 001 gets its tail appended, 002 is reset to db, 003 is equal
+        self.assertEqual(plans[0], {"001": (1, False), "002": (0, True)})
+        self.assertEqual(run["counters"]["inserted"], 3)
+        # a rerun on the equal target writes nothing and still passes
+        n = len(fake.writes())
+        rc, out, plans, run = self.run_stage(fake)
+        self.assertEqual(rc, 0, out)
+        self.assertIn("cut import: 3 agent(s) already on 5.0, every one equal to the bundle", out)
+        self.assertEqual(fake.writes()[n:], [], out)
+        self.assertEqual(plans[0], {})
+
+    def test_a_key_the_manager_holds_differently_fails_the_gate(self):
+        fake = self.fake(stored_key={"002": "d" * 64})
+        rc, out, plans, run = self.run_stage(fake)
+        self.assertEqual(rc, 1, out)
+        self.assertIn("GATE FAIL: target equals the bundle False", out)
+        self.assertEqual(run["result"], "FAIL")
+        self.assertEqual(run["gate"]["differences"]["keys_differ"], 1, out)
+        self.assertEqual(run["gate"]["differences"]["renamed"], 0, out)
+
+    def test_an_agent_the_manager_holds_under_another_name_fails_the_gate(self):
+        fake = self.fake(stored_name={"003": "lap-01-renamed"})
+        rc, out, plans, run = self.run_stage(fake)
+        self.assertEqual(rc, 1, out)
+        self.assertIn("GATE FAIL", out)
+        self.assertEqual(run["gate"]["differences"]["renamed"], 1, out)
+        self.assertEqual(run["gate"]["differences"]["keys_differ"], 0, out)
+
+    def test_an_agent_already_there_under_another_name_is_refused_before_any_write(self):
+        fake = self.fake(agents={"001": {"name": "someone-else", "key": self.K1, "groups": ["default"]}})
+        rc, out, plans, run = self.run_stage(fake)
+        self.assertEqual(rc, 2, out)
+        self.assertIn("BLOCKER: 1 agent id(s) on the target carry another name", out)
+        self.assertEqual(run["result"], "refused by the preflight")
+        self.assertEqual(fake.writes(), [])
+
+    def test_a_membership_difference_is_planned_and_applied(self):
+        # a cut import: the agents are there with the file's keys, 001 in default only, 002 in the wrong group
+        fake = self.fake(agents={"001": {"name": "web-01", "key": self.K1, "groups": ["default"]},
+                                 "002": {"name": "db-01", "key": self.K2, "groups": ["default", "web"]},
+                                 "003": {"name": "lap-01", "key": self.K3, "groups": ["default"]}})
+        rc, out, plans, run = self.run_stage(fake)
+        self.assertEqual(rc, 0, out)
+        self.assertIn("GATE PASS", out)
+        self.assertEqual(plans[0], {"001": (1, False), "002": (0, True)})
+        self.assertEqual({i: a["groups"] for i, a in fake.agents.items()},
+                         {"001": ["default", "web", "pci"], "002": ["db"], "003": ["default"]})
+        self.assertEqual(run["counters"].get("inserted", 0), 0)
+        assigns = [(qs["group_id"], qs["agents_list"], qs.get("force_single_group")) for m, p, qs in fake.writes() if p == "/agents/group"]
+        self.assertIn(("db", "002", "true"), assigns)
+        self.assertIn(("web", "001", None), assigns)
+
+    def test_a_membership_the_manager_refuses_fails_the_gate(self):
+        fake = self.fake(refuse_group={"pci"})
+        rc, out, plans, run = self.run_stage(fake)
+        self.assertEqual(rc, 1, out)
+        self.assertIn("GATE FAIL", out)
+        self.assertEqual(run["gate"]["differences"]["membership_differs"], 1, out)
+        self.assertEqual(fake.agents["001"]["groups"], ["default", "web"])
+
+
+class TheRoleAuditBeforeTheOldAlertsForReal(unittest.TestCase):
+    """history_load.py's role audit (audit-roles, and the one inside `on`), run from its command line against an in-memory
+    indexer that serves the security plugin's roles: wildcard patterns that also cover the two history aliases are
+    listed as readers of the old alerts, a pattern that covers one alias only or names a stream exactly loses the
+    modules, a write-only role is no reader, FLS and DLS roles are named, and a loss not accepted refuses (exit 3) and
+    switches nothing on. Needs neither the identity tool nor the ruleset tool."""
+
+    ROLES = {
+        "wide_reader": [{"index_patterns": ["wazuh-findings-v5*"], "allowed_actions": ["read"]}],
+        "all_indices": [{"index_patterns": ["*"], "allowed_actions": ["indices_all"]}],
+        "search_family": [{"index_patterns": ["wazuh-findings-*"], "allowed_actions": ["indices:data/read/search"]}],
+        "fls_reader": [{"index_patterns": ["wazuh-findings-v5*"], "allowed_actions": ["read"], "fls": ["~source.ip"]}],
+        "dls_reader": [{"index_patterns": ["wazuh-findings-*"], "allowed_actions": ["search"],
+                        "dls": "{\"term\": {\"agent.id\": \"001\"}}"}],
+        "writer_only": [{"index_patterns": ["wazuh-findings-v5*", "wazuh-findings-v5-security"],
+                         "allowed_actions": ["indices:data/write/index", "write", "create_index"]}],
+        "unrelated": [{"index_patterns": ["logs-*"], "allowed_actions": ["read"]}],
+        "exact_security": [{"index_patterns": ["wazuh-findings-v5-security"], "allowed_actions": ["read"]}],
+        "main_alias_only": [{"index_patterns": ["wazuh-findings-v5-l*", "wazuh-findings-v5-system-activity"],
+                             "allowed_actions": ["read"]}],
+    }
+    GAIN = ["all_indices", "dls_reader", "fls_reader", "search_family", "wide_reader"]
+    LOSE = ["exact_security", "main_alias_only"]
+
+    def setUp(self):
+        import cases
+        import copy
+        HL = self.HL = helpers.load(os.path.join(SRC, "history_load.py"), "b50_history_load_roles", extra_path=SRC)
+        self.t = tempfile.mkdtemp(prefix="b50-roles-")
+        self.addCleanup(shutil.rmtree, self.t, True)
+        self.bundle = cases.history_bundle(os.path.join(self.t, "b"), {"wazuh-alerts-4.x-2026.11.02": ["a1", "a2"]}, "bundle-b50")
+        self.state = os.path.join(self.t, "s")
+
+        class Indexer(cases.MemIndexer):
+            """MemIndexer with the security plugin's roles and the history aliases resolved to their indices"""
+            def __init__(self, roles):
+                cases.MemIndexer.__init__(self)
+                self.roles, self.sent = roles, []
+
+            def names(self, pat):
+                real = []
+                for p in pat.split(","):
+                    if p == HL.ALIAS_MAIN and p in self.aliases:
+                        p = HL.MAIN_PREFIX + "*"
+                    elif p == HL.ALIAS_CLOUD and p in self.aliases:
+                        p = HL.CLOUD_PREFIX + "*"
+                    real.append(p)
+                return cases.MemIndexer.names(self, ",".join(real))
+
+            def handle(self, method, path, body):
+                self.sent.append((method, path.partition("?")[0]))
+                if path.partition("?")[0] == "/_plugins/_security/api/roles" and method == "GET":
+                    return 200, {n: {"reserved": False, "index_permissions": copy.deepcopy(v)} for n, v in self.roles.items()}
+                return cases.MemIndexer.handle(self, method, path, body)
+        self.Indexer = Indexer
+
+    def run_hl(self, mem, cmd, *extra):
+        HL = self.HL
+        argv = ["history_load.py", cmd, "--bundle", self.bundle, "--state-dir", self.state, "--cluster-name", "wazuh",
+                "--agent-ids", "not-carried", "--workers", "1", "--breaker-max", "0"] + list(extra)
+        tmpl = {"index_patterns": [HL.MAIN_PREFIX + "*"],
+                "template": {"mappings": {"_meta": dict(HL.MARK, wazuh_migration_bundle="bundle-b50")}}}
+        buf = io.StringIO()
+        with mock.patch.object(sys, "argv", argv), mock.patch.object(HL, "Api", lambda a: mem), \
+                mock.patch.object(HL, "build_template", lambda api, b, p, ids, reg=None: (tmpl, 1, {})), \
+                mock.patch.object(HL, "url_is_local", lambda u: False), contextlib.redirect_stdout(buf):
+            try:
+                HL.main()
+                rc = 0
+            except SystemExit as e:
+                rc = e.code if isinstance(e.code, int) else 1
+                if not isinstance(e.code, int) and e.code:
+                    buf.write("\n" + str(e.code))
+        return rc, buf.getvalue()
+
+    def audit(self, roles, *extra):
+        mem = self.Indexer(roles)
+        js = os.path.join(self.t, "role-audit.json")
+        rc, out = self.run_hl(mem, "audit-roles", "--json", js, *extra)
+        return rc, out, json.load(open(js)), mem
+
+    def test_a_loss_not_accepted_refuses_with_exit_3_and_writes_nothing(self):
+        rc, out, res, mem = self.audit(self.ROLES)
+        self.assertEqual(rc, 3, out)
+        self.assertIn("REFUSE: fix or accept the exact-name roles (--accept-role-loss)", out)
+        self.assertEqual(res["gain_history"], self.GAIN, out)
+        self.assertEqual(res["lose_modules"], self.LOSE, out)
+        self.assertEqual([m for m, p in mem.sent if m != "GET"], [], out)
+        self.assertEqual(mem.aliases, set())
+
+    def test_the_lists_name_each_kind_of_role(self):
+        rc, out, res, mem = self.audit(self.ROLES, "--accept-role-loss")
+        self.assertEqual(rc, 0, out)
+        self.assertNotIn("REFUSE", out)
+        self.assertIn("(they will read the 4.x alerts): %s" % self.GAIN, out)
+        self.assertIn("(403 on every module once the aliases are on): %s" % self.LOSE, out)
+        self.assertEqual(res["fls_leak"], [{"role": "fls_reader", "fls": ["~source.ip"]}])
+        self.assertEqual(res["dls"], [{"role": "dls_reader", "dls": "{\"term\": {\"agent.id\": \"001\"}}"}])
+        listed = set(res["gain_history"]) | set(res["lose_modules"])
+        self.assertNotIn("writer_only", listed)          # it writes the findings, it does not read them
+        self.assertNotIn("unrelated", listed)
+
+    def test_wildcards_over_the_aliases_alone_switch_on_without_a_question(self):
+        rc, out, res, mem = self.audit({n: self.ROLES[n] for n in self.GAIN + ["writer_only", "unrelated"]})
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(res["lose_modules"], [], out)
+        self.assertEqual(res["gain_history"], self.GAIN, out)
+
+    def test_the_switch_refuses_a_loss_not_accepted_and_takes_the_flag(self):
+        mem = self.Indexer(self.ROLES)
+        rc, out = self.run_hl(mem, "apply")
+        self.assertEqual(rc, 0, out)
+        rc, out = self.run_hl(mem, "on")
+        self.assertNotEqual(rc, 0, out)
+        self.assertIn("PROOF: OK", out)                  # the refusal is the audit's, not the proof's
+        self.assertIn("a role would lose every module: not switching the history on", out)
+        self.assertEqual(mem.aliases, set(), out)
+        self.assertNotIn(("POST", "/_aliases"), mem.sent, out)
+        rc, out = self.run_hl(mem, "on", "--accept-role-loss")
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(mem.aliases, {self.HL.ALIAS_MAIN}, out)
+        self.assertIn("2 of 2 expected history documents", out)

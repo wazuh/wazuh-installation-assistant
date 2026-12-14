@@ -72,7 +72,10 @@ _md5, _new, _b2 = hashlib.md5, hashlib.new, hashlib.blake2b
 def md5(*a, usedforsecurity=True, **k):
     if usedforsecurity:
         raise ValueError("[digital envelope routines] unsupported")
-    return _md5(*a, usedforsecurity=False, **k)
+    try:
+        return _md5(*a, usedforsecurity=False, **k)
+    except TypeError:     # Python 3.8: the real md5 has no usedforsecurity (3.9+); the stand-in still takes it
+        return _md5(*a, **k)
 def blake2b(*a, **k):
     if "digest_size" in k:
         raise TypeError("'digest_size' is an invalid keyword argument for openssl_blake2b()")

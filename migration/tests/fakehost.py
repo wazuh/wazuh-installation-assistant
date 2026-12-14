@@ -33,6 +33,14 @@ TOOL = helpers.TOOL
 REFS = os.path.join(os.path.dirname(TOOL), "refs")
 IDENTITY = os.environ.get("MIG_TEST_IDENTITY_TOOL") or os.path.join(REFS, "wazuh-docs-5.0.0", "wazuh-migrate-identity.py")
 FX = helpers.fixture_dir("settings")
+
+
+def exit_code(status):
+    """os.waitstatus_to_exitcode, which came with Python 3.9: the exit code of a wait status, or minus the signal that
+    ended the process."""
+    if os.WIFSIGNALED(status):
+        return -os.WTERMSIG(status)
+    return os.WEXITSTATUS(status)
 PASS = "correct horse battery staple"
 
 # ------------------------------------------------------------------------------------------------ system stubs
@@ -1150,7 +1158,7 @@ class Lab:
                     os.write(fd, (text + "\r").encode())
         _, st = os.waitpid(pid, 0)
         self._mark = 0
-        return os.waitstatus_to_exitcode(st), screen.decode(errors="replace").replace("\r\n", "\n")
+        return exit_code(st), screen.decode(errors="replace").replace("\r\n", "\n")
 
     def tty_piped(self, root, args, answers, timeout=300, background=False, **extra):
         """migrate.sh with a terminal, its output into a pipe, as `sudo ./wazuh-migrate.sh export 2>&1 | tee LOG` runs it:
@@ -1174,7 +1182,7 @@ class Lab:
                     os.setpgid(0, 0)
                     os.execve("/bin/bash", argv, self.env(root, **extra))
                 _, st = os.waitpid(k, 0)
-                os._exit(os.waitstatus_to_exitcode(st) & 0xff)
+                os._exit(exit_code(st) & 0xff)
             os.execve("/bin/bash", argv, self.env(root, **extra))
         os.close(w)
         term, piped, todo, t0, mark, open_ = b"", b"", list(answers), time.time(), 0, {fd, r}
@@ -1204,7 +1212,7 @@ class Lab:
                     os.write(fd, (text + "\r").encode())
         os.close(r)
         _, st = os.waitpid(pid, 0)
-        return (os.waitstatus_to_exitcode(st), term.decode(errors="replace").replace("\r\n", "\n"),
+        return (exit_code(st), term.decode(errors="replace").replace("\r\n", "\n"),
                 piped.decode(errors="replace"))
 
     def world_(self):

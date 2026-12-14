@@ -2937,3 +2937,651 @@ class TheGuideNamesTheReloadAfterTheUpgrade(unittest.TestCase):
         g = guide("upgrade-agents")
         self.assertIn("After an agent upgrades, the tool sets its groups' files for Wazuh 5.0.0, so the agent reloads its "
                       "settings once, and the events it sends in those few seconds can be lost.", g)
+
+
+# ------------------------------------------------------------------------------------- the upgrade decision, run for real
+# fleet-upgrade.py's request_upgrade(), verify() and one pass of run() unmocked, against a fake Server API, indexer and
+# package repository (an http.server on localhost) and the delivery lines remoted writes, through the API or in its log
+import argparse as _b50_argparse
+import base64 as _b50_base64
+import datetime as _b50_dt
+import http.server as _b50_http
+import math as _b50_math
+import socket as _b50_socket
+import sqlite3 as _b50_sqlite3
+import ssl as _b50_ssl
+import threading as _b50_threading
+import urllib.parse as _b50_parse
+
+B50_FU = helpers.load(os.path.join(SRC, "fleet-upgrade.py"), "b50_fleet_upgrade", extra_path=SRC)
+B50_API_PASS, B50_IDX_PASS = "fake-api-password", "fake-indexer-password"
+
+
+def _b50_api_time(t):
+    """A time as the Server API and the indexer write it."""
+    return _b50_dt.datetime.fromtimestamp(int(t), _b50_dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S+00:00")
+
+
+def _b50_options(*argv):
+    """The options main() parses for `fleet-upgrade.py <argv>`, its own defaults included, without running the command."""
+    got, real = {}, _b50_argparse.ArgumentParser.parse_args
+
+    class Parsed(Exception):
+        pass
+
+    def grab(parser, args=None, namespace=None):
+        got["a"] = real(parser, list(argv), namespace)
+        raise Parsed()
+    with mock.patch.object(_b50_argparse.ArgumentParser, "parse_args", grab):
+        try:
+            B50_FU.main()
+        except Parsed:
+            pass
+    return got["a"]
+
+
+class _B50Manager:
+    """A fake Wazuh 5.0.0 manager on one localhost port (plain HTTP): its Server API, its indexer's wazuh-agent-config
+    (under /indexer) and an agent package repository (under /wpk), answering only what fleet-upgrade.py reads.
+    `agents` holds the rows GET /agents answers (a keepalive of None is the time of each answer: an agent reporting now);
+    `remoted()` records a line remoted writes, served by GET /cluster/node01/logs and, with `log_file`, written to the log
+    file as remoted writes it; `reports` is what each Wazuh 5.0.0 agent indexed about itself; `puts` the PUT /agents/upgrade
+    requests; `after_put(ids, t)` what the agents do once asked; `put_answer(ids, query)` the manager's own answer
+    ((code, body), or None to drop the connection before any answer)."""
+    TASK_TTL, POLL = 3600, 60
+
+    def __init__(self, test, api_password=B50_API_PASS, idx_password=B50_IDX_PASS):
+        self.agents, self.logs, self.reports, self.puts = {}, [], {}, []
+        self.after_put = self.put_answer = self.log_file = None
+        self.api_logs, self.tls_port = True, None
+        self.versions = "v5.0.0\nv4.14.11\n"
+        self.basic = "Basic " + _b50_base64.b64encode(("wazuh:" + api_password).encode()).decode()
+        self.idx_basic = "Basic " + _b50_base64.b64encode(("admin:" + idx_password).encode()).decode()
+        self.lock = _b50_threading.RLock()
+        fake = self
+
+        class Handler(_b50_http.BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def do_GET(self):
+                fake.serve(self, "GET")
+
+            def do_POST(self):
+                fake.serve(self, "POST")
+
+            def do_PUT(self):
+                fake.serve(self, "PUT")
+
+        self.httpd = _b50_http.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.httpd.daemon_threads = True
+        _b50_threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
+        test.addCleanup(self.httpd.server_close)
+        test.addCleanup(self.httpd.shutdown)
+        self.url = "http://127.0.0.1:%d" % self.httpd.server_address[1]
+
+    # ---------------------------------------------------------------------------------------- the world
+    def agent(self, aid, name, platform, version="Wazuh v4.14.11", status="active", keepalive=None):
+        self.agents[aid] = {"id": aid, "name": name, "version": version, "status": status, "lastKeepAlive": keepalive,
+                            "dateAdd": _b50_api_time(time.time() - 86400), "group": ["default"], "ip": "192.0.2.%d" % int(aid),
+                            "registerIP": "any", "os": {"platform": platform, "name": platform, "version": "9", "major": "9",
+                                                        "minor": "0", "arch": "x86_64"}}
+        if version is None:      # registered and never connected: no version, no keepalive, as the API lists it
+            del self.agents[aid]["version"]
+            self.agents[aid].update(lastKeepAlive="never", os={})
+
+    def remoted(self, t, text, level="INFO"):
+        with self.lock:
+            self.logs.append((int(t), level, "legacy_task_delivery: " + text))
+            if self.log_file:
+                with open(self.log_file, "a") as fh:
+                    fh.write("%s wazuh-manager-remoted: %s: legacy_task_delivery: %s\n"
+                             % (time.strftime("%Y/%m/%d %H:%M:%S", time.gmtime(int(t))), level, text))
+
+    def delivery(self, aid, t, ca=True, version="v5.0.0"):
+        """The lines of one push, as remoted writes them: delivering, the manager CA (unless ca=False), delivered."""
+        task, wpk = "task-%s-%d" % (aid, int(t)), "wazuh_agent_%s_linux_amd64.deb.wpk" % version
+        self.remoted(t, "delivering remote_upgrade task '%s' to agent '%s' (wpk: '%s')" % (task, aid, wpk))
+        if ca:
+            self.remoted(t + 1, "agent '%s': delivered the manager CA as 'root-ca.pem' for task '%s'; the agent can verify "
+                                "this manager after the upgrade" % (aid, task))
+        self.remoted(t + 1, "successfully delivered remote_upgrade task '%s' to agent '%s' (wpk: '%s')" % (task, aid, wpk))
+
+    def failed_result(self, aid, t):
+        """The 4.x agent's own answer when its installer stopped: it stays on 4.x."""
+        self.remoted(t, "agent '%s' reported upgrade result (error 2: Upgrade failed), replying with clear_upgrade_result" % aid,
+                     "WARNING")
+
+    def report(self, aid, mode, dials=("127.0.0.1",)):
+        """The agent's own configuration report in wazuh-agent-config, indexed now (the next whole second)."""
+        self.reports[aid] = {"mode": mode, "t": _b50_math.ceil(time.time()), "dials": list(dials)}
+
+    # ---------------------------------------------------------------------------------------- serving
+    def send(self, h, code, body, raw=False):
+        data = (body if raw else json.dumps(body)).encode()
+        h.send_response(code)
+        h.send_header("Content-Type", "text/plain" if raw else "application/json")
+        h.send_header("Content-Length", str(len(data)))
+        h.end_headers()
+        h.wfile.write(data)
+
+    def serve(self, h, method):
+        u = _b50_parse.urlsplit(h.path)
+        q = {k: v[-1] for k, v in _b50_parse.parse_qs(u.query).items()}
+        n = int(h.headers.get("Content-Length") or 0)
+        body, p = h.rfile.read(n) if n else b"", u.path
+        if p.startswith("/indexer/"):
+            if h.headers.get("Authorization") != self.idx_basic:
+                return self.send(h, 401, {"error": "unauthorized"})
+            return self.send(h, 200, self.search(json.loads(body.decode() or "{}")))
+        if p.startswith("/wpk/"):
+            return self.send(h, 200, self.versions, raw=True) if p.endswith("/versions") else self.send(h, 404, {})
+        if p == "/security/user/authenticate":
+            if h.headers.get("Authorization") != self.basic:
+                return self.send(h, 401, {"title": "Unauthorized"})
+            return self.send(h, 200, "fake-token", raw=True)
+        if h.headers.get("Authorization") != "Bearer fake-token":
+            return self.send(h, 401, {"title": "Unauthorized"})
+        if method == "PUT" and p == "/agents/upgrade":
+            return self.put(h, q)
+        ans = self.answer(p, q) if method == "GET" else None
+        return self.send(h, 200, ans) if ans is not None else self.send(h, 404, {"title": "Not Found"})
+
+    @staticmethod
+    def items(rows, q):
+        off, lim = int(q.get("offset", 0)), int(q.get("limit", 500))
+        return {"data": {"affected_items": rows[off:off + lim], "total_affected_items": len(rows), "failed_items": [],
+                         "total_failed_items": 0}, "message": "ok", "error": 0}
+
+    def answer(self, p, q):
+        if p == "/":
+            return {"data": {"title": "Wazuh API REST", "api_version": "5.0.0", "revision": "rc3", "hostname": "fake-manager"}}
+        if p == "/cluster/nodes":
+            return self.items([{"name": "node01", "type": "master", "version": "5.0.0", "ip": "127.0.0.1"}], q)
+        if p == "/cluster/node01/configuration/request/remote":
+            return self.items([{"remote": {"legacy": {"enabled": True, "port": 1514, "protocol": ["tcp"], "ca_delivery": True},
+                                           "https": {"port": self.tls_port or 1517, "bind_addr": "0.0.0.0"}}}], q)
+        if p == "/cluster/node01/configuration/request/internal":
+            return self.items([{"internal": {"remoted": {"legacy_task_polling_interval": self.POLL}}}], q)
+        if p == "/cluster/node01/configuration/wmodules/wmodules":
+            return self.items([{"wmodules": [{"task-manager": {"task_ttl": self.TASK_TTL, "upgrade_enabled": "yes"}}]}], q)
+        if p == "/cluster/node01/daemons/remoted/tls":
+            return self.items([{"available": True, "listener": {"sans": ["127.0.0.1", "fake-manager"], "seconds_until_expiry": 300 * 86400},
+                                "ca_bundle": {"chain_valid": True, "matches_active_leaf": True}}], q)
+        if p == "/cluster/node01/daemons/stats":
+            return self.items([{"metrics": {"tcp_sessions": len(self.agents), "messages": {"received_breakdown": {"upgrade_ack": 0}}}}], q)
+        if p == "/cluster/node01/logs" and self.api_logs:
+            with self.lock:
+                rows = [{"timestamp": _b50_api_time(t), "tag": "wazuh-manager-remoted", "level": lv.lower(), "description": d}
+                        for t, lv, d in sorted(self.logs, key=lambda x: -x[0]) if q.get("search", "") in d]
+            return self.items(rows, q)
+        if p == "/agents":
+            want = q["agents_list"].split(",") if q.get("agents_list") else None
+            rows = [{"id": "000", "name": "fake-manager", "version": "Wazuh v5.0.0", "status": "active",
+                     "lastKeepAlive": "9999-12-31T23:59:59+00:00", "os": {"platform": "ubuntu"}}]
+            with self.lock:
+                for i in sorted(self.agents):
+                    r = dict(self.agents[i])
+                    ka = r["lastKeepAlive"]
+                    r["lastKeepAlive"] = "9999-12-31T23:59:59+00:00" if ka == "never" else _b50_api_time(time.time() if ka is None else ka)
+                    rows.append(r)
+            return self.items([r for r in rows if want is None or r["id"] in want], q)
+        return None
+
+    def put(self, h, q):
+        t, ids = time.time(), q.get("agents_list", "").split(",")
+        with self.lock:
+            self.puts.append(dict(q))
+        ans = self.put_answer(ids, q) if self.put_answer else (200, {
+            "data": {"affected_items": ids, "total_affected_items": len(ids), "failed_items": [], "total_failed_items": 0},
+            "message": "All upgrade tasks were created", "error": 0})
+        time.sleep(1.1)          # the manager answers once the tasks exist (wait_for_complete); the agents act after that
+        if self.after_put:
+            with self.lock:
+                self.after_put(ids if ans is None else (ans[1].get("data") or {}).get("affected_items") or [], t)
+        if ans is None:          # the connection drops before any answer
+            h.close_connection = True
+            return
+        self.send(h, ans[0], ans[1])
+
+    def search(self, body):
+        terms = ((body.get("query") or {}).get("terms") or {}).get("wazuh.agent.id")
+        hits = []
+        for aid, r in sorted(self.reports.items()):
+            if terms is not None and aid not in terms:
+                continue
+            ssl_ = {"certificate_authorities": ["etc/certs/root-ca.pem"]}
+            if r["mode"] is not None:
+                ssl_["verification_mode"] = r["mode"]
+            hits.append({"_index": "wazuh-agent-config", "_id": aid, "_source": {
+                "wazuh": {"agent": {"id": aid, "version": "v5.0.0", "configuration": {"content": {"agent": {"agent": {
+                    "ssl": ssl_, "manager": [{"address": d} for d in r["dials"]]}}}}}},
+                "state": {"modified_at": _b50_api_time(r["t"])}}})
+        return {"hits": {"total": {"value": len(hits)}, "hits": hits}}
+
+    def listen_tls(self, test, d):
+        """The agents' HTTPS listener, for the preflight's liveness probe (a self-signed certificate made with openssl)."""
+        if not shutil.which("openssl"):
+            test.skipTest("needs openssl (a certificate for the fake agent listener)")
+        key, crt = os.path.join(d, "listener.key"), os.path.join(d, "listener.crt")
+        subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", key, "-out", crt, "-days", "2",
+                        "-subj", "/CN=127.0.0.1"], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=60)
+        ctx = _b50_ssl.SSLContext(_b50_ssl.PROTOCOL_TLS_SERVER)
+        ctx.load_cert_chain(crt, key)
+        srv = _b50_socket.socket()
+        srv.bind(("127.0.0.1", 0))
+        srv.listen(8)
+        self.tls_port = srv.getsockname()[1]
+
+        def loop():
+            while True:
+                try:
+                    c, _ = srv.accept()
+                except OSError:
+                    return
+                try:
+                    with ctx.wrap_socket(c, server_side=True) as t:
+                        t.recv(2048)
+                        t.sendall(b'HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n{"data":{"status":"ok"}}')
+                except (OSError, _b50_ssl.SSLError):
+                    pass
+
+        _b50_threading.Thread(target=loop, daemon=True).start()
+
+        def stop():
+            try:
+                srv.shutdown(_b50_socket.SHUT_RDWR)
+            except OSError:
+                pass
+            srv.close()
+        test.addCleanup(stop)
+
+
+def _b50_tasks_db(path):
+    """An empty tasks.db, as the task manager keeps it (fleet-upgrade.py --tasks-db reads a copy)."""
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    c = _b50_sqlite3.connect(path)
+    c.execute("CREATE TABLE TASKS (TASK_ID INTEGER PRIMARY KEY, AGENT_ID INTEGER, NODE TEXT, MODULE TEXT, TASK_TYPE TEXT, "
+              "CREATE_TIME INTEGER, LAST_UPDATE_TIME INTEGER, STATUS TEXT, ERROR_MESSAGE TEXT)")
+    c.commit()
+    c.close()
+
+
+# The five agents of the decision, each on its own operating system (each a canary, all requested in the first pass), and
+# what each one does once asked
+B50_FIVE = (("001", "web-01", "ubuntu"), ("002", "db-01", "centos"), ("003", "app-01", "debian"), ("004", "old-01", "rhel"),
+            ("005", "edge-01", "amzn"))
+
+
+def _b50_five(fake, t_before):
+    """001 upgrades and verifies the manager; 002 stays on 4.14 (its installer stopped and it said so); 003 has Wazuh 5.0.0
+    and its configuration on record, but its last keepalive is from before the request; 004 is removed from the manager
+    while its request is open; 005 upgrades and reports verification_mode none (it accepts any certificate)."""
+    for aid, name, platform in B50_FIVE:
+        fake.agent(aid, name, platform, keepalive=t_before if aid == "003" else None)
+
+    def what_they_do(ids, t):
+        t = int(t)
+        for aid in ids:
+            if aid == "001":
+                fake.delivery("001", t)
+                fake.agents["001"].update(version="Wazuh v5.0.0", lastKeepAlive=None)
+                fake.report("001", "full")
+            elif aid == "002":
+                fake.delivery("002", t)
+                fake.failed_result("002", t + 1)
+            elif aid == "003":
+                fake.delivery("003", t)
+                fake.agents["003"]["version"] = "Wazuh v5.0.0"
+                fake.report("003", "full")
+            elif aid == "004":
+                fake.agents.pop("004", None)
+            elif aid == "005":
+                fake.delivery("005", t)
+                fake.agents["005"].update(version="Wazuh v5.0.0", lastKeepAlive=None)
+                fake.report("005", "none")
+    fake.after_put = what_they_do
+
+
+class _B50Upgrade(unittest.TestCase):
+    """In process: the real Api and Indexer clients over HTTP to the fake manager, a state made by the real merge_plan."""
+    REPO5 = "packages.wazuh.com/5.x/wpk/"
+
+    def setUp(self):
+        self.d = tempfile.mkdtemp(prefix="b50-fleet-")
+        self.addCleanup(shutil.rmtree, self.d, True)
+        self.fake = _B50Manager(self)
+        self.api = B50_FU.Api(self.fake.url, "wazuh", B50_API_PASS)
+        self.out = io.StringIO()
+        r = contextlib.redirect_stdout(self.out)
+        r.__enter__()
+        self.addCleanup(r.__exit__, None, None, None)
+
+    def indexer(self):
+        return B50_FU.Indexer(self.fake.url + "/indexer", "admin", B50_IDX_PASS)
+
+    def state(self, agents):
+        """The state merge_plan makes of a fresh preflight's plan (each agent on Wazuh 4.14.11, one step to v5.0.0)."""
+        plan = {aid: {"name": name, "platform": platform, "arch": "x86_64", "os": platform + " 9", "dialed": ["127.0.0.1"],
+                      "warn": [], "skip": None, "steps": [{"version": "v5.0.0", "repo": self.REPO5}], "wave": 0, "status": "active",
+                      "version": "Wazuh v4.14.11"} for aid, name, platform in agents}
+        st = {"tool": B50_FU.TOOL_VERSION, "agents": {}, "events": [], "waves": {}, "nodes": ["node01"]}
+        B50_FU.merge_plan(st, {"target": "v5.0.0", "poll_interval": self.fake.POLL, "task_ttl": self.fake.TASK_TTL, "plan": plan})
+        return st
+
+    def options(self, *argv):
+        return _b50_options("status", *argv)
+
+
+class TheUpgradeRequestReachesTheManagerOnce(_B50Upgrade):
+    """request_upgrade() against the fake Server API: one PUT /agents/upgrade per target and package location, each agent's
+    state from the manager's own answer (taken, refused with its words, or unknown when the connection dropped), and a
+    refused agent left without a request, so that a later run may ask again."""
+
+    def test_one_request_for_the_agents_of_a_target(self):
+        st = self.state(B50_FIVE[:2])
+        B50_FU.request_upgrade(self.api, st, ["001", "002"], "v5.0.0", self.REPO5, self.options())
+        self.assertEqual(self.fake.puts, [{"agents_list": "001,002", "upgrade_version": "v5.0.0", "wait_for_complete": "true"}])
+        for aid in ("001", "002"):
+            s = st["agents"][aid]
+            self.assertEqual(s["state"], "requested")
+            self.assertEqual([(r["version"], r["repo"]) for r in s["requests"]], [("v5.0.0", "(manager default)")])
+            self.assertNotIn("uncertain", s["requests"][0])
+        self.assertEqual([(e["agent"], e["event"]) for e in st["events"]], [("001", "requested"), ("002", "requested")])
+        self.assertEqual([(x["agents"], x["http"]) for x in st["requests_log"]], [(["001", "002"], 200)])
+
+    def test_your_own_package_location_and_type_are_named(self):
+        st = self.state(B50_FIVE[:1])
+        B50_FU.request_upgrade(self.api, st, ["001"], "v5.0.0", "https://mirror.example/wpk/", self.options("--package-type", "deb"))
+        self.assertEqual(self.fake.puts, [{"agents_list": "001", "upgrade_version": "v5.0.0", "wait_for_complete": "true",
+                                           "wpk_repo": "https://mirror.example/wpk/", "package_type": "deb"}])
+        self.assertEqual(st["agents"]["001"]["requests"][0]["repo"], "https://mirror.example/wpk/")
+
+    def test_a_refused_agent_keeps_the_managers_words_and_no_request(self):
+        msg = "The WPK repository of the request is not the one of the manager"
+        self.fake.put_answer = lambda ids, q: (200, {"data": {"affected_items": ["001"], "total_affected_items": 1,
+                                                              "failed_items": [{"error": {"code": 1829, "message": msg}, "id": ["002"]}],
+                                                              "total_failed_items": 1}, "message": "Some upgrade tasks were not created"})
+        st = self.state(B50_FIVE[:2])
+        B50_FU.request_upgrade(self.api, st, ["001", "002"], "v5.0.0", "https://mirror.example/wpk/", self.options())
+        self.assertEqual(st["agents"]["001"]["state"], "requested")
+        s = st["agents"]["002"]
+        self.assertEqual((s["state"], s["requests"]), ("refused", []))
+        self.assertIn("the package repository the request names (https://mirror.example/wpk/) is not the one this manager is set to use", s["reason"])
+        self.assertTrue(s["reason"].endswith("[1829: %s]" % msg), s["reason"])
+        self.assertIsNone(B50_FU.guard(st, "002", None, None))       # nothing can still be pushed to it: a re-run may ask
+        self.assertIsNotNone(B50_FU.guard(st, "001", None, None))    # a request that may still be pushed is never repeated
+
+    def test_an_http_error_refuses_every_agent_of_the_request(self):
+        self.fake.put_answer = lambda ids, q: (400, {"title": "Bad Request", "detail": "Invalid upgrade_version"})
+        st = self.state(B50_FIVE[:2])
+        B50_FU.request_upgrade(self.api, st, ["001", "002"], "v5.0.0", self.REPO5, self.options())
+        for aid in ("001", "002"):
+            self.assertEqual((st["agents"][aid]["state"], st["agents"][aid]["reason"]), ("refused", "HTTP 400: Invalid upgrade_version"))
+
+    def test_no_task_created_is_a_refusal(self):
+        self.fake.put_answer = lambda ids, q: (200, {"data": {"affected_items": [], "total_affected_items": 0, "failed_items": [],
+                                                              "total_failed_items": 0}, "message": "No upgrade task was created"})
+        st = self.state(B50_FIVE[:1])
+        B50_FU.request_upgrade(self.api, st, ["001"], "v5.0.0", self.REPO5, self.options())
+        s = st["agents"]["001"]
+        self.assertEqual((s["state"], s["requests"]), ("refused", []))
+        self.assertIn("the manager created no upgrade task", s["reason"])
+
+    def test_a_dropped_connection_counts_as_sent_and_is_not_repeated(self):
+        """A PUT that may have reached the manager is never sent again: the agent is 'requested', marked uncertain."""
+        self.fake.put_answer = lambda ids, q: None
+        st = self.state(B50_FIVE[:1])
+        B50_FU.request_upgrade(self.api, st, ["001"], "v5.0.0", self.REPO5, self.options())
+        self.assertEqual(len(self.fake.puts), 1)
+        s = st["agents"]["001"]
+        self.assertEqual(s["state"], "requested")
+        self.assertTrue(s["requests"][0]["uncertain"])
+        self.assertEqual(st["requests_log"][0]["http"], 0)
+        self.assertIsNotNone(B50_FU.guard(st, "001", None, None))
+
+    def test_a_dry_run_sends_nothing(self):
+        st = self.state(B50_FIVE[:1])
+        B50_FU.request_upgrade(self.api, st, ["001"], "v5.0.0", self.REPO5, self.options("--dry-run"))
+        self.assertEqual(self.fake.puts, [])
+        self.assertEqual((st["agents"]["001"]["state"], st["agents"]["001"]["requests"]), ("planned", []))
+
+
+class TheUpgradeVerdictComesFromTheEvidence(_B50Upgrade):
+    """verify() right after a real request: the version and keepalive each agent reports through the Server API, the lines
+    remoted wrote about the delivery (through the API, or in its own log file as the import passes it) and each agent's own
+    report in wazuh-agent-config. Only 001 counts as upgraded with trust proven."""
+
+    def setUp(self):
+        super().setUp()
+        _b50_five(self.fake, time.time() - 30)
+        p = mock.patch.object(B50_FU, "INDEXER", self.indexer())
+        p.start()
+        self.addCleanup(p.stop)
+
+    def run_five(self, a):
+        st = self.state(B50_FIVE)
+        B50_FU.request_upgrade(self.api, st, [x[0] for x in B50_FIVE], "v5.0.0", self.REPO5, a)
+        self.assertEqual(len(self.fake.puts), 1)
+        B50_FU.verify(self.api, st, a)
+        return st
+
+    def check_five(self, st):
+        ag = st["agents"]
+        self.assertEqual({i: s["state"] for i, s in ag.items()},
+                         {"001": "upgraded", "002": "failed", "003": "requested", "004": "failed", "005": "upgraded-not-verifying"})
+        self.assertIn("reports Wazuh v5.0.0, active", ag["001"]["reason"])
+        self.assertIn("the agent reports verification_mode=full", ag["001"]["reason"])
+        self.assertEqual(ag["001"]["requests"][0]["closed"], "upgraded")
+        self.assertTrue(ag["001"]["evidence"]["ca"].startswith("delivered "), ag["001"]["evidence"])
+        self.assertIn("delivered", ag["001"]["evidence"])
+        self.assertEqual(ag["002"]["reason"], "the agent reported upgrade result error 2: Upgrade failed; still on Wazuh v4.14.11")
+        self.assertEqual(ag["002"]["requests"][0]["closed"], "failed")
+        self.assertIn("error 2: Upgrade failed", ag["002"]["evidence"]["agent_result"])
+        # Wazuh 5.0.0 on record, but not seen since the request: open, nothing closed, no verdict yet
+        self.assertNotIn("closed", ag["003"]["requests"][0])
+        self.assertNotIn("done", ag["003"]["requests"][0])
+        self.assertEqual(ag["003"]["evidence"]["version"], "Wazuh v5.0.0")
+        self.assertEqual(ag["004"]["reason"], "the agent is no longer in the manager's registry")
+        self.assertEqual(ag["004"]["requests"][0]["closed"], "agent removed")
+        self.assertIn("the agent reports verification_mode=none: it accepts any certificate", ag["005"]["reason"])
+        self.assertEqual(ag["005"]["requests"][0]["closed"], "upgraded-not-verifying")
+        self.assertEqual(sorted((e["agent"], e["event"]) for e in st["events"] if e["event"] not in ("requested",)),
+                         [("001", "upgraded"), ("002", "failed"), ("004", "failed"), ("005", "upgraded-not-verifying")])
+
+    def test_each_agent_gets_the_verdict_of_its_evidence(self):
+        self.check_five(self.run_five(self.options()))
+
+    def test_the_same_verdicts_from_remoteds_own_log_file(self):
+        """--manager-log, as the import runs it on the manager: the lines come from the file, not from the API"""
+        self.fake.log_file = os.path.join(self.d, "wazuh-manager.log")
+        open(self.fake.log_file, "w").close()
+        self.fake.api_logs = False
+        self.check_five(self.run_five(self.options("--manager-log", self.fake.log_file)))
+        self.assertIn("reported upgrade result (error 2: Upgrade failed)", open(self.fake.log_file).read())
+
+    def test_a_keepalive_after_the_request_confirms_the_waiting_agent_and_nothing_else_moves(self):
+        a = self.options()
+        st = self.run_five(a)
+        events = len(st["events"])
+        time.sleep(1.1)
+        B50_FU.verify(self.api, st, a)                 # nothing new: the same verdicts, no new event
+        self.assertEqual(st["agents"]["003"]["state"], "requested")
+        self.assertEqual(len(st["events"]), events)
+        self.fake.agents["003"]["lastKeepAlive"] = None   # it reports again
+        B50_FU.verify(self.api, st, a)
+        self.assertEqual(st["agents"]["003"]["state"], "upgraded")
+        self.assertEqual({i: s["state"] for i, s in st["agents"].items() if i != "003"},
+                         {"001": "upgraded", "002": "failed", "004": "failed", "005": "upgraded-not-verifying"})
+        self.assertEqual([e["agent"] for e in st["events"][events:]], ["003"])
+
+    def test_a_request_whose_version_cannot_be_read_never_counts_as_upgraded(self):
+        self.fake.after_put = None                  # 001 stays on Wazuh 4.14.11, active
+        st = self.state(B50_FIVE[:1])
+        a = self.options()
+        B50_FU.request_upgrade(self.api, st, ["001"], "latest", self.REPO5, a)
+        B50_FU.verify(self.api, st, a)
+        s = st["agents"]["001"]
+        self.assertEqual(s["state"], "requested")
+        self.assertNotIn("closed", s["requests"][0])
+
+    def test_a_package_delivered_to_an_agent_that_keeps_reporting_4x(self):
+        """installing within --install-grace; past it, with keepalives after the restart window, a failure"""
+        self.fake.after_put = lambda ids, t: self.fake.delivery("002", int(t))
+        st = self.state(B50_FIVE[1:2])
+        a = self.options()
+        B50_FU.request_upgrade(self.api, st, ["002"], "v5.0.0", self.REPO5, a)
+        B50_FU.verify(self.api, st, a)
+        self.assertEqual(st["agents"]["002"]["state"], "installing")
+        time.sleep(1.1)
+        B50_FU.verify(self.api, st, self.options("--install-grace", "0", "--restart-window", "0"))
+        s = st["agents"]["002"]
+        self.assertEqual(s["state"], "failed")
+        self.assertIn("but the agent keeps reporting Wazuh v4.14.11 on the legacy channel", s["reason"])
+
+    def test_without_the_indexer_the_manager_ca_line_decides(self):
+        """no --indexer: the CA line remoted wrote is the evidence; an upgrade with no CA line is not proven"""
+        def push(ids, t):
+            for aid in ids:
+                self.fake.delivery(aid, int(t), ca=aid == "001")
+                self.fake.agents[aid].update(version="Wazuh v5.0.0", lastKeepAlive=None)
+        self.fake.after_put = push
+        with mock.patch.object(B50_FU, "INDEXER", None):
+            st = self.state((B50_FIVE[0], B50_FIVE[4]))
+            a = self.options()
+            B50_FU.request_upgrade(self.api, st, ["001", "005"], "v5.0.0", self.REPO5, a)
+            B50_FU.verify(self.api, st, a)
+        self.assertEqual(st["agents"]["001"]["state"], "upgraded")
+        self.assertIn("CA delivered", st["agents"]["001"]["reason"])
+        self.assertEqual(st["agents"]["005"]["state"], "upgraded-trust-unconfirmed")
+        self.assertIn("manager CA: no delivery line found in the log", st["agents"]["005"]["reason"])
+
+
+class OnePassOfTheUpgradeRun(unittest.TestCase):
+    """`fleet-upgrade.py run --once` as a program against the fake manager: the real preflight plans the five agents (one
+    canary per operating system), one PUT asks for all of them, verify() judges each from the evidence, and the state file
+    (the one migrate.sh reads), the JSON report and the report on screen say each agent's verdict."""
+
+    def setUp(self):
+        self.d = tempfile.mkdtemp(prefix="b50-run-")
+        self.addCleanup(shutil.rmtree, self.d, True)
+        self.fake = _B50Manager(self)
+        self.fake.listen_tls(self, self.d)
+        self.fake.log_file = os.path.join(self.d, "wazuh-manager.log")
+        open(self.fake.log_file, "w").close()
+        self.fake.api_logs = False
+        _b50_tasks_db(os.path.join(self.d, "tasks.db"))
+        _b50_five(self.fake, time.time() - 30)
+        self.state = os.path.join(self.d, "upgrade-state.json")
+
+    def fu(self, *args):
+        e = dict(os.environ, WAZUH_API_PASSWORD=B50_API_PASS, WAZUH_INDEXER_PASSWORD=B50_IDX_PASS, PYTHONDONTWRITEBYTECODE="1")
+        p = subprocess.run([sys.executable, os.path.join(SRC, "fleet-upgrade.py")] + list(args) +
+                           ["--api", self.fake.url, "--indexer", self.fake.url + "/indexer", "--state", self.state,
+                            "--manager-log", self.fake.log_file, "--tasks-db", os.path.join(self.d, "tasks.db"),
+                            "--wpk-repo", self.fake.url + "/wpk/"],
+                           env=e, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=120, cwd=self.d)
+        return p.returncode, p.stdout.decode(errors="replace")
+
+    def test_one_pass_requests_once_and_writes_each_verdict(self):
+        report = os.path.join(self.d, "report.json")
+        rc, out = self.fu("run", "--once", "--report", report)
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(self.fake.puts, [{"agents_list": "001,002,003,004,005", "upgrade_version": "v5.0.0",
+                                           "wait_for_complete": "true", "wpk_repo": self.fake.url + "/wpk/"}])
+        st = json.load(open(self.state))
+        self.assertEqual(st["target"], "v5.0.0")
+        want = {"001": ("upgraded", "upgraded"), "002": ("failed", "failed"), "003": ("requested", None),
+                "004": ("failed", "agent removed"), "005": ("upgraded-not-verifying", "upgraded-not-verifying")}
+        self.assertEqual({i: (s["state"], s["requests"][0].get("closed")) for i, s in st["agents"].items()}, want)
+        for i, s in st["agents"].items():
+            self.assertEqual([r["version"] for r in s["requests"]], ["v5.0.0"], i)
+            self.assertEqual(s["wave"], 0, i)
+        self.assertEqual(json.load(open(report))["totals"], {"failed": 2, "requested": 1, "upgraded": 1, "upgraded-not-verifying": 1})
+        self.assertIn("totals: failed=2, requested=1, upgraded=1, upgraded-not-verifying=1", out)
+        self.assertIn("stopping with open agents 003 (--once); re-run to continue", out)
+        self.assertNotIn("Traceback", out)
+
+    def test_the_next_pass_settles_the_open_agent_and_asks_no_settled_one_again(self):
+        rc, out = self.fu("run", "--once")
+        self.assertEqual(rc, 0, out)
+        self.fake.agents["003"]["lastKeepAlive"] = None      # 003 reports again
+        rc, out = self.fu("run", "--once")
+        self.assertEqual(rc, 0, out)
+        # 002 failed and is still on 4.x, so it may be asked again; no other agent is
+        asked = [x for p in self.fake.puts[1:] for x in p["agents_list"].split(",")]
+        self.assertEqual([x for x in asked if x != "002"], [], self.fake.puts)
+        st = json.load(open(self.state))
+        self.assertEqual({i: s["state"] for i, s in st["agents"].items() if i != "002"},
+                         {"001": "upgraded", "003": "upgraded", "004": "failed", "005": "upgraded-not-verifying"})
+        self.assertEqual([r.get("closed") for r in st["agents"]["003"]["requests"]], ["upgraded"])
+        self.assertIn("the agent reports verification_mode=full", st["agents"]["003"]["reason"])
+
+
+class TheUpgradeExitCodeComesFromTheRealVerdicts(_Lab):
+    """`import --upgrade-agents` with the real fleet-upgrade.py (its preflight, run and trust audit) against the fake manager,
+    the lab's other stages as stand-ins: the state file the run writes is what the import reads for the verdicts and the
+    exit code. One agent confirmed and one left on Wazuh 4.x (its host went away after the request) exits 4; every
+    agent confirmed exits 0 (never-01 never connected: not counted)."""
+
+    def setUp(self):
+        super().setUp()
+        f, _ = self.export()
+        self.import_(f)
+        self.fake = _B50Manager(self, api_password="fake-v5-api-password", idx_password="fake-v5-indexer-password")
+        self.fake.listen_tls(self, self.lab.tmp)
+        v5 = os.path.join(self.lab.v5root, "var", "wazuh-manager")
+        self.fake.log_file = os.path.join(v5, "logs", "wazuh-manager.log")
+        self.fake.api_logs = False
+        _b50_tasks_db(os.path.join(v5, "queue", "tasks", "tasks.db"))
+        self.fake.agent("001", "web-01", "ubuntu")
+        self.fake.agent("002", "db-01", "centos")
+        self.fake.agent("003", "never-01", "ubuntu", version=None, status="never_connected")
+        # the real program in the place of the lab's stand-in, sent to the fake manager
+        fakehost.write(os.path.join(self.lab.fakes, "fleet-upgrade.py"), (
+            "import os, sys\n"
+            "REAL, API = %r, %r\n"
+            "a, out, skip = sys.argv[1:], [], False\n"
+            "for x in a:\n"
+            "    if skip:\n"
+            "        skip = False\n"
+            "    elif x in ('--api', '--indexer', '--ca', '--indexer-ca', '--wpk-repo'):\n"
+            "        skip = True\n"
+            "    else:\n"
+            "        out.append(x)\n"
+            "os.execv(sys.executable, [sys.executable, REAL] + out + ['--api', API, '--indexer', API + '/indexer', '--wpk-repo', API + '/wpk/'])\n"
+        ) % (os.path.join(SRC, "fleet-upgrade.py"), self.fake.url), 0o755)
+
+    def upgrade(self, fates):
+        def act(ids, t):
+            for aid in ids:
+                if fates.get(aid) == "upgrades":
+                    self.fake.delivery(aid, int(t))
+                    self.fake.agents[aid].update(version="Wazuh v5.0.0", lastKeepAlive=None)
+                    self.fake.report(aid, "full")
+                elif fates.get(aid) == "goes away":      # its host is switched off after the request: still on 4.x
+                    self.fake.agents[aid].update(status="disconnected", lastKeepAlive=int(t) - 5)
+        self.fake.after_put = act
+        rc, out = self.lab.import_("--upgrade-agents", FLEET_ARGS="--leave-disconnected 0 --check-every 1 --max-wait 30")
+        home = os.path.join(self.lab.home(self.lab.v5root), "import")
+        st = json.load(open(os.path.join(home, "fleet", "upgrade-state.json")))
+        gate = open(os.path.join(home, "results", "agents.gate.log")).read()
+        return rc, out, {i: s["state"] for i, s in st["agents"].items()}, gate
+
+    def test_one_confirmed_and_one_left_on_4x_exits_4(self):
+        rc, out, states, gate = self.upgrade({"001": "upgrades", "002": "goes away"})
+        self.assertEqual(states["001"], "upgraded", out)
+        self.assertEqual(states["002"], "waiting-for-agent", out)
+        self.assertEqual(states["003"], "skipped", out)
+        self.assertEqual(len(self.fake.puts), 1, self.fake.puts)
+        self.assertEqual(self.fake.puts[0]["agents_list"], "001,002")
+        self.assertIn("gate: 3 agent(s): 1 upgraded with trust proven, 1 left on 4.x, 1 never connected, 0 failed or unproven []", gate)
+        self.assertIn("Agent upgrade finished: 1 of 2 agent(s) upgraded.", out)
+        self.assertEqual(rc, 4, out)
+
+    def test_every_agent_confirmed_exits_0(self):
+        rc, out, states, gate = self.upgrade({"001": "upgrades", "002": "upgrades"})
+        self.assertEqual((states["001"], states["002"]), ("upgraded", "upgraded"), out)
+        self.assertIn("gate: 3 agent(s): 2 upgraded with trust proven, 0 left on 4.x, 1 never connected, 0 failed or unproven []", gate)
+        self.assertIn("Agent upgrade finished: 2 of 2 agent(s) upgraded.", out)
+        self.assertEqual(rc, 0, out)
