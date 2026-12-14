@@ -17,8 +17,6 @@ from pathlib import Path
 import re
 import xml.etree.ElementTree as ET
 
-from migration_common import indent
-
 # Paths whose value the 5.0 install decides. The converter never writes the 4.x value over them.
 OWNED_PREFIXES = (
     ('cluster',),
@@ -171,6 +169,7 @@ def merge(base, out, skip):
             if old != value:
                 changes.append((tags, old if old else None, value))
                 node.text = value
+    from migration_common import indent   # here, not at the top: this module is also loaded on its own
     indent(root, space='  ')
     body = ET.tostring(root, encoding='unicode')
     # Keep the installer's leading comment block (outside the root).
