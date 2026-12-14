@@ -124,6 +124,17 @@ def ruleset_on_words():
 
 
 def import_status(part):
+    st = _import_status(part)
+    if part in ("alerts", "archives") and st and st.startswith("done (") and st.endswith(")"):
+        # an older export file whose copy missed some documents of an index: how many are not in it, on the part line too
+        n, _ = note_of(part)
+        miss = num(r"; (\d+) (?:alert\(s\)|archived event\(s\)) the Wazuh 4\.x indices held are not in the file", (n or {}).get("summary") or "")
+        if miss:
+            st = "%s; %s not in the file: the export missed them)" % (st[:-1], big(miss))
+    return st
+
+
+def _import_status(part):
     n, _ = note_of(part)
     if n is None:
         return None

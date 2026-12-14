@@ -2400,6 +2400,96 @@ class AnEmptyInventoryIsNotAMissingPackage(unittest.TestCase):
         self.assertFalse([c for c in self.calls if c.startswith("/syscollector/004/")], self.calls)
 
 
+class TheFactsLogInAgainWhenTheTokenExpires(unittest.TestCase):
+    """The facts capture logged in once: after the 4.x token expired (900 s by default) every call answered 401 and the
+    remaining agents were written with no address and no configuration, while the run said it read them all. A 401 now
+    logs in again and repeats the call; the connected agents whose live configuration was still not read are counted."""
+
+    def facts(self, expire_after, logins_ok=99, unread=()):
+        import http.server
+        import threading
+        import urllib.parse as up
+        agents = [{"id": "%03d" % k, "name": "ag%03d" % k, "version": "Wazuh v4.14.5", "status": "active", "os": {"platform": "ubuntu"}}
+                  for k in range(1, 7)]
+        st = {"token": None, "n": 0, "logins": 0}
+
+        class H(http.server.BaseHTTPRequestHandler):
+            def answer(self):
+                u = up.urlparse(self.path)
+                code = 200
+                if u.path.endswith("/authenticate"):
+                    st["logins"] += 1
+                    if st["logins"] > logins_ok:
+                        code, d = 401, {"title": "Unauthorized", "detail": "Invalid credentials"}
+                    else:
+                        st["token"], st["n"] = "t%d" % st["logins"], 0
+                        d = {"data": {"token": st["token"]}}
+                elif self.headers.get("Authorization") != "Bearer %s" % st["token"] or st["n"] >= expire_after:
+                    code, d = 401, {"title": "Unauthorized", "detail": "Invalid token"}     # the token expired
+                else:
+                    st["n"] += 1
+                    aid = u.path.split("/")[2] if u.path.startswith("/agents/") else ""
+                    if u.path == "/agents":
+                        d = {"data": {"affected_items": agents, "total_affected_items": len(agents)}}
+                    elif u.path.endswith("/config/agent/client"):
+                        d = {"data": {"client": {"server": [] if aid in unread else [{"address": "10.0.0.%d" % int(aid), "protocol": "tcp"}]}}}
+                    elif u.path.startswith("/syscollector/"):
+                        d = {"data": {"affected_items": [{"name": "openssl", "version": "3.0"}], "total_affected_items": 1}}
+                    else:
+                        d = {"data": {}}
+                b = json.dumps(d).encode()
+                self.send_response(code)
+                self.send_header("Content-Length", str(len(b)))
+                self.end_headers()
+                self.wfile.write(b)
+            do_GET = do_POST = answer
+
+            def log_message(self, *a):
+                pass
+        srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        self.addCleanup(srv.shutdown)
+        t = tempfile.mkdtemp(prefix="b49-facts-")
+        self.addCleanup(shutil.rmtree, t, True)
+        out = os.path.join(t, "facts.json")
+        p = subprocess.run([sys.executable, os.path.join(SRC, "fleet-facts-4x.py"), "--api", "http://127.0.0.1:%d" % srv.server_port,
+                            "--out", out], env=dict(os.environ, WAZUH_API_PASSWORD="x", PYTHONDONTWRITEBYTECODE="1"),
+                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        return p.returncode, p.stdout.decode(), (json.load(open(out)) if os.path.exists(out) else None), st
+
+    def test_every_agent_keeps_its_address_after_the_token_expires(self):
+        rc, out, facts, st = self.facts(expire_after=10)
+        self.assertEqual(rc, 0, out)
+        self.assertEqual({i: f["dialed"] for i, f in facts["agents"].items()},
+                         {"%03d" % k: ["10.0.0.%d" % k] for k in range(1, 7)}, out)
+        self.assertGreater(st["logins"], 2)
+        self.assertIn("logged in again", out)
+        self.assertNotIn("CLIENT NOT READ", out)
+
+    def test_a_login_again_that_fails_stops_as_before(self):
+        rc, out, facts, st = self.facts(expire_after=10, logins_ok=1)
+        self.assertNotEqual(rc, 0, out)
+        self.assertIn("authentication failed", out)
+        self.assertIsNone(facts)
+
+    def test_the_agents_whose_configuration_was_not_read_are_counted(self):
+        rc, out, facts, st = self.facts(expire_after=1000, unread=("002", "005"))
+        self.assertEqual(rc, 0, out)
+        self.assertIn("CLIENT NOT READ 2: 002, 005", out)
+        self.assertEqual(facts["capture"]["client_not_read"], ["002", "005"])
+
+
+class TheExportWarnsOfAgentsWithNoAddress(_Lab):
+    def test_the_count_is_on_the_export_screen(self):
+        self.lab.set_world(lambda w: w["v4"].__setitem__("client_unread", ["002"]))
+        f, out = self.export()
+        # the long screen's note and the short screen's warning (the console shows "screen: " lines on the short one)
+        self.assertRegex(out, r"\nWARN Wazuh 4\.x did not give the live configuration of 1 connected agent\(s\), so the manager address "
+                              r"they use is not known and \S+ import --upgrade-agents cannot check it against the Wazuh 5\.0\.0 certificate "
+                              r"for them \(their IDs: \S+/logs/fleet-facts\.log\)\n")
+        self.assertRegex(out, r"\nscreen: Warning: Wazuh 4\.x did not give the live configuration of 1 connected agent\(s\)")
+
+
 class NeverConnectedAgentsAreOneLine(_ScreensLab):
     """QA inserted 6,000 agents that never connected beside one 4.x agent: --upgrade-agents printed 54,107 lines, each
     such agent 9 times (preflight table twice, "[id] skipped", three lines of detail, trust audit, gate verdict, closing

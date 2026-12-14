@@ -288,6 +288,8 @@ class Python38(unittest.TestCase):
                     for n in ast.walk(t):   # 3.9+ library calls the grammar check does not see
                         if isinstance(n, ast.Attribute) and n.attr in ("removeprefix", "removesuffix", "is_relative_to"):
                             bad.append("%s:%d uses %s (3.9+)" % (p, n.lineno, n.attr))
+                        if isinstance(n, ast.Attribute) and n.attr == "indent" and isinstance(n.value, ast.Name) and n.value.id == "ET":
+                            bad.append("%s:%d uses ElementTree.indent (3.9+)" % (p, n.lineno))
                         anns = []
                         if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)):
                             anns = [x.annotation for x in n.args.args + n.args.kwonlyargs if x.annotation] + ([n.returns] if n.returns else [])
@@ -299,6 +301,33 @@ class Python38(unittest.TestCase):
                                         or (isinstance(m, ast.BinOp) and isinstance(m.op, ast.BitOr)):
                                     bad.append("%s:%d annotation needs 3.9+/3.10+" % (p, n.lineno))
         self.assertEqual(bad, [])
+
+
+class TheSettingsConverterIndentsOnPython38(unittest.TestCase):
+    """ElementTree.indent came with Python 3.9; on 3.8 the converter's own steps give the same file."""
+
+    def test_the_same_output_without_elementtree_indent(self):
+        import importlib.util
+        import xml.etree.ElementTree as ET
+        spec = importlib.util.spec_from_file_location("migration_common_py38", os.path.join(SRC, "converter", "migration_common.py"))
+        MC = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(MC)
+        std = getattr(ET, "indent")
+        xml = ("<ossec_config><global><jsonout_output>yes</jsonout_output><email_notification>no</email_notification>"
+               "</global><!-- a comment --><remote><connection>secure</connection><port>1514</port></remote>"
+               "<syscheck>  <directories check_all='yes'>/etc</directories>\n  <ignore>/etc/mtab</ignore></syscheck>"
+               "<empty/><text>kept <b>mixed</b> tail</text></ossec_config>")
+        parse = lambda: ET.fromstring(xml, ET.XMLParser(target=ET.TreeBuilder(insert_comments=True)))
+        for space, level in (("  ", 0), ("\t", 0), ("    ", 2)):
+            want, got = parse(), parse()
+            std(want, space=space, level=level)
+            with mock.patch.object(ET, "indent", None):
+                MC.indent(got, space=space, level=level)
+            self.assertEqual(ET.tostring(got), ET.tostring(want), (space, level))
+        want = parse()
+        std(want, space="  ")
+        with mock.patch.object(ET, "indent", None):
+            self.assertEqual(MC.xml_bytes(parse()), ET.tostring(want, encoding="utf-8", xml_declaration=True) + b"\n")
 
 
 class Manifest(unittest.TestCase):

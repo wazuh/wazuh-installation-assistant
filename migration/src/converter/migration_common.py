@@ -1,4 +1,4 @@
-"""Offline migration primitives. Python 3.9+, standard library only."""
+"""Offline migration primitives. Python 3.8+, standard library only."""
 import bisect
 import collections
 import hashlib
@@ -166,8 +166,41 @@ def options(node):
         yield from options(child)
 
 
+def indent(tree, space='  ', level=0):
+    """ElementTree.indent, which Python 3.8 does not have (added in 3.9): there the same steps, the same output."""
+    std = getattr(ET, 'indent', None)
+    if std is not None:
+        return std(tree, space=space, level=level)
+    if isinstance(tree, ET.ElementTree):
+        tree = tree.getroot()
+    if level < 0:
+        raise ValueError("Initial indentation level must be >= 0, got {}".format(level))
+    if not len(tree):
+        return
+    indentations = ['\n' + level * space]
+
+    def _indent_children(elem, level):
+        child_level = level + 1
+        try:
+            child_indentation = indentations[child_level]
+        except IndexError:
+            child_indentation = indentations[level] + space
+            indentations.append(child_indentation)
+        if not elem.text or not elem.text.strip():
+            elem.text = child_indentation
+        for child in elem:
+            if len(child):
+                _indent_children(child, child_level)
+            if not child.tail or not child.tail.strip():
+                child.tail = child_indentation
+        if not child.tail.strip():
+            child.tail = indentations[level]
+
+    _indent_children(tree, 0)
+
+
 def xml_bytes(element):
-    ET.indent(element, space='  ')
+    indent(element, space='  ')
     return ET.tostring(element, encoding='utf-8', xml_declaration=True) + b'\n'
 
 

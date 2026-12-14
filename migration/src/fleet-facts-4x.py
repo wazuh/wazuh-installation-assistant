@@ -68,7 +68,11 @@ def main():
         ctx = ssl.create_default_context(cafile=a.ca)
         ctx.verify_flags &= ~getattr(ssl, "VERIFY_X509_STRICT", 0)  # Python 3.13+: keep the 4.x root CA (no Key Usage); chain still checked
 
-    def call(path, token=None, basic=None, method="GET"):
+    auth = {"token": None, "logins": 0}
+
+    def call(path, token=None, basic=None, method="GET", again=True):
+        if token:
+            token = auth["token"] or token      # the token of the last login
         req = urllib.request.Request(a.api + path, method=method)
         if token:
             req.add_header("Authorization", "Bearer " + token)
@@ -78,26 +82,37 @@ def main():
         # access.max_request_per_minute) and answers HTTP 429 / error 6001 beyond it. Six calls per
         # agent reach that at 50 agents, so the capture waits and retries instead of recording the
         # refusal as the agent's configuration.
+        code = 200
         for attempt in range(30):
             try:
                 with urllib.request.urlopen(req, context=ctx, timeout=30) as r:
                     body = r.read().decode()
             except urllib.error.HTTPError as e:
-                body = e.read().decode()
+                body, code = e.read().decode(), e.code
                 if e.code == 429 or '"error": 6001' in body or "Maximum number of requests per minute" in body:
                     STATS["throttled"] += 1
                     time.sleep(5)
                     continue
             break
         STATS["calls"] += 1
+        # The 4.x token expires (auth_token_exp_timeout, 900 s by default) long before a large fleet is read: every call
+        # after it answered 401, and those agents were written with empty facts. Log in again and repeat the call once.
+        if code == 401 and token and again:
+            auth["token"] = login()
+            auth["logins"] += 1
+            return call(path, token, basic, method, again=False)
         try:
             return json.loads(body)
         except ValueError:
             return {"error": -1, "raw": body}
 
-    token = call("/security/user/authenticate", basic=f"{a.user}:{pw}", method="POST").get("data", {}).get("token")
-    if not token:
-        sys.exit("authentication failed")
+    def login():
+        t = call("/security/user/authenticate", basic=f"{a.user}:{pw}", method="POST").get("data", {}).get("token")
+        if not t:
+            sys.exit("authentication failed")
+        return t
+
+    token = auth["token"] = login()
 
     agents, offset = [], 0
     while True:
@@ -109,6 +124,7 @@ def main():
         if offset >= r["data"]["total_affected_items"] or not items:
             break
 
+    unread = []     # the active agents whose live client configuration (the manager address they dial) was not read
     facts = {"captured_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "source_api": a.api, "agents": {}}
     for ag in agents:
         if ag["id"] == "000":
@@ -135,6 +151,7 @@ def main():
             f["protocol"] = sorted({s.get("protocol", "") for s in servers})
             if not servers:
                 f["notes"].append("live client configuration not readable: " + json.dumps(c)[:200])
+                unread.append(ag["id"])
             f["client"] = (c.get("data") or {}).get("client")
             for comp, conf in (("agent", "buffer"), ("agent", "labels")):
                 r2 = call(f"/agents/{ag['id']}/config/{comp}/{conf}", token)
@@ -164,8 +181,13 @@ def main():
                             f[pkg] = "unknown"
         facts["agents"][ag["id"]] = f
 
-    facts["capture"] = {"api_calls": STATS["calls"], "throttled_retries": STATS["throttled"]}
+    facts["capture"] = {"api_calls": STATS["calls"], "throttled_retries": STATS["throttled"], "logins_again": auth["logins"],
+                        "client_not_read": unread}
     print(f"{STATS['calls']} API calls, {STATS['throttled']} answered 'too many requests' and were retried after 5 s")
+    if auth["logins"]:
+        print(f"the Server API token expired: logged in again {auth['logins']} time(s)")
+    if unread:
+        print(f"CLIENT NOT READ {len(unread)}: " + ", ".join(unread))
     with open(a.out, "w") as fh:
         json.dump(facts, fh, indent=1, sort_keys=True)
     addrs = sorted({d for f in facts["agents"].values() for d in f["dialed"]})

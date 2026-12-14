@@ -416,6 +416,161 @@ class ClosedAlertIndicesAreCopiedOrSaid(unittest.TestCase):
         self.assertIn("NOT COPIED wazuh-alerts-4.x-2026.10.11: it is closed and could not be opened", out)
 
 
+class PagedOpenSearch(FakeOpenSearch):
+    """A 4.x indexer that serves its documents by scroll pages (the body's size). drop_after: the scroll page with that
+    number (1 = the first after the search) is served (the scroll moves on) and its connection closed before the answer,
+    once, as a connection reset or a read timeout after the indexer answered."""
+
+    def __init__(self, indices, drop_after=None):
+        super().__init__(indices)
+        self.drop_after, self.pages, self.scrolls = drop_after, 0, {}
+
+    def route(self, method, parts, raw):
+        body = json.loads(raw) if raw else {}
+        if len(parts) == 2 and parts[1] == "_search":
+            sid = "s%d" % len(self.scrolls)
+            docs = self.idx[parts[0]]["docs"]
+            self.scrolls[sid] = [docs, 0, int(body.get("size") or 10)]
+            return self.page(sid)
+        if parts == ["_search", "scroll"] and method == "POST":
+            self.pages += 1
+            r = self.page(body["scroll_id"])
+            if self.pages == self.drop_after:
+                self.drop_after = None
+                return None, None
+            return r
+        return super().route(method, parts, raw)
+
+    def page(self, sid):
+        docs, pos, size = self.scrolls[sid]
+        self.scrolls[sid][1] = pos + size
+        return 200, {"_scroll_id": sid, "hits": {"hits": [{"_id": i, "_source": d} for i, d in docs[pos:pos + size]]}}
+
+
+class DroppingServed(Served):
+    """Served, where an answer (None, None) closes the connection without a word."""
+
+    def __init__(self, fn):
+        def wrapped(method, path, raw):
+            code, obj = fn(method, path, raw)
+            if code is None:
+                raise ConnectionAbortedError("dropped")
+            return code, obj
+        super().__init__(wrapped)
+        handler = self.srv.RequestHandlerClass
+        do = handler._do
+
+        def _do(h):
+            try:
+                do(h)
+            except ConnectionAbortedError:
+                h.close_connection = True
+        handler.do_GET = handler.do_POST = handler.do_PUT = handler.do_DELETE = handler.do_HEAD = _do
+
+
+class AScrollPageIsNeverAskedForTwice(unittest.TestCase):
+    """A scroll page whose answer was lost after the indexer served it was asked for again: the same request returned
+    the page after it, so one page of alerts was never written, and the file was taken as complete. The file is written
+    again from the start now."""
+
+    def test_a_lost_page_does_not_go_missing(self):
+        fake = PagedOpenSearch({"wazuh-alerts-4.x-2026.10.10": (None, 7)}, drop_after=1)
+        s = DroppingServed(fake)
+        self.addCleanup(s.close)
+        t = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, t, True)
+        out = os.path.join(t, "b")
+        r = subprocess.run([sys.executable, os.path.join(SRC, "dump.py"), "--url", s.url, "--user", "admin", "--password-env", "P",
+                            "--out", out, "--workers", "1", "--page", "2"], env=dict(os.environ, P="pw", PYTHONDONTWRITEBYTECODE="1"),
+                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=120)
+        log = r.stdout.decode()
+        self.assertEqual(r.returncode, 0, log)
+        ent = json.load(open(os.path.join(out, "manifest.json")))["indices"]["wazuh-alerts-4.x-2026.10.10"]
+        ids = set()
+        for f in ent["files"]:
+            with gzip.open(os.path.join(out, f["file"]), "rb") as g:
+                ids |= {json.loads(l)["_id"] for k, l in enumerate(g) if k % 2 == 0}
+        self.assertEqual(len(ids), 7, log)
+        self.assertIn("again from the start", log)
+        self.assertIsNone(fake.drop_after)        # the page was dropped once
+
+
+class AnIndexWithFewerDocumentsThanItHeld(unittest.TestCase):
+    """A complete index (not written during the copy) whose files held fewer documents than its count was accepted
+    silently: the expected count was rewritten to what the files held. The export stops and names it now; the import of
+    an older file with that shortfall loads it and says how many are not in the file."""
+
+    def bundle(self):
+        b = tempfile.mkdtemp(prefix="b49-short-")
+        self.addCleanup(shutil.rmtree, b, True)
+        os.makedirs(os.path.join(b, "data", "i"))
+        with gzip.open(os.path.join(b, "data", "i", "r001-0.ndjson.gz"), "wb") as g:
+            for d in ("a", "b", "c"):
+                g.write(json.dumps({"_id": d}).encode() + b"\n{}\n")
+        json.dump({"indices": {"i": {"docs_expected": 5, "complete": True, "files": [{"file": "data/i/r001-0.ndjson.gz"}]}}},
+                  open(os.path.join(b, "manifest.json"), "w"))
+        return b
+
+    def test_the_export_stops_and_names_it(self):
+        b = self.bundle()
+        before = open(os.path.join(b, "manifest.json")).read()
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            rc = H.bundle_settle(b, "export")
+        self.assertEqual(rc, 1, out.getvalue())
+        self.assertIn("SHORT i 2 5", out.getvalue())
+        self.assertEqual(open(os.path.join(b, "manifest.json")).read(), before)      # nothing changed
+
+    def test_the_import_loads_it_and_keeps_the_shortfall(self):
+        b = self.bundle()
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            rc = H.bundle_settle(b)
+            H.bundle_settle(b)                                 # a second settle changes nothing
+        self.assertEqual(rc, 0, out.getvalue())
+        e = json.load(open(os.path.join(b, "manifest.json")))["indices"]["i"]
+        self.assertEqual((e["docs_expected"], e["docs_counted_end"], e["missed"], e["complete"]), (3, 5, 2, True))
+        self.assertNotIn("cut", e)
+        self.assertIn("settled i: 3 document(s) in the file; 2 of the 5 the index held are not in it (the copy missed them)", out.getvalue())
+
+    def test_the_import_says_it_on_the_part_line_and_in_the_summary(self):
+        R = helpers.load(os.path.join(SRC, "report.py"), "b49_report_missed", extra_path=SRC)
+        d = tempfile.mkdtemp(prefix="b49-missed-")
+        self.addCleanup(shutil.rmtree, d, True)
+        b = self.bundle()
+        with contextlib.redirect_stdout(io.StringIO()):
+            H.bundle_settle(b)
+        t = open(os.path.join(SRC, "migrate.sh")).read()
+        fn = t[t.index("\nmissed_words() {") + 1:t.index("\ncut_words() {")]
+        r = subprocess.run(["bash", "-c", fn + '\nmissed_words "$1" "alert(s)"', "x", os.path.join(b, "manifest.json")],
+                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        words = r.stdout.decode()
+        self.assertEqual(words, "; 2 alert(s) the Wazuh 4.x indices held are not in the file (the export missed them), so they are not loaded")
+        json.dump({"carried": True, "summary": "3 alert(s), kept 90 days" + words}, open(os.path.join(d, "alerts.json"), "w"))
+        old = dict(os.environ)
+        os.environ.update(PARTNOTES=d, BUNDLE_DIR=d, IMPORT_HOME=d, STATE=d)
+        try:
+            self.assertEqual(R.import_status("alerts"), "done (3; 2 not in the file: the export missed them)")
+        finally:
+            os.environ.clear()
+            os.environ.update(old)
+
+
+class TheExportStopsWhenTheCopyMissedAlerts(_Lab):
+    def test_the_export_says_it_and_a_rerun_copies_again(self):
+        rc, out = self.lab.export("--passphrase-file", self.pf, FAKE_DUMP_SHORT="2")
+        self.assertNotEqual(rc, 0, out)
+        self.assertIn("Stopped: the copy of the Wazuh 4.x alert indices is not complete: 2 of the 5 alert(s) of "
+                      "wazuh-alerts-4.x-2026.10.01 are not in it (a connection problem during the copy). No file was written.", out)
+        self.assertIn("Run the same command again: the export copies every index again from the start", out)
+        self.assertNotIn("something went wrong", out)
+        # nothing of this run is left for the next one to take as copied: each export copies into a folder of its own
+        home = self.lab.home(self.lab.v4root)
+        self.assertEqual([d for d in os.listdir(home) if d.startswith("export-") and os.path.isdir(os.path.join(home, d, "bundle"))], [])
+        f, out = self.export()
+        self.assertIn("Old alerts: 5 alert(s) in 2 daily index(es)", out)
+
+
 class LeftOutIndicesInTheExportsToDo(_Lab):
     """The export end to end: a closed index opened and closed again is said; one that could not be opened, and an alert
     index outside wazuh-alerts-4.x-* (a restored copy), are in the To do list and in report.md, with what to do."""

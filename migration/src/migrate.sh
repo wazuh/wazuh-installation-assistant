@@ -824,7 +824,14 @@ cl_settings_worker() { # one Wazuh 5.0.0 worker's converted settings, applied on
   settings_same "$w" && return 0
   a=$(addr_of "$w")
   [ -e "$IMPORT_HOME/pushed.$w" ] || cl_push "$w" "$a" || { echo "$w: the tool could not be copied to it over SSH"; return 1; }
-  tar -C "$BUNDLE_DIR/settings/nodes/$w/candidate" -cf - . | remote "$a" run apply5 || return 1
+  local o="$IMPORT_HOME/apply5.$w.out" rest back
+  tar -C "$BUNDLE_DIR/settings/nodes/$w/candidate" -cf - . | remote "$a" run apply5 | tee "$o" && rm -f "$o" || {
+    # the worker's manager did not start on its converted settings: its installed ones are back (said in plain words)
+    back=$(sed -n 's/^.*the converted settings are refused: its installed settings are back//p' "$o" 2>/dev/null | tail -n1) || back=""; rm -f "$o"
+    if [ -n "$back" ]; then rest=$(parts_but settings)
+      stop_words "Wazuh 5.0.0 did not start on $w with its converted settings, so they are refused there: its installed settings are back $(if [ "$back" = " and the manager runs on them" ]; then echo "and its manager runs on them"; else echo "but its manager does not come up on them either (check it on $w: sudo systemctl status wazuh-manager)"; fi)." \
+        "Its manager log on $w (${V5#$R}/logs/wazuh-manager.log) says why. Once the cause is fixed there (a port in use, a start slower than the service allows), run the same command again.${rest:+ To load the other parts meanwhile: sudo $ME import ${IN_FILE:-FILE} --only $rest}"; fi
+    return 1; }
   settings_key "$w" > "$IMPORT_HOME/settings-applied.$w"; }
 cl_settings_done() { # what the settings part loaded, per manager
   [ ! -e "$STATE/settings.skip" ] || return 0
@@ -854,11 +861,13 @@ node_apply5() { # the candidate files (a tar on standard input): validated, stag
   [ -s "$W/targets.json" ] || { BUNDLE_DIR="$WAZUH_MIGRATE_HOME/node/work"; collect_base; }
   python3 "$HERE/settings_stage.py" apply --candidate "$c" --saved "$W/saved" --targets "$(cat "$W/targets.json")" \
     --validate-cmd "$V5/bin/wazuh-manager-conf -f $c/wazuh-manager.conf validate" --check-cmd "$V5/bin/wazuh-manager-control check" || return 1
-  systemctl restart wazuh-manager
-  if ! worker5_up; then
+  # a failed restart (the unit's start fails or times out) takes the same way back as a manager that does not come up
+  if ! systemctl restart wazuh-manager || ! worker5_up; then
     echo "the manager did not come up on the converted settings: putting the installed files back"
     python3 "$HERE/settings_stage.py" restore --saved "$W/saved" --targets "$(cat "$W/targets.json")"
-    systemctl restart wazuh-manager; worker5_up || true; return 1; fi
+    if systemctl restart wazuh-manager && worker5_up; then echo "$(host_short): the converted settings are refused: its installed settings are back and the manager runs on them"
+    else echo "$(host_short): the converted settings are refused: its installed settings are back, but the manager does not come up on them either"; fi
+    return 1; fi
   echo "$(host_short): restarted on its converted settings; the cluster daemon answers"; }
 
 ###################################################################################### EXPORT (on the 4.x all-in-one or master)
@@ -988,6 +997,11 @@ ex_facts() { # B10 (J-B): what only a running 4.x manager tells (each agent's ad
   if WAZUH_API_PASSWORD="$V4_API_PASSWORD" python3 "$(stagep fleet-facts-4x.py)" --api "${API4_URL:-https://localhost:55000}" --insecure --out "$f" > "$LOGS/fleet-facts.log" 2>&1; then
     # the count of the agents read (the log's last lines are single agents: the screen showed only the last ones)
     awk '/^[0-9]+ agents written to /{ print $1 " agent" ($1 == 1 ? "" : "s") " read (each one in " L ")"; exit }' L="$LOGS/fleet-facts.log" "$LOGS/fleet-facts.log"
+    # connected agents whose live configuration Wazuh 4.x did not give: the manager address they use is not known
+    local nr; nr=$(sed -n 's/^CLIENT NOT READ \([0-9][0-9]*\):.*/\1/p' "$LOGS/fleet-facts.log" | tail -n1)
+    if [ -n "$nr" ]; then
+      echo "WARN Wazuh 4.x did not give the live configuration of $nr connected agent(s), so the manager address they use is not known and $ME import --upgrade-agents cannot check it against the Wazuh 5.0.0 certificate for them (their IDs: $LOGS/fleet-facts.log)"
+      echo "screen: Warning: Wazuh 4.x did not give the live configuration of $nr connected agent(s), so the manager address they use is not known and $ME import --upgrade-agents cannot check it against the Wazuh 5.0.0 certificate for them (their IDs: $LOGS/fleet-facts.log)."; fi
     cp -f "$f" "$kept"; chmod 600 "$kept"; return 0; fi
   tail -n 5 "$LOGS/fleet-facts.log"
   if ! systemctl is-active --quiet wazuh-manager 2>/dev/null; then
@@ -1267,9 +1281,20 @@ dump_indices() { # dump_indices <pattern> <out>: the indexed documents while 4.x
   python3 "$(stagep dump.py)" --url "https://$(idxhost):9200" --user admin --password-env V4_INDEXER_ADMIN_PASSWORD ${tls[@]+"${tls[@]}"} --indices "$1" \
     --out "$2" --workers 4
 }
-settle() { # settle <dump dir>: a copy of a running 4.x made consistent (mig_helper.py bundle-settle); prints "<time> <after>"
-  local out; out=$(python3 "$HELPER" bundle-settle "$1") || { printf '%s\n' "$out"; return 1; }
+settle() { # settle <dump dir> [export]: a copy of a running 4.x made consistent (mig_helper.py bundle-settle); prints "<time> <after>"
+  local out; out=$(python3 "$HELPER" bundle-settle "$1" ${2:+"$2"}) || { printf '%s\n' "$out"; return 1; }
   printf '%s\n' "$out" | grep -v '^CUT ' >&2; printf '%s\n' "$out" | sed -n 's/^CUT //p' | tail -n1; }
+short_stop() { # short_stop "<settle output>" <alert|archived event> <alert|archive>: the copy missed documents of an index
+  # that was not written meanwhile (SHORT <index> <missing> <held>): the export stops, in plain words, with the way on
+  printf '%s\n' "$1"
+  local l; l=$(sed -n "s/^SHORT \([^ ]*\) \([0-9]*\) \([0-9]*\)$/\2 of the \3 $2(s) of \1/p" <<<"$1" | paste -sd ';' | sed 's/;/; /g')
+  [ -n "$l" ] || return 0
+  stop_words "The copy of the Wazuh 4.x $3 indices is not complete: $l are not in it (a connection problem during the copy). No file was written." \
+    "Run the same command again: the export copies every index again from the start, and Wazuh 4.x stays stopped, so nothing is added meanwhile."; }
+missed_words() { # missed_words <dump manifest> <what>: an older file whose copy missed documents of an index (bundle-settle "missed")
+  local n; n=$(python3 -I -c 'import json,sys; print(sum(int(e.get("missed") or 0) for e in json.load(open(sys.argv[1]))["indices"].values()))' "$1" 2>/dev/null) || n=0
+  [ "${n:-0}" -gt 0 ] 2>/dev/null || return 0
+  printf '; %s %s the Wazuh 4.x indices held are not in the file (the export missed them), so they are not loaded' "$n" "$2"; }
 cut_words() { # cut_words "<time> <after> <indices cut>" <what>: the part's words for what arrived after the copy started
   # (E15-cluster: said whenever an index was still written, even when none was counted after the copy: late alerts of a
   # worker reach the indexer later)
@@ -1354,7 +1379,7 @@ PY
 ex_alerts() {
   python3 "$HELPER" retention-4x "$BUNDLE_DIR/retention-4x.json" alerts
   dump_indices 'wazuh-alerts-4.x-*' "$BUNDLE_DIR/history"
-  local n cut lw; cut=$(settle "$BUNDLE_DIR/history") || return 1
+  local n cut lw; cut=$(settle "$BUNDLE_DIR/history" export) || { short_stop "$cut" alert alert; return 1; }
   read -r n i < <(docs_of "$BUNDLE_DIR/history")      # i: "149 index(es) (148 daily, 1 monthly)"
   ex_left_indices "$BUNDLE_DIR/history" alert > "$STATE/left-alert.txt" || true; grep -v '^LEFT ' "$STATE/left-alert.txt" || true
   lw=$(sed -n 's/^LEFT //p' "$STATE/left-alert.txt")
@@ -1374,7 +1399,7 @@ ex_archives() { # the 4.x archive indices, when they exist
   mkdir -p "$BUNDLE_DIR/archives"
   python3 "$HELPER" retention-4x "$BUNDLE_DIR/archives/retention-4x.json" archives
   dump_indices 'wazuh-archives-4.x-*' "$BUNDLE_DIR/archives"
-  local d i cut lw; cut=$(settle "$BUNDLE_DIR/archives") || return 1
+  local d i cut lw; cut=$(settle "$BUNDLE_DIR/archives" export) || { short_stop "$cut" "archived event" archive; return 1; }
   read -r d i < <(docs_of "$BUNDLE_DIR/archives")
   ex_left_indices "$BUNDLE_DIR/archives" archive > "$STATE/left-archive.txt" || true; grep -v '^LEFT ' "$STATE/left-archive.txt" || true
   lw=$(sed -n 's/^LEFT //p' "$STATE/left-archive.txt")
@@ -2982,7 +3007,7 @@ im_alerts_on() { # only after the proof, and only after the roles that would los
   # dashboards part already loaded with that title is never said to be missing
   if MIG_IDX5_PASSWORD="$(idx5pw)" python3 "$HELPER" index-pattern 'wazuh-findings-v5*-legacy-4x' @timestamp wazuh-legacy-4x-alerts \
      || [ -e "$IMPORT_HOME/alerts-pattern-by-dashboards" ]; then echo made > "$STATE/alerts.pattern"; else echo none > "$STATE/alerts.pattern"; fi
-  loaded alerts "$n alert(s)$nw, $span$(oldest_words "$STATE/alerts.oldest")$(later_words "$STATE/alerts.later")$(foreign_words "$STATE/alerts.foreign")$x$(soon_words "$STATE/alerts.oldest" --alerts-retention)"
+  loaded alerts "$n alert(s)$nw, $span$(missed_words "$BUNDLE_DIR/history/manifest.json" "alert(s)")$(oldest_words "$STATE/alerts.oldest")$(later_words "$STATE/alerts.later")$(foreign_words "$STATE/alerts.foreign")$x$(soon_words "$STATE/alerts.oldest" --alerts-retention)"
 }
 im_archives() { # the 4.x archives, unchanged, in monthly indices wazuh-legacy-4x-archives-YYYY.MM, with the 4.x retention
   idx_ready idx5 || return 1
@@ -3009,7 +3034,7 @@ im_archives() { # the 4.x archives, unchanged, in monthly indices wazuh-legacy-4
   case "$why" in "set explicitly"*) span+=", as you set it";; esac
   # Wazuh 4.x deleted none: every month loaded and kept, as there
   [ "$ret" != none ] || span="every month kept, as on Wazuh 4.x, which deleted none (to delete them after a time, run the same command again with --archives-retention, for example --archives-retention 365d)"
-  loaded archives "$n archived event(s), $span$(oldest_words "$STATE/archives.oldest")$(later_words "$STATE/archives.later")$(foreign_words "$STATE/archives.foreign")$(unsearchable_words "$STATE/archives.unsearchable")$(soon_words "$STATE/archives.oldest" --archives-retention)"
+  loaded archives "$n archived event(s), $span$(missed_words "$BUNDLE_DIR/archives/manifest.json" "archived event(s)")$(oldest_words "$STATE/archives.oldest")$(later_words "$STATE/archives.later")$(foreign_words "$STATE/archives.foreign")$(unsearchable_words "$STATE/archives.unsearchable")$(soon_words "$STATE/archives.oldest" --archives-retention)"
 }
 im_dashboards() {
   local code
@@ -3619,8 +3644,13 @@ wpk_set() { # wpk_set <repo> <up check>: this manager's <task-manager><wpk_repos
   [ "$rc" != 0 ] || return 0; [ "$rc" = 10 ] || return 1
   if [ -x "$V5/bin/wazuh-manager-conf" ] && ! "$V5/bin/wazuh-manager-conf" -f "$c" validate; then
     cp -p "$c.pre-wpk" "$c"; rm -f "$c.pre-wpk"; echo "the Wazuh 5.0.0 configuration check refused <task-manager><wpk_repository>: the earlier file is back"; return 1; fi
-  systemctl restart wazuh-manager
-  "$up" || { echo "the manager did not come back after the agent package repository was set"; return 1; }
+  # a failed restart, or a manager that does not come back: the earlier file goes back and the manager restarts on it
+  if ! systemctl restart wazuh-manager || ! "$up"; then
+    cp -p "$c.pre-wpk" "$c"; rm -f "$c.pre-wpk"
+    if systemctl restart wazuh-manager && "$up"; then
+      echo "$(host_short): the manager did not come back after the agent package repository was set: the earlier file is back and the manager runs on it"
+    else echo "$(host_short): the manager did not come back after the agent package repository was set: the earlier file is back, but the manager does not come up on it either"; fi
+    return 1; fi
   rm -f "$c.pre-wpk"   # E14: the copy holds the whole configuration (a webhook URL, ...): not left behind
   echo "$(host_short): the manager restarted with the agent package repository $repo"; }
 node_wpk5() { wpk_set "$1" worker5_up; }   # on a Wazuh 5.0.0 worker (migrate.sh __node wpk5 REPO)
