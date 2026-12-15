@@ -417,7 +417,7 @@ class ClusterJSONTests(unittest.TestCase):
             self.assertEqual(r.rows[0]['rule'], 'cluster-json.syntax')
 
 
-# a group agent.conf with every syscheck option and attribute the Wazuh 5.0.0 agent reads (Linux and Windows)
+# a group agent.conf with every syscheck option and attribute the Wazuh 5.0.1 agent reads (Linux and Windows)
 FIM_LINUX = (b'<agent_config os="Linux">\n  <syscheck>\n    <disabled>no</disabled>\n    <frequency>43200</frequency>\n'
              b'    <scan_time>10pm</scan_time>\n    <scan_day>saturday</scan_day>\n'
              b'    <file_limit>\n      <enabled>yes</enabled>\n      <entries>100000</entries>\n    </file_limit>\n'
@@ -477,7 +477,7 @@ class AgentTests(unittest.TestCase):
         self.assertNotIn(b'secret', r.files()['report.json'])
 
     def test_client_flagged_and_restart_audit_carried_without_rewriting(self):
-        """client content is still a question; <restart_audit>, which the Wazuh 5.0.0 agent still applies (the whodata one
+        """client content is still a question; <restart_audit>, which the Wazuh 5.0.1 agent still applies (the whodata one
         first), is carried as it is (its question defaulted to leaving it out)"""
         data = group('<client><server><address>host</address></server><notify_time>10</notify_time></client><syscheck><restart_audit>yes</restart_audit></syscheck>')
         r = Report()
@@ -505,7 +505,7 @@ class AgentTests(unittest.TestCase):
             self.assertIsNone(agent.clean(data, Report()))
 
     def test_windows_registry_monitoring_is_carried_as_the_5_0_agent_reads_it(self):
-        """windows_registry with arch, tags and the other attributes Wazuh 5.0.0 agents read, and registry_ignore and
+        """windows_registry with arch, tags and the other attributes Wazuh 5.0.1 agents read, and registry_ignore and
         registry_ignore_value with arch and type: carried byte for byte, nothing asked."""
         data = group('<syscheck><windows_registry arch="both" tags="t" recursion_level="3" report_changes="yes" check_all="no" '
                      'restrict_key="^Run" restrict_value="x" diff_size_limit="1MB">HKEY_LOCAL_MACHINE\\Software\\MigTest</windows_registry>'
@@ -517,7 +517,7 @@ class AgentTests(unittest.TestCase):
         r.files()
 
     def test_an_unknown_registry_attribute_is_still_asked(self):
-        """guard: only the attributes Wazuh 5.0.0 reads are carried without a question"""
+        """guard: only the attributes Wazuh 5.0.1 reads are carried without a question"""
         data = group('<syscheck><windows_registry future="1">HKEY_LOCAL_MACHINE\\Software</windows_registry></syscheck>')
         r = Report()
         agent.clean(data, r)
@@ -532,11 +532,11 @@ class AgentTests(unittest.TestCase):
                      '<ignore type="sregex">.log$|.swp$</ignore><ignore>/etc/mtab</ignore></syscheck>')
         r = Report()
         self.assertEqual(agent.clean(data, r), data)
-        self.assertEqual(open_rows(r), [])        # B24: the attributes are ones the Wazuh 5.0.0 agent reads: carried
+        self.assertEqual(open_rows(r), [])        # B24: the attributes are ones the Wazuh 5.0.1 agent reads: carried
         r.files()
 
     def test_every_fim_option_the_5_0_agent_reads_is_carried(self):
-        """every syscheck option and attribute the Wazuh 5.0.0 agent reads (syscheck-config.c: Read_Syscheck, read_attr,
+        """every syscheck option and attribute the Wazuh 5.0.1 agent reads (syscheck-config.c: Read_Syscheck, read_attr,
         parse_synchronization, parse_diff) is carried byte for byte in both passes, nothing asked, no unknown row"""
         for body in FIM_LINUX, FIM_WINDOWS:
             for phase in ('pre-upgrade', 'post-upgrade'):
@@ -551,7 +551,7 @@ class AgentTests(unittest.TestCase):
                     agent.PHASE['value'] = 'post-upgrade'
 
     def test_a_fim_option_the_5_0_agent_does_not_read_is_still_asked(self):
-        """guard: a syscheck option the Wazuh 5.0.0 agent does not read (it refuses the whole syscheck block for one) is
+        """guard: a syscheck option the Wazuh 5.0.1 agent does not read (it refuses the whole syscheck block for one) is
         still a question whose answer can leave it out; an attribute is known only where syscheck reads it"""
         data = group('<syscheck><future_fim>1</future_fim><directories future="1">/etc</directories></syscheck>'
                      '<rootcheck><ignore type="sregex">x</ignore></rootcheck>')
@@ -561,7 +561,7 @@ class AgentTests(unittest.TestCase):
                          ['rootcheck[1]/ignore[1]', 'rootcheck[1]/ignore[1]/@type', 'syscheck[1]/directories[1]/@future',
                           'syscheck[1]/future_fim[1]'])
         ident = [x for x in open_rows(r) if x.endswith('future_fim[1]')][0]
-        r = Report({ident: {'action': 'omit', 'reason': 'not read by Wazuh 5.0.0 agents'}})
+        r = Report({ident: {'action': 'omit', 'reason': 'not read by Wazuh 5.0.1 agents'}})
         self.assertNotIn(b'future_fim', agent.clean(data, r))
 
     def test_scope_of_removed_names(self):

@@ -193,7 +193,7 @@ class ClusterLab(fakehost.Lab):
     # -------------------------------------------------------------------------------------------- the 5.x cluster
     def build_cluster5(self):
         r = self.v5root
-        json.dump({"wazuh-manager": "5.0.0-1"}, open(os.path.join(r, "fake", "packages.json"), "w"))
+        json.dump({"wazuh-manager": "5.0.1-1"}, open(os.path.join(r, "fake", "packages.json"), "w"))
         shutil.rmtree(os.path.join(r, "etc", "wazuh-indexer"))
         base = helpers.ref_dir("base-5.0.0-aio")
 
@@ -209,7 +209,7 @@ class ClusterLab(fakehost.Lab):
             os.makedirs(os.path.join(nr, "fake"), exist_ok=True)
             open(os.path.join(nr, "fake", "calls.log"), "w").close()
             pkg = {"worker": "wazuh-manager", "indexer": "wazuh-indexer", "dashboard": "wazuh-dashboard"}[role]
-            json.dump({pkg: "5.0.0-1"}, open(os.path.join(nr, "fake", "packages.json"), "w"))
+            json.dump({pkg: "5.0.1-1"}, open(os.path.join(nr, "fake", "packages.json"), "w"))
             write(os.path.join(nr, "etc", "os-release"), 'ID=ubuntu\nVERSION_ID="24.04"\n')
             if role == "worker":
                 e = os.path.join(nr, "etc", "wazuh-manager")
@@ -231,7 +231,7 @@ class ClusterLab(fakehost.Lab):
                     write(os.path.join(d, "certs", f), "-----BEGIN CERTIFICATE-----\nfake-5x-%s\n-----END CERTIFICATE-----\n" % f)
                 write(os.path.join(d, "certs", "admin-key.pem"), "-----BEGIN PRIVATE KEY-----\nZmFrZTV4YWRtaW5rZXk=\n-----END PRIVATE KEY-----\n", 0o600)
                 write(os.path.join(d, "export", "credentials.env"), "WAZUH_INDEXER_ADMIN_PASSWORD='fake-v5-indexer-password'\n", 0o600)
-        self.world_set("v5", "cluster_nodes", [{"name": n, "role": r, "address": a, "version": "5.0.0"}
+        self.world_set("v5", "cluster_nodes", [{"name": n, "role": r, "address": a, "version": "5.0.1"}
                                                for n, (r, a) in sorted(self.n5.items(), key=lambda x: (x[1][0] != "master", x[0])) if r in ("master", "worker")])
         self.world_set("v5", "dashboard_addr", self.n5["dash-5"][1])
 

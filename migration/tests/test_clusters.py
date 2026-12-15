@@ -307,7 +307,7 @@ class ClusterImport(_C):
         log = "".join(open(os.path.join(logs, x)).read() for x in sorted(os.listdir(logs)) if x.startswith("run-"))
         self.assertIn("PASS one 32-character key on every node (not printed)", log)
         self.assertIn("decided by the tool: the workers are paired in order: worker-5 gets the settings of worker-4", log)
-        for line in ("This Wazuh 5.0.0 cluster: master master-5 (198.51.100.10); worker(s) worker-5 (198.51.100.11); indexer node(s) 198.51.100.21, "
+        for line in ("This Wazuh 5.0.1 cluster: master master-5 (198.51.100.10); worker(s) worker-5 (198.51.100.11); indexer node(s) 198.51.100.21, "
                      "198.51.100.22; dashboard 192.0.2.31.",
                      "Settings: the manager configuration of each manager, converted (master-5 from master-4; worker-5 from worker-4)",
                      "point the address they use to its managers (master-5 198.51.100.10, worker-5 198.51.100.11)", "Import finished."):
@@ -346,11 +346,11 @@ class ClusterImport(_C):
         open(conf, "w").write(t.replace("<node_type>master</node_type>", "<node_type>worker</node_type>"))
         rc, out = self.lab.import_(f, "--passphrase-file", self.pf)
         self.assertEqual(rc, 2, out)
-        self.assertIn("Not started: this is a worker of a Wazuh 5.0.0 cluster: run the import on its master (198.51.100.10)", out)
+        self.assertIn("Not started: this is a worker of a Wazuh 5.0.1 cluster: run the import on its master (198.51.100.10)", out)
 
     def test_a_worker_on_another_5x_release_is_refused_before_anything_is_loaded(self):
         f, _ = self.export()
-        for v in ("5.0.1-1", "5.1.0-1"):
+        for v in ("5.0.0-1", "5.1.0-1"):
             json.dump({"wazuh-manager": v}, open(os.path.join(self.lab.node_root("5", "worker-5"), "fake", "packages.json"), "w"))
             for _ in range(3):
                 rc, out = self.lab.import_(f, "--passphrase-file", self.pf)
@@ -358,8 +358,8 @@ class ClusterImport(_C):
                     break
                 answer_all(self.lab)                     # the SSH access
             self.assertEqual(rc, 2, out)
-            self.assertIn("Not started: the worker worker-5 (198.51.100.11) runs Wazuh %s, and this tool migrates to Wazuh 5.0.0 "
-                          "only: install Wazuh 5.0.0 on every node, import, then upgrade Wazuh as usual." % v.split("-")[0], out)
+            self.assertIn("Not started: the worker worker-5 (198.51.100.11) runs Wazuh %s, and this tool migrates to Wazuh 5.0.1 "
+                          "only: install Wazuh 5.0.1 on every node, import, then upgrade Wazuh as usual." % v.split("-")[0], out)
             self.assertNotIn("newer", out)
             self.assertNotIn("agents", self.v5())
 
@@ -395,7 +395,7 @@ class ClusterImport(_C):
         self.assertEqual(rc, 4, out)
         self.assertIn('worker-5: settings: apply on the worker', out)
         self.assertEqual(open(conf).read(), before)
-        self.assertIn("Stopped: Wazuh 5.0.0 did not start on worker-5 with its converted settings, so they are refused there", out)
+        self.assertIn("Stopped: Wazuh 5.0.1 did not start on worker-5 with its converted settings, so they are refused there", out)
         self.assertEqual(open(os.path.join(w5, "fake", "calls.log")).read().count("systemctl restart wazuh-manager"), 2)
 
     def test_a_worker_whose_restart_fails_gets_its_installed_files_back(self):
@@ -414,7 +414,7 @@ class ClusterImport(_C):
         self.assertEqual(rc, 4, out)
         self.assertEqual(open(conf).read(), before)       # restored
         self.assertEqual(open(os.path.join(w5, "fake", "calls.log")).read().count("systemctl restart wazuh-manager"), 2)
-        self.assertIn("Stopped: Wazuh 5.0.0 did not start on worker-5 with its converted settings, so they are refused there: its "
+        self.assertIn("Stopped: Wazuh 5.0.1 did not start on worker-5 with its converted settings, so they are refused there: its "
                       "installed settings are back and its manager runs on them.", out)
         self.assertIn("Its manager log on worker-5 (/var/wazuh-manager/logs/wazuh-manager.log) says why.", out)
         self.assertNotIn("something went wrong", out)
@@ -440,15 +440,15 @@ class ClusterImport(_C):
         self.lab.world_set("v5", "dashboard_addr", "198.51.100.99")
         rc, out = self.lab.import_(f, "--passphrase-file", self.pf)
         self.assertEqual(rc, 3, out)
-        self.assertIn("Where is the Wazuh 5.0.0 dashboard?", out)
+        self.assertIn("Where is the Wazuh 5.0.1 dashboard?", out)
         dashboard_answer(self.lab, "later")
         out = self.import_ok(f)
         self.assertIn("dashboard not known.", out)
-        self.assertIn("Dashboards: the Wazuh 5.0.0 dashboard's address is not known: run the same import again with --only "
+        self.assertIn("Dashboards: the Wazuh 5.0.1 dashboard's address is not known: run the same import again with --only "
                       "dashboards and give its address when asked (or sudo DASHBOARD5_URL=https://ADDRESS ", out)
         rc, out = self.lab.import_(f, "--passphrase-file", self.pf, "--only", "dashboards")
         self.assertEqual(rc, 3, out)
-        self.assertIn("Where is the Wazuh 5.0.0 dashboard?", out)
+        self.assertIn("Where is the Wazuh 5.0.1 dashboard?", out)
         dashboard_answer(self.lab, "198.51.100.99")
         out = self.import_ok(f, "--only", "dashboards")
         self.assertIn("Dashboards: 2 saved object(s) (dashboards, visualizations and saved searches)", out)
@@ -460,7 +460,7 @@ class MoreWorkersOn5(_C):
     def test_one_4x_worker_gives_its_settings_to_every_5x_worker_decided_by_the_tool(self):
         f, _ = self.export()
         out = self.import_ok(f)
-        self.assertIn("decided by the tool: every Wazuh 4.x worker had the same settings: the Wazuh 5.0.0 workers worker-5, worker-6 get them", out)
+        self.assertIn("decided by the tool: every Wazuh 4.x worker had the same settings: the Wazuh 5.0.1 workers worker-5, worker-6 get them", out)
         self.assertIn("(master-5 from master-4; worker-5 from worker-4; worker-6 from worker-4)", out)
 
 
@@ -474,7 +474,7 @@ class DifferentWorkersOn4(_C):
         rc, out = self.lab.import_(f, "--passphrase-file", self.pf)
         self.assertEqual(rc, 3, out)
         self.assertIn('section "node-match", "worker-5"', out)
-        self.assertIn("Wazuh 4.x had 2 worker(s) (worker-4, worker-4b) and this Wazuh 5.0.0 has 1 (worker-5)", out)
+        self.assertIn("Wazuh 4.x had 2 worker(s) (worker-4, worker-4b) and this Wazuh 5.0.1 has 1 (worker-5)", out)
         dec = os.path.join(self.lab.home(self.lab.v5root), "import", "decisions.json")
         d = json.load(open(dec))
         e = [x for x in d["node-match"] if x["id"] == "worker-5"][0]
@@ -497,7 +497,7 @@ class AllInOneIntoACluster(_C):
         f = self.lab.export_file(out)
         self.assertEqual(self.lab.ssh_calls(), "")
         out = self.import_ok(f)
-        self.assertIn("decided by the tool: the Wazuh 5.0.0 worker worker-5 gets the settings of the Wazuh 4.x manager", out)
+        self.assertIn("decided by the tool: the Wazuh 5.0.1 worker worker-5 gets the settings of the Wazuh 4.x manager", out)
         self.assertRegex(out, r"Settings: the manager configuration of each manager, converted \(master-5 from \S+; worker-5 from \S+\)")
         self.assertEqual(sorted(self.v5()["agents"]), ["001", "002", "003"])
         c = open(os.path.join(self.lab.node_root("5", "worker-5"), "etc/wazuh-manager/wazuh-manager.conf")).read()
@@ -513,9 +513,9 @@ class ClusterIntoAnAllInOne(_C):
         open(self.lab.ssh_log, "w").close()
         out = self.import_ok(f)
         self.assertEqual(self.lab.ssh_calls(), "")                      # an all-in-one: no SSH at import
-        self.assertIn("decided by the tool: the settings of the Wazuh 4.x worker worker-4 are not loaded: this Wazuh 5.0.0 has no worker", out)
+        self.assertIn("decided by the tool: the settings of the Wazuh 4.x worker worker-4 are not loaded: this Wazuh 5.0.1 has no worker", out)
         self.assertIn("Settings: the manager configuration, converted", out)
-        self.assertIn("The settings of the Wazuh 4.x worker worker-4 are not loaded: this Wazuh 5.0.0 has no worker", out)
+        self.assertIn("The settings of the Wazuh 4.x worker worker-4 are not loaded: this Wazuh 5.0.1 has no worker", out)
         self.assertNotIn("$topology", open(os.path.join(self.lab.home(self.lab.v5root), "import", "decisions.json")).read())
         self.assertEqual(sorted(self.v5()["agents"]), ["001", "002", "003"])
 
@@ -533,7 +533,7 @@ class Matching(unittest.TestCase):
     def test_no_5x_worker_says_which_4x_settings_do_not_carry(self):
         p, said, ask = NF.match_plan("m4", ["a"], "m5", [], False, {})
         self.assertEqual((p, ask), ({"m5": "m4"}, []))
-        self.assertIn("worker a are not loaded: this Wazuh 5.0.0 has no worker", said[0])
+        self.assertIn("worker a are not loaded: this Wazuh 5.0.1 has no worker", said[0])
 
     def test_counts_that_differ_ask_unless_the_4x_workers_are_the_same(self):
         p, said, ask = NF.match_plan("m4", ["a", "b"], "m5", ["x"], True, {})
@@ -594,7 +594,7 @@ class ClusterExportAndImportInATerminal(_C):
         self.assertIn("  Settings      done", im)
         # which 5.x manager took which 4.x manager's place (the fake 4.x API gives no agent's node)
         rep = re.search(r"Details: (\S+)", im).group(1)
-        self.assertRegex(open(rep).read(), r"## To do later\n\n(\d\. .*\n)*\d\. Point your agents to the Wazuh 5\.0\.0 manager that took the place of the "
+        self.assertRegex(open(rep).read(), r"## To do later\n\n(\d\. .*\n)*\d\. Point your agents to the Wazuh 5\.0\.1 manager that took the place of the "
                              r"Wazuh 4\.x manager each one used \(master-4's agents to master-5 198\.51\.100\.10; worker-4's agents to "
                              r"worker-5 198\.51\.100\.11\), then run: sudo \S+ import --upgrade-agents\n"
                              r"\d\. Wazuh 4\.x on master-4, worker-4, .* \(the machines the file was exported from\) stays as the "
@@ -839,12 +839,12 @@ class CertificatePreflightPerNode(unittest.TestCase):
                              "remote": {"legacy": {"enabled": True}, "https": {"bind_addr": "0.0.0.0", "port": 1517, "verification_mode": "none"}},
                              "tls": {"available": True, "listener": {"sans": self.SANS[name], "seconds_until_expiry": 10 ** 9},
                                      "ca_bundle": {"chain_valid": True, "matches_active_leaf": True}}}
-        mf = {"version": "v5.0.0", "nodes": {n: node(n) for n in self.NODES}}
+        mf = {"version": "v5.0.1", "nodes": {n: node(n) for n in self.NODES}}
         ka = time.strftime("%Y-%m-%dT%H:%M:%S+00:00", time.gmtime())
         agents = [{"id": "002", "name": "ag1", "version": "Wazuh v4.14.10", "status": "active", "lastKeepAlive": ka,
                    "os": {"platform": "ubuntu", "arch": "x86_64", "major": "24", "name": "Ubuntu", "version": "24.04"}}]
         facts = {"002": {"dialed": ["198.51.100.22"], "openssl": "3.0.13", "curl": "8.5"}}
-        a = types.SimpleNamespace(target="v5.0.0", poll_interval=None, wpk_repo="repo", step_wpk_repo=None, agents=None, groups=None,
+        a = types.SimpleNamespace(target="v5.0.1", poll_interval=None, wpk_repo="repo", step_wpk_repo=None, agents=None, groups=None,
                                   package_type=None, step_version=None, include_stale=False, include_disconnected=False,
                                   allow_cert_mismatch=False, listener_host="h", api="https://localhost:55000", canary_key="platform",
                                   batch_size=50, macos_anchor_placed=False, node_address=None)
@@ -928,7 +928,7 @@ class IndexerAddressFromItsConfiguration(unittest.TestCase):
 class EachAgentGoesToItsOwn5xManager(unittest.TestCase):
     """On a cluster the To-do named the master's address for the agents that reported to the Wazuh 4.x worker, and its
     "Point your agents" line named both managers without saying which agent goes where. Each agent's Wazuh 4.x manager
-    is read at the export (node4), the import records the Wazuh 5.0.0 manager that took that manager's place (node5), and
+    is read at the export (node4), the import records the Wazuh 5.0.1 manager that took that manager's place (node5), and
     the To-do and the agent upgrade name that manager."""
 
     def setUp(self):
@@ -962,7 +962,7 @@ class EachAgentGoesToItsOwn5xManager(unittest.TestCase):
                              "003": {"name": "acme-w-01", "node4": "wazuh-2", "status": "active"},
                              "004": {"name": "acme-win-01", "node4": "wazuh-2", "status": "active"},
                              "005": {"name": "acme-p-01", "node4": "wazuh-2", "status": "active"}})
-        self.assertIn("Point the 3 agents not connected yet to their Wazuh 5.0.0 manager: 002 to manager5-master 198.51.100.18; "
+        self.assertIn("Point the 3 agents not connected yet to their Wazuh 5.0.1 manager: 002 to manager5-master 198.51.100.18; "
                       "003, 004 to manager5-worker 198.51.100.23, then run:", out)
         self.assertNotIn("005", out)
 
@@ -984,7 +984,7 @@ class EachAgentGoesToItsOwn5xManager(unittest.TestCase):
 class TheClusterToDoNamesTheMovedAgents(EachAgentGoesToItsOwn5xManager):
     """The import's agent line on a cluster said "Point your agents to ..., then run: ... --upgrade-agents", and that
     command upgraded none of them: an agent re-pointed by IP is upgraded only when named (--agents-moved), as the
-    all-in-one line already says. The command names the agents whose 4.x address is not a Wazuh 5.0.0 manager's."""
+    all-in-one line already says. The command names the agents whose 4.x address is not a Wazuh 5.0.1 manager's."""
 
     test_each_agent_is_named_with_its_manager = test_the_count_and_the_list_agree = None
     test_an_older_file_says_which_manager_took_which_place = test_the_export_reads_each_agents_4x_manager = None
@@ -1221,7 +1221,7 @@ def dashboard4_answer(lab, address):
 
 
 def dashboard_answer(lab, address):
-    """The Wazuh 5.0.0 dashboard's address answered in the decisions file, as a person without a terminal writes it."""
+    """The Wazuh 5.0.1 dashboard's address answered in the decisions file, as a person without a terminal writes it."""
     dec = os.path.join(lab.home(lab.v5root), "import", "decisions.json")
     d = json.load(open(dec))
     for e in d.get("dashboard-address") or []:
@@ -1231,7 +1231,7 @@ def dashboard_answer(lab, address):
 
 
 class TheDashboardOnItsOwnHost(_C):
-    """A Wazuh 5.0.0 cluster made with Ansible, its dashboard on its own host: no installation files on the master name
+    """A Wazuh 5.0.1 cluster made with Ansible, its dashboard on its own host: no installation files on the master name
     it, and the dashboards were not loaded until a second run with DASHBOARD5_URL and --only dashboards. The tool now
     tries the cluster's own nodes, then asks for the address once, during the import, and loads them in that run."""
 
@@ -1239,7 +1239,7 @@ class TheDashboardOnItsOwnHost(_C):
         f, _ = self.export()
         self.lab.world_set("v5", "dashboard_addr", "198.51.100.11")         # beside the worker
         out = self.import_ok(f)
-        self.assertNotIn("Where is the Wazuh 5.0.0 dashboard?", out)
+        self.assertNotIn("Where is the Wazuh 5.0.1 dashboard?", out)
         self.assertIn("Dashboards: 2 saved object(s) (dashboards, visualizations and saved searches)", out)
 
     def test_on_its_own_host_it_is_asked_once_and_the_dashboards_load_in_that_run(self):
@@ -1247,7 +1247,7 @@ class TheDashboardOnItsOwnHost(_C):
         self.lab.world_set("v5", "dashboard_addr", "198.51.100.99")
         rc, out = self.lab.import_(f, "--passphrase-file", self.pf)
         self.assertEqual(rc, 3, out)
-        self.assertEqual(out.count("Where is the Wazuh 5.0.0 dashboard?"), 1)
+        self.assertEqual(out.count("Where is the Wazuh 5.0.1 dashboard?"), 1)
         dashboard_answer(self.lab, "198.51.100.98")                            # a typing mistake: asked again, said why
         rc, out = self.lab.import_(f, "--passphrase-file", self.pf)
         self.assertEqual(rc, 3, out)
@@ -1260,7 +1260,7 @@ class TheDashboardOnItsOwnHost(_C):
 
 
 class TheDashboardTheNodeListNamesIsUsed(_C):
-    """Experience Quality: on a cluster the Wazuh 5.0.0 dashboard's address was asked although the import's own node list
+    """Experience Quality: on a cluster the Wazuh 5.0.1 dashboard's address was asked although the import's own node list
     (the installation files' config.yml on this master) names it. When DASHBOARD5_URL is not set, that dashboard is used
     before any question, even when it does not answer yet."""
 
@@ -1277,12 +1277,12 @@ class TheDashboardTheNodeListNamesIsUsed(_C):
         self.lab.world_set("v5", "dashboard_addr", "198.51.100.99")       # answers only there: the named one does not yet
         self.v5_install_files("198.51.100.77")
         out = self.import_ok(f)
-        self.assertNotIn("Where is the Wazuh 5.0.0 dashboard?", out)
+        self.assertNotIn("Where is the Wazuh 5.0.1 dashboard?", out)
         kept = os.path.join(self.lab.home(self.lab.v5root), "import", "dashboard5-url")
         self.assertEqual(open(kept).read().strip(), "https://198.51.100.77:443")
         home = self.lab.home(self.lab.v5root)
         logs = "".join(open(os.path.join(r, x), errors="replace").read() for r, _, fs in os.walk(home) for x in fs if x.endswith(".log"))
-        self.assertIn("the Wazuh 5.0.0 dashboard: https://198.51.100.77:443, named by this import's node list", logs)
+        self.assertIn("the Wazuh 5.0.1 dashboard: https://198.51.100.77:443, named by this import's node list", logs)
 
     def test_a_named_dashboard_that_answers_is_used(self):
         """guard"""
@@ -1290,7 +1290,7 @@ class TheDashboardTheNodeListNamesIsUsed(_C):
         self.lab.world_set("v5", "dashboard_addr", "198.51.100.77")
         self.v5_install_files("198.51.100.77")
         out = self.import_ok(f)
-        self.assertNotIn("Where is the Wazuh 5.0.0 dashboard?", out)
+        self.assertNotIn("Where is the Wazuh 5.0.1 dashboard?", out)
         self.assertIn("Dashboards: 2 saved object(s) (dashboards, visualizations and saved searches)", out)
 
 
@@ -1309,12 +1309,12 @@ class TheNameIsCheckedOnTheAgentsOwnNode(unittest.TestCase):
                              "remote": {"legacy": {"enabled": True}, "https": {"bind_addr": "0.0.0.0", "port": 1517, "verification_mode": "none"}},
                              "tls": {"available": True, "listener": {"sans": self.SANS[name], "seconds_until_expiry": 10 ** 9},
                                      "ca_bundle": {"chain_valid": True, "matches_active_leaf": True}}}
-        mf = {"version": "v5.0.0", "nodes": {n: node(n) for n in self.NODES}}
+        mf = {"version": "v5.0.1", "nodes": {n: node(n) for n in self.NODES}}
         ka = time.strftime("%Y-%m-%dT%H:%M:%S+00:00", time.gmtime())
         osd = {"platform": "ubuntu", "arch": "x86_64", "major": "24", "name": "Ubuntu", "version": "24.04"}
         agents = [{"id": i, "name": n, "version": "Wazuh v4.14.11", "status": "active", "lastKeepAlive": ka, "os": osd}
                   for i, n in (("001", "acme-m-01"), ("002", "acme-win-01"))]
-        a = types.SimpleNamespace(target="v5.0.0", poll_interval=None, wpk_repo="repo", step_wpk_repo=None, agents=None, groups=None,
+        a = types.SimpleNamespace(target="v5.0.1", poll_interval=None, wpk_repo="repo", step_wpk_repo=None, agents=None, groups=None,
                                   package_type=None, step_version=None, include_stale=False, include_disconnected=False,
                                   allow_cert_mismatch=False, listener_host="h", api="https://localhost:55000", canary_key="platform",
                                   batch_size=50, macos_anchor_placed=False, node_address=None, moved=moved)
@@ -1348,8 +1348,8 @@ class TheNameIsCheckedOnTheAgentsOwnNode(unittest.TestCase):
             self.assertEqual(s, FU.UNRESOLVED_WORDS % (name, name))
             for ip in (n["ip"] for n in self.NODES.values()):
                 self.assertNotIn(ip, s)
-        self.assertIn("which this Wazuh 5.0.0 master cannot resolve, so the tool cannot tell which manager it reaches: make "
-                      "the Wazuh 5.0.0 master resolve wazuh-manager.acme.lab (DNS, or its hosts file) to the node the agent "
+        self.assertIn("which this Wazuh 5.0.1 master cannot resolve, so the tool cannot tell which manager it reaches: make "
+                      "the Wazuh 5.0.1 master resolve wazuh-manager.acme.lab (DNS, or its hosts file) to the node the agent "
                       "uses, then run again", s1)
 
     def test_a_name_the_master_resolves_to_its_node_needs_nothing_more(self):
@@ -1371,7 +1371,7 @@ class TheCheckAfterTheUpgradeUsesTheAgentsOwnNodeToo(unittest.TestCase):
 
     def audit(self, facts):
         nodes = {n: {"ip": self.NODES[n]["ip"], "tls": {"listener": {"sans": self.SANS[n]}}} for n in self.NODES}
-        agents = [{"id": i, "name": n, "version": "Wazuh v5.0.0", "status": "active"} for i, n in (("001", "acme-m-01"), ("002", "acme-win-01"))]
+        agents = [{"id": i, "name": n, "version": "Wazuh v5.0.1", "status": "active"} for i, n in (("001", "acme-m-01"), ("002", "acme-win-01"))]
         modes = {"001": {"mode": "full", "ca": "/etc/ca.pem", "dials": ["wazuh-manager.acme.lab"]},
                  "002": {"mode": "full", "ca": "/etc/ca.pem", "dials": ["wazuh-worker.acme.lab"]}}
         FU._RESOLVED.clear()
@@ -1403,7 +1403,7 @@ class TheCheckAfterTheUpgradeUsesTheAgentsOwnNodeToo(unittest.TestCase):
 
 
 class TheQuestionsOfOneRunAreCountedTogether(unittest.TestCase):
-    """The import asked the Wazuh 5.0.0 dashboard's address, then the SSH access, each titled "Question 1 of 1". One run's
+    """The import asked the Wazuh 5.0.1 dashboard's address, then the SSH access, each titled "Question 1 of 1". One run's
     questions are counted together: "Question 1 of 2" (the SSH access is known to come), then "Question 2 of 2"."""
 
     def setUp(self):
@@ -1430,7 +1430,7 @@ class TheQuestionsOfOneRunAreCountedTogether(unittest.TestCase):
         self.assertEqual(NF_6.cmd_ssh_open(self.inv, self.dec), 0)          # the SSH access is still to be asked
         first = self.round(["\n", "198.51.100.9\n"], more=1)
         self.assertIn("2 questions before the import can go on.", first)
-        self.assertIn("Question 1 of 2: where the Wazuh 5.0.0 dashboard is", first)
+        self.assertIn("Question 1 of 2: where the Wazuh 5.0.1 dashboard is", first)
         self.assertEqual(NF_6.cmd_ssh(self.inv, self.dec), 3)
         second = self.round(["ubuntu\n", self.key + "\n", "\n"])
         self.assertIn("1 more question before the import can go on.", second)
@@ -1441,8 +1441,8 @@ class TheQuestionsOfOneRunAreCountedTogether(unittest.TestCase):
 
 class SameHostsClusterHasNothingToPoint(_C):
     """A cluster migrated on the same hosts: the agents dial the managers' own addresses and come back by themselves, but
-    the import said "Your agents are registered: you can point them to Wazuh 5.0.0 now" (the same-address test ran on an
-    all-in-one only). On a cluster it now takes the Wazuh 5.0.0 managers' names and addresses too."""
+    the import said "Your agents are registered: you can point them to Wazuh 5.0.1 now" (the same-address test ran on an
+    all-in-one only). On a cluster it now takes the Wazuh 5.0.1 managers' names and addresses too."""
 
     def run_with_dials(self, dials):
         self.lab.world_set("v4", "dials", dials)
@@ -1451,19 +1451,19 @@ class SameHostsClusterHasNothingToPoint(_C):
 
     def test_agents_on_the_managers_addresses_are_not_told_to_point(self):
         out = self.run_with_dials({"001": ["198.51.100.10"], "002": ["worker-5"], "003": ["198.51.100.11"]})
-        self.assertNotIn("you can point them to Wazuh 5.0.0 now", out)
+        self.assertNotIn("you can point them to Wazuh 5.0.1 now", out)
         self.assertNotIn("point the address they use to its managers", out)
 
     def test_an_agent_on_another_address_still_is(self):   # guard: the old hosts, not carried by the certificate
-        """... an address that is no manager's, that the Wazuh 5.0.0 certificate does not carry, and that no agent came
+        """... an address that is no manager's, that the Wazuh 5.0.1 certificate does not carry, and that no agent came
         back through: that agent is still named with --agents-moved."""
         out = self.run_with_dials({"001": ["198.51.100.10"], "002": ["192.0.2.77"], "003": ["198.51.100.11"]})
-        self.assertIn("you can point them to Wazuh 5.0.0 now", out)
+        self.assertIn("you can point them to Wazuh 5.0.1 now", out)
         self.assertRegex(" ".join(out.split()), r"--upgrade-agents --agents-moved 002\b")
 
 
 class ALoadBalancerAgentHasNothingToPoint(_C):
-    """RC 3 testing: a cluster on the same hosts, every agent on an nginx load balancer address that the Wazuh 5.0.0
+    """RC 3 testing: a cluster on the same hosts, every agent on an nginx load balancer address that the Wazuh 5.0.1
     certificate carries; three agents were back through it, three still in their reconnect back-off when the import
     ended. Those three were told to be pointed to wazuh-1 with --agents-moved, and said to "still report to Wazuh 4.x".
     An agent not connected yet has nothing to change when every address it dials is a manager's, one the certificate
@@ -1501,7 +1501,7 @@ class ALoadBalancerAgentHasNothingToPoint(_C):
         self.cert_with("master-5", self.LB)
         out, rep = self.run_lb()
         self.says_wait(out, rep, ["001", "002", "003"])
-        self.assertNotIn("you can point them to Wazuh 5.0.0 now", out)
+        self.assertNotIn("you can point them to Wazuh 5.0.1 now", out)
 
     def test_c_an_address_other_agents_came_back_through(self):
         out, rep = self.run_lb(connected=["001"])
@@ -1512,7 +1512,7 @@ class ALoadBalancerAgentHasNothingToPoint(_C):
     def test_the_guide(self):
         import cases
         g = " ".join(open(os.path.join(cases.DOCS, "guide", "migration", "clusterized.md")).read().split())
-        self.assertIn("So do agents behind a load balancer whose address the Wazuh 5.0.0 certificate carries, or that other "
+        self.assertIn("So do agents behind a load balancer whose address the Wazuh 5.0.1 certificate carries, or that other "
                       "agents already came back through", g)
 
     def test_unit_the_three_ways_and_the_rest(self):
@@ -1543,7 +1543,7 @@ class TheEnrollmentLineNamesItsManagers(_C):
         f, _ = self.export()
         out = re.sub(r"\s+", " ", self.import_ok(f))
         report = re.sub(r"\s+", " ", open(os.path.join(self.lab.home(self.lab.v5root), "import", "report.md")).read())
-        line = "Your Wazuh 4.x worker worker-4 let new agents enroll without a password; Wazuh 5.0.0 keeps asking for one."
+        line = "Your Wazuh 4.x worker worker-4 let new agents enroll without a password; Wazuh 5.0.1 keeps asking for one."
         for text in (out, report):
             self.assertIn(line, text)
             self.assertNotIn("master-4 let new agents", text)
@@ -1787,14 +1787,14 @@ class OneHostKeyCommandPerHost(_C):
 
 
 class TheDashboardOnTheMasterIsSaidByItsAddress(_C):
-    """RC 3 user test: with the dashboard on the Wazuh 5.0.0 master, the import's node line said "dashboard 127.0.0.1"
+    """RC 3 user test: with the dashboard on the Wazuh 5.0.1 master, the import's node line said "dashboard 127.0.0.1"
     (the address the tool reaches it at), while people open it at the master's address. The line says that address; the
     tool still reaches the dashboard where it did."""
 
     def test_the_node_line(self):
         f, _ = self.export()
         out = self.import_ok(f, DASHBOARD5_URL="https://127.0.0.1:443")
-        self.assertIn("This Wazuh 5.0.0 cluster: master master-5 (198.51.100.10); worker(s) worker-5 (198.51.100.11); indexer "
+        self.assertIn("This Wazuh 5.0.1 cluster: master master-5 (198.51.100.10); worker(s) worker-5 (198.51.100.11); indexer "
                       "node(s) 198.51.100.21, 198.51.100.22; dashboard 198.51.100.10.", out)
         self.assertNotIn("dashboard 127.0.0.1", out)
         self.assertEqual(open(os.path.join(self.lab.home(self.lab.v5root), "import", "dashboard5-url")).read().strip(),
@@ -1898,7 +1898,7 @@ class HostKeysAreCheckedNeverAccepted(_C):
         self.assertIn("ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub", g)
         self.assertIn("record each node's host key on that master (when the dashboard runs on the master, record the master's own key "
                       "too)", g)
-        self.assertIn("Before the import, do the same on the Wazuh 5.0.0 master", g)
+        self.assertIn("Before the import, do the same on the Wazuh 5.0.1 master", g)
         self.assertIn("It never records, removes or replaces a key itself.", g)
 
 
@@ -1910,7 +1910,7 @@ class TheGuideSaysWhichIndexerNodeTheImportUses(unittest.TestCase):
         from cases import guide
         t = guide("clusterized")
         self.assertIn("That indexer node is the first `<host>` of `<indexer><hosts>` in `/etc/wazuh-manager/wazuh-manager.conf` "
-                      "on the Wazuh 5.0.0 master.", t)
+                      "on the Wazuh 5.0.1 master.", t)
         self.assertIn("so it must be up for the whole import. It does not use another node in its place.", t)
         self.assertIn("start it (`sudo systemctl start wazuh-indexer` on that node), wait until it answers, and run the same "
                       "command again.", t)

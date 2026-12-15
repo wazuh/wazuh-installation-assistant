@@ -83,7 +83,7 @@ The version (`rmig --version`) and the commit embedded are printed by the build'
 The ruleset tool has versions: each one has the tag `rmig-v<version>` in `wazuh/intelligence-data`, `tools/ruleset-migration`,
 whose `CHANGELOG.md` says what changed. To take a new version:
 
-1. Read its `CHANGELOG.md` entry. An entry marked **Field map** changes where a Wazuh 4.x field goes on Wazuh 5.0.0:
+1. Read its `CHANGELOG.md` entry. An entry marked **Field map** changes where a Wazuh 4.x field goes on Wazuh 5.0.1:
    the history field map (`migration/src/history-loader-map.json`) must follow it, so the old alerts and the new
    findings put the same field in the same place.
 2. Build once with the new tag, `RMIG_REF=rmig-v<version> bash builder.sh -m`. Its last line prints the commit and the

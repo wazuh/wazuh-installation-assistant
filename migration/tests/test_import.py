@@ -46,8 +46,8 @@ class SecondImportKeepsItsUsers(_Lab):
 
 
 class ALaterUsersImportNeverDeletesWithoutAWord(_Lab):
-    """QA: a later users import (export again, or a second 4.x) replaced the whole Wazuh 5.0.0 Server API database and
-    deleted the users, roles and policies made on Wazuh 5.0.0, with exit 0 and no word. Each import now keeps the database
+    """QA: a later users import (export again, or a second 4.x) replaced the whole Wazuh 5.0.1 Server API database and
+    deleted the users, roles and policies made on Wazuh 5.0.1, with exit 0 and no word. Each import now keeps the database
     it replaces (timestamped, root only) and names what the file does not hold, on screen and in the To do list."""
 
     def rbac(self, root):
@@ -58,7 +58,7 @@ class ALaterUsersImportNeverDeletesWithoutAWord(_Lab):
         import glob, sqlite3
         f, out = self.export()
         rc, out = self.import_(f)
-        self.assertIn("Server API: the users, roles and policies Wazuh 5.0.0 had are kept in /var/wazuh-manager/api/configuration/"
+        self.assertIn("Server API: the users, roles and policies Wazuh 5.0.1 had are kept in /var/wazuh-manager/api/configuration/"
                       "security/rbac.db.before-import-", out)
         self.assertIn("Kept to go back, root only: /var/wazuh-manager/api/configuration/security/rbac.db.pre-migration, "
                       "/var/wazuh-manager/api/configuration/security/rbac.db.before-import-", out)
@@ -71,7 +71,7 @@ class ALaterUsersImportNeverDeletesWithoutAWord(_Lab):
         time.sleep(1.1)                                               # the copies are named by the second
         f2, _ = self.export("--only", "users")
         rc, out = self.import_(f2, "--only", "users")
-        self.assertIn("Server API: Wazuh 5.0.0 had users, roles or policies this file does not hold, now replaced (users "
+        self.assertIn("Server API: Wazuh 5.0.1 had users, roles or policies this file does not hold, now replaced (users "
                       "created-on-5x). A copy of them is kept: /var/wazuh-manager/api/configuration/security/rbac.db.before-import-", out)
         copies = sorted(glob.glob(self.rbac(self.lab.v5root) + ".before-import-*"))
         self.assertEqual(len(copies), 2)
@@ -80,7 +80,7 @@ class ALaterUsersImportNeverDeletesWithoutAWord(_Lab):
         self.assertIn(("created-on-5x",), c.execute("SELECT username FROM users").fetchall())
         c.close()
         report = open(os.path.join(self.lab.home(self.lab.v5root), "import", "report.md")).read()
-        self.assertIn("The users import replaced the Server API users, roles and policies Wazuh 5.0.0 had, and these are not in the "
+        self.assertIn("The users import replaced the Server API users, roles and policies Wazuh 5.0.1 had, and these are not in the "
                       "file: users created-on-5x.", report)
         self.assertIn("rbac.db.before-import-", report.split("## Copies kept to go back", 1)[1])
 
@@ -181,13 +181,13 @@ class CommonFimAttributesInAGroupEndToEnd(_Lab_2):
         self.assertIn("fim-attrs", self.v5()["groups"])
         d = json.load(open(os.path.join(self.lab.home(self.lab.v5root), "import", "decisions.json")))
         post = d.get("groups-post-upgrade") or {}
-        for g in sorted(QA_FIM_GROUPS):          # B24: the attributes are ones the Wazuh 5.0.0 agent reads: no entry at all
+        for g in sorted(QA_FIM_GROUPS):          # B24: the attributes are ones the Wazuh 5.0.1 agent reads: no entry at all
             self.assertEqual(post.get(g) or {}, {}, g)
         self.assertNotIn("does not know", out)
 
 
 class EveryFimOptionInAGroupEndToEnd(_Lab_2):
-    """B24: the default import of a 4.x whose groups set every syscheck option and attribute the Wazuh 5.0.0 agent reads,
+    """B24: the default import of a 4.x whose groups set every syscheck option and attribute the Wazuh 5.0.1 agent reads,
     and one option it does not read: no question about the first, no "does not know" line; the other is left out by the
     tool and the To do later (report and screen) names it with its group."""
 
@@ -224,7 +224,7 @@ class EveryFimOptionInAGroupEndToEnd(_Lab_2):
 class TheExportLogNeverContradictsWhatTheImportDoes(_Lab_2):
     """QA (E32): the export log still carried the identity tool's own words, "'import' will refuse it ... export again"
     for a short enrollment password and "it is carried as is, and the 5.0 manager will refuse it at import" for a group
-    agent.conf that is not well-formed, while the import keeps the Wazuh 5.0.0 password and carries the group without that
+    agent.conf that is not well-formed, while the import keeps the Wazuh 5.0.1 password and carries the group without that
     file. The lines now say what the import does (the identity tool itself is not changed)."""
 
     def test_the_short_password_and_the_broken_group_file_are_said_as_the_import_does(self):
@@ -247,8 +247,8 @@ class TheExportLogNeverContradictsWhatTheImportDoes(_Lab_2):
             self.assertNotIn("'import' will refuse it", text)
             self.assertNotIn("will refuse it at import", text)
         said = open(idlog[0]).read()
-        self.assertIn("note: the 4.x enrollment password is shorter than 16 bytes, which Wazuh 5.0.0 does not accept: the import "
-                      "keeps the Wazuh 5.0.0 password and registers the agents with their keys", said)
+        self.assertIn("note: the 4.x enrollment password is shorter than 16 bytes, which Wazuh 5.0.1 does not accept: the import "
+                      "keeps the Wazuh 5.0.1 password and registers the agents with their keys", said)
         self.assertIn("- group 'bad-xml': agent.conf is not well-formed XML: the import carries the group and its agents without it", said)
         self.assertIn("note: the 4.x enrollment password is shorter than 16 bytes", out)
 
@@ -267,7 +267,7 @@ class TheExportLogNeverContradictsWhatTheImportDoes(_Lab_2):
                        if n == "identity-export.log")
         for what in ("integrations (Slack, PagerDuty, VirusTotal...) stop", "the manager stops receiving syslog from network devices"):
             self.assertRegex(said, r"(?m)^.*4\.x ossec\.conf: %s.*\(\d+ block\(s\)\)\. The import's To do list says what to set up on "
-                                   r"Wazuh 5\.0\.0\.$" % re.escape(what))
+                                   r"Wazuh 5\.0\.1\.$" % re.escape(what))
         self.assertNotIn("See the migration guide", said + out)
 
     def test_other_lines_of_the_identity_tool_are_left_as_they_are(self):
@@ -287,25 +287,25 @@ class TheExportLogNeverContradictsWhatTheImportDoes(_Lab_2):
 class AShortEnrollmentPasswordNeverBlocksTheAgents(_Lab_2):
     """QA: a 4.x enrollment password under 16 bytes (allowed on 4.x, common) stopped the agents part with exit 4 on every
     run, after Wazuh 4.x was gone. With agents, the import now does as it does without them: the agents are registered
-    with their keys, Wazuh 5.0.0 keeps its own password, and the screen, the report and the To do list say so. The export
+    with their keys, Wazuh 5.0.1 keeps its own password, and the screen, the report and the To do list say so. The export
     says it while Wazuh 4.x is still there."""
 
     def test_the_agents_are_registered_and_the_password_is_said(self):
         o = os.path.join(self.lab.v4root, "var", "ossec", "etc", "authd.pass")
         write(o, "Wazuh12345\n")
         f, out = self.export()
-        self.assertIn("Your enrollment password is 10 characters; Wazuh 5.0.0 needs at least 16, so the import keeps the Wazuh "
-                      "5.0.0 one", out)
+        self.assertIn("Your enrollment password is 10 characters; Wazuh 5.0.1 needs at least 16, so the import keeps the Wazuh "
+                      "5.0.1 one", out)
         out = self.import_ok(f)
         self.assertEqual(sorted(self.v5()["agents"]), sorted(self.lab.agents))
         self.assertNotIn("BLOCKER", out)
-        self.assertIn("Your Wazuh 4.x enrollment password is 10 characters, shorter than the 16 Wazuh 5.0.0 needs: Wazuh 5.0.0 keeps "
+        self.assertIn("Your Wazuh 4.x enrollment password is 10 characters, shorter than the 16 Wazuh 5.0.1 needs: Wazuh 5.0.1 keeps "
                       "its own.", out)
         p5 = os.path.join(self.lab.v5root, "etc", "wazuh-manager", "authd.pass")
         self.assertFalse(os.path.isfile(p5) and "Wazuh12345" in open(p5).read())
         report = open(os.path.join(self.lab.home(self.lab.v5root), "import", "report.md")).read()
-        self.assertIn("Your Wazuh 4.x enrollment password was not carried: it is 10 characters, and Wazuh 5.0.0 needs at least 16", report)
-        self.assertIn("the 4.x enrollment password is 10 characters, shorter than the 16 Wazuh 5.0.0 accepts: it is not carried", report)
+        self.assertIn("Your Wazuh 4.x enrollment password was not carried: it is 10 characters, and Wazuh 5.0.1 needs at least 16", report)
+        self.assertIn("the 4.x enrollment password is 10 characters, shorter than the 16 Wazuh 5.0.1 accepts: it is not carried", report)
 
     def test_a_long_password_is_still_carried(self):
         """guard"""
@@ -339,9 +339,9 @@ class Import(_Lab_2):
         conf = open(os.path.join(self.lab.v5root, "etc/wazuh-manager/wazuh-manager-internal-options.conf")).read()
         self.assertNotIn("day_wait=0", conf.replace(" ", ""))            # the converted settings are in place
         for line in ("Agents: 3 agents with their IDs and keys, 3 groups", "Old alerts: 5 alert(s), kept 90 days",
-                     "Archives: 4 archived event(s), kept 30 days", "Where to look in the Wazuh 5.0.0 dashboard:",
+                     "Archives: 4 archived event(s), kept 30 days", "Where to look in the Wazuh 5.0.1 dashboard:",
                      "Old alerts: Discover, index pattern wazuh-findings-v5*-legacy-4x", "Import finished.",
-                     "upgrade them to Wazuh 5.0.0: sudo"):
+                     "upgrade them to Wazuh 5.0.1: sudo"):
             self.assertIn(line, out)
 
     def test_no_secret_is_left_unencrypted_after_the_import(self):
@@ -374,11 +374,11 @@ class Import(_Lab_2):
         json.dump({"wazuh-manager": "4.14.11-1"}, open(os.path.join(self.lab.v5root, "fake", "packages.json"), "w"))
         rc, out = self.lab.import_(f, "--passphrase-file", self.pf)
         self.assertEqual(rc, 2)
-        self.assertIn("Not started: this machine runs Wazuh 4.14.11: import runs on Wazuh 5.0.0. Install Wazuh 5.0.0 (on new machines, or here after removing 4.x), then import", out)
+        self.assertIn("Not started: this machine runs Wazuh 4.14.11: import runs on Wazuh 5.0.1. Install Wazuh 5.0.1 (on new machines, or here after removing 4.x), then import", out)
         json.dump({}, open(os.path.join(self.lab.v5root, "fake", "packages.json"), "w"))
         rc, out = self.lab.import_(f, "--passphrase-file", self.pf)
         self.assertEqual(rc, 2)
-        self.assertIn("Wazuh 5.0.0 is not installed on this machine: install it first (the tool installs nothing)", out)
+        self.assertIn("Wazuh 5.0.1 is not installed on this machine: install it first (the tool installs nothing)", out)
 
     def test_a_wrong_passphrase_or_a_changed_file_is_refused_and_nothing_is_loaded(self):
         f, _ = self.export()
@@ -470,7 +470,7 @@ class SecondImport(_Lab_2):
             w["v4"]["indices"]["wazuh-alerts-4.x-2026.11.26"] += ["b3", "b4"]
             w["v4"]["indices"]["wazuh-alerts-4.x-2026.11.27"] = ["c1"]
             w["v4"]["indices"]["wazuh-archives-4.x-2026.11.26"] += ["x5"]
-            w["v5"]["agents"]["010"] = ["enrolled-on-5", "e" * 64, "5.0.0"]      # enrolled on 5.x since the first import
+            w["v5"]["agents"]["010"] = ["enrolled-on-5", "e" * 64, "5.0.1"]      # enrolled on 5.x since the first import
         self.lab.set_world(more)
         with open(os.path.join(self.lab.v4root, "var/ossec/etc/client.keys"), "a") as k:
             k.write("004 late-01 any %s\n" % ("d" * 64))
@@ -496,7 +496,7 @@ class SecondImport(_Lab_2):
     def test_an_agent_whose_id_another_agent_took_on_5x_is_refused(self):
         f1, _ = self.export()
         self.import_ok(f1)
-        self.lab.set_world(lambda w: w["v5"]["agents"].__setitem__("002", ["impostor", "f" * 64, "5.0.0"]))
+        self.lab.set_world(lambda w: w["v5"]["agents"].__setitem__("002", ["impostor", "f" * 64, "5.0.1"]))
         f2, _ = self.export()
         rc, out = self.lab.import_(f2, "--passphrase-file", self.pf)
         self.assertNotEqual(rc, 0)
@@ -869,7 +869,7 @@ class NoLeftoversOfAnEarlierRun(_Lab):
             "list etc/lists/amazon/aws-sources (nothing in it changes how 5.0 works)",
             "rule 100200 (it only groups other rules, which keep its conditions)"]}}}, open(p, "w"))
         _, out = quiet_2(NF.cmd_finish_notes, p)
-        self.assertIn("Not needed on Wazuh 5.0.0: rule 100200", out)
+        self.assertIn("Not needed on Wazuh 5.0.1: rule 100200", out)
         self.assertNotIn("aws-sources", out)
 
 
@@ -889,7 +889,7 @@ class TheServerApiUsersStep(_Lab):
                                       os.listdir(os.path.join(self.lab.home(self.lab.v5root), "import", "logs"))) if re.search(r"run-\d+\.log$", p))[-1]).read()
         self.assertRegex(log, r"users: the manager restarted in \d+ s")
         self.assertRegex(log, r"users: the Server API answered \d+ s after the restart began")
-        self.assertRegex(log, r"passwords: try 1: the Wazuh 5\.0\.0 security database did not take them yet \(\d+ s\)")
+        self.assertRegex(log, r"passwords: try 1: the Wazuh 5\.0\.1 security database did not take them yet \(\d+ s\)")
         self.assertRegex(log, r"login as wazuh works \(try 3, \d+ s\)")
         took = int(re.search(r"done  users: Server API users and roles \((\d+) s\)", log).group(1))
         self.assertLess(took, 15, log)           # two waits of 3 s (20 s before)
@@ -908,12 +908,12 @@ class TheImportPassesTheRecord(_Lab):
 
 
 try:
-    import yaml as _yaml  # bundled with the Wazuh 5.0.0 manager's Python, which runs the identity stage
+    import yaml as _yaml  # bundled with the Wazuh 5.0.1 manager's Python, which runs the identity stage
 except ImportError:
     _yaml = None
 
 
-@unittest.skipIf(_yaml is None, "PyYAML is not installed: the identity stage uses the one bundled with the Wazuh 5.0.0 manager")
+@unittest.skipIf(_yaml is None, "PyYAML is not installed: the identity stage uses the one bundled with the Wazuh 5.0.1 manager")
 class IdentityStagePowerCut(unittest.TestCase):
     ORIGINAL = b"host: 0.0.0.0\nport: 55000\nhttps:\n  enabled: yes\n"
 
@@ -1120,7 +1120,7 @@ class CutImportResumes(unittest.TestCase):
 class TheEnrollmentPasswordComesAfterTheAgents(unittest.TestCase):
     """The carried 4.x enrollment password was installed and restarted for before the agents were written: the connected
     4.x agents, refused while their keys were missing, enrolled again with it in that gap and took new IDs (the import's
-    inserts then met "Duplicate ID"). It is put in place once the agents are written, with no restart (Wazuh 5.0.0's authd on
+    inserts then met "Duplicate ID"). It is put in place once the agents are written, with no restart (Wazuh 5.0.1's authd on
     an all-in-one reads it at its next start), and not while agents of the file are still missing."""
 
     def order(self, mod, missing=()):
@@ -1184,7 +1184,7 @@ class TheEnrollmentPasswordComesAfterTheAgents(unittest.TestCase):
 
 
 class GroupFilesKeepTheir4xBytes(unittest.TestCase):
-    """Wazuh 5.0.0's API re-indents an agent.conf it is given: the same settings with another checksum. A 4.x Linux agent
+    """Wazuh 5.0.1's API re-indents an agent.conf it is given: the same settings with another checksum. A 4.x Linux agent
     that came back saw another checksum, reloaded at once and dropped every event it kept (0 of 120 on a cluster). Each
     group's shared files are written byte for byte as Wazuh 4.x had them; a group the pre-upgrade pass cleaned still
     goes through the API."""
@@ -1212,7 +1212,7 @@ class GroupFilesKeepTheir4xBytes(unittest.TestCase):
         class Api:
             def call(self, method, path, body=None, ctype=None, timeout=None):
                 calls.append((method, path))
-                if method == "PUT" and path.endswith("/configuration"):     # as Wazuh 5.0.0 does: re-indented
+                if method == "PUT" and path.endswith("/configuration"):     # as Wazuh 5.0.1 does: re-indented
                     text = body.decode() if isinstance(body, bytes) else body
                     with open(os.path.join(shared, path.split("/")[2], "agent.conf"), "w") as f:
                         f.write("".join("  " + l + "\n" for l in text.splitlines()))
@@ -1247,7 +1247,7 @@ class GroupFilesKeepTheir4xBytes(unittest.TestCase):
 
 
 class TheMergedSumsAreSaidNotWaitedFor(unittest.TestCase):
-    """Wazuh 4.x builds merged.mg as '#group', its active-response list (shared/ar.conf), then the group's files; Wazuh 5.0.0
+    """Wazuh 4.x builds merged.mg as '#group', its active-response list (shared/ar.conf), then the group's files; Wazuh 5.0.1
     from the group's files only. The import waited up to 180 s, before the agents, for sums that could not become equal
     (on the all-in-one every group differed). They are said once, with the reason, and never waited for."""
 
@@ -1287,10 +1287,10 @@ class TheMergedSumsAreSaidNotWaitedFor(unittest.TestCase):
 
 class NoGroupFileMakesThe5xMergedSumEqual(unittest.TestCase):
     """Why the merged sums are said and not waited for: merged.mg built the way each manager builds it (wazuh/wazuh
-    v4.14.11 and 5.0.0, src/remoted/manager.c c_group(); entries as MergeAppendFile writes them, "!<size> <name>\\n" then
+    v4.14.11 and 5.0.1, src/remoted/manager.c c_group(); entries as MergeAppendFile writes them, "!<size> <name>\\n" then
     the bytes; a folder read in strcmp order, as wreaddir sorts it) gives exactly the sums a cluster lab reported for its
     group pci-scope (4.x a44ddc2d..., 5.x 4cd0bc9a...). Wazuh 4.x puts shared/ar.conf first, before the group's files;
-    Wazuh 5.0.0 reads the group's folder only. An ar.conf written into the 5.x group folder sorts after agent.conf, so the
+    Wazuh 5.0.1 reads the group's folder only. An ar.conf written into the 5.x group folder sorts after agent.conf, so the
     sum still differs: no file the import can write makes it equal."""
 
     AGENT_CONF = ('<agent_config>\n  <labels>\n    <label key="compliance.scope">pci</label>\n  </labels>\n  <syscheck>\n'
@@ -1376,7 +1376,7 @@ class TheAgentsThatEnrolledAgainAreKept(unittest.TestCase):
         r, out, st = self.run_preflight(IS_3, self.e27())
         self.assertEqual(r, 0, out)
         self.assertEqual(st["preflight"]["blockers"], [], out)
-        self.assertIn("enrolled again: agent 004 (t1aio-lin2) enrolled by itself on Wazuh 5.0.0 as 002", out)
+        self.assertIn("enrolled again: agent 004 (t1aio-lin2) enrolled by itself on Wazuh 5.0.1 as 002", out)
         self.assertIn("agent 002 (t1aio-never) cannot keep its 4.x ID", out)
 
     def test_the_kept_agents_get_their_4x_groups(self):
@@ -1427,33 +1427,33 @@ if __name__ == "__main__":
 
 
 class TheImportRunsOnWazuh500Only(_Lab_2):
-    """The import runs on Wazuh 5.0.0 only (manifest/builds.json "target_5x"): the package version without its release
+    """The import runs on Wazuh 5.0.1 only (manifest/builds.json "target_5x"): the package version without its release
     suffix. Any other version is refused in one line before the file is opened or anything is loaded, and the line
-    says what to do: install Wazuh 5.0.0, import, then upgrade Wazuh as usual."""
+    says what to do: install Wazuh 5.0.1, import, then upgrade Wazuh as usual."""
 
     def packages5(self, v):
         json.dump({"wazuh-manager": v, "wazuh-indexer": v, "wazuh-dashboard": v},
                   open(os.path.join(self.lab.v5root, "fake", "packages.json"), "w"))
 
-    def test_5_0_0_is_taken(self):
+    def test_5_0_1_is_taken(self):
         f, _ = self.export()
-        self.packages5("5.0.0")
+        self.packages5("5.0.1")
         self.assertIn("Import finished.", self.import_ok(f))
 
-    def test_5_0_0_with_its_release_suffix_is_taken(self):
+    def test_5_0_1_with_its_release_suffix_is_taken(self):
         f, _ = self.export()
-        self.packages5("5.0.0-1")
+        self.packages5("5.0.1-1")
         self.assertIn("Import finished.", self.import_ok(f))
 
     def test_another_5x_is_refused_in_one_plain_line_and_nothing_is_loaded(self):
         f, _ = self.export()
-        for v in ("5.0.1", "5.0.1-1", "5.1.0-1", "6.0.0-1"):
+        for v in ("5.0.0", "5.0.0-1", "5.1.0-1", "6.0.0-1"):
             self.packages5(v)
             rc, out = self.lab.import_(f, "--passphrase-file", self.pf)
             self.assertEqual(rc, 2, out)
             self.assertEqual(re.findall(r"Not started: .*", out),
-                             ["Not started: this machine runs Wazuh %s, and this tool migrates to Wazuh 5.0.0 only: install "
-                              "Wazuh 5.0.0 instead, import, then upgrade Wazuh as usual" % v.split("-")[0]])
+                             ["Not started: this machine runs Wazuh %s, and this tool migrates to Wazuh 5.0.1 only: install "
+                              "Wazuh 5.0.1 instead, import, then upgrade Wazuh as usual" % v.split("-")[0]])
             self.assertNotIn("newer", out)
             self.assertNotIn("passphrase", out)
             v5 = self.v5()
@@ -1467,7 +1467,7 @@ class TheImportRunsOnWazuh500Only(_Lab_2):
             self.packages5(v)
             rc, out = self.lab.import_(f, "--passphrase-file", self.pf)
             self.assertEqual(rc, 2, out)
-            self.assertIn("Not started: this machine runs Wazuh %s: import runs on Wazuh 5.0.0. Install Wazuh 5.0.0 (on new "
+            self.assertIn("Not started: this machine runs Wazuh %s: import runs on Wazuh 5.0.1. Install Wazuh 5.0.1 (on new "
                           "machines, or here after removing 4.x), then import" % v.split("-")[0], out)
             self.assertNotIn("agents", self.v5())
 
@@ -1479,7 +1479,7 @@ class TheImportRunsOnWazuh500Only(_Lab_2):
 
 
 class ADashboardsRunMakesThePatternsAnEarlierRunCouldNot(_Lab):
-    """The old alerts' pattern could not be made (the Wazuh 5.0.0 dashboard did not answer, its address not known);
+    """The old alerts' pattern could not be made (the Wazuh 5.0.1 dashboard did not answer, its address not known);
     a later `--only dashboards` run reached the dashboard and the pattern existed, but report.md still said "the dashboard
     did not take it: add it in Dashboards Management"."""
 
@@ -1499,7 +1499,7 @@ class ADashboardsRunMakesThePatternsAnEarlierRunCouldNot(_Lab):
 
 
 class TheImagesOwnAgentStepsAside(_Lab):
-    """A Wazuh 5.0.0 image (AMI, OVA) enrolls an agent on its own manager at first boot, as ID 001, an ID the 4.x agents
+    """A Wazuh 5.0.1 image (AMI, OVA) enrolls an agent on its own manager at first boot, as ID 001, an ID the 4.x agents
     need: the import stopped ("already has an agent with ID 001 under another name"), and removing it by hand was not
     enough (it enrolls again within seconds and takes the next ID). The import stops it, removes it, clears its
     identity, waits until the ID is free, registers your agents, then enrolls it again with a one-time token."""
@@ -1508,9 +1508,9 @@ class TheImagesOwnAgentStepsAside(_Lab):
         super().setUp()
         r = self.lab.v5root
         pk = os.path.join(r, "fake", "packages.json")
-        p = json.load(open(pk)); p["wazuh-agent"] = "5.0.0-1"; json.dump(p, open(pk, "w"))
+        p = json.load(open(pk)); p["wazuh-agent"] = "5.0.1-1"; json.dump(p, open(pk, "w"))
         fakehost.write(os.path.join(r, "var", "ossec", "etc", "client.keys"), "001 wazuh any 0123456789abcdef\n", 0o640)
-        self.lab.set_world(lambda w: w["v5"].setdefault("agents", {}).__setitem__("001", ["wazuh", "image-key", "5.0.0"]))
+        self.lab.set_world(lambda w: w["v5"].setdefault("agents", {}).__setitem__("001", ["wazuh", "image-key", "5.0.1"]))
 
     def test_the_import_registers_the_agents_and_enrolls_the_images_agent_again(self):
         f, _ = self.export()
@@ -1534,7 +1534,7 @@ class TheImagesOwnAgentStepsAside(_Lab):
 
     def test_an_agent_of_another_id_is_left_alone(self):
         fakehost.write(os.path.join(self.lab.v5root, "var", "ossec", "etc", "client.keys"), "009 wazuh any 0123456789abcdef\n", 0o640)
-        self.lab.set_world(lambda w: w["v5"]["agents"].pop("001") and w["v5"]["agents"].__setitem__("009", ["wazuh", "image-key", "5.0.0"]))
+        self.lab.set_world(lambda w: w["v5"]["agents"].pop("001") and w["v5"]["agents"].__setitem__("009", ["wazuh", "image-key", "5.0.1"]))
         f, _ = self.export()
         rc, out = self.import_(f, AGENT_PURGE_WAIT="0")
         self.assertEqual(rc, 0, out)
@@ -1561,18 +1561,18 @@ class ABareFileNameIsFound(_Lab):
 
 
 class TheImagesOwnAgentWaitsWithoutTheVariable(_Lab):
-    """On every Wazuh 5.0.0 image (AMI, OVA) the import stopped right after removing the image's own agent, with
+    """On every Wazuh 5.0.1 image (AMI, OVA) the import stopped right after removing the image's own agent, with
     "Stopped (exit 2)" and no reason, and every run again the same: the purge wait read authd.purge_delay with one sed
-    over local_internal_options.conf, which Wazuh 5.0.0 does not install, under errexit and pipefail. The earlier cases
+    over local_internal_options.conf, which Wazuh 5.0.1 does not install, under errexit and pipefail. The earlier cases
     set AGENT_PURGE_WAIT, so that read never ran. Here it runs, with the file absent and present."""
 
     def setUp(self):
         super().setUp()
         r = self.lab.v5root
         pk = os.path.join(r, "fake", "packages.json")
-        p = json.load(open(pk)); p["wazuh-agent"] = "5.0.0-1"; json.dump(p, open(pk, "w"))
+        p = json.load(open(pk)); p["wazuh-agent"] = "5.0.1-1"; json.dump(p, open(pk, "w"))
         fakehost.write(os.path.join(r, "var", "ossec", "etc", "client.keys"), "001 wazuh any 0123456789abcdef\n", 0o640)
-        self.lab.set_world(lambda w: w["v5"].setdefault("agents", {}).__setitem__("001", ["wazuh", "image-key", "5.0.0"]))
+        self.lab.set_world(lambda w: w["v5"].setdefault("agents", {}).__setitem__("001", ["wazuh", "image-key", "5.0.1"]))
         self.etc = os.path.join(r, "etc", "wazuh-manager")
 
     def options(self, name, text):
@@ -1614,7 +1614,7 @@ class TheImagesOwnAgentWaitsWithoutTheVariable(_Lab):
         nothing about it (the log only), so 003 read as a stranger. The rerun's screen says it now."""
         self.options("wazuh-manager-internal-options.conf", "authd.purge_delay=0\n")
         f, _ = self.export()
-        # as the stopped run left it: the agent removed from Wazuh 5.0.0, its keys emptied, the record of it kept
+        # as the stopped run left it: the agent removed from Wazuh 5.0.1, its keys emptied, the record of it kept
         self.lab.set_world(lambda w: w["v5"]["agents"].pop("001", None))
         open(os.path.join(self.lab.v5root, "var", "ossec", "etc", "client.keys"), "w").close()
         home = os.path.join(self.lab.home(self.lab.v5root), "import")
@@ -1688,7 +1688,7 @@ class DashboardsNeverHoldBackTheAlerts(unittest.TestCase):
     """Experience Quality: saved objects built on the stock 4.x pattern id wazuh-alerts-*, which the file did not hold,
     failed to load (missing references) and the failed step stopped the import before the alerts and archives; on a first
     import no pattern with the old alerts' title exists yet. A pattern an object needs and the file lacks is made with
-    the title the tool's old alerts use (or the object is pointed at the one Wazuh 5.0.0 has), an archives pattern reads
+    the title the tool's old alerts use (or the object is pointed at the one Wazuh 5.0.1 has), an archives pattern reads
     the archives, an object that needs any other missing pattern is left out and named, and nothing here stops the run."""
     VIS = {"type": "visualization", "id": "v-ip", "attributes": {"title": "Mig: attackers by source IP", "visState": json.dumps(
         {"aggs": [{"params": {"field": "data.srcip"}}]}), "kibanaSavedObjectMeta": {"searchSourceJSON": json.dumps(
@@ -1766,13 +1766,13 @@ class DashboardsNeverHoldBackTheAlerts(unittest.TestCase):
         self.assertEqual(r, 0, out)
         self.assertEqual(sorted(k[1] for k in self.by_id(sent)), ["v-ok", "wazuh-alerts-*"])
         self.assertIn("visualization v-ip (Mig: attackers by source IP) left out: it reads the index pattern wazuh-monitoring-*, "
-                      "which neither the file nor Wazuh 5.0.0 has", out)
+                      "which neither the file nor Wazuh 5.0.1 has", out)
         self.assertIn("dashboard d-1 (Mon) left out: it shows visualization v-ip, left out", out)
 
     def test_a_refused_import_says_why_in_one_line(self):
         r, out, sent = self._run([self.VIS], import_ok=False)
         self.assertEqual(r, 1)
-        self.assertIn("import-saved-objects: problem: the Wazuh 5.0.0 dashboard refused 1 object(s) (visualization v-ip: "
+        self.assertIn("import-saved-objects: problem: the Wazuh 5.0.1 dashboard refused 1 object(s) (visualization v-ip: "
                       "missing_references)", out)
 
     def test_a_pattern_of_indices_of_your_own_is_named_left_out(self):
@@ -1789,7 +1789,7 @@ class DashboardsNeverHoldBackTheAlerts(unittest.TestCase):
 
 
 class AnObjectOfAnotherTypeNeverHidesThePattern(unittest.TestCase):
-    """What Wazuh 5.0.0 already has was looked up by id only: a 5.0.0 object of another type with the id wazuh-alerts-*
+    """What Wazuh 5.0.1 already has was looked up by id only: a 5.0.1 object of another type with the id wazuh-alerts-*
     (a visualization or a saved search) stood for the index pattern, so the pattern was neither made nor sent, and every
     migrated object that reads it said "Could not locate that index-pattern". Every lookup is by type and id."""
     VIS = DashboardsNeverHoldBackTheAlerts.VIS
@@ -1803,7 +1803,7 @@ class AnObjectOfAnotherTypeNeverHidesThePattern(unittest.TestCase):
         objs = self.by_id(sent)
         self.assertEqual(objs[("index-pattern", "wazuh-alerts-*")]["attributes"]["title"], "wazuh-findings-v5*-legacy-4x")
         self.assertIn(("visualization", "v-ip"), objs)
-        self.assertNotIn(("visualization", "wazuh-alerts-*"), objs)            # the 5.0.0 object is not touched
+        self.assertNotIn(("visualization", "wazuh-alerts-*"), objs)            # the 5.0.1 object is not touched
 
     def test_the_files_pattern_is_still_sent(self):
         r, out, sent = self._run([self.PAT, self.VIS], have=[{"type": "search", "id": "wazuh-alerts-*", "title": "Made on 5.0"}])
@@ -1816,7 +1816,7 @@ class AnObjectOfAnotherTypeNeverHidesThePattern(unittest.TestCase):
         r, out, sent = self._run([self.PAT, self.VIS], have=[{"type": "index-pattern", "id": "wazuh-alerts-*", "title": "theirs-*"}])
         self.assertEqual(r, 0, out)
         self.assertNotIn(("index-pattern", "wazuh-alerts-*"), self.by_id(sent))
-        self.assertIn("index-pattern/wazuh-alerts-* exists on 5.0 (made on Wazuh 5.0.0, not by this tool", out)
+        self.assertIn("index-pattern/wazuh-alerts-* exists on 5.0 (made on Wazuh 5.0.1, not by this tool", out)
 
 
 class ALaterImportUpdatesTheToolsOwnDashboards(unittest.TestCase):
@@ -1834,7 +1834,7 @@ class ALaterImportUpdatesTheToolsOwnDashboards(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.d, True)
         self.ledger = os.path.join(self.d, "import", "saved-objects-ledger.json")
         os.makedirs(os.path.dirname(self.ledger))
-        # an object made on Wazuh 5.0.0 with an id the file also has
+        # an object made on Wazuh 5.0.1 with an id the file also has
         self.dash.objs[("visualization", "theirs")] = {"attributes": {"title": "Made on 5.0"}}
         self.runs = 0
 
@@ -1873,7 +1873,7 @@ class ALaterImportUpdatesTheToolsOwnDashboards(unittest.TestCase):
         rc, out = self.run_import(self.objs())
         self.assertEqual(rc, 0, out)
         self.assertIn("import-saved-objects: result new=3 updated=0 unchanged=0 skipped=1", out)
-        self.assertIn("kept as on Wazuh 5.0.0: visualization/theirs (From 4.x): made on Wazuh 5.0.0, not by this tool", out)
+        self.assertIn("kept as on Wazuh 5.0.1: visualization/theirs (From 4.x): made on Wazuh 5.0.1, not by this tool", out)
         self.assertEqual(self.title("visualization", "theirs"), "Made on 5.0")
         rc, out = self.run_import(self.objs(vis_title="UX alerts by agent (renamed on 4.x)"))
         self.assertEqual(rc, 0, out)
@@ -1889,7 +1889,7 @@ class ALaterImportUpdatesTheToolsOwnDashboards(unittest.TestCase):
         rc, out = self.run_import(self.objs(search_title="UX failed logins, 4.x edit"))
         self.assertEqual(rc, 0, out)
         self.assertEqual(self.title("search", "ux-failed-logins"), "Edited on 5.0")
-        self.assertIn("kept as on Wazuh 5.0.0: search/ux-failed-logins (UX failed logins, 4.x edit): changed on Wazuh 5.0.0 "
+        self.assertIn("kept as on Wazuh 5.0.1: search/ux-failed-logins (UX failed logins, 4.x edit): changed on Wazuh 5.0.1 "
                       "since the import that loaded it", out)
         self.assertIn("result new=0 updated=0 unchanged=2 skipped=2", out)
 
@@ -1966,7 +1966,7 @@ class TheOldAlertsTimeIsNotHidden(unittest.TestCase):
 
 
 class TheKeptDashboardsAreNamedNotCounted(_Lab):
-    """The same finding, end to end: an object of the file that exists on Wazuh 5.0.0 and is not the tool's is said
+    """The same finding, end to end: an object of the file that exists on Wazuh 5.0.1 and is not the tool's is said
     "not loaded" in the part line and named in To do later with how to load it, never counted among the loaded."""
 
     def test_the_part_line_and_the_todo(self):
@@ -1978,11 +1978,11 @@ class TheKeptDashboardsAreNamedNotCounted(_Lab):
         self.assertRegex(out, r"(?m)^  \d\. 1 of your dashboards, visualizations or saved searches were not loaded \(report\.md, "
                               r"item \d\)$")                                                    # J1: the short screen
         rep = open(os.path.join(self.lab.home(self.lab.v5root), "import", "report.md")).read()
-        self.assertIn("1 of your dashboards, visualizations or saved searches were not loaded: they exist on Wazuh 5.0.0 and were "
-                      "left as they are there: visualization/v-1 (Top): made on Wazuh 5.0.0, not by this tool. To load the Wazuh "
-                      "4.x copy of one, delete it on Wazuh 5.0.0 (Dashboards Management > Saved objects), then run the same "
+        self.assertIn("1 of your dashboards, visualizations or saved searches were not loaded: they exist on Wazuh 5.0.1 and were "
+                      "left as they are there: visualization/v-1 (Top): made on Wazuh 5.0.1, not by this tool. To load the Wazuh "
+                      "4.x copy of one, delete it on Wazuh 5.0.1 (Dashboards Management > Saved objects), then run the same "
                       "import again with --only dashboards.", rep)
-        self.assertIn("1 saved object(s) (dashboards, visualizations and saved searches); 1 not loaded, left as they are on Wazuh 5.0.0 (To do "
+        self.assertIn("1 saved object(s) (dashboards, visualizations and saved searches); 1 not loaded, left as they are on Wazuh 5.0.1 (To do "
                       "later names them)", rep)
 
 
@@ -1997,7 +1997,7 @@ class TheDashboardsStepNeverStopsTheImport(_Lab):
         self.assertEqual(rc, 0, out)
         self.assertTrue(self.v5()["alias"])                       # the old alerts are on
         self.assertNotIn("d-1", self.v5().get("saved_objects") or [])
-        self.assertIn("Dashboards were not loaded: The Wazuh 5.0.0 dashboard refused 1 object(s) (visualization v-1: missing_references); your old alerts and archives are loaded all the same", out)
+        self.assertIn("Dashboards were not loaded: The Wazuh 5.0.1 dashboard refused 1 object(s) (visualization v-1: missing_references); your old alerts and archives are loaded all the same", out)
         self.assertIn("run the same import again with --only dashboards", out)
         rc, out = self.import_(f)
         self.assertEqual(sorted(x for x in self.v5()["saved_objects"] if not x.startswith("wazuh")), ["d-1", "v-1"])
@@ -2244,7 +2244,7 @@ class AMixedPermissionKeepsTheOtherIndicesRules(unittest.TestCase):
 
 FLS_LINE = ("The indexer role %s now also reads your old Wazuh 4.x alerts, whose fields are under legacy.alert.* with their "
             "Wazuh 4.x names, and its field-level security does not hide these there: ")
-FLS_END = ". Add them to its field-level security on Wazuh 5.0.0 (the dashboard's Security > Roles)."
+FLS_END = ". Add them to its field-level security on Wazuh 5.0.1 (the dashboard's Security > Roles)."
 
 
 class RolesWithFieldLevelSecurityAreNamed(_ScreensLab):
@@ -2328,7 +2328,7 @@ class AcceptingTheRoleLossSwitchesTheOldAlertsOn(_ScreensLab):
     same step refused again on every run: the accept flag went to the audit and not to the switch, which audits the roles
     again. Accepted, the old alerts are switched on, and "To do later" names the roles that lost access."""
 
-    ROLE_LINE = ("The indexer role migtest_exact_security lost access to the Wazuh 5.0.0 modules when your old alerts were "
+    ROLE_LINE = ("The indexer role migtest_exact_security lost access to the Wazuh 5.0.1 modules when your old alerts were "
                  "switched on, as you accepted: it names the finding streams by their exact names. To give it access again, "
                  "add wazuh-findings-v5-legacy-4x and wazuh-findings-v5-cloud-services-legacy-4x to its index patterns")
 
@@ -2387,10 +2387,10 @@ class AcceptingTheRoleLossSwitchesTheOldAlertsOn(_ScreensLab):
 
 class OnlyDashboardsPutsBackAMissingPattern(_ScreensLab):
     """An RC 3 tester's migrated dashboard said "Could not locate that index-pattern (id: wazuh-alerts-*)" and the
-    saved search opened on wazuh-events-v5* with no query: the Wazuh 5.0.0 dashboard had the dashboards, visualizations
+    saved search opened on wazuh-events-v5* with no query: the Wazuh 5.0.1 dashboard had the dashboards, visualizations
     and saved search, but not the pattern they read. `import FILE --only dashboards` skipped the part as done ("Dashboards
     done") and sent nothing, so the tool had no way to put it back. The person asks for the dashboards again: the part
-    runs again, and the tool's record sends only what Wazuh 5.0.0 lacks."""
+    runs again, and the tool's record sends only what Wazuh 5.0.1 lacks."""
 
     def test_the_missing_pattern_is_sent_again(self):
         pat = {"type": "index-pattern", "id": "wazuh-alerts-*", "attributes": {"title": "wazuh-alerts-*", "timeFieldName": "timestamp"}}
@@ -2399,7 +2399,7 @@ class OnlyDashboardsPutsBackAMissingPattern(_ScreensLab):
         self.import_(f)
         self.assertIn("wazuh-alerts-*", self.v5()["saved_objects"])
 
-        def lose(w):      # gone from Wazuh 5.0.0 after the import (the dashboards still there)
+        def lose(w):      # gone from Wazuh 5.0.1 after the import (the dashboards still there)
             w["v5"]["saved_objects"].remove("wazuh-alerts-*")
         self.lab.set_world(lose)
         _, out = self.import_(f, "--only", "dashboards")
@@ -2423,7 +2423,7 @@ class AdvancedSettingsInTheImportToDo(_ScreensLab):
         self.import_(f)
         todo = re.sub(r"\s+", " ", open(self.home5("report.md")).read().split("## To do later", 1)[1].split("\n## ", 1)[0])
         self.assertIn("Your Wazuh 4.x dashboard's Advanced settings are not carried: dateFormat:tz, discover:sampleSize. Set them "
-                      "again on Wazuh 5.0.0 if you need them (Dashboards Management > Advanced settings).", todo)
+                      "again on Wazuh 5.0.1 if you need them (Dashboards Management > Advanced settings).", todo)
 
     def test_none_changed_nothing_said(self):
         """guard"""
@@ -2434,7 +2434,7 @@ class AdvancedSettingsInTheImportToDo(_ScreensLab):
 
 class AnAgentRemovedOn4xIsNamed(unittest.TestCase):
     """An agent removed on 4.x between two exports keeps its key on 5.0 and can still connect; only the agents log said
-    so. "To do later" names the agents Wazuh 5.0.0 has and the newer file does not, with how to remove them."""
+    so. "To do later" names the agents Wazuh 5.0.1 has and the newer file does not, with how to remove them."""
 
     def setUp(self):
         self.home = tempfile.mkdtemp(prefix="b29-others-")
@@ -2449,7 +2449,7 @@ class AnAgentRemovedOn4xIsNamed(unittest.TestCase):
         lines = self.runs({}, {"kept_others": ["009", "012"]})
         self.assertEqual(len(lines), 1, lines)
         self.assertIn("2 agent(s) this file does not carry: 009, 012", lines[0])
-        self.assertIn("remove those in Wazuh 5.0.0 (Agents management > Summary)", lines[0])
+        self.assertIn("remove those in Wazuh 5.0.1 (Agents management > Summary)", lines[0])
 
     def test_nothing_when_the_last_run_kept_none(self):
         """guard"""
@@ -2499,7 +2499,7 @@ class TheRerunLineRepeatsTheOptions(unittest.TestCase):
 
 
 class TheFivePasswordsAreCheckedFirst(_Lab):
-    """A Wazuh 5.0.0 password changed after the install (its credentials.env keeps the install's) gave a 401, or a 300 s
+    """A Wazuh 5.0.1 password changed after the install (its credentials.env keeps the install's) gave a 401, or a 300 s
     wait for an indexer "not answering", with no word on the cause. One login each at the start of the import: a refusal
     names the file."""
 
@@ -2507,7 +2507,7 @@ class TheFivePasswordsAreCheckedFirst(_Lab):
         f, _ = self.export()
         rc, out = self.lab.import_(f, "--passphrase-file", self.pf, FAKE_V5_PW_REFUSED=":9200/")
         self.assertEqual(rc, 2, out)
-        self.assertIn("the Wazuh 5.0.0 indexer refuses the admin password in ", out)
+        self.assertIn("the Wazuh 5.0.1 indexer refuses the admin password in ", out)
         self.assertIn("etc/wazuh-indexer/export/credentials.env", out)
         self.assertNotIn("users", self.v5().get("loaded", {}), out)
 
@@ -2515,7 +2515,7 @@ class TheFivePasswordsAreCheckedFirst(_Lab):
         f, _ = self.export()
         rc, out = self.lab.import_(f, "--passphrase-file", self.pf, FAKE_V5_PW_REFUSED="security/user/authenticate")
         self.assertEqual(rc, 2, out)
-        self.assertIn("the Wazuh 5.0.0 Server API refuses the password of its user wazuh in ", out)
+        self.assertIn("the Wazuh 5.0.1 Server API refuses the password of its user wazuh in ", out)
         self.assertIn("etc/wazuh-manager/export/credentials.env", out)
 
 
@@ -2561,7 +2561,7 @@ class AnScaPolicyIsABareFileName(unittest.TestCase):
 
 
 class NoPasswordOnACommandLine(unittest.TestCase):
-    """The groups step of a Wazuh 4.x with no agent gave the Wazuh 5.0.0 Server API password to python3 as an argument:
+    """The groups step of a Wazuh 4.x with no agent gave the Wazuh 5.0.1 Server API password to python3 as an argument:
     any user of the machine can read a command line (ps, /proc/PID/cmdline). It goes in the environment now."""
 
     def test_the_groups_step_without_agents_puts_no_password_on_the_command_line(self):
@@ -2595,7 +2595,7 @@ class NoPasswordOnACommandLine(unittest.TestCase):
 
 class OnlyTheCarriedTypesAreSent(DashboardsNeverHoldBackTheAlerts):
     """The export asks the 4.x dashboard for five types with their references, so an object of another type (the
-    Advanced settings, config) can ride along, and the import posted every object of the file to Wazuh 5.0.0. Only
+    Advanced settings, config) can ride along, and the import posted every object of the file to Wazuh 5.0.1. Only
     dashboard, visualization, search, query and index-pattern are sent; the others are named by type and count, and a
     reference to one of them is dropped. Carried titles, IDs and types are printed as one visible line."""
     CONFIG = {"type": "config", "id": "7.10.2", "attributes": {"buildNum": 9999, "csp:strict": False}, "references": []}
@@ -2615,10 +2615,10 @@ class OnlyTheCarriedTypesAreSent(DashboardsNeverHoldBackTheAlerts):
         self.assertIn("saved objects of other types not imported ($nt): the migration does not carry them", open(os.path.join(SRC, "migrate.sh")).read())
 
     def test_carried_text_stays_on_one_line(self):
-        forged = dict(self.VIS, id="v-x\nimport-saved-objects: kept as on Wazuh 5.0.0: forged", attributes=dict(
+        forged = dict(self.VIS, id="v-x\nimport-saved-objects: kept as on Wazuh 5.0.1: forged", attributes=dict(
             self.VIS["attributes"], title="t\nimport-saved-objects: problem: forged"))
         r, out, sent = self._run([forged], have=[{"type": "visualization", "id": forged["id"], "title": "x"}])
-        self.assertNotIn("\nimport-saved-objects: kept as on Wazuh 5.0.0: forged", out)
+        self.assertNotIn("\nimport-saved-objects: kept as on Wazuh 5.0.1: forged", out)
         self.assertNotIn("\nimport-saved-objects: problem: forged", out)
         self.assertIn("v-x\\nimport-saved-objects", out)
 
@@ -2755,7 +2755,7 @@ class TheImportFindsTheExportFile(unittest.TestCase):
 
 
 class TheImportWithoutAFileTakesTheOneFound(_Lab):
-    """The whole run: the export's file copied into a user's home on Wazuh 5.0.0, `import` with no file."""
+    """The whole run: the export's file copied into a user's home on Wazuh 5.0.1, `import` with no file."""
 
     def test_it_imports_the_file_found(self):
         f, _ = self.export()
@@ -2778,7 +2778,7 @@ class TheOldAlertsChecksComeFirst(_Lab):
         f, _ = self.export()
         rc, out = self.import_(f, ok=False, **self.LIMIT)
         self.assertEqual(rc, 2, out)
-        self.assertIn("Not started: the old alerts do not fit: the Wazuh 5.0.0 indexer can hold 1000 shards "
+        self.assertIn("Not started: the old alerts do not fit: the Wazuh 5.0.1 indexer can hold 1000 shards "
                       "(cluster.max_shards_per_node, 1000 per data node, 1 data node). It holds 990, and the old alerts add 20.", out)
         self.assertIn("or load fewer months with a shorter --alerts-retention (the months it leaves out are not loaded, and not counted)", out)
         self.assertIn("To load the other parts meanwhile: sudo ", out)
@@ -2803,9 +2803,9 @@ class AnAlertsLoadTheIndexerRefusesSaysWhy(_Lab):
         f, _ = self.export()
         rc, out = self.import_(f, ok=False, FAKE_HISTORY_FAIL="shards")
         self.assertNotEqual(rc, 0)
-        self.assertIn("Stopped: the old alerts stopped: the Wazuh 5.0.0 indexer refused to add 2 shards, which would take it over "
+        self.assertIn("Stopped: the old alerts stopped: the Wazuh 5.0.1 indexer refused to add 2 shards, which would take it over "
                       "its limit of 1000 open shards (cluster.max_shards_per_node times its data nodes). It holds 999.", out)
-        self.assertIn("Raise cluster.max_shards_per_node on the Wazuh 5.0.0 indexer (PUT _cluster/settings), or load fewer "
+        self.assertIn("Raise cluster.max_shards_per_node on the Wazuh 5.0.1 indexer (PUT _cluster/settings), or load fewer "
                       "months with a shorter --alerts-retention", out)
         self.assertNotIn("it goes on from the part that failed", out)
         self.assertNotIn("(the details are in the log)", out)
@@ -2825,7 +2825,7 @@ class TheGuideSaysTheChecksComeFirst(unittest.TestCase):
 
 
 class FakeServerApi:
-    """The Wazuh 5.0.0 Server API as identity_stage.py uses it, on a local HTTP port: login, paged agent and group lists,
+    """The Wazuh 5.0.1 Server API as identity_stage.py uses it, on a local HTTP port: login, paged agent and group lists,
     group creation and agent.conf upload, agent insert (which writes the manager's client.keys, as the manager does) and
     group assignment in bulk. `stored_key` / `stored_name` make the manager keep another key or name than the one sent for
     an id; `refuse_group` makes it refuse assigning a group (failed_items). Every request is recorded."""
@@ -2947,7 +2947,7 @@ class FakeServerApi:
 class TheAgentsImportIsCheckedForReal(unittest.TestCase):
     """identity_stage.py run, unmocked from the command line to the gate: do_inserts, plan_memberships, do_memberships and
     compare run against a fake Server API and a temporary client.keys that the fake manager writes. The gate must say
-    PASS (exit 0) only when Wazuh 5.0.0 holds every agent with the file's ID, name, key and groups."""
+    PASS (exit 0) only when Wazuh 5.0.1 holds every agent with the file's ID, name, key and groups."""
 
     K1, K2, K3 = "a" * 64, "b" * 64, "c" * 64
 
