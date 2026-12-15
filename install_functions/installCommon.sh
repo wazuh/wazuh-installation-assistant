@@ -295,7 +295,7 @@ function installCommon_downloadArtifactURLs() {
         exit 1
     fi
 
-    if [ ! -f "${artifact_urls_file_name}" ]; then
+    if [ ! -f "${base_path}/${artifact_urls_file_name}" ]; then
         common_logger -e "Failed to download the artifact URLs file from ${artifact_url}. Run the installation assistant again. Details: ${logfile}"
         exit 1
     fi
