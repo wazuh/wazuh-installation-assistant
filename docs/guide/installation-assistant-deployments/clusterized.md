@@ -127,7 +127,7 @@ This stage is optional. The Wazuh indexer package installs the `/etc/wazuh-index
 - `<policy-id>.json`: an editable copy of each default retention policy. The Wazuh indexer uses it instead of the default policy when its switch in `setup.yml` is `true`.
 - `README.md`: a summary of the files.
 
-The default values suit a single node. With three or more Wazuh indexer nodes you can, for example, spread each index over more shards and keep more replicas. As installed, every key of `setup.yml` is commented out, and the Wazuh indexer uses the default values. The keys, their default values and more examples are in [Customization](https://github.com/wazuh/wazuh-indexer-plugins/blob/5.1.0/docs/ref/modules/setup/customization.md), in the Wazuh indexer documentation.
+The default values suit a single node. With three or more Wazuh indexer nodes you can, for example, spread each index over more shards and keep more replicas. As installed, every key of `setup.yml` is commented out, and the Wazuh indexer uses the default values. The keys, their default values and more examples are in [Customization](https://github.com/wazuh/wazuh-indexer-plugins/blob/main/docs/ref/modules/setup/customization.md), in the Wazuh indexer documentation.
 
 Follow these rules:
 
@@ -205,7 +205,7 @@ To change the files of a running cluster:
       systemctl restart wazuh-indexer
       ```
 
-The change only applies to the indices created afterwards. To apply it to the indices that already exist, see [Applying a change to the indices that exist](https://github.com/wazuh/wazuh-indexer-plugins/blob/5.1.0/docs/ref/modules/setup/customization.md#applying-a-change-to-the-indices-that-exist).
+The change only applies to the indices created afterwards. To apply it to the indices that already exist, see [Applying a change to the indices that exist](https://github.com/wazuh/wazuh-indexer-plugins/blob/main/docs/ref/modules/setup/customization.md#applying-a-change-to-the-indices-that-exist).
 
 ## Cluster initialization
 
