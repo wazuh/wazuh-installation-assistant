@@ -522,7 +522,7 @@ function checks_ArtifactURLs_format() {
         [[ -z "$key" || "$key" =~ ^#.*$ ]] && continue
 
         # Remove quotes and whitespace from value
-        value=$(echo "$value" | tr -d '"' | xargs)
+        value=$(echo "$value" | tr -d '"[:space:]')
 
         # Validate URL format (must start with https://)
         if [[ ! "$value" =~ ^https:// ]]; then

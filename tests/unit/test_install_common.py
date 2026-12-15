@@ -427,15 +427,13 @@ class TestInstallCommonDownloadArtifactURLs:
             curl_success: Whether the curl command should succeed.
             extra_mocks: Additional mock functions.
         """
-        # Mock common_curl to simulate download
-        # Note: The function has a bug where it checks for the file in CWD but writes to base_path,
-        # so we write to both locations to make the test work
+        # Mock common_curl to simulate download. It writes only where curl does, under
+        # base_path, and the tests run from the project root: a check that looks for the
+        # file in the working directory instead fails here, as it does on a real host.
         if curl_success:
             curl_mock = (
                 'local output_file=$(echo "$@" | grep -oP "(?<=-sSo )[^ ]+")\n'
-                'local filename=$(basename "$output_file")\n'
-                'echo "mock yaml content" > "$output_file"\n'
-                'echo "mock yaml content" > "$filename"'
+                'echo "mock yaml content" > "$output_file"'
             )
         else:
             curl_mock = "return 1"
