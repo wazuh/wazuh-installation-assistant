@@ -1,0 +1,183 @@
+# What the converter gives for tests/fixtures/f2-linux-web-agent.conf: the converted file and its reports (refpack.py reads it).
+=== agent.conf 377 247f76057a9aaa22585dbfe520c48f356a88f2b104ed4a31d8a2301da674b86b
+<agent_config>
+  
+  <localfile>
+    <log_format>syslog</log_format>
+    <location>/var/log/acmeshop/gateway.log</location>
+  </localfile>
+  <localfile>
+    <log_format>syslog</log_format>
+    <location>/var/log/mig-heartbeat.log</location>
+  </localfile>
+  <syscheck>
+    <directories check_all="yes" realtime="yes">/opt/mig-watched</directories>
+  </syscheck>
+</agent_config>
+
+=== decisions.required.json 3 ca3d163bab055381827226140568f3bef7eaac187cebd76878e0b63e9e442356
+{}
+
+=== report.json 5453 ecf2d7a0de62ff386c7793de79c6d67cdc2fc142989041a488308a94f2fd96b1
+{
+  "counts": {
+    "carried_as_is": 7,
+    "dropped_without_replacement": 2
+  },
+  "format_version": 1,
+  "input_sha256": {
+    "f2-linux-web-agent.conf": "afc2ea419fe731c5d2be9147c3dc4aed605ad8b5599fc1757c8bef2c2dda3174"
+  },
+  "options": [
+    {
+      "action": "Remove ignored block; no direct replacement. For labels, review group membership (wazuh.agent.groups) as an alternative event key.",
+      "automatic": true,
+      "classification": "dropped_without_replacement",
+      "emitted": false,
+      "guide": "manager-4x-to-5x.md#groups",
+      "id": "f2-linux-web-agent.conf:/agent_config[1]/labels[1]/label[1]/@key",
+      "input_option": true,
+      "option": "/agent_config[1]/labels[1]/label[1]/@key",
+      "resolved": true,
+      "rule": "agent.top-remove",
+      "source": "f2-linux-web-agent.conf",
+      "value": "[masked]"
+    },
+    {
+      "action": "Remove ignored block; no direct replacement. For labels, review group membership (wazuh.agent.groups) as an alternative event key.",
+      "automatic": true,
+      "classification": "dropped_without_replacement",
+      "emitted": false,
+      "guide": "manager-4x-to-5x.md#groups",
+      "id": "f2-linux-web-agent.conf:/agent_config[1]/labels[1]/label[1]",
+      "input_option": true,
+      "option": "/agent_config[1]/labels[1]/label[1]",
+      "resolved": true,
+      "rule": "agent.top-remove",
+      "source": "f2-linux-web-agent.conf",
+      "value": "[masked]"
+    },
+    {
+      "action": "Preserve exact bytes; this is an evidenced surviving setting, not a full schema check.",
+      "automatic": true,
+      "classification": "carried_as_is",
+      "emitted": true,
+      "guide": "manager-4x-to-5x.md#groups",
+      "id": "f2-linux-web-agent.conf:/agent_config[1]/localfile[1]/log_format[1]",
+      "input_option": true,
+      "option": "/agent_config[1]/localfile[1]/log_format[1]",
+      "resolved": true,
+      "rule": "agent.keep",
+      "source": "f2-linux-web-agent.conf",
+      "value": "[masked]"
+    },
+    {
+      "action": "Preserve exact bytes; this is an evidenced surviving setting, not a full schema check.",
+      "automatic": true,
+      "classification": "carried_as_is",
+      "emitted": true,
+      "guide": "manager-4x-to-5x.md#groups",
+      "id": "f2-linux-web-agent.conf:/agent_config[1]/localfile[1]/location[1]",
+      "input_option": true,
+      "option": "/agent_config[1]/localfile[1]/location[1]",
+      "resolved": true,
+      "rule": "agent.keep",
+      "source": "f2-linux-web-agent.conf",
+      "value": "[masked]"
+    },
+    {
+      "action": "Preserve exact bytes; this is an evidenced surviving setting, not a full schema check.",
+      "automatic": true,
+      "classification": "carried_as_is",
+      "emitted": true,
+      "guide": "manager-4x-to-5x.md#groups",
+      "id": "f2-linux-web-agent.conf:/agent_config[1]/localfile[2]/log_format[1]",
+      "input_option": true,
+      "option": "/agent_config[1]/localfile[2]/log_format[1]",
+      "resolved": true,
+      "rule": "agent.keep",
+      "source": "f2-linux-web-agent.conf",
+      "value": "[masked]"
+    },
+    {
+      "action": "Preserve exact bytes; this is an evidenced surviving setting, not a full schema check.",
+      "automatic": true,
+      "classification": "carried_as_is",
+      "emitted": true,
+      "guide": "manager-4x-to-5x.md#groups",
+      "id": "f2-linux-web-agent.conf:/agent_config[1]/localfile[2]/location[1]",
+      "input_option": true,
+      "option": "/agent_config[1]/localfile[2]/location[1]",
+      "resolved": true,
+      "rule": "agent.keep",
+      "source": "f2-linux-web-agent.conf",
+      "value": "[masked]"
+    },
+    {
+      "action": "Preserved byte for byte; validate selection/attribute on target agents.",
+      "automatic": true,
+      "classification": "carried_as_is",
+      "emitted": true,
+      "guide": "manager-4x-to-5x.md#groups",
+      "id": "f2-linux-web-agent.conf:/agent_config[1]/syscheck[1]/directories[1]/@check_all",
+      "input_option": true,
+      "option": "/agent_config[1]/syscheck[1]/directories[1]/@check_all",
+      "resolved": true,
+      "rule": "agent.attribute",
+      "source": "f2-linux-web-agent.conf",
+      "value": "[masked]"
+    },
+    {
+      "action": "Preserved byte for byte; validate selection/attribute on target agents.",
+      "automatic": true,
+      "classification": "carried_as_is",
+      "emitted": true,
+      "guide": "manager-4x-to-5x.md#groups",
+      "id": "f2-linux-web-agent.conf:/agent_config[1]/syscheck[1]/directories[1]/@realtime",
+      "input_option": true,
+      "option": "/agent_config[1]/syscheck[1]/directories[1]/@realtime",
+      "resolved": true,
+      "rule": "agent.attribute",
+      "source": "f2-linux-web-agent.conf",
+      "value": "[masked]"
+    },
+    {
+      "action": "Preserve exact bytes; this is an evidenced surviving setting, not a full schema check.",
+      "automatic": true,
+      "classification": "carried_as_is",
+      "emitted": true,
+      "guide": "manager-4x-to-5x.md#groups",
+      "id": "f2-linux-web-agent.conf:/agent_config[1]/syscheck[1]/directories[1]",
+      "input_option": true,
+      "option": "/agent_config[1]/syscheck[1]/directories[1]",
+      "resolved": true,
+      "rule": "agent.keep",
+      "source": "f2-linux-web-agent.conf",
+      "value": "[masked]"
+    }
+  ],
+  "status": "candidate_requires_lab_validation",
+  "warning": "Candidate files are incomplete while decisions remain. No runtime validation was run."
+}
+
+=== report.md 2297 b4d5a70728283d5d54a535d666088a4f1d822452edb0dc84ff7408393ae6d353
+# Migration report
+
+Status: candidate_requires_lab_validation.
+
+Candidate files are incomplete while decisions remain. No runtime validation was run.
+
+All input values are masked, including unknown values. Generated configs retain required secrets; protect them.
+
+| Option id | Classification | Guide section | Action left to user |
+|---|---|---|---|
+| f2-linux-web-agent.conf:/agent_config[1]/labels[1]/label[1]/@key | dropped_without_replacement | manager-4x-to-5x.md#groups | Remove ignored block; no direct replacement. For labels, review group membership (wazuh.agent.groups) as an alternative event key. |
+| f2-linux-web-agent.conf:/agent_config[1]/labels[1]/label[1] | dropped_without_replacement | manager-4x-to-5x.md#groups | Remove ignored block; no direct replacement. For labels, review group membership (wazuh.agent.groups) as an alternative event key. |
+| f2-linux-web-agent.conf:/agent_config[1]/localfile[1]/log_format[1] | carried_as_is | manager-4x-to-5x.md#groups | Preserve exact bytes; this is an evidenced surviving setting, not a full schema check. |
+| f2-linux-web-agent.conf:/agent_config[1]/localfile[1]/location[1] | carried_as_is | manager-4x-to-5x.md#groups | Preserve exact bytes; this is an evidenced surviving setting, not a full schema check. |
+| f2-linux-web-agent.conf:/agent_config[1]/localfile[2]/log_format[1] | carried_as_is | manager-4x-to-5x.md#groups | Preserve exact bytes; this is an evidenced surviving setting, not a full schema check. |
+| f2-linux-web-agent.conf:/agent_config[1]/localfile[2]/location[1] | carried_as_is | manager-4x-to-5x.md#groups | Preserve exact bytes; this is an evidenced surviving setting, not a full schema check. |
+| f2-linux-web-agent.conf:/agent_config[1]/syscheck[1]/directories[1]/@check_all | carried_as_is | manager-4x-to-5x.md#groups | Preserved byte for byte; validate selection/attribute on target agents. |
+| f2-linux-web-agent.conf:/agent_config[1]/syscheck[1]/directories[1]/@realtime | carried_as_is | manager-4x-to-5x.md#groups | Preserved byte for byte; validate selection/attribute on target agents. |
+| f2-linux-web-agent.conf:/agent_config[1]/syscheck[1]/directories[1] | carried_as_is | manager-4x-to-5x.md#groups | Preserve exact bytes; this is an evidenced surviving setting, not a full schema check. |
+

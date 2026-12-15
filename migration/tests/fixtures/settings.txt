@@ -1,0 +1,1615 @@
+# The settings fixtures of the unit tests: e1x-aio/ (a 4.x all-in-one's manager files and a decisions file) and groups/
+# (three agent groups). helpers.fixture_dir unpacks it, each file with its own mode (converter/refpack.py).
+=== e1x-aio/api.yaml 626 fec5935df709d100527b5d8c2c5cf5ff46a92e4e8b04b09b355fbe4274c961ad 0660
+# 4.x api.yaml of the exercise site: the stock template plus these settings
+https:
+  enabled: yes
+  key: "server.key"
+  cert: "server.crt"
+  use_ca: False
+  ca: "ca.crt"
+  ssl_protocol: "auto"
+  ssl_ciphers: ""
+logs:
+  level: "info"
+  format: "plain"
+access:
+  max_login_attempts: 50
+  block_time: 300
+  max_request_per_minute: 600
+drop_privileges: yes
+experimental_features: no
+upload_configuration:
+  remote_commands:
+    localfile:
+      allow: yes
+  agents:
+    allow_higher_versions:
+      allow: no
+  indexer:
+    allow: no
+  integrations:
+    virustotal:
+      public_key:
+        allow: yes
+        minimum_quota: 240
+
+=== e1x-aio/decisions.json 775 e72eed5b900762ee14fb17a650f2e45f40ed72c810d895845c1e8143b9141a66 0664
+{
+ "local_internal_options.conf:/line[21]/monitord.day_wait": {"action": "replace", "value": "10", "reason": "0 is out of the 5.0 range 1..600; 10 is the 5.0 default and the 4.x stock value"},
+ "ossec.conf:/ossec_config[3]/syslog_output[1]/server[1]": {"action": "omit", "reason": "syslog output is rebuilt with remote-syslog-output.md"},
+ "ossec.conf:/ossec_config[3]/syslog_output[1]/port[1]": {"action": "omit", "reason": "syslog output is rebuilt with remote-syslog-output.md"},
+ "ossec.conf:/ossec_config[3]/syslog_output[1]/level[1]": {"action": "omit", "reason": "syslog output is rebuilt with remote-syslog-output.md"},
+ "ossec.conf:/ossec_config[3]/syslog_output[1]/format[1]": {"action": "omit", "reason": "syslog output is rebuilt with remote-syslog-output.md"}
+}
+
+=== e1x-aio/internal_options.conf 16226 1e81bbf320c802b1886c6d2963b6730ff3ef6ecd843a1f3e5acb9c2edda4a854 0640
+# internal_options.conf, Daniel B. Cid (dcid @ ossec.net).
+#
+# DO NOT TOUCH THIS FILE. The default configuration
+# is at ossec.conf. More information at:
+# https://documentation.wazuh.com
+#
+# This file should be handled with care. It contain
+# run time modifications that can affect the use
+# of ossec. Only change it if you know what you
+# are doing. Again, look first at ossec.conf
+# for most of the things you want to change.
+
+
+# Analysisd default rule timeframe.
+analysisd.default_timeframe=360
+# Analysisd stats maximum diff.
+analysisd.stats_maxdiff=999000
+# Analysisd stats minimum diff.
+analysisd.stats_mindiff=1250
+# Analysisd stats percentage (how much to differ from average)
+analysisd.stats_percent_diff=150
+# Analysisd FTS list size.
+analysisd.fts_list_size=32
+# Analysisd FTS minimum string size.
+analysisd.fts_min_size_for_str=14
+# Analysisd Enable the firewall log (at logs/firewall/firewall.log)
+# 1 to enable, 0 to disable.
+analysisd.log_fw=1
+# Maximum number of fields in a decoder (order tag) [32..1024]
+analysisd.decoder_order_size=256
+# Rule tree memory that logs a warning while loading the ruleset. 0 disables it.
+# Size (bytes, or a number followed by K, M or G) or percentage of memory (physical or cgroup limit) [1%..100%]
+analysisd.rule_tree_memory_warning=25%
+# Rule tree memory that aborts loading the ruleset, in the same format. Must exceed the warning. 0 disables it.
+analysisd.rule_tree_memory_limit=0
+# Output GeoIP data at JSON alerts
+analysisd.geoip_jsonout=0
+# Maximum label cache age (margin seconds with no reloading) [0..60]
+analysisd.label_cache_maxage=10
+# Show hidden labels on alerts
+analysisd.show_hidden_labels=0
+# Maximum number of file descriptor that Analysisd can open [1024..1048576]
+analysisd.rlimit_nofile=458752
+# Minimum output rotate interval. This limits rotation by time and size. [10..86400]
+analysisd.min_rotate_interval=600
+# Number of event decoder threads
+analysisd.event_threads=0
+# Number of syscheck decoder threads
+analysisd.syscheck_threads=0
+# Number of syscollector decoder threads
+analysisd.syscollector_threads=0
+# Number of rootcheck decoder threads
+analysisd.rootcheck_threads=0
+# Number of security configuration assessment decoder threads
+analysisd.sca_threads=0
+# Number of hostinfo decoder threads
+analysisd.hostinfo_threads=0
+# Number of Windows event decoder threads
+analysisd.winevt_threads=0
+# Number of rule matching threads
+analysisd.rule_matching_threads=0
+# Number of database synchronization dispatcher threads [0..32]
+analysisd.dbsync_threads=0
+# Decoder event queue size
+analysisd.decode_event_queue_size=16384
+# Decode syscheck queue size
+analysisd.decode_syscheck_queue_size=16384
+# Decode syscollector queue size
+analysisd.decode_syscollector_queue_size=16384
+# Decode rootcheck queue size
+analysisd.decode_rootcheck_queue_size=16384
+# Decode security configuration assessment queue size
+analysisd.decode_sca_queue_size=16384
+# Decode hostinfo queue size
+analysisd.decode_hostinfo_queue_size=16384
+# Decode winevt queue size
+analysisd.decode_winevt_queue_size=16384
+# Decode Output queue
+analysisd.decode_output_queue_size=16384
+# Archives log queue size
+analysisd.archives_queue_size=16384
+# Statistical log queue size
+analysisd.statistical_queue_size=16384
+# Alerts log queue size
+analysisd.alerts_queue_size=16384
+# Firewall log queue size
+analysisd.firewall_queue_size=16384
+# FTS log queue size
+analysisd.fts_queue_size=16384
+# Database synchronization message queue size [0..2000000]
+analysisd.dbsync_queue_size=16384
+# Upgrade message queue size
+analysisd.upgrade_queue_size=16384
+# Interval for analysisd status file updating (seconds) [0..86400]
+# 0 means disabled
+analysisd.state_interval=5
+
+
+# Logcollector file loop timeout (check every 2 seconds for file changes)
+logcollector.loop_timeout=2
+
+# Logcollector number of attempts to open a log file [2..998] (0=infinite)
+logcollector.open_attempts=0
+
+# Logcollector - If it should accept remote commands, sockets and socket targets from the manager
+logcollector.remote_commands=0
+
+# Logcollector - File checking interval (seconds) [0..1024]
+logcollector.vcheck_files=64
+
+# Logcollector - Maximum number of lines to read from the same file [100..1000000]
+# 0. Disable line burst limitation
+logcollector.max_lines=10000
+
+# Logcollector - Maximum number of files to be monitored [1..100000]
+logcollector.max_files=1000
+
+# Time to reattempt a socket connection after a failure [1..3600]
+logcollector.sock_fail_time=300
+
+# Logcollector - Number of input threads for reading files
+logcollector.input_threads=4
+
+# Logcollector - Output queue size [128..220000]
+logcollector.queue_size=1024
+
+# Sample log length limit for errors about large message [1..4096]
+logcollector.sample_log_length=64
+
+# Maximum number of file descriptor that Logcollector can open [1024..1048576]
+# This value must be higher than logcollector.max_files
+logcollector.rlimit_nofile=1100
+
+# Force file handler reloading: close and reopen monitored files
+# 0: Disabled
+# 1: Enabled
+logcollector.force_reload=0
+
+# File reloading interval, in seconds, if force_reload=1 [1..86400]
+# This interval must be greater or equal than vcheck_files.
+logcollector.reload_interval=64
+
+# File reloading delay (between close and open), in milliseconds [0..30000]
+logcollector.reload_delay=1000
+
+# Excluded files refresh interval, in seconds [1..172800]
+logcollector.exclude_files_interval=86400
+
+# State generation updating interval, in seconds [0..3600]
+# 0 means state file creation and updating is disabled
+logcollector.state_interval=60
+
+# Logbuilder IP update interval [0..3600]
+logcollector.ip_update_interval=60
+
+# Remoted counter io flush.
+remoted.recv_counter_flush=128
+
+# Remoted compression averages printout.
+remoted.comp_average_printout=19999
+
+# Verify msg id (set to 0 to disable it)
+remoted.verify_msg_id=0
+
+# Don't exit when client.keys empty
+remoted.pass_empty_keyfile=1
+
+# Number of shared file sender threads
+remoted.sender_pool=8
+
+# Limit of parallel request dispatchers [1..4096]
+remoted.request_pool=1024
+
+# Timeout to reject a new request (seconds) [1..600]
+remoted.request_timeout=10
+
+# Timeout for request responses (seconds) [1..3600]
+remoted.response_timeout=60
+
+# Retransmission timeout seconds [0..60]
+remoted.request_rto_sec=1
+
+# Retransmission timeout milliseconds [0..999]
+remoted.request_rto_msec=0
+
+# Max. number of sending attempts [1..16]
+remoted.max_attempts=4
+
+# Shared files reloading interval (sec) [1..18000]
+remoted.shared_reload=10
+
+# Maximum number of file descriptor that Remoted can open [1024..1048576]
+remoted.rlimit_nofile=458752
+
+# Maximum time waiting for a client response in TCP (seconds) [1..60]
+remoted.recv_timeout=1
+
+# Merge shared configuration to be broadcasted to agents
+# 0. Disable
+# 1. Enable (default)
+remoted.merge_shared=1
+
+# Store the temporary shared configuration file on disk
+# 0. No, store in memory (default)
+# 1. Yes, store on disk
+remoted.disk_storage=0
+
+# Keys file reloading latency (seconds) [1..3600]
+remoted.keyupdate_interval=10
+
+# Number of parallel worker threads [1..16]
+remoted.worker_pool=4
+
+# Interval for remoted status file updating (seconds) [0..86400]
+# 0 means disabled
+remoted.state_interval=5
+
+# Guess the group to which the agent belongs
+# 0. No, do not guess (default)
+# 1. Yes, do guess
+remoted.guess_agent_group=0
+
+# Receiving chunk size for TCP. We suggest using powers of two. [1024..16384]
+remoted.receive_chunk=4096
+
+# Sending chunk size for TCP. We suggest using powers of two. [512..16384]
+remoted.send_chunk=4096
+
+# Send buffer size for queue messages to send. We suggest using powers of two. [65536..1048576]
+remoted.send_buffer_size=131072
+
+# Sleep time to retry delivery to a client in TCP (seconds) [1..60]
+remoted.send_timeout_to_retry=1
+
+# Deallocate network buffers after usage.
+# 0. Do not deallocate memory.
+# 1. Shrink memory to the reception chunk.
+# 2. Full memory deallocation.
+remoted.buffer_relax=1
+
+# Keepalive options
+# Time (in seconds) the connection needs to remain idle before TCP starts sending keepalive probes [1..7200]
+remoted.tcp_keepidle=30
+# The time (in seconds) between individual keepalive probes [1..100]
+remoted.tcp_keepintvl=10
+# Maximum number of keepalive probes TCP should send before dropping the connection [1..50]
+remoted.tcp_keepcnt=3
+
+# Save control messages queue size, in messages [1024..1048576]
+remoted.control_msg_queue_size=16384
+
+# Router forwarding - Enable or disable forwarding messages
+# 0. Enabled
+# 1. Disabled
+remoted.router_forwarding_disabled=0
+
+# Timeout to execute remote requests [1..3600]
+execd.request_timeout=60
+
+# Max timeout to lock the restart [0..3600]
+execd.max_restart_lock=600
+
+# Maild strict checking (0=disabled, 1=enabled)
+maild.strict_checking=1
+
+# Maild grouping (0=disabled, 1=enabled)
+# Groups alerts within the same e-mail.
+maild.grouping=1
+
+# Maild full subject (0=disabled, 1=enabled)
+maild.full_subject=0
+
+# Maild display GeoIP data (0=disabled, 1=enabled)
+maild.geoip=1
+
+
+# Monitord day_wait. Amount of seconds to wait before rotating/compressing/signing [0..600]
+# the files.
+monitord.day_wait=10
+
+# Monitord compress. (0=do not compress, 1=compress)
+monitord.compress=1
+
+# Monitord sign. (0=do not sign, 1=sign)
+monitord.sign=1
+
+# Monitord monitor_agents. (0=do not monitor, 1=monitor)
+monitord.monitor_agents=1
+
+# Rotate plain and JSON logs daily. (0=no, 1=yes)
+monitord.rotate_log=1
+
+# Days to keep old ossec.log files [0..500]
+monitord.keep_log_days=31
+
+# Size of internal log files to rotate them (Megabytes) [0..4096]
+monitord.size_rotate=512
+
+# Maximum number of rotations per day for internal logs [1..256]
+monitord.daily_rotations=12
+
+# Number of minutes for deleting a disconnected agent [0..9600]. (0=disabled)
+monitord.delete_old_agents=0
+
+# Syscheck perform a delay when dispatching real-time notifications so it avoids
+# triggering on some temporary files like vim edits. (ms) [0..1000]
+syscheck.rt_delay=5
+
+# Maximum number of directories monitored for realtime on windows [1..1024]
+syscheck.max_fd_win_rt=256
+
+# Maximum number of directories monitored for who-data on Linux [1..4096]
+syscheck.max_audit_entries=256
+
+# Maximum level of recursivity allowed [1..320]
+syscheck.default_max_depth=256
+
+# Check interval of the symbolic links configured in the directories section [1..2592000]
+syscheck.symlink_scan_interval=600
+
+# Maximum file size for calcuting integrity hashes in MBytes [0..4095]
+# A value of 0 MB means to disable this filter
+syscheck.file_max_size=1024
+
+# Rootcheck checking/usage speed. The default is to sleep 50 milliseconds
+# per each PID or suspictious port.
+rootcheck.sleep=50
+
+# Time since the agent buffer is full to consider events flooding
+agent.tolerance=15
+# Level of occupied capacity in Agent buffer to trigger a warning message
+agent.warn_level=90
+# Level of occupied capacity in Agent buffer to come back to normal state
+agent.normal_level=70
+# Minimum events per second, configurable at XML settings [1..1000]
+agent.min_eps=50
+# Interval for agent status file updating (seconds) [0..86400]
+# 0 means disabled
+agent.state_interval=5
+
+# Maximum time waiting for a server response in TCP (seconds) [1..600]
+agent.recv_timeout=60
+
+# Keepalive options for the agent -> manager TCP connection.
+# Detects a manager that stopped acknowledging data (e.g. the peer went away
+# without sending FIN/RST) so the agent doesn't stay attached to a dead socket.
+# Time (in seconds) the connection needs to remain idle before TCP starts sending keepalive probes [1..7200]
+agent.tcp_keepidle=60
+# Time (in seconds) between individual keepalive probes [1..100]
+agent.tcp_keepintvl=15
+# Maximum number of unanswered keepalive probes before the kernel drops the connection [1..50]
+agent.tcp_keepcnt=4
+
+# Maximum time (in seconds) that send() may block on the agent -> manager TCP
+# socket before giving up [1..600]. Bounds how long the agent can be stuck
+# behind a full send buffer (e.g. a stalled network path or a manager that
+# stopped reading): once this expires, the agent closes the socket and
+# reconnects instead of blocking indefinitely on that same connection.
+agent.send_timeout=30
+
+# Apply remote configuration
+# 0. Disabled
+# 1. Enabled
+agent.remote_conf=1
+
+# Database - maximum number of reconnect attempts
+dbd.reconnect_attempts=10
+
+# Wazuh modules - nice value for tasks. Lower value means higher priority
+wazuh_modules.task_nice=10
+
+# Wazuh modules - maximum number of events per second sent by each module [1..1000]
+wazuh_modules.max_eps=100
+
+# Wazuh modules - time for a process to quit before killing it [0..3600]
+# 0: Kill immediately
+wazuh_modules.kill_timeout=10
+
+# Maximum number of file descriptor that Wazuh modules can open [1024..1048576]
+wazuh_modules.rlimit_nofile=8192
+
+# Wazuh database module settings
+
+# Synchronize agent database with client.keys
+wazuh_database.sync_agents=1
+
+# Sync data in real time (supported on Linux only)
+# 0. Disabled
+# 1. Enabled (default)
+wazuh_database.real_time=1
+
+# Time interval between cycles (used only if real time disabled)
+# Default: 60 seconds (1 minute). Max: 86400 seconds (1 day)
+wazuh_database.interval=60
+
+# Maximum queued events (for inotify)
+# 0. Use system default
+wazuh_database.max_queued_events=0
+
+# Enable download module
+# 0. Disabled
+# 1. Enabled (default)
+wazuh_download.enabled=1
+
+# Number of worker threads (1..32)
+wazuh_db.worker_pool_size=8
+
+# Minimum time margin before committing (1..3600)
+wazuh_db.commit_time_min=10
+
+# Maximum time margin before committing (1..3600)
+wazuh_db.commit_time_max=60
+
+# Number of allowed open databases before closing (1..4096)
+wazuh_db.open_db_limit=64
+
+# Maximum number of file descriptor that WazuhDB can open [1024..1048576]
+wazuh_db.rlimit_nofile=458752
+
+# Indicates the max fragmentation allowed.
+# [0..100]
+wazuh_db.max_fragmentation=90
+
+# Indicates the allowed fragmentation threshold.
+# [0..100]
+wazuh_db.fragmentation_threshold=75
+
+# Indicates the allowed fragmentation difference between the last time the vacuum was performed and the current measurement.
+# [0..100]
+wazuh_db.fragmentation_delta=5
+
+# Indicates the minimum percentage of free pages present in a database that can trigger a vacuum. [0..99]
+wazuh_db.free_pages_percentage=0
+
+# Interval for database fragmentation check, in seconds [1..30758400]
+wazuh_db.check_fragmentation_interval=7200
+
+# Wazuh Command Module - If it should accept remote commands from the manager
+wazuh_command.remote_commands=0
+
+# Wazuh default stack size for child threads in KiB (2048..65536)
+wazuh.thread_stack_size=8192
+
+# Security Configuration Assessment DB request interval in minutes [0..60]
+# This option sets the maximum waiting time to resend a scan when the DB integrity check fails
+sca.request_db_interval=5
+
+# Enable it to accept execute commands from SCA policies pushed from the manager in the shared configuration
+# Local policies ignore this option
+sca.remote_commands=0
+
+# Default timeout for executed commands during a SCA scan in seconds [1..300]
+sca.commands_timeout=30
+
+# Vulnerability detector LRUs size
+vulnerability-detection.translation_lru_size=2048
+vulnerability-detection.osdata_lru_size=1000
+vulnerability-detection.remediation_lru_size=2048
+
+# Vulnerability detector - Enable or disable the scan manager
+# 0. Enabled
+# 1. Disabled
+vulnerability-detection.disable_scan_manager=1
+
+# Vulnerability detector - report queue size [0..2147483647]
+# Unlimited = 0, Limited > 0
+vulnerability-detection.report_queue_size=262144
+
+# Debug options.
+# Debug 0 -> no debug
+# Debug 1 -> first level of debug
+# Debug 2 -> full debugging
+
+# Windows debug (used by the Windows agent)
+windows.debug=0
+
+# Syscheck (local, server and Unix agent)
+syscheck.debug=0
+
+# Remoted (server debug)
+remoted.debug=0
+
+# Analysisd (server or local)
+analysisd.debug=0
+
+# Auth daemon debug (server)
+authd.debug=0
+
+# Exec daemon debug (server, local or Unix agent)
+execd.debug=0
+
+# Monitor daemon debug (server, local or Unix agent)
+monitord.debug=0
+
+# Log collector (server, local or Unix agent)
+logcollector.debug=0
+
+# Integrator daemon debug (server, local or Unix agent)
+integrator.debug=0
+
+# Unix agentd
+agent.debug=0
+
+# Wazuh DB debug level
+wazuh_db.debug=0
+
+wazuh_modules.debug=0
+
+# Wazuh Cluster debug level
+wazuh_clusterd.debug=0
+
+# EOF
+
+=== e1x-aio/local_internal_options.conf 863 8cdf3e936e202abeb1a096c14e2b5f1887a8c4232898fceb704e51f9adbd2361 0664
+# local_internal_options.conf
+#
+# This file should be handled with care. It contains
+# run time modifications that can affect the use
+# of OSSEC. Only change it if you know what you
+# are doing. Look first at ossec.conf
+# for most of the things you want to change.
+#
+# This file will not be overwritten during upgrades.
+
+# ACME: custom decoders with many fields
+analysisd.decoder_order_size=512
+
+# C4 exercise: this site's 4.x log rotation and retention (monitord, renamed in 5.0)
+monitord.rotate_log=1
+monitord.compress=1
+monitord.keep_log_days=2
+monitord.size_rotate=1
+monitord.daily_rotations=24
+# valid on 4.x [0..600], out of range on 5.0 [1..600]
+monitord.day_wait=0
+# C4 exercise: transport tuning 5.0 still reads
+remoted.recv_counter_flush=256
+wazuh_db.worker_pool_size=6
+# C4 exercise: an agent-side key set on the manager
+logcollector.remote_commands=1
+
+=== e1x-aio/ossec.conf 10342 f3de0f656bd4d26a645198122e7e10b64e0d5606f8bc747dc70743e1e282c259 0660
+<!--
+  Wazuh - Manager - Default configuration for ubuntu 24.04
+  More info at: https://documentation.wazuh.com
+  Mailing list: https://groups.google.com/forum/#!forum/wazuh
+-->
+
+<ossec_config>
+  <global>
+    <jsonout_output>yes</jsonout_output>
+    <alerts_log>yes</alerts_log>
+    <logall>no</logall>
+    <logall_json>no</logall_json>
+    <email_notification>yes</email_notification>
+    <smtp_server>127.0.0.1</smtp_server>
+    <email_from>wazuh@acme.example</email_from>
+    <email_to>soc@acme.example</email_to>
+    <email_maxperhour>12</email_maxperhour>
+    <email_log_source>alerts.log</email_log_source>
+    <agents_disconnection_time>20m</agents_disconnection_time>
+    <agents_disconnection_alert_time>0</agents_disconnection_alert_time>
+    <update_check>yes</update_check>
+  </global>
+
+  <alerts>
+    <log_alert_level>3</log_alert_level>
+    <email_alert_level>12</email_alert_level>
+  </alerts>
+
+  <!-- Choose between "plain", "json", or "plain,json" for the format of internal logs -->
+  <logging>
+    <log_format>plain</log_format>
+  </logging>
+
+  <remote>
+    <connection>secure</connection>
+    <port>1514</port>
+    <protocol>tcp</protocol>
+    <queue_size>262144</queue_size>
+  </remote>
+
+  <!-- Policy monitoring -->
+  <rootcheck>
+    <disabled>no</disabled>
+    <check_files>yes</check_files>
+    <check_trojans>yes</check_trojans>
+    <check_dev>yes</check_dev>
+    <check_sys>yes</check_sys>
+    <check_pids>yes</check_pids>
+    <check_ports>yes</check_ports>
+    <check_if>yes</check_if>
+
+    <!-- Frequency that rootcheck is executed - every 12 hours -->
+    <frequency>43200</frequency>
+
+    <rootkit_files>etc/rootcheck/rootkit_files.txt</rootkit_files>
+    <rootkit_trojans>etc/rootcheck/rootkit_trojans.txt</rootkit_trojans>
+
+    <skip_nfs>yes</skip_nfs>
+
+    <ignore>/var/lib/containerd</ignore>
+    <ignore>/var/lib/docker/overlay2</ignore>
+  </rootcheck>
+
+  <wodle name="cis-cat">
+    <disabled>yes</disabled>
+    <timeout>1800</timeout>
+    <interval>1d</interval>
+    <scan-on-start>yes</scan-on-start>
+
+    <java_path>wodles/java</java_path>
+    <ciscat_path>wodles/ciscat</ciscat_path>
+  </wodle>
+
+  <!-- Osquery integration -->
+  <wodle name="osquery">
+    <disabled>yes</disabled>
+    <run_daemon>yes</run_daemon>
+    <log_path>/var/log/osquery/osqueryd.results.log</log_path>
+    <config_path>/etc/osquery/osquery.conf</config_path>
+    <add_labels>yes</add_labels>
+  </wodle>
+
+  <!-- System inventory -->
+  <wodle name="syscollector">
+    <disabled>no</disabled>
+    <interval>1h</interval>
+    <scan_on_start>yes</scan_on_start>
+    <hardware>yes</hardware>
+    <os>yes</os>
+    <network>yes</network>
+    <packages>yes</packages>
+    <ports all="yes">yes</ports>
+    <processes>yes</processes>
+    <users>yes</users>
+    <groups>yes</groups>
+    <services>yes</services>
+    <browser_extensions>yes</browser_extensions>
+
+    <!-- Database synchronization settings -->
+    <synchronization>
+      <max_eps>10</max_eps>
+    </synchronization>
+  </wodle>
+
+  <sca>
+    <enabled>yes</enabled>
+    <scan_on_start>yes</scan_on_start>
+    <interval>12h</interval>
+    <skip_nfs>yes</skip_nfs>
+  </sca>
+
+  <vulnerability-detection>
+    <enabled>yes</enabled>
+    <index-status>yes</index-status>
+    <feed-update-interval>2h</feed-update-interval>
+  </vulnerability-detection>
+
+  <indexer>
+    <enabled>yes</enabled>
+    <hosts>
+      <host>https://127.0.0.1:9200</host>
+    </hosts>
+    <ssl>
+      <certificate_authorities>
+        <ca>/etc/filebeat/certs/root-ca.pem</ca>
+      </certificate_authorities>
+      <certificate>/etc/filebeat/certs/wazuh-server.pem</certificate>
+      <key>/etc/filebeat/certs/wazuh-server-key.pem</key>
+    </ssl>
+  </indexer>
+
+  <!-- File integrity monitoring -->
+  <syscheck>
+    <disabled>no</disabled>
+
+    <!-- Frequency that syscheck is executed default every 12 hours -->
+    <frequency>43200</frequency>
+
+    <scan_on_start>yes</scan_on_start>
+
+    <!-- Generate alert when new file detected -->
+    <alert_new_files>yes</alert_new_files>
+
+    <!-- Don't ignore files that change more than 'frequency' times -->
+    <auto_ignore frequency="10" timeframe="3600">no</auto_ignore>
+
+    <!-- Directories to check  (perform all possible verifications) -->
+    <directories>/etc,/usr/bin,/usr/sbin</directories>
+    <directories>/bin,/sbin,/boot</directories>
+
+    <!-- Files/directories to ignore -->
+    <ignore>/etc/mtab</ignore>
+    <ignore>/etc/hosts.deny</ignore>
+    <ignore>/etc/mail/statistics</ignore>
+    <ignore>/etc/random-seed</ignore>
+    <ignore>/etc/random.seed</ignore>
+    <ignore>/etc/adjtime</ignore>
+    <ignore>/etc/httpd/logs</ignore>
+    <ignore>/etc/utmpx</ignore>
+    <ignore>/etc/wtmpx</ignore>
+    <ignore>/etc/cups/certs</ignore>
+    <ignore>/etc/dumpdates</ignore>
+    <ignore>/etc/svc/volatile</ignore>
+
+    <!-- File types to ignore -->
+    <ignore type="sregex">.log$|.swp$</ignore>
+
+    <!-- Check the file, but never compute the diff -->
+    <nodiff type="sregex">^/etc/ssl/private/|^/etc/pki/tls/private/</nodiff>
+    <nodiff>/etc/shadow</nodiff>
+    <nodiff>/etc/shadow-</nodiff>
+    <nodiff>/etc/gshadow</nodiff>
+    <nodiff>/etc/gshadow-</nodiff>
+
+    <skip_nfs>yes</skip_nfs>
+    <skip_dev>yes</skip_dev>
+    <skip_proc>yes</skip_proc>
+    <skip_sys>yes</skip_sys>
+
+    <!-- Nice value for Syscheck process -->
+    <process_priority>10</process_priority>
+
+    <!-- Maximum output throughput -->
+    <max_eps>50</max_eps>
+
+    <!-- Database synchronization settings -->
+    <synchronization>
+      <enabled>yes</enabled>
+      <interval>5m</interval>
+      <max_eps>10</max_eps>
+    </synchronization>
+  </syscheck>
+
+  <!-- Active response -->
+  <global>
+    <white_list>127.0.0.1</white_list>
+    <white_list>^localhost.localdomain$</white_list>
+    <white_list>127.0.0.53</white_list>
+  </global>
+
+  <command>
+    <name>disable-account</name>
+    <executable>disable-account</executable>
+    <timeout_allowed>yes</timeout_allowed>
+  </command>
+
+  <command>
+    <name>restart-wazuh</name>
+    <executable>restart-wazuh</executable>
+  </command>
+
+  <command>
+    <name>firewall-drop</name>
+    <executable>firewall-drop</executable>
+    <timeout_allowed>yes</timeout_allowed>
+  </command>
+
+  <command>
+    <name>host-deny</name>
+    <executable>host-deny</executable>
+    <timeout_allowed>yes</timeout_allowed>
+  </command>
+
+  <command>
+    <name>route-null</name>
+    <executable>route-null</executable>
+    <timeout_allowed>yes</timeout_allowed>
+  </command>
+
+  <command>
+    <name>win_route-null</name>
+    <executable>route-null.exe</executable>
+    <timeout_allowed>yes</timeout_allowed>
+  </command>
+
+  <command>
+    <name>netsh</name>
+    <executable>netsh.exe</executable>
+    <timeout_allowed>yes</timeout_allowed>
+  </command>
+
+  <!--
+  <active-response>
+    active-response options here
+  </active-response>
+  -->
+
+  <!-- Log analysis -->
+  <localfile>
+    <log_format>command</log_format>
+    <command>df -P</command>
+    <frequency>360</frequency>
+  </localfile>
+
+  <localfile>
+    <log_format>full_command</log_format>
+    <command>netstat -tulpn | sed 's/\([[:alnum:]]\+\)\ \+[[:digit:]]\+\ \+[[:digit:]]\+\ \+\(.*\):\([[:digit:]]*\)\ \+\([0-9\.\:\*]\+\).\+\ \([[:digit:]]*\/[[:alnum:]\-]*\).*/\1 \2 == \3 == \4 \5/' | sort -k 4 -g | sed 's/ == \(.*\) ==/:\1/' | sed 1,2d</command>
+    <alias>netstat listening ports</alias>
+    <frequency>360</frequency>
+  </localfile>
+
+  <localfile>
+    <log_format>full_command</log_format>
+    <command>last -n 20</command>
+    <frequency>360</frequency>
+  </localfile>
+
+  <ruleset>
+    <!-- Default ruleset -->
+    <decoder_dir>ruleset/decoders</decoder_dir>
+    <rule_dir>ruleset/rules</rule_dir>
+    <rule_exclude>0215-policy_rules.xml</rule_exclude>
+    <list>etc/lists/audit-keys</list>
+    <list>etc/lists/amazon/aws-eventnames</list>
+    <list>etc/lists/security-eventchannel</list>
+    <list>etc/lists/bad-hosts</list>
+    <list>etc/lists/malicious-ioc/malware-hashes</list>
+    <list>etc/lists/malicious-ioc/malicious-ip</list>
+    <list>etc/lists/malicious-ioc/malicious-domains</list>
+
+    <!-- User-defined ruleset -->
+    <decoder_dir>etc/decoders</decoder_dir>
+    <rule_dir>etc/rules</rule_dir>
+  </ruleset>
+
+  <rule_test>
+    <enabled>yes</enabled>
+    <threads>1</threads>
+    <max_sessions>64</max_sessions>
+    <session_timeout>15m</session_timeout>
+  </rule_test>
+
+  <!-- Configuration for wazuh-authd -->
+  <auth>
+    <disabled>no</disabled>
+    <port>1515</port>
+    <use_source_ip>no</use_source_ip>
+    <purge>yes</purge>
+    <use_password>yes</use_password>
+    <ciphers>HIGH:!ADH:!EXP:!MD5:!RC4:!3DES:!CAMELLIA:@STRENGTH</ciphers>
+    <!-- <ssl_agent_ca></ssl_agent_ca> -->
+    <ssl_verify_host>no</ssl_verify_host>
+    <ssl_manager_cert>etc/sslmanager.cert</ssl_manager_cert>
+    <ssl_manager_key>etc/sslmanager.key</ssl_manager_key>
+    <ssl_auto_negotiate>no</ssl_auto_negotiate>
+  </auth>
+
+  <cluster>
+    <name>wazuh</name>
+    <node_name>node01</node_name>
+    <node_type>master</node_type>
+    <key></key>
+    <port>1516</port>
+    <bind_addr>0.0.0.0</bind_addr>
+    <nodes>
+        <node>NODE_IP</node>
+    </nodes>
+    <hidden>no</hidden>
+    <disabled>yes</disabled>
+  </cluster>
+
+</ossec_config>
+
+<ossec_config>
+  <localfile>
+    <log_format>journald</log_format>
+    <location>journald</location>
+  </localfile>
+
+  <localfile>
+    <log_format>syslog</log_format>
+    <location>/var/ossec/logs/active-responses.log</location>
+  </localfile>
+
+  <localfile>
+    <log_format>syslog</log_format>
+    <location>/var/log/dpkg.log</location>
+  </localfile>
+
+</ossec_config>
+
+<!-- ACME-SITE-SETTINGS -->
+<ossec_config>
+  <email_alerts>
+    <email_to>payments-oncall@acme.example</email_to>
+    <group>acmeshop</group>
+    <level>10</level>
+    <do_not_delay />
+  </email_alerts>
+
+  <integration>
+    <name>custom-acme-webhook</name>
+    <hook_url>https://hooks.acme.example.invalid/wazuh/T000LAB/dummydummydummy</hook_url>
+    <level>10</level>
+    <group>acmeshop</group>
+    <alert_format>json</alert_format>
+  </integration>
+
+  <syslog_output>
+    <server>192.0.2.50</server>
+    <port>514</port>
+    <level>7</level>
+    <format>json</format>
+  </syslog_output>
+
+  <active-response>
+    <command>firewall-drop</command>
+    <location>local</location>
+    <rules_id>100205</rules_id>
+    <timeout>600</timeout>
+  </active-response>
+</ossec_config>
+
+=== groups/acme-web/agent.conf 375 ff7a1fd98df905231f307d0de703a7656de0dae32042055aa5e47097e447f517 0660
+<agent_config>
+  <!-- ACME: web hosts keep 20000 events while the manager is unreachable -->
+  <client_buffer>
+    <disabled>no</disabled>
+    <queue_size>20000</queue_size>
+    <events_per_second>500</events_per_second>
+  </client_buffer>
+  <localfile>
+    <log_format>syslog</log_format>
+    <location>/var/log/acme-web/access.log</location>
+  </localfile>
+</agent_config>
+
+=== groups/c4-audit/agent.conf 263 9a0f3373201f1e6a8afad9db1dccc7bdd346ff5c4a5a167cf0d5c98789b84e3b 0664
+<agent_config>
+  <rootcheck>
+    <system_audit>etc/shared/c4_audit_rcl.txt</system_audit>
+  </rootcheck>
+  <syscheck>
+    <prefilter_cmd>/usr/sbin/prelink -y</prefilter_cmd>
+    <directories check_all="yes">/etc/c4test</directories>
+  </syscheck>
+</agent_config>
+
+=== groups/c4-audit/c4_audit_rcl.txt 146 ea43fcf442ae6070346b7f169996454bb3d14c06b91430f259dbc3d58e38c082 0600
+# C4 test audit policy (rootcheck system_audit format)
+[C4 audit: marker file present] [any] [https://example.invalid/c4]
+f:/etc/c4-audit-marker;
+
+=== groups/default/agent.conf 76 d76908d51018ec72afc1a7e17fbc3971c6a812446fd930fdba5ed66f1af47ed0 0640
+<agent_config>
+
+  <!-- Shared agent configuration here -->
+
+</agent_config>
+
+=== groups/default/cis_debian_linux_rcl.txt 12576 bab3d976f82cc3544b223393ec08564b0ea64493c1e8fbafd491200a37cc2df1 0600
+# Copyright (C) 2015, Wazuh Inc.
+#
+# This program is a free software; you can redistribute it
+# and/or modify it under the terms of the GNU General Public
+# License (version 2) as published by the FSF - Free Software
+# Foundation
+#
+# OSSEC Linux Audit - (C) 2008 Daniel B. Cid - dcid@ossec.net
+#
+# Released under the same license as OSSEC.
+# More details at the LICENSE file included with OSSEC or online
+# at: https://www.gnu.org/licenses/gpl.html
+#
+# [Application name] [any or all] [reference]
+# type:<entry name>;
+#
+# Type can be:
+#             - f (for file or directory)
+#             - p (process running)
+#             - d (any file inside the directory)
+#
+# Additional values:
+# For the registry and for directories, use "->" to look for a specific entry and another
+# "->" to look for the value.
+# Also, use " -> r:^\. -> ..." to search all files in a directory
+# For files, use "->" to look for a specific value in the file.
+#
+# Values can be preceded by: =: (for equal) - default
+#                             r: (for ossec regexes)
+#                             >: (for strcmp greater)
+#                             <: (for strcmp  lower)
+# Multiple patterns can be specified by using " && " between them.
+# (All of them must match for it to return true).
+
+# CIS Checks for Debian/Ubuntu
+# Based on Center for Internet Security Benchmark for Debian Linux v1.0
+
+# Main one. Only valid for Debian/Ubuntu.
+[CIS - Testing against the CIS Debian Linux Benchmark v1.0] [all required] [https://benchmarks.cisecurity.org/tools2/linux/CIS_Debian_Benchmark_v1.0.pdf]
+f:/etc/debian_version;
+f:/proc/sys/kernel/ostype -> Linux;
+
+
+# Section 1.4 - Partition scheme.
+[CIS - Debian Linux - 1.4 - Robust partition scheme - /tmp is not on its own partition {CIS: 1.4 Debian Linux}] [any] [https://benchmarks.cisecurity.org/tools2/linux/CIS_Debian_Benchmark_v1.0.pdf]
+f:/etc/fstab -> !r:/tmp;
+
+[CIS - Debian Linux - 1.4 - Robust partition scheme - /opt is not on its own partition {CIS: 1.4 Debian Linux}] [all] [https://benchmarks.cisecurity.org/tools2/linux/CIS_Debian_Benchmark_v1.0.pdf]
+f:/opt;
+f:/etc/fstab -> !r:/opt;
+
+[CIS - Debian Linux - 1.4 - Robust partition scheme - /var is not on its own partition {CIS: 1.4 Debian Linux}] [any] [https://benchmarks.cisecurity.org/tools2/linux/CIS_Debian_Benchmark_v1.0.pdf]
+f:/etc/fstab -> !r:/var;
+
+
+# Section 2.3 - SSH configuration
+[CIS - Debian Linux - 2.3 - SSH Configuration - Protocol version 1 enabled {CIS: 2.3 Debian Linux} {PCI_DSS: 4.1}] [any] [https://benchmarks.cisecurity.org/tools2/linux/CIS_Debian_Benchmark_v1.0.pdf]
+f:/etc/ssh/sshd_config -> !r:^# && r:Protocol\.+1;
+
+[CIS - Debian Linux - 2.3 - SSH Configuration - IgnoreRHosts disabled {CIS: 2.3 Debian Linux} {PCI_DSS: 4.1}] [any] [https://benchmarks.cisecurity.org/tools2/linux/CIS_Debian_Benchmark_v1.0.pdf]
+f:/etc/ssh/sshd_config -> !r:^# && r:IgnoreRhosts\.+no;
+
+[CIS - Debian Linux - 2.3 - SSH Configuration - Empty passwords permitted {CIS: 2.3 Debian Linux} {PCI_DSS: 4.1}] [any] [https://benchmarks.cisecurity.org/tools2/linux/CIS_Debian_Benchmark_v1.0.pdf]
+f:/etc/ssh/sshd_config -> !r:^# && r:^PermitEmptyPasswords\.+yes;
+
+[CIS - Debian Linux - 2.3 - SSH Configuration - Host based authentication enabled {CIS: 2.3 Debian Linux} {PCI_DSS: 4.1}] [any] [https://benchmarks.cisecurity.org/tools2/linux/CIS_Debian_Benchmark_v1.0.pdf]
+f:/etc/ssh/sshd_config -> !r:^# && r:HostbasedAuthentication\.+yes;
+
+[CIS - Debian Linux - 2.3 - SSH Configuration - Root login allowed {CIS: 2.3 Debian Linux} {PCI_DSS: 4.1}] [any] [https://benchmarks.cisecurity.org/tools2/linux/CIS_Debian_Benchmark_v1.0.pdf]
+f:/etc/ssh/sshd_config -> !r:^# && r:PermitRootLogin\.+yes;
+
+
+# Section 2.4 Enable system accounting
+#[CIS - Debian Linux - 2.4 - System Accounting - Sysstat not installed {CIS: 2.4 Debian Linux}] [all] [https://benchmarks.cisecurity.org/tools2/linux/CIS_Debian_Benchmark_v1.0.pdf]
+#f:!/etc/default/sysstat;
+#f:!/var/log/sysstat;
+
+#[CIS - Debian Linux - 2.4 - System Accounting - Sysstat not enabled {CIS: 2.4 Debian Linux}] [any] [https://benchmarks.cisecurity.org/tools2/linux/CIS_Debian_Benchmark_v1.0.pdf]
+#f:!/etc/default/sysstat;
+#f:/etc/default/sysstat -> !r:^# && r:ENABLED="false";
+
+
+# Section 2.5 Install and run Bastille
+#[CIS - Debian Linux - 2.5 - System harderning - Bastille is not installed {CIS: 2.5 Debian Linux}] [any] [https://benchmarks.cisecurity.org/tools2/linux/CIS_Debian_Benchmark_v1.0.pdf]
+#f:!/etc/Bastille;
+
+
+# Section 2.6 Ensure sources.list Sanity
+[CIS - Debian Linux - 2.6 - Sources list sanity - Security updates not enabled {CIS: 2.6 Debian Linux} {PCI_DSS: 6.2}] [any] [https://benchmarks.cisecurity.org/tools2/linux/CIS_Debian_Benchmark_v1.0.pdf]
+f:!/etc/apt/sources.list;
+f:!/etc/apt/sources.list -> !r:^# && r:http://security.debian|http://security.ubuntu;
+
+
+# Section 3 - Minimize inetd services
+[CIS - Debian Linux - 3.3 - Telnet enabled on inetd {CIS: 3.3 Debian Linux} {PCI_DSS: 2.2.3}] [any] [https://benchmarks.cisecurity.org/tools2/linux/CIS_Debian_Benchmark_v1.0.pdf]
+f:/etc/inetd.conf -> !r:^# && r:telnet;
+
+[CIS - Debian Linux - 3.4 - FTP enabled on inetd {CIS: 3.4 Debian Linux} {PCI_DSS: 2.2.3}] [any] [https://benchmarks.cisecurity.org/tools2/linux/CIS_Debian_Benchmark_v1.0.pdf]
+f:/etc/inetd.conf -> !r:^# && r:/ftp;
+
+[CIS - Debian Linux - 3.5 - rsh/rlogin/rcp enabled on inetd {CIS: 3.5 Debian Linux} {PCI_DSS: 2.2.2}] [any] [https://benchmarks.cisecurity.org/tools2/linux/CIS_Debian_Benchmark_v1.0.pdf]
+f:/etc/inetd.conf -> !r:^# && r:shell|login;
+
+[CIS - Debian Linux - 3.6 - tftpd enabled on inetd {CIS: 3.6 Debian Linux} {PCI_DSS: 2.2.2}] [any] [https://benchmarks.cisecurity.org/tools2/linux/CIS_Debian_Benchmark_v1.0.pdf]
+f:/etc/inetd.conf -> !r:^# && r:tftp;
+
+[CIS - Debian Linux - 3.7 - imap enabled on inetd {CIS: 3.7 Debian Linux} {PCI_DSS: 2.2.2}] [any] [https://benchmarks.cisecurity.org/tools2/linux/CIS_Debian_Benchmark_v1.0.pdf]
+f:/etc/inetd.conf -> !r:^# && r:imap;
+
+[CIS - Debian Linux - 3.8 - pop3 enabled on inetd {CIS: 3.8 Debian Linux} {PCI_DSS: 2.2.2}] [any] [https://benchmarks.cisecurity.org/tools2/linux/CIS_Debian_Benchmark_v1.0.pdf]
+f:/etc/inetd.conf -> !r:^# && r:pop;
+
+[CIS - Debian Linux - 3.9 - Ident enabled on inetd {CIS: 3.9 Debian Linux} {PCI_DSS: 2.2.2}] [any] [https://benchmarks.cisecurity.org/tools2/linux/CIS_Debian_Benchmark_v1.0.pdf]
+f:/etc/inetd.conf -> !r:^# && r:ident;
+
+
+# Section 4 - Minimize boot services
+[CIS - Debian Linux - 4.1 - Disable inetd - Inetd enabled but no services running {CIS: 4.1 Debian Linux} {PCI_DSS: 2.2.2}] [all] [https://benchmarks.cisecurity.org/tools2/linux/CIS_Debian_Benchmark_v1.0.pdf]
+p:inetd;
+f:!/etc/inetd.conf -> !r:^# && r:wait;
+
+[CIS - Debian Linux - 4.3 - GUI login enabled {CIS: 4.3 Debian Linux} {PCI_DSS: 2.2.2}] [any] [https://benchmarks.cisecurity.org/tools2/linux/CIS_Debian_Benchmark_v1.0.pdf]
+f:/etc/inittab -> !r:^# && r:id:5;
+
+[CIS - Debian Linux - 4.6 - Disable standard boot services - Samba Enabled {CIS: 4.6 Debian Linux} {PCI_DSS: 2.2.2}] [any] [https://benchmarks.cisecurity.org/tools2/linux/CIS_Debian_Benchmark_v1.0.pdf]
+f:/etc/init.d/samba;
+
+[CIS - Debian Linux - 4.7 - Disable standard boot services - NFS Enabled {CIS: 4.7 Debian Linux} {PCI_DSS: 2.2.2}] [any] [https://benchmarks.cisecurity.org/tools2/linux/CIS_Debian_Benchmark_v1.0.pdf]
+f:/etc/init.d/nfs-common;
+f:/etc/init.d/nfs-user-server;
+f:/etc/init.d/nfs-kernel-server;
+
+[CIS - Debian Linux - 4.9 - Disable standard boot services - NIS Enabled {CIS: 4.9 Debian Linux} {PCI_DSS: 2.2.2}] [any] [https://benchmarks.cisecurity.org/tools2/linux/CIS_Debian_Benchmark_v1.0.pdf]
+f:/etc/init.d/nis;
+
+[CIS - Debian Linux - 4.13 - Disable standard boot services - Web server Enabled {CIS: 4.13 Debian Linux} {PCI_DSS: 2.2.2}] [any] [https://benchmarks.cisecurity.org/tools2/linux/CIS_Debian_Benchmark_v1.0.pdf]
+f:/etc/init.d/apache;
+f:/etc/init.d/apache2;
+
+[CIS - Debian Linux - 4.15 - Disable standard boot services - DNS server Enabled {CIS: 4.15 Debian Linux} {PCI_DSS: 2.2.2}] [any] [https://benchmarks.cisecurity.org/tools2/linux/CIS_Debian_Benchmark_v1.0.pdf]
+f:/etc/init.d/bind;
+
+[CIS - Debian Linux - 4.16 - Disable standard boot services - MySQL server Enabled {CIS: 4.16 Debian Linux} {PCI_DSS: 2.2.2}] [any] [https://benchmarks.cisecurity.org/tools2/linux/CIS_Debian_Benchmark_v1.0.pdf]
+f:/etc/init.d/mysql;
+
+[CIS - Debian Linux - 4.16 - Disable standard boot services - PostgreSQL server Enabled {CIS: 4.16 Debian Linux} {PCI_DSS: 2.2.2}] [any] [https://benchmarks.cisecurity.org/tools2/linux/CIS_Debian_Benchmark_v1.0.pdf]
+f:/etc/init.d/postgresql;
+
+[CIS - Debian Linux - 4.17 - Disable standard boot services - Webmin Enabled {CIS: 4.17 Debian Linux} {PCI_DSS: 2.2.2}] [any] [https://benchmarks.cisecurity.org/tools2/linux/CIS_Debian_Benchmark_v1.0.pdf]
+f:/etc/init.d/webmin;
+
+[CIS - Debian Linux - 4.18 - Disable standard boot services - Squid Enabled {CIS: 4.18 Debian Linux} {PCI_DSS: 2.2.2}] [any] [https://benchmarks.cisecurity.org/tools2/linux/CIS_Debian_Benchmark_v1.0.pdf]
+f:/etc/init.d/squid;
+
+
+# Section 5 - Kernel tuning
+[CIS - Debian Linux - 5.1 - Network parameters - Source routing accepted {CIS: 5.1 Debian Linux}] [any] [https://benchmarks.cisecurity.org/tools2/linux/CIS_Debian_Benchmark_v1.0.pdf]
+f:/proc/sys/net/ipv4/conf/all/accept_source_route -> 1;
+
+[CIS - Debian Linux - 5.1 - Network parameters - ICMP broadcasts accepted {CIS: 5.1 Debian Linux}] [any] [https://benchmarks.cisecurity.org/tools2/linux/CIS_Debian_Benchmark_v1.0.pdf]
+f:/proc/sys/net/ipv4/icmp_echo_ignore_broadcasts -> 0;
+
+[CIS - Debian Linux - 5.2 - Network parameters - IP Forwarding enabled {CIS: 5.2 Debian Linux}] [any] [https://benchmarks.cisecurity.org/tools2/linux/CIS_Debian_Benchmark_v1.0.pdf]
+f:/proc/sys/net/ipv4/ip_forward -> 1;
+f:/proc/sys/net/ipv6/ip_forward -> 1;
+
+
+# Section 7 - Permissions
+[CIS - Debian Linux - 7.1 - Partition /var without 'nodev' set {CIS: 7.1 Debian Linux} {PCI_DSS: 2.2.4}] [any] [https://benchmarks.cisecurity.org/tools2/linux/CIS_Debian_Benchmark_v1.0.pdf]
+f:/etc/fstab -> !r:^# && r:ext2|ext3 && r:/var && !r:nodev;
+
+[CIS - Debian Linux - 7.1 - Partition /tmp without 'nodev' set {CIS: 7.1 Debian Linux} {PCI_DSS: 2.2.4}] [any] [https://benchmarks.cisecurity.org/tools2/linux/CIS_Debian_Benchmark_v1.0.pdf]
+f:/etc/fstab -> !r:^# && r:ext2|ext3 && r:/tmp && !r:nodev;
+
+[CIS - Debian Linux - 7.1 - Partition /opt without 'nodev' set {CIS: 7.1 Debian Linux} {PCI_DSS: 2.2.4}] [any] [https://benchmarks.cisecurity.org/tools2/linux/CIS_Debian_Benchmark_v1.0.pdf]
+f:/etc/fstab -> !r:^# && r:ext2|ext3 && r:/opt && !r:nodev;
+
+[CIS - Debian Linux - 7.1 - Partition /home without 'nodev' set {CIS: 7.1 Debian Linux} {PCI_DSS: 2.2.4}] [any] [https://benchmarks.cisecurity.org/tools2/linux/CIS_Debian_Benchmark_v1.0.pdf]
+f:/etc/fstab -> !r:^# && r:ext2|ext3 && r:/home && !r:nodev ;
+
+[CIS - Debian Linux - 7.2 - Removable partition /media without 'nodev' set {CIS: 7.2 Debian Linux} {PCI_DSS: 2.2.4}] [any] [https://benchmarks.cisecurity.org/tools2/linux/CIS_Debian_Benchmark_v1.0.pdf]
+f:/etc/fstab -> !r:^# && r:/media && !r:nodev;
+
+[CIS - Debian Linux - 7.2 - Removable partition /media without 'nosuid' set {CIS: 7.2 Debian Linux} {PCI_DSS: 2.2.4}] [any] [https://benchmarks.cisecurity.org/tools2/linux/CIS_Debian_Benchmark_v1.0.pdf]
+f:/etc/fstab -> !r:^# && r:/media && !r:nosuid;
+
+[CIS - Debian Linux - 7.3 - User-mounted removable partition /media {CIS: 7.3 Debian Linux} {PCI_DSS: 2.2.4}] [any] [https://benchmarks.cisecurity.org/tools2/linux/CIS_Debian_Benchmark_v1.0.pdf]
+f:/etc/fstab -> !r:^# && r:/media && r:user;
+
+
+# Section 8 - Access and authentication
+[CIS - Debian Linux - 8.8 - LILO Password not set {CIS: 8.8 Debian Linux} {PCI_DSS: 2.2.4}] [any] [https://benchmarks.cisecurity.org/tools2/linux/CIS_Debian_Benchmark_v1.0.pdf]
+f:/etc/lilo.conf -> !r:^# && !r:restricted;
+f:/etc/lilo.conf -> !r:^# && !r:password=;
+
+[CIS - Debian Linux - 8.8 - GRUB Password not set {CIS: 8.8 Debian Linux} {PCI_DSS: 2.2.4}] [any] [https://benchmarks.cisecurity.org/tools2/linux/CIS_Debian_Benchmark_v1.0.pdf]
+f:/boot/grub/menu.lst -> !r:^# && !r:password;
+
+[CIS - Debian Linux - 9.2 - Account with empty password present {CIS: 9.2 Debian Linux} {PCI_DSS: 10.2.5}] [any] [https://benchmarks.cisecurity.org/tools2/linux/CIS_Debian_Benchmark_v1.0.pdf]
+f:/etc/shadow -> r:^\w+::;
+
+[CIS - Debian Linux - 13.11 - Non-root account with uid 0 {CIS: 13.11 Debian Linux} {PCI_DSS: 10.2.5}] [any] [https://benchmarks.cisecurity.org/tools2/linux/CIS_Debian_Benchmark_v1.0.pdf]
+f:/etc/passwd -> !r:^# && !r:^root: && r:^\w+:\w+:0:;
+
+=== groups/default/rootkit_files.txt 16174 a823bf4677d27a5e0d88afebc31b059460010db6645aa95ab7137d8445501789 0600
+# Copyright (C) 2015, Wazuh Inc.
+#
+# This program is a free software; you can redistribute it
+# and/or modify it under the terms of the GNU General Public
+# License (version 2) as published by the FSF - Free Software
+# Foundation
+#
+# rootkit_files.txt, (C) Daniel B. Cid
+# Imported from the rootcheck project.
+#
+# Blank lines and lines starting with '#' are ignored.
+#
+# Each line must be in the following format:
+# file_name ! Name ::Link to it
+#
+# Files that start with an '*' will be searched in the whole system.
+
+# Bash door
+tmp/mcliZokhb           ! Bash door ::/rootkits/bashdoor.php
+tmp/mclzaKmfa           ! Bash door ::/rootkits/bashdoor.php
+
+# adore Worm
+dev/.shit/red.tgz       ! Adore Worm ::/rootkits/adorew.php
+usr/lib/libt            ! Adore Worm ::/rootkits/adorew.php
+usr/bin/adore           ! Adore Worm ::/rootkits/adorew.php
+*/klogd.o               ! Adore Worm ::/rootkits/adorew.php
+*/red.tar               ! Adore Worm ::/rootkits/adorew.php
+
+# T.R.K rootkit
+usr/bin/soucemask       ! TRK rootkit ::/rootkits/trk.php
+usr/bin/sourcemask      ! TRK rootkit ::/rootkits/trk.php
+
+# 55.808.A Worm
+tmp/.../a               ! 55808.A Worm ::
+tmp/.../r               ! 55808.A Worm ::
+
+# Volc Rootkit
+usr/lib/volc            ! Volc Rootkit ::
+usr/bin/volc            ! Volc Rootkit ::
+
+# Illogic
+lib/security/.config    ! Illogic Rootkit ::rootkits/illogic.php
+usr/bin/sia             ! Illogic Rootkit ::rootkits/illogic.php
+etc/ld.so.hash          ! Illogic Rootkit ::rootkits/illogic.php
+*/uconf.inv             ! Illogic Rootkit ::rootkits/illogic.php
+
+# T0rnkit
+usr/src/.puta           ! t0rn Rootkit ::rootkits/torn.php
+usr/info/.t0rn          ! t0rn Rootkit ::rootkits/torn.php
+lib/ldlib.tk            ! t0rn Rootkit ::rootkits/torn.php
+etc/ttyhash             ! t0rn Rootkit ::rootkits/torn.php
+sbin/xlogin             ! t0rn Rootkit ::rootkits/torn.php
+*/ldlib.tk              ! t0rn Rootkit ::rootkits/torn.php
+*/.t0rn                 ! t0rn Rootkit ::rootkits/torn.php
+*/.puta                 ! t0rn Rootkit ::rootkits/torn.php
+
+# RK17
+bin/rtty                        ! RK17 ::
+bin/squit                       ! RK17 ::
+sbin/pback                      ! RK17 ::
+proc/kset                       ! RK17 ::
+usr/src/linux/modules/autod.o   ! RK17 ::
+usr/src/linux/modules/soundx.o  ! RK17 ::
+
+# Ramen Worm
+usr/lib/ldlibps.so      ! Ramen Worm ::rootkits/ramen.php
+usr/lib/ldlibns.so      ! Ramen Worm ::rootkits/ramen.php
+usr/lib/ldliblogin.so   ! Ramen Worm ::rootkits/ramen.php
+usr/src/.poop           ! Ramen Worm ::rootkits/ramen.php
+tmp/ramen.tgz           ! Ramen Worm ::rootkits/ramen.php
+etc/xinetd.d/asp        ! Ramen Worm ::rootkits/ramen.php
+
+# Sadmind/IIS Worm
+dev/cuc                 ! Sadmind/IIS Worm ::
+
+# Monkit
+lib/defs                ! Monkit ::
+usr/lib/libpikapp.a     ! Monkit found ::
+
+# RSHA
+usr/bin/kr4p            ! RSHA ::
+usr/bin/n3tstat         ! RSHA ::
+usr/bin/chsh2           ! RSHA ::
+usr/bin/slice2          ! RSHA ::
+etc/rc.d/rsha           ! RSHA ::
+
+# ShitC worm
+bin/home                ! ShitC ::
+sbin/home               ! ShitC ::
+usr/sbin/in.slogind     ! ShitC ::
+
+# Omega Worm
+dev/chr                 ! Omega Worm ::
+
+# rh-sharpe
+bin/.ps                 ! Rh-Sharpe ::
+usr/bin/cleaner         ! Rh-Sharpe ::
+usr/bin/slice           ! Rh-Sharpe ::
+usr/bin/vadim           ! Rh-Sharpe ::
+usr/bin/.ps             ! Rh-Sharpe ::
+bin/.lpstree            ! Rh-Sharpe ::
+usr/bin/.lpstree        ! Rh-Sharpe ::
+usr/bin/lnetstat        ! Rh-Sharpe ::
+bin/lnetstat            ! Rh-Sharpe ::
+usr/bin/ldu             ! Rh-Sharpe ::
+bin/ldu                 ! Rh-Sharpe ::
+usr/bin/lkillall        ! Rh-Sharpe ::
+bin/lkillall            ! Rh-Sharpe ::
+usr/include/rpcsvc/du   ! Rh-Sharpe ::
+
+# Maniac RK
+usr/bin/mailrc          ! Maniac RK ::
+
+# Showtee / Romanian
+usr/lib/.egcs           ! Showtee ::
+usr/lib/.wormie         ! Showtee ::
+usr/lib/.kinetic        ! Showtee ::
+usr/lib/liblog.o        ! Showtee ::
+usr/include/addr.h      ! Showtee / Romanian rootkit ::
+usr/include/cron.h      ! Showtee ::
+usr/include/file.h      ! Showtee / Romanian rootkit ::
+usr/include/syslogs.h   ! Showtee / Romanian rootkit ::
+usr/include/proc.h      ! Showtee / Romanian rootkit ::
+usr/include/chk.h       ! Showtee ::
+usr/sbin/initdl         ! Romanian rootkit ::
+usr/sbin/xntps          ! Romanian rootkit ::
+
+# Optickit
+usr/bin/xchk            ! Optickit ::
+usr/bin/xsf             ! Optickit ::
+
+# LDP worm
+dev/.kork           ! LDP Worm ::
+bin/.login          ! LDP Worm ::
+bin/.ps             ! LDP Worm ::
+
+# Telekit
+dev/hda06           ! TeLeKit trojan ::
+usr/info/libc1.so   ! TeleKit trojan ::
+
+# Tribe bot
+dev/wd4     ! Tribe bot ::
+
+# LRK
+dev/ida/.inet       ! LRK rootkit ::rootkits/lrk.php
+*/bindshell         ! LRK rootkit ::rootkits/lrk.php
+
+# Adore Rootkit
+etc/bin/ava         ! Adore Rootkit ::
+etc/sbin/ava        ! Adore Rootkit ::
+
+# Slapper
+tmp/.bugtraq            ! Slapper installed ::
+tmp/.bugtraq.c          ! Slapper installed ::
+tmp/.cinik              ! Slapper installed ::
+tmp/.b                  ! Slapper installed ::
+tmp/httpd               ! Slapper installed ::
+tmp./update             ! Slapper installed ::
+tmp/.unlock             ! Slapper installed ::
+tmp/.font-unix/.cinik   ! Slapper installed ::
+tmp/.cinik              ! Slapper installed ::
+
+# Scalper
+tmp/.uua            ! Scalper installed ::
+tmp/.a              ! Scalper installed ::
+
+# Knark
+proc/knark          ! Knark Installed ::rootkits/knark.php
+dev/.pizda          ! Knark Installed ::rootkits/knark.php
+dev/.pula           ! Knark Installed ::rootkits/knark.php
+dev/.pula           ! Knark Installed ::rootkits/knark.php
+*/taskhack          ! Knark Installed ::rootkits/knark.php
+*/rootme            ! Knark Installed ::rootkits/knark.php
+*/nethide           ! Knark Installed ::rootkits/knark.php
+*/hidef             ! Knark Installed ::rootkits/knark.php
+*/ered              ! Knark Installed ::rootkits/knark.php
+
+# Lion worm
+dev/.lib            ! Lion Worm ::rootkits/lion.php
+dev/.lib/1iOn.sh    ! Lion Worm ::rootkits/lion.php
+bin/mjy             ! Lion Worm ::rootkits/lion.php
+bin/in.telnetd      ! Lion Worm ::rootkits/lion.php
+usr/info/torn       ! Lion Worm ::rootkits/lion.php
+*/1iOn\.sh          ! Lion Worm ::rootkits/lion.php
+
+# Bobkit
+usr/include/.../        ! Bobkit Rootkit ::rootkits/bobkit.php
+usr/lib/.../            ! Bobkit Rootkit ::rootkits/bobkit.php
+usr/sbin/.../           ! Bobkit Rootkit ::rootkits/bobkit.php
+usr/bin/ntpsx           ! Bobkit Rootkit ::rootkits/bobkit.php
+tmp/.bkp                ! Bobkit Rootkit ::rootkits/bobkit.php
+usr/lib/.bkit-          ! Bobkit Rootkit ::rootkits/bobkit.php
+*/bkit-                 ! Bobkit Rootkit ::rootkits/bobkit.php
+
+# Hidrootkit
+var/lib/games/.k        ! Hidr00tkit ::
+
+# Ark
+dev/ptyxx       ! Ark rootkit ::
+
+# Mithra Rootkit
+usr/lib/locale/uboot        ! Mithra`s rootkit ::
+
+# Optickit
+usr/bin/xsf         ! OpticKit ::
+usr/bin/xchk        ! OpticKit ::
+
+# LOC rookit
+tmp/xp          ! LOC rookit ::
+tmp/kidd0.c     ! LOC rookit ::
+tmp/kidd0       ! LOC rookit ::
+
+# TC2 worm
+usr/info/.tc2k      ! TC2 Worm ::
+usr/bin/util        ! TC2 Worm ::
+usr/sbin/initcheck  ! TC2 Worm ::
+usr/sbin/ldb        ! TC2 Worm ::
+
+# Anonoiyng rootkit
+usr/sbin/mech       ! Anonoiyng rootkit ::
+usr/sbin/kswapd     ! Anonoiyng rootkit ::
+
+# SuckIt
+lib/.x              ! SuckIt rootkit ::
+*/hide.log          ! Suckit rootkit ::
+lib/sk              ! SuckIT rootkit ::
+
+# Beastkit
+usr/local/bin/bin       ! Beastkit rootkit ::rootkits/beastkit.php
+usr/man/.man10          ! Beastkit rootkit ::rootkits/beastkit.php
+usr/sbin/arobia         ! Beastkit rootkit ::rootkits/beastkit.php
+usr/lib/elm/arobia      ! Beastkit rootkit ::rootkits/beastkit.php
+usr/local/bin/.../bktd  ! Beastkit rootkit ::rootkits/beastkit.php
+
+# Tuxkit
+dev/tux             ! Tuxkit rootkit ::rootkits/Tuxkit.php
+usr/bin/xsf         ! Tuxkit rootkit ::rootkits/Tuxkit.php
+usr/bin/xchk        ! Tuxkit rootkit ::rootkits/Tuxkit.php
+*/.file             ! Tuxkit rootkit ::rootkits/Tuxkit.php
+*/.addr             ! Tuxkit rootkit ::rootkits/Tuxkit.php
+
+# Old rootkits
+usr/include/rpc/ ../kit     ! Old rootkits ::rootkits/Old.php
+usr/include/rpc/ ../kit2    ! Old rootkits ::rootkits/Old.php
+usr/doc/.sl                 ! Old rootkits ::rootkits/Old.php
+usr/doc/.sp                 ! Old rootkits ::rootkits/Old.php
+usr/doc/.statnet            ! Old rootkits ::rootkits/Old.php
+usr/doc/.logdsys            ! Old rootkits ::rootkits/Old.php
+usr/doc/.dpct               ! Old rootkits ::rootkits/Old.php
+usr/doc/.gifnocfi           ! Old rootkits ::rootkits/Old.php
+usr/doc/.dnif               ! Old rootkits ::rootkits/Old.php
+usr/doc/.nigol              ! Old rootkits ::rootkits/Old.php
+
+# Kenga3 rootkit
+usr/include/. .         ! Kenga3 rootkit
+
+# ESRK rootkit
+usr/lib/tcl5.3          ! ESRK rootkit
+
+# Fu rootkit
+sbin/xc                 ! Fu rootkit
+usr/include/ivtype.h    ! Fu rootkit
+bin/.lib                ! Fu rootkit
+
+# ShKit rootkit
+lib/security/.config    ! ShKit rootkit
+etc/ld.so.hash          ! ShKit rootkit
+
+# AjaKit rootkit
+lib/.ligh.gh            ! AjaKit rootkit
+lib/.libgh.gh           ! AjaKit rootkit
+lib/.libgh-gh           ! AjaKit rootkit
+dev/tux                 ! AjaKit rootkit
+dev/tux/.proc           ! AjaKit rootkit
+dev/tux/.file           ! AjaKit rootkit
+
+# zaRwT rootkit
+bin/imin                ! zaRwT rootkit
+bin/imout               ! zaRwT rootkit
+
+# Madalin rootkit
+usr/include/icekey.h    ! Madalin rootkit
+usr/include/iceconf.h   ! Madalin rootkit
+usr/include/iceseed.h   ! Madalin rootkit
+
+# shv5 rootkit XXX http://www.askaboutskating.com/forum/.../shv5/setup
+lib/libsh.so            ! shv5 rootkit
+usr/lib/libsh           ! shv5 rootkit
+
+# BMBL rootkit (http://www.giac.com/practical/GSEC/Steve_Terrell_GSEC.pdf)
+etc/.bmbl               ! BMBL rootkit
+etc/.bmbl/sk            ! BMBL rootkit
+
+# rootedoor rootkit
+*/rootedoor             ! Rootedoor rootkit
+
+# 0vason rootkit
+*/ovas0n                ! ovas0n rootkit ::/rootkits/ovason.php
+*/ovason                ! ovas0n rootkit ::/rootkits/ovason.php
+
+# Rpimp reverse telnet
+*/rpimp                 ! rpv21 (Reverse Pimpage)::/rootkits/rpimp.php
+
+# Cback Linux worm
+tmp/cback              ! cback worm ::/rootkits/cback.php
+tmp/derfiq             ! cback worm ::/rootkits/cback.php
+
+# aPa Kit (from rkhunter)
+usr/share/.aPa          ! Apa Kit
+
+# enye-sec Rootkit
+etc/.enyelkmHIDE^IT.ko  ! enye-sec Rootkit ::/rootkits/enye-sec.php
+
+# Override Rootkit
+dev/grid-hide-pid-     ! Override rootkit ::/rootkits/override.php
+dev/grid-unhide-pid-   ! Override rootkit ::/rootkits/override.php
+dev/grid-show-pids     ! Override rootkit ::/rootkits/override.php
+dev/grid-hide-port-    ! Override rootkit ::/rootkits/override.php
+dev/grid-unhide-port-  ! Override rootkit ::/rootkits/override.php
+
+# PHALANX rootkit
+usr/share/.home*        ! PHALANX rootkit ::
+usr/share/.home*/tty    ! PHALANX rootkit ::
+etc/host.ph1            ! PHALANX rootkit ::
+bin/host.ph1            ! PHALANX rootkit ::
+
+# ZK rootkit (http://honeyblog.org/junkyard/reports/redhat-compromise2.pdf)
+# and from chkrootkit
+usr/share/.zk                   ! ZK rootkit ::
+usr/share/.zk/zk                ! ZK rootkit ::
+etc/1ssue.net                   ! ZK rootkit ::
+usr/X11R6/.zk                   ! ZK rootkit ::
+usr/X11R6/.zk/xfs               ! ZK rootkit ::
+usr/X11R6/.zk/echo              ! ZK rootkit ::
+etc/sysconfig/console/load.zk   ! ZK rootkit ::
+
+# Public sniffers
+*/.linux-sniff          ! Sniffer log ::
+*/sniff-l0g             ! Sniffer log ::
+*/core_$                ! Sniffer log ::
+*/tcp.log               ! Sniffer log ::
+*/chipsul               ! Sniffer log ::
+*/beshina               ! Sniffer log ::
+*/.owned$               | Sniffer log ::
+
+# Solaris worm -
+# http://blogs.sun.com/security/entry/solaris_in_telnetd_worm_seen
+var/adm/.profile        ! Solaris Worm ::
+var/spool/lp/.profile   ! Solaris Worm ::
+var/adm/sa/.adm         ! Solaris Worm ::
+var/spool/lp/admins/.lp ! Solaris Worm ::
+
+# Suspicious files
+etc/rc.d/init.d/rc.modules  ! Suspicious file ::rootkits/Suspicious.php
+lib/ldd.so                  ! Suspicious file ::rootkits/Suspicious.php
+usr/man/muie                ! Suspicious file ::rootkits/Suspicious.php
+usr/X11R6/include/pain      ! Suspicious file ::rootkits/Suspicious.php
+usr/bin/sourcemask          ! Suspicious file ::rootkits/Suspicious.php
+usr/bin/ras2xm              ! Suspicious file ::rootkits/Suspicious.php
+usr/bin/ddc                 ! Suspicious file ::rootkits/Suspicious.php
+usr/bin/jdc                 ! Suspicious file ::rootkits/Suspicious.php
+usr/sbin/in.telnet          ! Suspicious file ::rootkits/Suspicious.php
+sbin/vobiscum               ! Suspicious file ::rootkits/Suspicious.php
+usr/sbin/jcd                ! Suspicious file ::rootkits/Suspicious.php
+usr/sbin/atd2               ! Suspicious file ::rootkits/Suspicious.php
+usr/bin/ishit               ! Suspicious file ::rootkits/Suspicious.php
+usr/bin/.etc                ! Suspicious file ::rootkits/Suspicious.php
+usr/bin/xstat               ! Suspicious file ::rootkits/Suspicious.php
+var/run/.tmp                ! Suspicious file ::rootkits/Suspicious.php
+usr/man/man1/lib/.lib       ! Suspicious file ::rootkits/Suspicious.php
+usr/man/man2/.man8          ! Suspicious file ::rootkits/Suspicious.php
+var/run/.pid                ! Suspicious file ::rootkits/Suspicious.php
+lib/.so                     ! Suspicious file ::rootkits/Suspicious.php
+lib/.fx                     ! Suspicious file ::rootkits/Suspicious.php
+lib/lblip.tk                ! Suspicious file ::rootkits/Suspicious.php
+usr/lib/.fx                 ! Suspicious file ::rootkits/Suspicious.php
+var/local/.lpd              ! Suspicious file ::rootkits/Suspicious.php
+dev/rd/cdb                  ! Suspicious file ::rootkits/Suspicious.php
+dev/.rd/                    ! Suspicious file ::rootkits/Suspicious.php
+usr/lib/pt07                ! Suspicious file ::rootkits/Suspicious.php
+usr/bin/atm                 ! Suspicious file ::rootkits/Suspicious.php
+tmp/.cheese                 ! Suspicious file ::rootkits/Suspicious.php
+dev/.arctic                 ! Suspicious file ::rootkits/Suspicious.php
+dev/.xman                   ! Suspicious file ::rootkits/Suspicious.php
+dev/.golf                   ! Suspicious file ::rootkits/Suspicious.php
+dev/srd0                    ! Suspicious file ::rootkits/Suspicious.php
+dev/ptyzx                   ! Suspicious file ::rootkits/Suspicious.php
+dev/ptyzg                   ! Suspicious file ::rootkits/Suspicious.php
+dev/xdf1                    ! Suspicious file ::rootkits/Suspicious.php
+dev/ttyop                   ! Suspicious file ::rootkits/Suspicious.php
+dev/ttyof                   ! Suspicious file ::rootkits/Suspicious.php
+dev/hd7                     ! Suspicious file ::rootkits/Suspicious.php
+dev/hdx1                    ! Suspicious file ::rootkits/Suspicious.php
+dev/hdx2                    ! Suspicious file ::rootkits/Suspicious.php
+dev/xdf2                    ! Suspicious file ::rootkits/Suspicious.php
+dev/ptyp                    ! Suspicious file ::rootkits/Suspicious.php
+dev/ptyr                    ! Suspicious file ::rootkits/Suspicious.php
+sbin/pback                  ! Suspicious file ::rootkits/Suspicious.php
+usr/man/man3/psid           ! Suspicious file ::rootkits/Suspicious.php
+proc/kset                   ! Suspicious file ::rootkits/Suspicious.php
+usr/bin/gib                 ! Suspicious file ::rootkits/Suspicious.php
+usr/bin/snick               ! Suspicious file ::rootkits/Suspicious.php
+usr/bin/kfl                 ! Suspicious file ::rootkits/Suspicious.php
+tmp/.dump                   ! Suspicious file ::rootkits/Suspicious.php
+var/.x                      ! Suspicious file ::rootkits/Suspicious.php
+var/.x/psotnic              ! Suspicious file ::rootkits/Suspicious.php
+*/.log                      ! Suspicious file ::rootkits/Suspicious.php
+*/ecmf                      ! Suspicious file ::rootkits/Suspicious.php
+*/mirkforce                 ! Suspicious file ::rootkits/Suspicious.php
+*/mfclean                   ! Suspicious file ::rootkits/Suspicious.php
+

@@ -245,6 +245,7 @@ class TestDashboardInitialize:
         "indexer_node_ips": "(10.0.0.1 10.0.0.2)",
         "dashname": "dashboard1",
         "tar_file_name": "wazuh-install-files.tar",
+        "tar_file": "/root/wazuh/wazuh-install-files.tar",
     }
 
     def test_aio_waits_on_localhost_and_prints_a_placeholder(self, tmp_path):
@@ -299,7 +300,7 @@ class TestDashboardInitialize:
         assert "https://10.0.0.5:443" in result.stdout
         assert "Password: to read it from wazuh-install-files.tar, run:" in result.stdout
         assert "The passwords of the other users are in wazuh-install-files/credentials.env of wazuh-install-files.tar." in result.stdout
-        assert "\n        sudo tar -xOf wazuh-install-files.tar wazuh-install-files/credentials.env | grep '^WAZUH_INDEXER_ADMIN_PASSWORD=' | cut -d= -f2-\n" in result.stdout
+        assert "\n        sudo tar -xOf /root/wazuh/wazuh-install-files.tar wazuh-install-files/credentials.env | grep '^WAZUH_INDEXER_ADMIN_PASSWORD=' | cut -d= -f2-\n" in result.stdout
 
     TOKEN_COMMAND = "    sudo /var/wazuh-manager/bin/wazuh-manager-authd --create-enrollment-token --address <WAZUH_MANAGER_ADDRESS> 2>/dev/null\n"
     DOCS = "For more information, see https://documentation.wazuh.com/5.0/installation-guide/wazuh-agent/index.html\n"

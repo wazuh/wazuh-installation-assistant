@@ -1,0 +1,1276 @@
+# The files of a Wazuh 5.0.0 all-in-one manager as installed (wazuh-manager.conf, its internal options, api.yaml,
+# cluster.json and the two schemas): the 5.0 base the unit tests convert into. refpack.py reads it.
+=== api.schema.json 4443 35e364dd3a10f27bb78cc172bfb5c66fe9c41b221e1e12190bc8fbdfa37ae355
+{
+ "type": "object",
+ "additionalProperties": false,
+ "properties": {
+  "host": {
+   "type": "array",
+   "items": {
+    "type": "string"
+   }
+  },
+  "port": {
+   "type": "number"
+  },
+  "max_upload_size": {
+   "type": "integer",
+   "minimum": 0
+  },
+  "auth_context_max_payload_size": {
+   "type": "integer",
+   "minimum": 1024,
+   "maximum": 1048576
+  },
+  "authentication_pool_size": {
+   "type": "integer",
+   "minimum": 1,
+   "maximum": 50
+  },
+  "intervals": {
+   "type": "object",
+   "additionalProperties": false,
+   "properties": {
+    "request_timeout": {
+     "type": "number",
+     "minimum": 0
+    }
+   }
+  },
+  "https": {
+   "type": "object",
+   "additionalProperties": false,
+   "properties": {
+    "enabled": {
+     "type": "boolean"
+    },
+    "key": {
+     "type": "string",
+     "pattern": "^[\\w\\-.]+$"
+    },
+    "cert": {
+     "type": "string",
+     "pattern": "^[\\w\\-.]+$"
+    },
+    "use_ca": {
+     "type": "boolean"
+    },
+    "ca": {
+     "type": "string",
+     "pattern": "^[\\w\\-.]+$"
+    },
+    "ssl_ciphers": {
+     "type": "string"
+    }
+   }
+  },
+  "logs": {
+   "type": "object",
+   "additionalProperties": false,
+   "properties": {
+    "level": {
+     "type": "string"
+    },
+    "format": {
+     "type": "string",
+     "enum": [
+      "plain",
+      "json",
+      "plain,json",
+      "json,plain"
+     ]
+    },
+    "max_size": {
+     "type": "object",
+     "additionalProperties": false,
+     "properties": {
+      "enabled": {
+       "type": "boolean"
+      },
+      "size": {
+       "type": "string"
+      }
+     }
+    }
+   }
+  },
+  "cors": {
+   "type": "object",
+   "additionalProperties": false,
+   "properties": {
+    "enabled": {
+     "type": "boolean"
+    },
+    "source_route": {
+     "oneOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "array",
+       "items": {
+        "type": "string"
+       }
+      }
+     ]
+    },
+    "expose_headers": {
+     "oneOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "array",
+       "items": {
+        "type": "string"
+       }
+      }
+     ]
+    },
+    "allow_headers": {
+     "oneOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "array",
+       "items": {
+        "type": "string"
+       }
+      }
+     ]
+    },
+    "allow_credentials": {
+     "type": "boolean"
+    }
+   }
+  },
+  "cache": {
+   "type": "object",
+   "additionalProperties": false,
+   "properties": {
+    "enabled": {
+     "type": "boolean"
+    },
+    "time": {
+     "type": "number"
+    }
+   }
+  },
+  "access": {
+   "type": "object",
+   "additionalProperties": false,
+   "properties": {
+    "max_login_attempts": {
+     "type": "integer"
+    },
+    "block_time": {
+     "type": "integer"
+    },
+    "max_request_per_minute": {
+     "type": "integer"
+    },
+    "max_unauthenticated_request_per_minute": {
+     "type": "integer"
+    }
+   }
+  },
+  "upload_configuration": {
+   "type": "object",
+   "additionalProperties": false,
+   "properties": {
+    "remote_commands": {
+     "type": "object",
+     "additionalProperties": false,
+     "properties": {
+      "localfile": {
+       "type": "object",
+       "additionalProperties": false,
+       "properties": {
+        "allow": {
+         "type": "boolean"
+        },
+        "exceptions": {
+         "type": "array",
+         "items": {
+          "type": "string"
+         }
+        }
+       }
+      },
+      "wodle_command": {
+       "type": "object",
+       "additionalProperties": false,
+       "properties": {
+        "allow": {
+         "type": "boolean"
+        },
+        "exceptions": {
+         "type": "array",
+         "items": {
+          "type": "string"
+         }
+        }
+       }
+      }
+     }
+    },
+    "limits": {
+     "type": "object",
+     "additionalProperties": false,
+     "properties": {
+      "eps": {
+       "type": "object",
+       "additionalProperties": false,
+       "properties": {
+        "allow": {
+         "type": "boolean"
+        }
+       }
+      }
+     }
+    },
+    "agents": {
+     "type": "object",
+     "additionalProperties": false,
+     "properties": {
+      "allow_higher_versions": {
+       "type": "object",
+       "additionalProperties": false,
+       "properties": {
+        "allow": {
+         "type": "boolean"
+        }
+       }
+      }
+     }
+    },
+    "indexer": {
+     "type": "object",
+     "additionalProperties": false,
+     "properties": {
+      "allow": {
+       "type": "boolean"
+      }
+     }
+    }
+   }
+  }
+ }
+}
+
+=== api.yaml 1947 54f005e99dd805967368f2a9a533b09607c5c6e82108b1d4f23c7afd61f2cbe8
+# USE THIS FILE AS A TEMPLATE. UNCOMMENT LINES TO APPLY CUSTOM CONFIGURATION
+
+host: ['127.0.0.1', '::1']
+# port: 55000
+
+# Advanced configuration
+
+# https:
+#  enabled: yes
+#  key: "apid-key.pem"
+#  cert: "apid.pem"
+#  use_ca: False
+#  ca: "root-ca.pem"
+#  ssl_ciphers: ""  # Passed to OpenSSL as written (case-sensitive); empty = ECDHE+AESGCM:ECDHE+CHACHA20
+
+# Modify API's intervals (time in seconds)
+# intervals:
+#   request_timeout: 10
+
+# Logging configuration
+# Values for API log level: critical, error, warning, info, debug, debug2 (each level includes the previous levels).
+# Values for API log max_size: <value><unit>. Valid units: K (kilobytes), M (megabytes)
+# Enabling the API log max_size will disable the time based rotation (on midnight)
+# logs:
+#  level: "info"
+#  format: "plain"
+#  max_size:
+#    enabled: False
+#    size: "1M"
+
+# Cross-origin resource sharing: https://www.starlette.io/middleware/#corsmiddleware
+# cors:
+#  enabled: no
+#  source_route: "*"
+#  expose_headers: "*"
+#  allow_headers: "*"
+#  allow_credentials: no
+
+# Access parameters
+# access:
+#  max_login_attempts: 50
+#  block_time: 300
+#  max_request_per_minute: 300
+#  max_unauthenticated_request_per_minute: 10
+
+# Maximum body size that the API can accept, in bytes (0 -> limitless)
+# max_upload_size: 10485760
+
+# Maximum size, in bytes, of the run_as authentication context payload
+# (POST /security/user/authenticate/run_as). AD/LDAP/SSO logins with large
+# group memberships may need to raise this. Independent of max_upload_size,
+# which still bounds the overall request body for every endpoint.
+# auth_context_max_payload_size: 65536
+
+# Number of processes dedicated to processing authentication requests.
+# authentication_pool_size: 2
+
+# Uploadable Wazuh configuration sections
+# upload_configuration:
+#   agents:
+#     allow_higher_versions:
+#       allow: yes
+#   indexer:
+#     allow: yes
+
+=== cluster.json 2902 fad04bfc8e5fe51f5ab70f2c73485ceb3faede59252635b79ea721fa10a245e6
+{
+    "files":{
+        "etc/": {
+            "permissions": "0o660",
+            "source": "master",
+            "files": ["client.keys", "authd.pass", "enrollment_tokens.json"],
+            "recursive": false,
+            "restart": false,
+            "remove_subdirs_if_empty": false,
+            "extra_valid": false,
+            "description": "client keys file database, enrollment shared password and enrollment tokens"
+        },
+
+        "etc/shared/": {
+            "permissions": "0o660",
+            "source": "master",
+            "files": ["all"],
+            "recursive": true,
+            "restart": false,
+            "remove_subdirs_if_empty": true,
+            "extra_valid": false,
+            "description": "shared configuration files"
+        },
+
+        "var/multigroups/": {
+            "permissions": "0o660",
+            "source": "master",
+            "files": ["merged.mg"],
+            "recursive": true,
+            "restart": false,
+            "remove_subdirs_if_empty": true,
+            "extra_valid": false,
+            "description": "shared configuration files"
+        },
+
+        "excluded_files": [
+            "wazuh-manager.conf"
+        ],
+
+        "excluded_extensions": [
+            "~",
+            ".tmp",
+            ".lock",
+            ".swp"
+        ]
+    },
+
+    "intervals":{
+        "worker": {
+            "sync_integrity": 9,
+            "sync_agent_info": 10,
+            "timeout_agent_groups": 40,
+            "keep_alive": 60,
+            "connection_retry": 10,
+            "max_failed_keepalive_attempts": 2,
+            "agent_groups_mismatch_limit": 5
+        },
+
+        "master": {
+            "process_pool_size": 2,
+            "sync_agent_groups": 10,
+            "timeout_extra_valid": 40,
+            "recalculate_integrity": 8,
+            "timeout_agent_info": 40,
+            "agent_group_start_delay": 30,
+            "check_worker_lastkeepalive": 60,
+            "max_allowed_time_without_keepalive": 120,
+            "max_locked_integrity_time": 1000,
+            "sync_disconnected_agent_groups": 300,
+            "sync_disconnected_agent_groups_batch_size": 100,
+            "sync_disconnected_agent_groups_min_offline": 600,
+            "sync_disconnected_agent_cluster_name_delay": 300,
+            "metrics_frequency": 600,
+            "metrics_bulk_size": 100
+        },
+
+        "common":{
+            "active_response_polling": 30,
+            "active_response_page_size": 1000,
+            "active_response_event_grace": 120
+        },
+        "communication":{
+            "timeout_cluster_request": 20,
+            "timeout_dapi_request": 200,
+            "timeout_receiving_file": 120,
+            "max_zip_size": 1073741824,
+            "min_zip_size": 31457280,
+            "compress_level": 1,
+            "zip_limit_tolerance": 0.2
+        }
+    },
+
+    "distributed_api": {
+        "enabled": true
+    }
+}
+
+=== wazuh-manager-internal-options.conf 319 185c2807cf9b0c0d103a81a6c4c589caea7a613e3210cef105d06a59e2cd65c0
+# wazuh-manager-internal-options.conf
+#
+# This file allows runtime overrides for Wazuh manager internal options.
+# Defaults are compiled into the manager binaries; only add entries here
+# when you need to override a specific value.
+#
+# Format: module.option=value
+#
+# This file will not be overwritten during upgrades.
+
+=== wazuh-manager.conf 2321 c3723177d387280250812bae3bee4a7f89ef2ec1ddaf61606580d537702b3696
+<!--
+  Wazuh - Manager - Default configuration for ubuntu 24.04
+  More info at: https://documentation.wazuh.com
+  Mailing list: https://groups.google.com/forum/#!forum/wazuh
+-->
+
+<wazuh_config>
+  <global>
+    <agents_disconnection_time>15m</agents_disconnection_time>
+  </global>
+
+  <!-- Choose between "plain", "json", or "plain,json" for the format of internal logs -->
+  <logging>
+    <log_format>plain</log_format>
+  </logging>
+
+  <remote>
+    <https>
+      <port>1517</port>
+      <bind_addr>0.0.0.0</bind_addr>
+      <global_prefix>/wazuh-manager/</global_prefix>
+      <certificate>/etc/wazuh-manager/certs/remoted.pem</certificate>
+      <key>/etc/wazuh-manager/certs/remoted-key.pem</key>
+      <ca_certificate>/etc/wazuh-manager/certs/root-ca.pem</ca_certificate>
+    </https>
+
+    <legacy>
+      <enabled>yes</enabled>
+      <port>1514</port>
+      <protocol>tcp</protocol>
+      <local_ip>0.0.0.0</local_ip>
+      <queue_size>131072</queue_size>
+    </legacy>
+
+    <agents>
+      <allow_higher_versions>no</allow_higher_versions>
+    </agents>
+  </remote>
+
+  <vulnerability-detection>
+    <enabled>yes</enabled>
+    <feed-update-interval>60m</feed-update-interval>
+  </vulnerability-detection>
+
+  <indexer>
+    <hosts>
+      <host>https://127.0.0.1:9200</host>
+    </hosts>
+    <ssl>
+      <certificate_authorities>
+        <ca>/etc/wazuh-manager/certs/indexer-ca.pem</ca>
+      </certificate_authorities>
+    </ssl>
+  </indexer>
+
+  <!-- Configuration for wazuh-manager-authd -->
+  <auth>
+    <disabled>no</disabled>
+    <port>1515</port>
+    <use_source_ip>no</use_source_ip>
+    <purge>yes</purge>
+    <use_password>yes</use_password>
+    <ciphers>TLS_AES_256_GCM_SHA384:TLS_CHACHA20_POLY1305_SHA256:TLS_AES_128_GCM_SHA256</ciphers>
+    <!-- <ssl_agent_ca></ssl_agent_ca> -->
+    <ssl_verify_host>no</ssl_verify_host>
+    <ssl_manager_cert>/etc/wazuh-manager/certs/remoted.pem</ssl_manager_cert>
+    <ssl_manager_key>/etc/wazuh-manager/certs/remoted-key.pem</ssl_manager_key>
+  </auth>
+
+  <cluster>
+    <name>wazuh</name>
+    <node_name>node01</node_name>
+    <node_type>master</node_type>
+    <key>1123456789abcdef0123456789abcdef</key>
+    <port>1516</port>
+    <bind_addr>127.0.0.1</bind_addr>
+    <nodes>
+        <node>127.0.0.1</node>
+    </nodes>
+    <hidden>no</hidden>
+  </cluster>
+
+</wazuh_config>
+
+=== wazuh-manager.schema.json 35485 e129a77abc97d7ba532ede01862a95697cb429e289084444e4b512199ebfea04
+{
+  "$schema": "http://json-schema.org/draft-04/schema#",
+  "id": "wazuh-manager.schema.json",
+  "title": "Wazuh manager configuration (/etc/wazuh-manager/wazuh-manager.conf)",
+  "description": "Single source of truth for the manager configuration: types, ranges, defaults and documentation of every option. Consumed by the manager_config C++ module (embedded) and by the Python framework (installed copy).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "cluster",
+    "indexer"
+  ],
+  "definitions": {
+    "boolean": {
+      "type": "boolean"
+    },
+    "port": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 65535
+    },
+    "duration": {
+      "description": "Seconds as an integer, or a string with a unit suffix: s, m, h, d, w (w_parse_time grammar). At most 999999999 seconds: a string has at most 9 digits in seconds, 7 in minutes, 5 in hours, 4 in days, 3 in weeks, leading zeros aside, so that no reader overflows.",
+      "type": [
+        "integer",
+        "string"
+      ],
+      "minimum": 0,
+      "maximum": 999999999,
+      "pattern": "^0*([0-9]{1,9}s?|[0-9]{1,7}m|[0-9]{1,5}h|[0-9]{1,4}d|[0-9]{1,3}w)$"
+    },
+    "duration_nonzero": {
+      "description": "A duration (same grammar and limits as duration) that must be at least 1 second: zero, in any unit, is rejected.",
+      "type": [
+        "integer",
+        "string"
+      ],
+      "minimum": 1,
+      "maximum": 999999999,
+      "pattern": "^0*([1-9][0-9]{0,8}s?|[1-9][0-9]{0,6}m|[1-9][0-9]{0,4}h|[1-9][0-9]{0,3}d|[1-9][0-9]{0,2}w)$"
+    },
+    "duration_no_weeks": {
+      "description": "Seconds as an integer, or a string with a unit suffix: s, m, h, d (no weeks). At most 999999999 seconds: a string has at most 9 digits in seconds, 7 in minutes, 5 in hours, 4 in days, leading zeros aside, so that no reader overflows.",
+      "type": [
+        "integer",
+        "string"
+      ],
+      "minimum": 0,
+      "maximum": 999999999,
+      "pattern": "^0*([0-9]{1,9}s?|[0-9]{1,7}m|[0-9]{1,5}h|[0-9]{1,4}d)$"
+    },
+    "duration_no_weeks_nonzero": {
+      "description": "A duration (same grammar and limits as duration_no_weeks) that must be at least 1 second: zero, in any unit, is rejected.",
+      "type": [
+        "integer",
+        "string"
+      ],
+      "minimum": 1,
+      "maximum": 999999999,
+      "pattern": "^0*([1-9][0-9]{0,8}s?|[1-9][0-9]{0,6}m|[1-9][0-9]{0,4}h|[1-9][0-9]{0,3}d)$"
+    },
+    "size": {
+      "description": "Bytes as an integer, or a string with a unit suffix: B, K, M, G (w_parse_size grammar, case-insensitive). At least 1 byte, so zero is rejected in any unit; at most 15 digits in bytes, 12 in K, 9 in M, 6 in G (leading zeros aside), so that no reader overflows.",
+      "type": [
+        "integer",
+        "string"
+      ],
+      "minimum": 1,
+      "maximum": 999999999999999,
+      "pattern": "^0*([1-9][0-9]{0,14}[bB]?|[1-9][0-9]{0,11}[kK]|[1-9][0-9]{0,8}[mM]|[1-9][0-9]{0,5}[gG])$"
+    },
+    "path": {
+      "description": "File path, absolute or relative to the manager home.",
+      "type": "string"
+    },
+    "ip": {
+      "description": "One IPv4 address in dotted-quad form (optionally prefixed with ::ffff:) or one IPv6 address in full or compressed form, with no CIDR prefix or netmask.",
+      "type": "string",
+      "pattern": "^((::[fF]{4}:)?(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])\\.(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])\\.(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])\\.(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])|([0-9a-fA-F]{1,4}:){7}[0-9a-fA-F]{1,4}|([0-9a-fA-F]{1,4}:){1,6}:[0-9a-fA-F]{1,4}|([0-9a-fA-F]{1,4}:){1,5}(:[0-9a-fA-F]{1,4}){1,2}|([0-9a-fA-F]{1,4}:){1,4}(:[0-9a-fA-F]{1,4}){1,3}|([0-9a-fA-F]{1,4}:){1,3}(:[0-9a-fA-F]{1,4}){1,4}|([0-9a-fA-F]{1,4}:){1,2}(:[0-9a-fA-F]{1,4}){1,5}|[0-9a-fA-F]{1,4}:(:[0-9a-fA-F]{1,4}){1,6}|([0-9a-fA-F]{1,4}:){1,7}:|:(:[0-9a-fA-F]{1,4}){1,7}|::)$"
+    },
+    "host": {
+      "description": "A host name (letters, digits, '-' and '_' in dot-separated labels of at most 63 characters) or an IP address (the ip definition).",
+      "type": "string",
+      "maxLength": 253,
+      "pattern": "^([A-Za-z0-9_]([A-Za-z0-9_-]{0,61}[A-Za-z0-9_])?(\\.[A-Za-z0-9_]([A-Za-z0-9_-]{0,61}[A-Za-z0-9_])?)*\\.?|(::[fF]{4}:)?(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])\\.(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])\\.(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])\\.(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])|([0-9a-fA-F]{1,4}:){7}[0-9a-fA-F]{1,4}|([0-9a-fA-F]{1,4}:){1,6}:[0-9a-fA-F]{1,4}|([0-9a-fA-F]{1,4}:){1,5}(:[0-9a-fA-F]{1,4}){1,2}|([0-9a-fA-F]{1,4}:){1,4}(:[0-9a-fA-F]{1,4}){1,3}|([0-9a-fA-F]{1,4}:){1,3}(:[0-9a-fA-F]{1,4}){1,4}|([0-9a-fA-F]{1,4}:){1,2}(:[0-9a-fA-F]{1,4}){1,5}|[0-9a-fA-F]{1,4}:(:[0-9a-fA-F]{1,4}){1,6}|([0-9a-fA-F]{1,4}:){1,7}:|:(:[0-9a-fA-F]{1,4}){1,7}|::)$"
+    },
+    "url": {
+      "description": "An http:// or https:// URL naming a host: a host name or IPv4 address, or an IPv6 address in brackets, then an optional :port and path.",
+      "type": "string",
+      "pattern": "^https?://([A-Za-z0-9_]([A-Za-z0-9_-]{0,61}[A-Za-z0-9_])?(\\.[A-Za-z0-9_]([A-Za-z0-9_-]{0,61}[A-Za-z0-9_])?)*\\.?|\\[((::[fF]{4}:)?(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])\\.(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])\\.(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])\\.(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])|([0-9a-fA-F]{1,4}:){7}[0-9a-fA-F]{1,4}|([0-9a-fA-F]{1,4}:){1,6}:[0-9a-fA-F]{1,4}|([0-9a-fA-F]{1,4}:){1,5}(:[0-9a-fA-F]{1,4}){1,2}|([0-9a-fA-F]{1,4}:){1,4}(:[0-9a-fA-F]{1,4}){1,3}|([0-9a-fA-F]{1,4}:){1,3}(:[0-9a-fA-F]{1,4}){1,4}|([0-9a-fA-F]{1,4}:){1,2}(:[0-9a-fA-F]{1,4}){1,5}|[0-9a-fA-F]{1,4}:(:[0-9a-fA-F]{1,4}){1,6}|([0-9a-fA-F]{1,4}:){1,7}:|:(:[0-9a-fA-F]{1,4}){1,7}|::)\\])(:[0-9]{1,5})?(/[^ ]*)?$"
+    },
+    "tls13_ciphers": {
+      "description": "Colon-separated TLS 1.3 cipher suites, each one of TLS_AES_128_GCM_SHA256, TLS_AES_256_GCM_SHA384, TLS_CHACHA20_POLY1305_SHA256, TLS_AES_128_CCM_SHA256, TLS_AES_128_CCM_8_SHA256 (the suites remoted and authd accept).",
+      "type": "string",
+      "pattern": "^(TLS_AES_128_GCM_SHA256|TLS_AES_256_GCM_SHA384|TLS_CHACHA20_POLY1305_SHA256|TLS_AES_128_CCM_SHA256|TLS_AES_128_CCM_8_SHA256)(:(TLS_AES_128_GCM_SHA256|TLS_AES_256_GCM_SHA384|TLS_CHACHA20_POLY1305_SHA256|TLS_AES_128_CCM_SHA256|TLS_AES_128_CCM_8_SHA256))*$"
+    }
+  },
+  "properties": {
+    "global": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Options shared by remoted and the task manager's disconnection sweep.",
+      "properties": {
+        "agents_disconnection_time": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/duration_nonzero"
+            }
+          ],
+          "default": "15m",
+          "description": "Time without keep-alives after which an agent is marked disconnected (minimum 1 second; 0 is rejected)."
+        }
+      }
+    },
+    "logging": {
+      "description": "Where and how the manager daemons write their own log: plain (logs/wazuh-manager.log) and/or json (logs/wazuh-manager.json).",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "log_format": {
+          "type": "array",
+          "items": {
+            "enum": [
+              "plain",
+              "json"
+            ]
+          },
+          "minItems": 1,
+          "maxItems": 2,
+          "uniqueItems": true,
+          "default": [
+            "plain"
+          ],
+          "description": "Formats of the manager log: plain (logs/wazuh-manager.log), json (logs/wazuh-manager.json) or both."
+        }
+      }
+    },
+    "remote": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "wazuh-manager-remoted listeners.",
+      "properties": {
+        "legacy": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Classic TCP/UDP agent listener. Absent block = disabled; present block = enabled unless 'enabled: false'.",
+          "default": {
+            "enabled": false
+          },
+          "properties": {
+            "enabled": {
+              "type": "boolean",
+              "default": true,
+              "description": "Start the legacy listener."
+            },
+            "ca_delivery": {
+              "type": "boolean",
+              "default": true,
+              "description": "Send the manager's CA certificate to a pre-v5.0.0 agent over the WPK transfer channel during a remote upgrade, so the upgraded agent has a trust anchor. Disable when a corporate PKI or a configuration-management tool distributes the anchor instead."
+            },
+            "port": {
+              "allOf": [
+                {
+                  "$ref": "#/definitions/port"
+                }
+              ],
+              "default": 1514,
+              "description": "Listening port."
+            },
+            "protocol": {
+              "type": "array",
+              "items": {
+                "enum": [
+                  "tcp",
+                  "udp"
+                ]
+              },
+              "minItems": 1,
+              "maxItems": 2,
+              "uniqueItems": true,
+              "default": [
+                "tcp"
+              ],
+              "description": "Transport protocols to listen on."
+            },
+            "ipv6": {
+              "type": "boolean",
+              "default": false,
+              "description": "Listen on IPv6."
+            },
+            "local_ip": {
+              "allOf": [
+                {
+                  "$ref": "#/definitions/ip"
+                }
+              ],
+              "description": "Bind address: one IPv4 or IPv6 address, without a CIDR prefix, netmask or host name. Absent: 0.0.0.0, or every IPv6 interface (::) when ipv6 is enabled; remoted applies that default, not the schema."
+            },
+            "queue_size": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 134217728,
+              "default": 131072,
+              "description": "Event queue size (events). Values above 262144 are accepted with a warning. wazuh-manager-remoted allocates the whole queue when it starts, one pointer (8 bytes on a 64-bit host) per event slot, before any event arrives, plus the memory of every event waiting in it: the maximum, 134217728, asks for 1 GiB at once. No check compares the value with the memory of the host, so a size it cannot allocate passes wazuh-manager-control check and stops remoted at start."
+            },
+            "rids_closing_time": {
+              "allOf": [
+                {
+                  "$ref": "#/definitions/duration_nonzero"
+                }
+              ],
+              "default": "5m",
+              "description": "Idle time before a RIDS counter file is closed (minimum 1 second; 0 is rejected)."
+            },
+            "connection_overtake_time": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 3600,
+              "default": 60,
+              "description": "Seconds before an agent may take over an existing connection."
+            }
+          }
+        },
+        "https": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "HTTPS agent listener served by remoted_module.",
+          "properties": {
+            "port": {
+              "allOf": [
+                {
+                  "$ref": "#/definitions/port"
+                }
+              ],
+              "default": 1517,
+              "description": "Listening port."
+            },
+            "bind_addr": {
+              "allOf": [
+                {
+                  "$ref": "#/definitions/ip"
+                }
+              ],
+              "maxLength": 255,
+              "default": "0.0.0.0",
+              "description": "Bind address: one IPv4 or IPv6 address, without a CIDR prefix, netmask or host name."
+            },
+            "global_prefix": {
+              "type": "string",
+              "pattern": "^/([A-Za-z0-9._~-]+/)*[A-Za-z0-9._~-]*$",
+              "maxLength": 255,
+              "default": "/wazuh-manager/",
+              "description": "Path prefix of every HTTPS route, at most 255 characters. Must start with '/', may only contain A-Z a-z 0-9 . _ ~ - and '/', no empty, '.' or '..' segments."
+            },
+            "certificate": {
+              "allOf": [
+                {
+                  "$ref": "#/definitions/path"
+                }
+              ],
+              "maxLength": 511,
+              "default": "/etc/wazuh-manager/certs/remoted.pem",
+              "description": "Server certificate (PEM), at most 511 characters. Absolute path directly inside /etc/wazuh-manager/certs: the credential check of wazuh-manager-control start refuses any other location, a relative path included."
+            },
+            "key": {
+              "allOf": [
+                {
+                  "$ref": "#/definitions/path"
+                }
+              ],
+              "maxLength": 511,
+              "default": "/etc/wazuh-manager/certs/remoted-key.pem",
+              "description": "Server private key (PEM), at most 511 characters. Must be set together with 'certificate'. Absolute path directly inside /etc/wazuh-manager/certs: the credential check of wazuh-manager-control start refuses any other location, a relative path included."
+            },
+            "ca": {
+              "allOf": [
+                {
+                  "$ref": "#/definitions/path"
+                }
+              ],
+              "maxLength": 511,
+              "default": "",
+              "description": "CA bundle used to verify agent certificates, at most 511 characters. Empty = client certificate verification disabled, unless 'verification_mode' is set explicitly, in which case /etc/wazuh-manager/certs/root-ca.pem is used."
+            },
+            "ca_certificate": {
+              "allOf": [
+                {
+                  "$ref": "#/definitions/path"
+                }
+              ],
+              "minLength": 1,
+              "maxLength": 511,
+              "default": "/etc/wazuh-manager/certs/root-ca.pem",
+              "description": "CA certificate that signs the listener certificate, at most 511 characters; served on GET /cacerts and pinned by enrollment tokens. Not the client-verification CA ('ca'). Absolute path directly inside /etc/wazuh-manager/certs: the credential check of wazuh-manager-control start refuses any other location, a relative path included."
+            },
+            "verification_mode": {
+              "enum": [
+                "none",
+                "certificate",
+                "full"
+              ],
+              "description": "Agent certificate verification. Absent: 'certificate' when 'ca' is set, 'none' otherwise."
+            },
+            "ciphers": {
+              "allOf": [
+                {
+                  "$ref": "#/definitions/tls13_ciphers"
+                }
+              ],
+              "maxLength": 255,
+              "default": "TLS_AES_256_GCM_SHA384:TLS_CHACHA20_POLY1305_SHA256:TLS_AES_128_GCM_SHA256",
+              "description": "TLS 1.3 cipher suites the HTTPS listener negotiates, at most 255 characters."
+            },
+            "groups": {
+              "type": "string",
+              "pattern": "^(X25519|X448|P-256|P-384|P-521|secp256r1|secp384r1|secp521r1|ffdhe2048|ffdhe3072|ffdhe4096|ffdhe6144|ffdhe8192|brainpoolP256r1tls13|brainpoolP384r1tls13|brainpoolP512r1tls13|X25519MLKEM768|SecP256r1MLKEM768|SecP384r1MLKEM1024|MLKEM512|MLKEM768|MLKEM1024)(:(X25519|X448|P-256|P-384|P-521|secp256r1|secp384r1|secp521r1|ffdhe2048|ffdhe3072|ffdhe4096|ffdhe6144|ffdhe8192|brainpoolP256r1tls13|brainpoolP384r1tls13|brainpoolP512r1tls13|X25519MLKEM768|SecP256r1MLKEM768|SecP384r1MLKEM1024|MLKEM512|MLKEM768|MLKEM1024))*$",
+              "maxLength": 255,
+              "description": "TLS key exchange groups the HTTPS listener negotiates, in order of preference: colon-separated names, each one of X25519, X448, P-256, P-384, P-521, secp256r1, secp384r1, secp521r1, ffdhe2048, ffdhe3072, ffdhe4096, ffdhe6144, ffdhe8192, brainpoolP256r1tls13, brainpoolP384r1tls13, brainpoolP512r1tls13, X25519MLKEM768, SecP256r1MLKEM768, SecP384r1MLKEM1024, MLKEM512, MLKEM768, MLKEM1024, at most 255 characters. Absent: the groups of the TLS library, or those its configuration file (OPENSSL_CONF) sets."
+            },
+            "max_body_size": {
+              "allOf": [
+                {
+                  "$ref": "#/definitions/size"
+                }
+              ],
+              "maximum": 1073741824,
+              "pattern": "^0*(([1-9][0-9]{0,8}|10[0-6][0-9]{7}|107[0-2][0-9]{6}|1073[0-6][0-9]{5}|10737[0-3][0-9]{4}|1073740[0-9]{3}|1073741[0-7][0-9]{2}|10737418[01][0-9]|107374182[0-4])[bB]?|([1-9][0-9]{0,5}|10[0-3][0-9]{4}|104[0-7][0-9]{3}|1048[0-4][0-9]{2}|10485[0-6][0-9]|104857[0-6])[kK]|([1-9][0-9]{0,2}|10[01][0-9]|102[0-4])[mM]|1[gG])$",
+              "default": "10M",
+              "description": "Maximum HTTP request body the transport accepts, at most 1G (1073741824 bytes); a larger request is dropped without a response. Keep it above remoted.auth_max_body_size (internal option, 5 MiB by default). Memory: request bodies are buffered whole while they are read, so the read-phase peak is about the number of concurrent connections (remoted.max_parallel_connections, internal option, 256 by default) times this value."
+            },
+            "dual_stack": {
+              "type": "boolean",
+              "default": false,
+              "description": "Accept IPv4 clients on an IPv6 bind address (clears IPV6_V6ONLY). Only applies when bind_addr is an IPv6 address; 'no' keeps the socket IPv6-only."
+            },
+            "enroll_rate_limit": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 100000,
+              "default": 100,
+              "description": "Sustained POST /enroll requests per second this manager forwards to authd, counted for the node as a whole and not per agent. 0 disables the limit. Applied after the credential check, so a request that fails it never spends it (a verified enrollment also after its body checks), and kept as two buckets of this rate: one for enrollments whose password or enrollment token (with uses left) was verified, one for re-enrollments, enrollments without a credential and enrollment tokens with no uses left. Requests over it get 429 without reaching authd. Short bursts are absorbed: each bucket may serve twice this value back to back before the rate paces it."
+            },
+            "cacerts_rate_limit": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 100000,
+              "default": 50,
+              "description": "Sustained GET /cacerts requests per second this manager serves, counted for the endpoint as a whole and not per agent. 0 disables the limit. Requests over it get 429. Short bursts are absorbed: the endpoint may serve twice this value back to back before the rate paces it."
+            }
+          }
+        },
+        "agents": {
+          "description": "Agent version policy of the connection handlers.",
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "allow_higher_versions": {
+              "type": "boolean",
+              "default": false,
+              "description": "Accept agents whose version is higher than the manager's."
+            }
+          }
+        }
+      }
+    },
+    "auth": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "wazuh-manager-authd enrollment service (also read by remoted for HTTPS enrollment).",
+      "properties": {
+        "disabled": {
+          "type": "boolean",
+          "default": false,
+          "description": "Do not start authd."
+        },
+        "port": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/port"
+            }
+          ],
+          "default": 1515,
+          "description": "Enrollment listening port. Bound only while legacy enrollment is active (authd enabled, remote_enrollment and legacy_enrollment, which follows remote.legacy.enabled when unset); only then does it count against the other listener ports."
+        },
+        "ipv6": {
+          "type": "boolean",
+          "default": false,
+          "description": "Listen on IPv6."
+        },
+        "use_source_ip": {
+          "type": "boolean",
+          "default": false,
+          "description": "Register the agent with its source IP instead of 'any'."
+        },
+        "force": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Re-enrollment policy for agents that already exist.",
+          "properties": {
+            "enabled": {
+              "type": "boolean",
+              "default": true,
+              "description": "Allow forced re-enrollment."
+            },
+            "key_mismatch": {
+              "type": "boolean",
+              "default": true,
+              "description": "Force when the agent key does not match."
+            },
+            "disconnected_time": {
+              "type": "object",
+              "additionalProperties": false,
+              "description": "Force when the existing agent has been disconnected longer than 'value'.",
+              "properties": {
+                "enabled": {
+                  "description": "Whether the disconnection time is checked before forcing the re-enrollment.",
+                  "type": "boolean",
+                  "default": true
+                },
+                "value": {
+                  "description": "Minimum time the existing agent must have been disconnected.",
+                  "allOf": [
+                    {
+                      "$ref": "#/definitions/duration_no_weeks"
+                    }
+                  ],
+                  "default": "1h"
+                }
+              }
+            },
+            "after_registration_time": {
+              "allOf": [
+                {
+                  "$ref": "#/definitions/duration_no_weeks"
+                }
+              ],
+              "default": "1h",
+              "description": "Do not force within this time after the previous registration."
+            }
+          }
+        },
+        "purge": {
+          "type": "boolean",
+          "default": false,
+          "description": "Purge removed agents from the key store."
+        },
+        "use_password": {
+          "type": "boolean",
+          "default": false,
+          "description": "Require the shared password (/etc/wazuh-manager/authd.pass)."
+        },
+        "ciphers": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/tls13_ciphers"
+            }
+          ],
+          "default": "TLS_AES_256_GCM_SHA384:TLS_CHACHA20_POLY1305_SHA256:TLS_AES_128_GCM_SHA256",
+          "description": "TLS 1.3 cipher suites accepted for enrollment."
+        },
+        "ssl_agent_ca": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/path"
+            }
+          ],
+          "default": "",
+          "description": "CA used to verify agent certificates during legacy enrollment (port 1515, 4.x agents) only; enrollment through the HTTPS listener never reads it. Empty = disabled."
+        },
+        "ssl_verify_host": {
+          "type": "boolean",
+          "default": false,
+          "description": "Verify the agent certificate host name during legacy enrollment (port 1515) when ssl_agent_ca is set."
+        },
+        "ssl_manager_cert": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/path"
+            }
+          ],
+          "default": "/etc/wazuh-manager/certs/remoted.pem",
+          "description": "Manager certificate (PEM) of the legacy enrollment listener (1515); wazuh-manager-authd loads it only when that listener starts. The file must exist even when auth.disabled is true: the validation with file checks that runs before every start checks it whatever authd does. It must also be an absolute path directly inside /etc/wazuh-manager/certs, auth.disabled or not: the credential check of wazuh-manager-control start and check refuses any other location, a relative path included. Only the content of the file goes unjudged while auth.disabled is true."
+        },
+        "ssl_manager_key": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/path"
+            }
+          ],
+          "default": "/etc/wazuh-manager/certs/remoted-key.pem",
+          "description": "Manager private key (PEM) of the legacy enrollment listener (1515); wazuh-manager-authd loads it only when that listener starts. The file must exist even when auth.disabled is true: the validation with file checks that runs before every start checks it whatever authd does. It must also be an absolute path directly inside /etc/wazuh-manager/certs, auth.disabled or not: the credential check of wazuh-manager-control start and check refuses any other location, a relative path included. Only the content of the file goes unjudged while auth.disabled is true."
+        },
+        "remote_enrollment": {
+          "type": "boolean",
+          "default": true,
+          "description": "Accept enrollment through the HTTPS listener."
+        },
+        "legacy_enrollment": {
+          "type": "boolean",
+          "description": "Accept enrollment through the legacy TLS port (1515), used only by 4.x agents. No default of its own: when absent it follows remote.legacy.enabled, so a configuration without the remote.legacy block has no legacy enrollment either. An explicit value always wins."
+        },
+        "agents": {
+          "description": "Agent version policy of the enrollment service.",
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "allow_higher_versions": {
+              "type": "boolean",
+              "default": false,
+              "description": "Enroll agents whose version is higher than the manager's."
+            }
+          }
+        }
+      }
+    },
+    "wdb": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "wazuh-manager-db.",
+      "properties": {
+        "backup": {
+          "description": "Periodic backups of the wazuh-db databases (backup/db/).",
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "global": {
+              "type": "object",
+              "additionalProperties": false,
+              "description": "Periodic backup of the global database.",
+              "properties": {
+                "enabled": {
+                  "description": "Whether the global database is backed up periodically.",
+                  "type": "boolean",
+                  "default": true
+                },
+                "interval": {
+                  "allOf": [
+                    {
+                      "$ref": "#/definitions/duration_nonzero"
+                    }
+                  ],
+                  "default": "1d",
+                  "description": "Time between backups (minimum 1 second; 0 is rejected)."
+                },
+                "max_files": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 2147483647,
+                  "default": 3,
+                  "description": "Backups kept on disk."
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "vulnerability-detection": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Vulnerability scanner module (modulesd).",
+      "properties": {
+        "enabled": {
+          "description": "Whether the vulnerability scanner module runs. In a cluster the master node's value applies to every node: a worker node uses it in place of its own.",
+          "type": "boolean",
+          "default": true
+        },
+        "feed-update-interval": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/duration_no_weeks_nonzero"
+            }
+          ],
+          "default": "60m",
+          "description": "Time between CTI feed updates (minimum 1 second; 0 is rejected)."
+        },
+        "pageSize": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 10000,
+          "default": 100,
+          "description": "Indexer page size used by the scanner."
+        },
+        "numSlices": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 32,
+          "default": 2,
+          "description": "Parallel indexer slices."
+        }
+      }
+    },
+    "indexer": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Wazuh indexer connection shared by modulesd, the engine and the cluster. Mandatory: wazuh-manager-analysisd cannot start without at least one host.",
+      "properties": {
+        "hosts": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/url"
+          },
+          "minItems": 1,
+          "uniqueItems": true,
+          "description": "Indexer URLs: http:// or https://, then a host name, an IPv4 address or an IPv6 address in brackets, then an optional :port and path (https://indexer:9200)."
+        },
+        "ssl": {
+          "description": "TLS material of the indexer connection. Every path must be absolute and directly inside /etc/wazuh-manager/certs: the credential check of wazuh-manager-control start refuses any other location, a relative path included.",
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "certificate_authorities": {
+              "type": "array",
+              "items": {
+                "$ref": "#/definitions/path"
+              },
+              "default": [],
+              "description": "CA bundles (PEM)."
+            },
+            "certificate": {
+              "allOf": [
+                {
+                  "$ref": "#/definitions/path"
+                }
+              ],
+              "default": "",
+              "description": "Client certificate (PEM). Empty = no client certificate."
+            },
+            "key": {
+              "allOf": [
+                {
+                  "$ref": "#/definitions/path"
+                }
+              ],
+              "default": "",
+              "description": "Client private key (PEM)."
+            }
+          }
+        }
+      },
+      "required": [
+        "hosts"
+      ]
+    },
+    "task-manager": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Task manager module. Also serves remote agent upgrades.",
+      "properties": {
+        "task_ttl": {
+          "type": "integer",
+          "minimum": 0,
+          "default": 3600,
+          "description": "Seconds a pending agent task may wait, from its creation, before it is expired. Manager tasks never expire. 0 = the module default (3600). At most 2147483647: wazuh-manager-conf validate accepts a larger value, but wazuh-manager-modulesd -t refuses it, so wazuh-manager-control check and the start do; a running modulesd logs an error and keeps the default."
+        },
+        "cleanup_interval": {
+          "type": "integer",
+          "minimum": 0,
+          "default": 300,
+          "description": "Seconds between cleanup passes. 0 = the module default (300). At most 2147483647: wazuh-manager-conf validate accepts a larger value, but wazuh-manager-modulesd -t refuses it, so wazuh-manager-control check and the start do; a running modulesd logs an error and keeps the default."
+        },
+        "max_payload_bytes": {
+          "type": "integer",
+          "minimum": 0,
+          "default": 1048576,
+          "description": "Maximum task payload. 0 = the module default (1048576). At most 2147483647: wazuh-manager-conf validate accepts a larger value, but wazuh-manager-modulesd -t refuses it, so wazuh-manager-control check and the start do; a running modulesd logs an error and keeps the default."
+        },
+        "max_tasks_per_poll": {
+          "type": "integer",
+          "minimum": 0,
+          "default": 100,
+          "description": "Tasks handed out per poll. 0 = the module default (100). At most 2147483647: wazuh-manager-conf validate accepts a larger value, but wazuh-manager-modulesd -t refuses it, so wazuh-manager-control check and the start do; a running modulesd logs an error and keeps the default."
+        },
+        "upgrade_enabled": {
+          "type": "boolean",
+          "default": true,
+          "description": "Whether the manager serves remote agent upgrades (WPK upgrades requested through the API)."
+        },
+        "wpk_repository": {
+          "type": "string",
+          "minLength": 1,
+          "description": "WPK repository (host/path). A value with an http:// or https:// scheme is kept as given; without one, https:// (or http:// when the upgrade asks for it) is prepended. No default: left unset, the repository is picked from the target agent version."
+        }
+      }
+    },
+    "cluster": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["key"],
+      "description": "Cluster identity and transport (wazuh-manager-clusterd; name/node_name/node_type also read by the C daemons and the engine). Mandatory: every manager is a cluster node, and cluster.key has no usable default.",
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "default": "wazuh",
+          "description": "Cluster name. Use only letters, digits, _ and -: the worker handshake separates its fields with spaces, so a name with a space passes every check and no worker ever joins."
+        },
+        "node_name": {
+          "type": "string",
+          "minLength": 1,
+          "default": "node01",
+          "description": "This node's name. Use only letters, digits, _ and -: the master refuses a worker whose name has any other character (error 3060), and no check refuses such a name beforehand."
+        },
+        "node_type": {
+          "description": "Role of this node in the cluster.",
+          "enum": [
+            "master",
+            "worker"
+          ],
+          "default": "master"
+        },
+        "key": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9]{32}$",
+          "description": "32-character shared key; the installer generates a random one."
+        },
+        "port": {
+          "type": "integer",
+          "minimum": 1025,
+          "maximum": 65534,
+          "default": 1516,
+          "description": "Cluster port."
+        },
+        "bind_addr": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/host"
+            }
+          ],
+          "default": "127.0.0.1",
+          "description": "Address the master listens on for worker connections: a host name (at most 253 characters) or an IP address. Ignored on workers."
+        },
+        "nodes": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "minItems": 1,
+          "default": [
+            "127.0.0.1"
+          ],
+          "description": "Master node address(es)."
+        },
+        "hidden": {
+          "type": "boolean",
+          "default": false,
+          "description": "Hide this node in cluster listings. Currently read by no component: setting it has no effect."
+        }
+      }
+    }
+  }
+}
+
