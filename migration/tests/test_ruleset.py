@@ -459,7 +459,7 @@ class PackageExamplesAndStockLists(_Lab):
         self.assertEqual(s["not_applicable"], 1)
         text = "".join(open(os.path.join(fakehost.SRC, x)).read() for x in ("next_flow.py", "mig_helper.py", "ask_terminal.py"))
         # "Wazuh 5.0" alone was the old wording; the target is now named Wazuh 5.0.1
-        for gone in (r"Not needed on Wazuh 5\.0(?!\.0)", r"which Wazuh 5\.0 does not have", r"how 5\.0 works", r'"it is called %s"'):
+        for gone in (r"Not needed on Wazuh 5\.0(?!\.1)", r"which Wazuh 5\.0 does not have", r"how 5\.0 works", r'"it is called %s"'):
             self.assertNotRegex(text, gone)
 
 
