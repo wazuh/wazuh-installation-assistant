@@ -51,7 +51,7 @@ readonly indexer_cluster_timeout=300
 readonly wazuh_manager_ports=( 1514 1515 1516 1517 55000 )
 wazuh_dashboard_port="${http_port}"
 # `lsof` and `openssl` are installed separately
-wia_yum_dependencies=( systemd grep tar coreutils sed procps-ng gawk curl )
+wia_yum_dependencies=( systemd grep tar coreutils sed procps-ng gawk curl findutils )
 readonly wia_apt_dependencies=( systemd grep tar coreutils sed procps gawk curl )
 # What the assistant installs for each component: what the package and its credentials
 # resolver use, plus what the assistant itself uses, so a list can hold more than the

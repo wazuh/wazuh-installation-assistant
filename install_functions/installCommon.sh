@@ -355,7 +355,7 @@ function installCommon_downloadComponent() {
     artifact_key="${component}_${arch_suffix}_${pkg_type}"
 
     # Get the URL from the artifact file
-    component_url=$(grep "^${artifact_key}:" "$artifact_file" | cut -d' ' -f2- | tr -d '"' | xargs)
+    component_url=$(grep "^${artifact_key}:" "$artifact_file" | cut -d' ' -f2- | tr -d '"[:space:]')
 
     # Extract filename from URL (remove query parameters after ?)
     component_filename=$(basename "${component_url%%\?*}")
