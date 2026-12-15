@@ -448,12 +448,6 @@ function checks_specialDepsAL2023() {
     wia_yum_dependencies=( "${wia_yum_dependencies[@]/curl/curl-minimal}" )
     assistant_yum_dependencies=( "${assistant_yum_dependencies[@]/curl/curl-minimal}" )
     wia_offline_dependencies=( "${wia_offline_dependencies[@]/curl/curl-minimal}" )
-
-    # In containers, coreutils is replaced for coreutils-single
-    if [ -f "/.dockerenv" ]; then
-        wia_yum_dependencies=( "${wia_yum_dependencies[@]/coreutils/coreutils-single}" )
-        assistant_yum_dependencies=( "${assistant_yum_dependencies[@]/coreutils/coreutils-single}" )
-    fi
 }
 
 function checks_specifications() {
