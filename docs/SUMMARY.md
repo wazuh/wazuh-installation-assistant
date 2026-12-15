@@ -9,6 +9,9 @@
   - [Generate Artifacts Manually](dev/generate-artifact/generate-artifacts-manually.md)
   - [Generate Artifacts Workflow](dev/generate-artifact/generate-artifacts-workflow.md)
 - [Run Tests](dev/run-tests/run-tests.md)
+- [Migration Tool](dev/migration/migration-tool.md)
+  - [Build the Migration Tool](dev/migration/build.md)
+  - [Run the Migration Tool Tests](dev/migration/run-tests.md)
 
 # Reference Manual
 
@@ -24,6 +27,7 @@
   - [Command line options](ref/configuration/command-line-options.md)
   - [Configuration files](ref/configuration/configuration-files.md)
   - [Environment variables](ref/configuration/environment-variables.md)
+- [Migration Tool Reference](ref/migration/command-line-options.md)
 - [Glossary](ref/glossary.md)
 
 # Guide
@@ -40,9 +44,20 @@
 - [Installation Assistant Upgrades](guide/installation-assistant-upgrades/installation-assistant-upgrades.md)
   - [All in one](guide/installation-assistant-upgrades/all-in-one.md)
   - [Clusterized](guide/installation-assistant-upgrades/clusterized.md)
-- [Migration from 4.x](guide/migration/migration.md)
+- [Migration guide](guide/migration/migration.md)
   - [All in one](guide/migration/all-in-one.md)
-  - [Clusterized](guide/migration/clusterized.md)
+  - [Distributed deployment](guide/migration/clusterized.md)
+  - [Deployment types](guide/migration/deployments.md)
+  - [Before you start](guide/migration/before-you-start.md)
+  - [Export from Wazuh 4.x](guide/migration/export.md)
+  - [Install Wazuh 5.0.0](guide/migration/install-5x.md)
+  - [Import into Wazuh 5.0.0](guide/migration/import.md)
+  - [Upgrade the agents](guide/migration/upgrade-agents.md)
+  - [Upgrading a Wazuh agent manually](guide/migration/upgrade-agents-by-hand.md)
+  - [Monitoring the Wazuh manager host](guide/migration/agent-000.md)
+  - [Export again before you switch Wazuh 4.x off](guide/migration/export-again.md)
+  - [Old alerts and archives](guide/migration/old-alerts.md)
+  - [Troubleshooting and exit codes](guide/migration/troubleshooting.md)
 - [Offline Download Packages](guide/offline-download-packages/offline-download-packages.md)
 - [Offline Installation Assistant Deployments](guide/offline-installation-assistant-deployments/offline-assisted-install.md)
 - [Offline Step-by-step Deployments](guide/offline-step-by-step-deployments/offline-step-by-step.md)

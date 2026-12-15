@@ -104,7 +104,7 @@ function offline_download() {
     common_curl -sSLo '${component_filepath}' '${component_url}' --max-time 300 --retry 5 --retry-delay 5 --fail ${debug}
 
     if [ ! -f "${component_filepath}" ]; then
-      common_logger -e "Failed to download ${component} from ${component_url}."
+      common_logger -e "Failed to download ${component} from ${component_url%%\?*}."
       exit 1
     fi
 

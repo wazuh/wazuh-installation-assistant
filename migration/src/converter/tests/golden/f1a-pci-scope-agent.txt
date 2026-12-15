@@ -1,0 +1,215 @@
+# What the converter gives for tests/fixtures/f1a-pci-scope-agent.conf: the converted file and its reports (refpack.py reads it).
+=== agent.conf 385 304179b8071e2a2799e133cd00b646f3477ca47e3a382325874b727848b119ba
+<agent_config>
+  
+  <syscheck>
+    <frequency>3600</frequency>
+  </syscheck>
+</agent_config>
+<agent_config os="Linux">
+  <syscheck>
+    <directories check_all="yes" realtime="yes">/opt/acme/conf</directories>
+  </syscheck>
+</agent_config>
+<agent_config os="Windows">
+  <syscheck>
+    <directories check_all="yes" realtime="yes">C:\acme\conf</directories>
+  </syscheck>
+</agent_config>
+
+=== decisions.required.json 3 ca3d163bab055381827226140568f3bef7eaac187cebd76878e0b63e9e442356
+{}
+
+=== report.json 6486 9a0d71941c8c95fa2a41e8b312984257c97ba7dc802c9d6316075b37fe70959f
+{
+  "counts": {
+    "carried_as_is": 9,
+    "dropped_without_replacement": 2
+  },
+  "format_version": 1,
+  "input_sha256": {
+    "f1a-pci-scope-agent.conf": "92d66d9a0ec262f200c70087d0a9d0f5adff940466b525b460b6d18160db1a88"
+  },
+  "options": [
+    {
+      "action": "Remove ignored block; no direct replacement. For labels, review group membership (wazuh.agent.groups) as an alternative event key.",
+      "automatic": true,
+      "classification": "dropped_without_replacement",
+      "emitted": false,
+      "guide": "manager-4x-to-5x.md#groups",
+      "id": "f1a-pci-scope-agent.conf:/agent_config[1]/labels[1]/label[1]/@key",
+      "input_option": true,
+      "option": "/agent_config[1]/labels[1]/label[1]/@key",
+      "resolved": true,
+      "rule": "agent.top-remove",
+      "source": "f1a-pci-scope-agent.conf",
+      "value": "[masked]"
+    },
+    {
+      "action": "Remove ignored block; no direct replacement. For labels, review group membership (wazuh.agent.groups) as an alternative event key.",
+      "automatic": true,
+      "classification": "dropped_without_replacement",
+      "emitted": false,
+      "guide": "manager-4x-to-5x.md#groups",
+      "id": "f1a-pci-scope-agent.conf:/agent_config[1]/labels[1]/label[1]",
+      "input_option": true,
+      "option": "/agent_config[1]/labels[1]/label[1]",
+      "resolved": true,
+      "rule": "agent.top-remove",
+      "source": "f1a-pci-scope-agent.conf",
+      "value": "[masked]"
+    },
+    {
+      "action": "Preserve exact bytes; this is an evidenced surviving setting, not a full schema check.",
+      "automatic": true,
+      "classification": "carried_as_is",
+      "emitted": true,
+      "guide": "manager-4x-to-5x.md#groups",
+      "id": "f1a-pci-scope-agent.conf:/agent_config[1]/syscheck[1]/frequency[1]",
+      "input_option": true,
+      "option": "/agent_config[1]/syscheck[1]/frequency[1]",
+      "resolved": true,
+      "rule": "agent.keep",
+      "source": "f1a-pci-scope-agent.conf",
+      "value": "[masked]"
+    },
+    {
+      "action": "Preserved byte for byte; validate selection/attribute on target agents.",
+      "automatic": true,
+      "classification": "carried_as_is",
+      "emitted": true,
+      "guide": "manager-4x-to-5x.md#groups",
+      "id": "f1a-pci-scope-agent.conf:/agent_config[2]/@os",
+      "input_option": true,
+      "option": "/agent_config[2]/@os",
+      "resolved": true,
+      "rule": "agent.attribute",
+      "source": "f1a-pci-scope-agent.conf",
+      "value": "[masked]"
+    },
+    {
+      "action": "Preserved byte for byte; validate selection/attribute on target agents.",
+      "automatic": true,
+      "classification": "carried_as_is",
+      "emitted": true,
+      "guide": "manager-4x-to-5x.md#groups",
+      "id": "f1a-pci-scope-agent.conf:/agent_config[2]/syscheck[1]/directories[1]/@check_all",
+      "input_option": true,
+      "option": "/agent_config[2]/syscheck[1]/directories[1]/@check_all",
+      "resolved": true,
+      "rule": "agent.attribute",
+      "source": "f1a-pci-scope-agent.conf",
+      "value": "[masked]"
+    },
+    {
+      "action": "Preserved byte for byte; validate selection/attribute on target agents.",
+      "automatic": true,
+      "classification": "carried_as_is",
+      "emitted": true,
+      "guide": "manager-4x-to-5x.md#groups",
+      "id": "f1a-pci-scope-agent.conf:/agent_config[2]/syscheck[1]/directories[1]/@realtime",
+      "input_option": true,
+      "option": "/agent_config[2]/syscheck[1]/directories[1]/@realtime",
+      "resolved": true,
+      "rule": "agent.attribute",
+      "source": "f1a-pci-scope-agent.conf",
+      "value": "[masked]"
+    },
+    {
+      "action": "Preserve exact bytes; this is an evidenced surviving setting, not a full schema check.",
+      "automatic": true,
+      "classification": "carried_as_is",
+      "emitted": true,
+      "guide": "manager-4x-to-5x.md#groups",
+      "id": "f1a-pci-scope-agent.conf:/agent_config[2]/syscheck[1]/directories[1]",
+      "input_option": true,
+      "option": "/agent_config[2]/syscheck[1]/directories[1]",
+      "resolved": true,
+      "rule": "agent.keep",
+      "source": "f1a-pci-scope-agent.conf",
+      "value": "[masked]"
+    },
+    {
+      "action": "Preserved byte for byte; validate selection/attribute on target agents.",
+      "automatic": true,
+      "classification": "carried_as_is",
+      "emitted": true,
+      "guide": "manager-4x-to-5x.md#groups",
+      "id": "f1a-pci-scope-agent.conf:/agent_config[3]/@os",
+      "input_option": true,
+      "option": "/agent_config[3]/@os",
+      "resolved": true,
+      "rule": "agent.attribute",
+      "source": "f1a-pci-scope-agent.conf",
+      "value": "[masked]"
+    },
+    {
+      "action": "Preserved byte for byte; validate selection/attribute on target agents.",
+      "automatic": true,
+      "classification": "carried_as_is",
+      "emitted": true,
+      "guide": "manager-4x-to-5x.md#groups",
+      "id": "f1a-pci-scope-agent.conf:/agent_config[3]/syscheck[1]/directories[1]/@check_all",
+      "input_option": true,
+      "option": "/agent_config[3]/syscheck[1]/directories[1]/@check_all",
+      "resolved": true,
+      "rule": "agent.attribute",
+      "source": "f1a-pci-scope-agent.conf",
+      "value": "[masked]"
+    },
+    {
+      "action": "Preserved byte for byte; validate selection/attribute on target agents.",
+      "automatic": true,
+      "classification": "carried_as_is",
+      "emitted": true,
+      "guide": "manager-4x-to-5x.md#groups",
+      "id": "f1a-pci-scope-agent.conf:/agent_config[3]/syscheck[1]/directories[1]/@realtime",
+      "input_option": true,
+      "option": "/agent_config[3]/syscheck[1]/directories[1]/@realtime",
+      "resolved": true,
+      "rule": "agent.attribute",
+      "source": "f1a-pci-scope-agent.conf",
+      "value": "[masked]"
+    },
+    {
+      "action": "Preserve exact bytes; this is an evidenced surviving setting, not a full schema check.",
+      "automatic": true,
+      "classification": "carried_as_is",
+      "emitted": true,
+      "guide": "manager-4x-to-5x.md#groups",
+      "id": "f1a-pci-scope-agent.conf:/agent_config[3]/syscheck[1]/directories[1]",
+      "input_option": true,
+      "option": "/agent_config[3]/syscheck[1]/directories[1]",
+      "resolved": true,
+      "rule": "agent.keep",
+      "source": "f1a-pci-scope-agent.conf",
+      "value": "[masked]"
+    }
+  ],
+  "status": "candidate_requires_lab_validation",
+  "warning": "Candidate files are incomplete while decisions remain. No runtime validation was run."
+}
+
+=== report.md 2637 779c00bb29316681f828cc0747b1ecbf654db2f529d575375d3836114f6e1f1c
+# Migration report
+
+Status: candidate_requires_lab_validation.
+
+Candidate files are incomplete while decisions remain. No runtime validation was run.
+
+All input values are masked, including unknown values. Generated configs retain required secrets; protect them.
+
+| Option id | Classification | Guide section | Action left to user |
+|---|---|---|---|
+| f1a-pci-scope-agent.conf:/agent_config[1]/labels[1]/label[1]/@key | dropped_without_replacement | manager-4x-to-5x.md#groups | Remove ignored block; no direct replacement. For labels, review group membership (wazuh.agent.groups) as an alternative event key. |
+| f1a-pci-scope-agent.conf:/agent_config[1]/labels[1]/label[1] | dropped_without_replacement | manager-4x-to-5x.md#groups | Remove ignored block; no direct replacement. For labels, review group membership (wazuh.agent.groups) as an alternative event key. |
+| f1a-pci-scope-agent.conf:/agent_config[1]/syscheck[1]/frequency[1] | carried_as_is | manager-4x-to-5x.md#groups | Preserve exact bytes; this is an evidenced surviving setting, not a full schema check. |
+| f1a-pci-scope-agent.conf:/agent_config[2]/@os | carried_as_is | manager-4x-to-5x.md#groups | Preserved byte for byte; validate selection/attribute on target agents. |
+| f1a-pci-scope-agent.conf:/agent_config[2]/syscheck[1]/directories[1]/@check_all | carried_as_is | manager-4x-to-5x.md#groups | Preserved byte for byte; validate selection/attribute on target agents. |
+| f1a-pci-scope-agent.conf:/agent_config[2]/syscheck[1]/directories[1]/@realtime | carried_as_is | manager-4x-to-5x.md#groups | Preserved byte for byte; validate selection/attribute on target agents. |
+| f1a-pci-scope-agent.conf:/agent_config[2]/syscheck[1]/directories[1] | carried_as_is | manager-4x-to-5x.md#groups | Preserve exact bytes; this is an evidenced surviving setting, not a full schema check. |
+| f1a-pci-scope-agent.conf:/agent_config[3]/@os | carried_as_is | manager-4x-to-5x.md#groups | Preserved byte for byte; validate selection/attribute on target agents. |
+| f1a-pci-scope-agent.conf:/agent_config[3]/syscheck[1]/directories[1]/@check_all | carried_as_is | manager-4x-to-5x.md#groups | Preserved byte for byte; validate selection/attribute on target agents. |
+| f1a-pci-scope-agent.conf:/agent_config[3]/syscheck[1]/directories[1]/@realtime | carried_as_is | manager-4x-to-5x.md#groups | Preserved byte for byte; validate selection/attribute on target agents. |
+| f1a-pci-scope-agent.conf:/agent_config[3]/syscheck[1]/directories[1] | carried_as_is | manager-4x-to-5x.md#groups | Preserve exact bytes; this is an evidenced surviving setting, not a full schema check. |
+
