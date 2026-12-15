@@ -661,7 +661,8 @@ function installCommon_scanDependencies() {
         command='! apt list --installed 2>/dev/null | grep -q -E ^"${dep}"\/'
     else
         assistant_deps+=( "${assistant_yum_dependencies[@]}" )
-        command='! rpm -q ${dep} --quiet'
+        # By what the package provides, not its name: coreutils may be coreutils-single
+        command='! rpm -q --whatprovides ${dep} --quiet'
     fi
 
     # -g creates the CA with openssl.
