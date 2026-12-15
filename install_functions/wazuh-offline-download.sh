@@ -87,7 +87,7 @@ function offline_download() {
     artifact_key="${component}_${arch}_${package_type}"
 
     # Get the URL from the artifact file
-    component_url=$(grep "^${artifact_key}:" "$artifact_file" | cut -d' ' -f2- | tr -d '"' | xargs)
+    component_url=$(grep "^${artifact_key}:" "$artifact_file" | cut -d' ' -f2- | tr -d '"[:space:]')
 
     if [ -z "${component_url}" ]; then
       common_logger -e "Could not find URL for ${artifact_key} in ${artifact_urls_file_name}"
@@ -104,7 +104,7 @@ function offline_download() {
     common_curl -sSLo '${component_filepath}' '${component_url}' --max-time 300 --retry 5 --retry-delay 5 --fail ${debug}
 
     if [ ! -f "${component_filepath}" ]; then
-      common_logger -e "Failed to download ${component} from ${component_url}."
+      common_logger -e "Failed to download ${component} from ${component_url%%\?*}."
       exit 1
     fi
 

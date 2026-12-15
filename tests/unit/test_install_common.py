@@ -427,15 +427,13 @@ class TestInstallCommonDownloadArtifactURLs:
             curl_success: Whether the curl command should succeed.
             extra_mocks: Additional mock functions.
         """
-        # Mock common_curl to simulate download
-        # Note: The function has a bug where it checks for the file in CWD but writes to base_path,
-        # so we write to both locations to make the test work
+        # Mock common_curl to simulate download. It writes only where curl does, under
+        # base_path, and the tests run from the project root: a check that looks for the
+        # file in the working directory instead fails here, as it does on a real host.
         if curl_success:
             curl_mock = (
                 'local output_file=$(echo "$@" | grep -oP "(?<=-sSo )[^ ]+")\n'
-                'local filename=$(basename "$output_file")\n'
-                'echo "mock yaml content" > "$output_file"\n'
-                'echo "mock yaml content" > "$filename"'
+                'echo "mock yaml content" > "$output_file"'
             )
         else:
             curl_mock = "return 1"
@@ -825,7 +823,8 @@ class TestInstallCommonPlaceLocalEnv:
 
 
 class TestInstallCommonScanDependencies:
-    """-g needs openssl for the root CA; the other options do not."""
+    """-g needs openssl for the root CA; the other options do not. A dependency is
+    installed when an RPM package provides it, whatever its name."""
 
     def _all_deps(self, env):
         result = run_bash_function(
@@ -845,6 +844,19 @@ class TestInstallCommonScanDependencies:
         deps = self._all_deps({"wazuh": "1"})
         for dep in ["openssl", "diffutils", "gawk", "iproute"]:
             assert dep in deps
+
+    def test_a_package_that_provides_the_dependency_counts_as_installed(self):
+        # rpm only finds coreutils by what coreutils-single provides, as in containers
+        result = run_bash_function(
+            [*BASE_SOURCES, "install_functions/installVariables.sh"],
+            'installCommon_scanDependencies; printf "%s\\n" "${deps_to_install[@]}"',
+            {**IGNORE_LOGGER, "rpm": '[ "$2" == "--whatprovides" ] && [ "$3" == "coreutils" ]'},
+            {"sys_type": "yum", "AIO": "1", "install_dependencies": "1"},
+        )
+        assert_success(result)
+        deps = result.stdout.split()
+        assert "coreutils" not in deps
+        assert "diffutils" in deps
 
     @pytest.mark.parametrize(
         "step, operation",

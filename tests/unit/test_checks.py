@@ -460,16 +460,20 @@ class TestChecksPorts:
 # ---------------------------------------------------------------------------
 
 class TestChecksArtifactURLsFormat:
-    def _run(self, tmp_path, url):
+    def _run(self, tmp_path, url, mocks=None):
         (tmp_path / "artifact_urls.yaml").write_text(f'wazuh_manager_x86_64_rpm: "{url}"\n')
         env = {"base_path": str(tmp_path), "artifact_urls_file_name": "artifact_urls.yaml"}
-        return run_bash_function(BASE_SOURCES, "checks_ArtifactURLs_format", IGNORE_LOGGER, env)
+        return run_bash_function(BASE_SOURCES, "checks_ArtifactURLs_format", {**IGNORE_LOGGER, **(mocks or {})}, env)
 
     def test_success_https(self, tmp_path):
         assert_success(self._run(tmp_path, "https://example.com/wazuh-manager.rpm"))
 
     def test_fail_http(self, tmp_path):
         assert_failure(self._run(tmp_path, "http://example.com/wazuh-manager.rpm"))
+
+    def test_success_without_xargs(self, tmp_path):
+        # Minimal container images ship no findutils, so there is no xargs
+        assert_success(self._run(tmp_path, "https://example.com/wazuh-manager.rpm ", {"xargs": "return 127"}))
 
 
 # ---------------------------------------------------------------------------
