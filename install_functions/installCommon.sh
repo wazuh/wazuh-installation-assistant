@@ -295,7 +295,7 @@ function installCommon_downloadArtifactURLs() {
         exit 1
     fi
 
-    if [ ! -f "${artifact_urls_file_name}" ]; then
+    if [ ! -f "${base_path}/${artifact_urls_file_name}" ]; then
         common_logger -e "Failed to download the artifact URLs file from ${artifact_url}. Run the installation assistant again. Details: ${logfile}"
         exit 1
     fi
@@ -355,7 +355,7 @@ function installCommon_downloadComponent() {
     artifact_key="${component}_${arch_suffix}_${pkg_type}"
 
     # Get the URL from the artifact file
-    component_url=$(grep "^${artifact_key}:" "$artifact_file" | cut -d' ' -f2- | tr -d '"' | xargs)
+    component_url=$(grep "^${artifact_key}:" "$artifact_file" | cut -d' ' -f2- | tr -d '"[:space:]')
 
     # Extract filename from URL (remove query parameters after ?)
     component_filename=$(basename "${component_url%%\?*}")
