@@ -8,7 +8,7 @@
 
 ## Package vars
 readonly wazuh_major="4.14"
-readonly wazuh_version="4.14.13"
+readonly wazuh_version="4.14.14"
 readonly filebeat_version="7.10.2-*"
 readonly wazuh_install_vesion="0.1"
 source_branch="v${wazuh_version}"
