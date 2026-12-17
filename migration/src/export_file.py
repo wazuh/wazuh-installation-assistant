@@ -112,6 +112,36 @@ def names_refusal(bad):
                 len(bad), ", ".join(shown(b) for b in bad[:5]), " and %d more" % (len(bad) - 5) if len(bad) > 5 else ""))
 
 
+def linked_files(roots):
+    """The regular files under roots (links not followed) that have more than one name (a hard link)"""
+    bad = []
+    for r in roots:
+        if not os.path.isdir(r):
+            continue
+        for root, dirs, files in os.walk(r):
+            dirs.sort()
+            for n in sorted(files):
+                p = os.path.join(root, n)
+                try:
+                    st = os.lstat(p)
+                except OSError:
+                    continue
+                if stat.S_ISREG(st.st_mode) and st.st_nlink > 1:
+                    bad.append(p)
+    return bad
+
+
+def links_refusal(bad):
+    return ("%d file(s) have a second name (a hard link), which the export file cannot hold: %s%s. Make each one a file "
+            "of its own (cp -p FILE FILE.new && mv FILE.new FILE), then run the export again" % (
+                len(bad), ", ".join(shown(b) for b in bad[:5]), " and %d more" % (len(bad) - 5) if len(bad) > 5 else ""))
+
+
+HARD_LINK = ("the file holds a hard link (%s, a second name of %s), which the import does not open: a file of the Wazuh "
+             "4.x rules, decoders, lists or agent groups had two names when the file was exported. Export again with this "
+             "wazuh-migrate.sh: it names such files before it stops Wazuh 4.x")
+
+
 class Ticker:
     """A line on standard error at most every WM_PROGRESS_S seconds (60) while a long write or read runs, so the person
     never waits a minute without a word: "progress: <what>: N MB so far"."""
@@ -357,7 +387,7 @@ def manifest_lines(bundle):
     bad = control_names([bundle])
     if bad:
         raise Refused(names_refusal([os.path.relpath(x, bundle) for x in bad]))
-    out = []
+    out, seen, linked = [], {}, []
     for root, dirs, files in os.walk(bundle):
         dirs.sort()
         for f in sorted(files):
@@ -365,11 +395,19 @@ def manifest_lines(bundle):
             rel = os.path.relpath(p, bundle)
             if rel in ALWAYS or os.path.islink(p):
                 continue
+            # a second name of a file already listed would go in the tar as a hard link, which the import refuses
+            st = os.lstat(p)
+            first = seen.setdefault((st.st_dev, st.st_ino), rel)
+            if first != rel:
+                linked.append("%s (a second name of %s)" % (rel, first))
+                continue
             h = hashlib.sha256()
             with open(p, "rb") as fh:
                 for b in iter(lambda: fh.read(CHUNK), b""):
                     h.update(b)
             out.append("%s  ./%s" % (h.hexdigest(), rel))
+    if linked:
+        raise Refused(links_refusal(linked))
     return out
 
 
@@ -583,7 +621,10 @@ def check_format(fmt):
 
 def safe_member(m):
     n = m.name
-    if n.startswith("/") or n.startswith("\\") or ".." in n.split("/") or not (m.isfile() or m.isdir()) or has_control(n):
+    bad = n.startswith("/") or n.startswith("\\") or ".." in n.split("/") or has_control(n)
+    if m.islnk() and not bad:
+        raise Refused(HARD_LINK % (shown(n[:80]), shown(m.linkname[:80])))
+    if bad or not (m.isfile() or m.isdir()):
         raise Refused("the file holds an unsafe entry (%s): it was not written by wazuh-migrate export" % shown(n[:80]))
     return n.lstrip("./") if n.startswith("./") else n
 
@@ -850,6 +891,9 @@ def main(argv):
             bad = control_names(a.roots)
             if bad:
                 raise Refused(names_refusal(bad))
+            bad = linked_files(a.roots)
+            if bad:
+                raise Refused(links_refusal(bad))
             return 0
         if a.cmd == "find-export":
             return find_export(a.name, a.ask)

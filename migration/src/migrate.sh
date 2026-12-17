@@ -905,7 +905,8 @@ ex_check() { # what the export needs; refuses in one plain line
   python3 "$HERE/export_file.py" selftest --work "$WORK_DIR" > "$LOGS/gpg-selftest.txt" 2>&1 || refuse "$(grep -h 'REFUSED' "$LOGS/gpg-selftest.txt" | sed 's/^REFUSED: //' | head -n1 || echo "gpg does not work on this machine")"
 }
 ex_names() { # the carried names (your rules, decoders and lists, the stock ruleset, the agent groups): one holding a
-  # control character (a line break) would split its line in the file's list of contents; refused before Wazuh 4.x is stopped
+  # control character (a line break) would split its line in the file's list of contents, and a file with a second name
+  # (a hard link) would go in the file as a hard link, which the import refuses; both refused before Wazuh 4.x is stopped
   local roots=()
   if part_on ruleset; then roots+=("$V4/etc/rules" "$V4/etc/decoders" "$V4/etc/lists" "$V4/ruleset"); fi
   if part_on agents; then roots+=("$V4/etc/shared"); fi
