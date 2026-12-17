@@ -754,6 +754,33 @@ class TestInstallCommonCreatePasswords:
         assert_success(result)
         assert "WAZUH_MANAGER_API_PASSWORD=Generated.Pass1" in (ca_dir / "credentials.env").read_text()
 
+    def test_failure_a_file_not_owned_by_root_is_never_used(self, tmp_path):
+        # Another user wrote the five passwords: none of them may reach the install files.
+        ca_dir = tmp_path / "wazuh-ca"
+        ca_dir.mkdir()
+        planted = "".join(f"{key}=Planted.Pass1\n" for key in self.KEYS)
+        (ca_dir / "credentials.env").write_text(planted)
+        copy = tmp_path / "copy.env"
+        result = run_bash_function(
+            [*BASE_SOURCES, CREDENTIALS, "install_functions/installVariables.sh"],
+            "installCommon_createPasswords",
+            {
+                "common_logger": 'echo "LOG:$*"',
+                "chown": "true",
+                "stat": "echo 1000",
+                "common_caGetDir": f'echo "{ca_dir}"',
+                "common_passwordGenerate": "echo Generated.Pass1",
+                "cp": f'command cp "$1" "{copy}"',
+                "chmod": "true",
+            },
+            {"debug": ""},
+        )
+        assert_failure(result)
+        assert f"LOG:-e {ca_dir}/credentials.env is not a regular file owned by root" in result.stdout
+        assert "another user may have written them" in result.stdout
+        assert (ca_dir / "credentials.env").read_text() == planted
+        assert not copy.exists()
+
 
 class TestInstallCommonPlaceLocalEnv:
     """installCommon_placeLocalEnv writes the local.env of one package.

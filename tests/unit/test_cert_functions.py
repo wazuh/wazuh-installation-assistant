@@ -465,6 +465,37 @@ class TestCertCheckRootCA:
         assert "has no private key (root-ca.key), so it cannot sign certificates" in result.stdout
 
 
+class TestCertRootCAOfAnotherUser:
+    """A wazuh-ca directory that another user created first, with a CA of their own,
+    is refused by every option that reads the root CA, and nothing is signed with it."""
+
+    OWNER_MOCK = ('if [ "$2" == "%u" ] && [ "$3" == "${NOT_ROOT}" ]; then echo 1000; '
+                  'elif [ "$2" == "%u" ]; then echo 0; else command stat "$@"; fi')
+
+    @pytest.mark.parametrize("mode", ["", "create"])
+    def test_fail_and_nothing_copied(self, tmp_path, mode):
+        ca_dir = tmp_path / "wazuh-ca"
+        ca_dir.mkdir(mode=0o700)
+        make_ca(ca_dir)
+        (ca_dir / "root-ca.key").chmod(0o400)
+        work = tmp_path / "work"
+        work.mkdir()
+        result = run_bash_function(
+            [*BASE_SOURCES, "common_functions/credentials.sh"],
+            f"cert_checkRootCA {mode}",
+            {
+                "common_logger": 'echo "LOG:$*"',
+                "cert_cleanFiles": "true",
+                "chown": "true",
+                "stat": self.OWNER_MOCK,
+            },
+            {"cert_tmp_path": str(work), "WAZUH_CA_DIR": str(ca_dir), "NOT_ROOT": str(ca_dir)},
+        )
+        assert_failure(result)
+        assert f"{ca_dir} must be owned by root and not writable by group or others" in result.stdout
+        assert not (work / "root-ca.pem").exists()
+
+
 class TestCertRejectCAPaths:
     """The options take no argument: nodes come from config.yml, the root CA from its directory."""
 

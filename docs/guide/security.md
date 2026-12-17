@@ -165,6 +165,7 @@ In a distributed deployment, the Wazuh server API keeps the default of the packa
 ## Recommendations
 
 - Keep the root CA private key only in the `wazuh-ca` directory of the node where it was generated, and back it up.
+- Run `wazuh-install-5.0.1.sh --generate-config-files` and `wazuh-certs-tool-5.0.1.sh` from a directory that only root can write to, such as `/root`. In a shared directory such as `/tmp`, another user can create `wazuh-ca` first. The tools stop when `wazuh-ca`, the root CA or `credentials.env` is not owned by root: if you did not create that directory, remove it instead of changing its owner. See [Root CA](../ref/getting-started/usage.md#root-ca).
 - Keep all Wazuh components updated to receive security patches.
 - Store certificates and backups in secure, access-controlled locations.
 - Rotate certificates and passwords periodically.

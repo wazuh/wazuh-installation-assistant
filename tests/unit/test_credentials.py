@@ -2,7 +2,8 @@
 Unit tests for common_functions/credentials.sh
 
 Covers: common_passwordValidate, common_passwordGenerate, common_envGet,
-common_envSet, common_caGetDir, common_caValidate, common_caEnsure
+common_envSet, common_caGetDir, common_isRootOnly, common_caCheckDir,
+common_caValidate, common_caEnsure
 """
 
 import subprocess
@@ -25,6 +26,13 @@ OUTSIDE_CHARSET = [
 
 # The tests do not run as root: the owner checks and changes are mocked.
 ROOT_MOCKS = {"chown": "true", "stat": "echo 0"}
+# Owner 1000 for the paths in NOT_ROOT and 0 for the rest. The real modes are used.
+OWNER_MOCKS = {
+    "chown": "true",
+    "stat": 'if [ "$2" == "%u" ]; then case " ${NOT_ROOT} " in *" $3 "*) echo 1000 ;; *) echo 0 ;; esac; '
+            'else command stat "$@"; fi',
+}
+OWNER_MESSAGE = "must be owned by root and not writable by group or others"
 
 
 def validate(password: str) -> subprocess.CompletedProcess:
@@ -208,7 +216,7 @@ class TestCaEnsureAndValidate:
         run_bash_function([LIB], f'common_caEnsure "{ca}"', mock_funcs=ROOT_MOCKS)
         (ca / "root-ca.key").chmod(0o600)
         (ca / "root-ca.key").unlink()
-        assert_success(run_bash_function([LIB], f'common_caValidate "{ca}"'))
+        assert_success(run_bash_function([LIB], f'common_caValidate "{ca}"', mock_funcs=ROOT_MOCKS))
 
     def test_a_key_without_its_certificate_fails(self, tmp_path):
         ca = tmp_path / "ca"
@@ -224,6 +232,142 @@ class TestCaEnsureAndValidate:
         run_bash_function([LIB], f'common_caEnsure "{first}"; common_caEnsure "{second}"', mock_funcs=ROOT_MOCKS)
         (first / "root-ca.key").chmod(0o600)
         (first / "root-ca.key").write_bytes((second / "root-ca.key").read_bytes())
-        result = run_bash_function([LIB], f'common_caValidate "{first}"')
+        result = run_bash_function([LIB], f'common_caValidate "{first}"', mock_funcs=ROOT_MOCKS)
         assert_failure(result)
         assert "does not match" in result.stderr
+
+
+def run_ca(call: str, *not_root) -> subprocess.CompletedProcess:
+    return run_bash_function([LIB], call, mock_funcs=OWNER_MOCKS,
+                             env_vars={"NOT_ROOT": " ".join(str(path) for path in not_root)})
+
+
+def make_ca(ca):
+    assert_success(run_bash_function([LIB], f'common_caEnsure "{ca}"', mock_funcs=ROOT_MOCKS))
+
+
+class TestCaOwnership:
+    """Only root may be able to change the CA directory, root-ca.pem and root-ca.key, and
+    only root may read root-ca.key. Another user who creates wazuh-ca first must not
+    choose the CA that signs the certificates."""
+
+    def test_accepts_the_modes_of_a_new_ca(self, tmp_path):
+        ca = tmp_path / "wazuh-ca"
+        make_ca(ca)
+        assert_success(run_ca(f'common_caValidate "{ca}"'))
+
+    def test_accepts_the_modes_of_the_indexer_package(self, tmp_path):
+        # /etc/wazuh-indexer/ca is root:wazuh-indexer 0750, root-ca.pem 0640, root-ca.key 0400.
+        ca = tmp_path / "ca"
+        make_ca(ca)
+        ca.chmod(0o750)
+        (ca / "root-ca.pem").chmod(0o640)
+        assert_success(run_ca(f'common_caValidate "{ca}"'))
+
+    @pytest.mark.parametrize("func", ["common_caValidate", "common_caEnsure"])
+    def test_refuses_a_ca_directory_of_another_user(self, tmp_path, func):
+        ca = tmp_path / "wazuh-ca"
+        make_ca(ca)
+        result = run_ca(f'{func} "{ca}"', ca)
+        assert_failure(result)
+        assert OWNER_MESSAGE in result.stderr
+        assert "remove it instead of changing its owner" in result.stderr
+
+    @pytest.mark.parametrize("mode", [0o770, 0o707, 0o1777], ids=oct)
+    def test_refuses_a_ca_directory_group_or_others_can_write(self, tmp_path, mode):
+        ca = tmp_path / "wazuh-ca"
+        make_ca(ca)
+        ca.chmod(mode)
+        result = run_ca(f'common_caEnsure "{ca}"')
+        assert_failure(result)
+        assert OWNER_MESSAGE in result.stderr
+
+    def test_refuses_a_key_of_another_user(self, tmp_path):
+        ca = tmp_path / "wazuh-ca"
+        make_ca(ca)
+        result = run_ca(f'common_caValidate "{ca}"', ca / "root-ca.key")
+        assert_failure(result)
+        assert "root-ca.key must be a regular file owned by root and not readable or writable by group or others" in result.stderr
+
+    @pytest.mark.parametrize("mode", [0o440, 0o404, 0o620, 0o602], ids=oct)
+    def test_refuses_a_key_group_or_others_can_read_or_write(self, tmp_path, mode):
+        ca = tmp_path / "wazuh-ca"
+        make_ca(ca)
+        (ca / "root-ca.key").chmod(mode)
+        result = run_ca(f'common_caValidate "{ca}"')
+        assert_failure(result)
+        assert "not readable or writable by group or others" in result.stderr
+
+    def test_refuses_a_key_that_is_a_link(self, tmp_path):
+        ca = tmp_path / "wazuh-ca"
+        make_ca(ca)
+        key = ca / "root-ca.key"
+        target = tmp_path / "elsewhere.key"
+        target.write_bytes(key.read_bytes())
+        target.chmod(0o400)
+        key.chmod(0o600)
+        key.unlink()
+        key.symlink_to(target)
+        result = run_ca(f'common_caEnsure "{ca}"')
+        assert_failure(result)
+        assert "root-ca.key must be a regular file" in result.stderr
+
+    def test_refuses_a_certificate_of_another_user(self, tmp_path):
+        ca = tmp_path / "wazuh-ca"
+        make_ca(ca)
+        result = run_ca(f'common_caValidate "{ca}"', ca / "root-ca.pem")
+        assert_failure(result)
+        assert "root-ca.pem must be a regular file owned by root and not writable by group or others" in result.stderr
+
+    @pytest.mark.parametrize("mode", [0o664, 0o646], ids=oct)
+    def test_refuses_a_certificate_group_or_others_can_write(self, tmp_path, mode):
+        ca = tmp_path / "wazuh-ca"
+        make_ca(ca)
+        (ca / "root-ca.pem").chmod(mode)
+        result = run_ca(f'common_caValidate "{ca}"')
+        assert_failure(result)
+        assert "root-ca.pem must be a regular file" in result.stderr
+
+    def test_refuses_a_certificate_that_is_a_link(self, tmp_path):
+        ca = tmp_path / "wazuh-ca"
+        make_ca(ca)
+        pem = ca / "root-ca.pem"
+        target = tmp_path / "elsewhere.pem"
+        target.write_bytes(pem.read_bytes())
+        pem.unlink()
+        pem.symlink_to(target)
+        result = run_ca(f'common_caEnsure "{ca}"')
+        assert_failure(result)
+        assert "root-ca.pem must be a regular file" in result.stderr
+
+    def test_ensure_refuses_a_directory_of_another_user_without_a_ca(self, tmp_path):
+        # The directory was changed to root before, and a credentials.env of the other
+        # user stayed in it.
+        ca = tmp_path / "wazuh-ca"
+        ca.mkdir()
+        env = ca / "credentials.env"
+        env.write_text("WAZUH_MANAGER_API_PASSWORD=Planted.Pass1\n")
+        result = run_ca(f'common_caEnsure "{ca}"', ca)
+        assert_failure(result)
+        assert OWNER_MESSAGE in result.stderr
+        assert not (ca / "root-ca.pem").exists()
+        assert not (ca / "root-ca.key").exists()
+        assert env.read_text() == "WAZUH_MANAGER_API_PASSWORD=Planted.Pass1\n"
+
+    def test_ensure_refuses_a_directory_others_can_write_without_a_ca(self, tmp_path):
+        ca = tmp_path / "wazuh-ca"
+        ca.mkdir()
+        ca.chmod(0o777)
+        result = run_ca(f'common_caEnsure "{ca}"')
+        assert_failure(result)
+        assert OWNER_MESSAGE in result.stderr
+        assert not (ca / "root-ca.pem").exists()
+
+    def test_ensure_creates_the_ca_in_an_empty_directory_of_root(self, tmp_path):
+        ca = tmp_path / "wazuh-ca"
+        ca.mkdir()
+        ca.chmod(0o755)
+        result = run_ca(f'common_caEnsure "{ca}" && common_caValidate "{ca}"')
+        assert_success(result)
+        assert oct(ca.stat().st_mode & 0o777) == "0o700"
+        assert (ca / "root-ca.key").exists()

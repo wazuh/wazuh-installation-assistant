@@ -20,6 +20,8 @@ If you ran `wazuh-install-5.0.1.sh -g`, also back up the `wazuh-ca` directory of
 tar -czf wazuh-ca-backup.tar.gz -C <DIRECTORY_OF_WAZUH_INSTALL> wazuh-ca
 ```
 
+Create and restore this backup as root, so the files keep their owner and modes. The tools stop when `wazuh-ca`, `root-ca.pem`, `root-ca.key` or `credentials.env` is not owned by root. See [Root CA](../ref/getting-started/usage.md#root-ca).
+
 ## Wazuh Indexer
 
 In this section you can find instructions on how to create and restore a backup of your Wazuh Indexer key files, preserving file permissions, ownership, and path. Later, you can move this folder contents back to the corresponding location to restore your certificates and configurations. Backing up these files is useful in cases such as moving your Wazuh installation to another system.

@@ -124,19 +124,53 @@ function common_caGetDir() {
 
 }
 
-# Checks the root CA in a directory: a valid, current, self-signed CA certificate
-# and, if present, its matching private key.
-function common_caValidate() {
+# Succeeds when a path is not a symbolic link, is owned by root and has none of the
+# given permission bits (for example 022: group and others cannot write to it).
+function common_isRootOnly() {
+
+    local path="${1}" denied="${2}" owner mode
+
+    if [ -L "${path}" ] || [ ! -e "${path}" ]; then
+        return 1
+    fi
+    owner=$(stat -c %u "${path}" 2>/dev/null) && mode=$(stat -c %a "${path}" 2>/dev/null) || return 1
+    [[ "${mode}" =~ ^[0-7]+$ ]] || return 1
+    [ "${owner}" == "0" ] && (( (8#${mode} & 8#${denied}) == 0 ))
+
+}
+
+# Checks that only root can add, remove or change files in the CA directory. Mode
+# 0750 is accepted, as in /etc/wazuh-indexer/ca.
+function common_caCheckDir() {
 
     local dir="${1}"
-    local cert="${dir}/root-ca.pem" key="${dir}/root-ca.key"
 
     if [ -L "${dir}" ] || [ ! -d "${dir}" ]; then
         echo "${dir} is not a directory." >&2
         return 1
     fi
-    if [ ! -f "${cert}" ]; then
+    if ! common_isRootOnly "${dir}" 022; then
+        echo "${dir} must be owned by root and not writable by group or others. If you did not create it, another user may have: remove it instead of changing its owner, and run the tool from a directory that only root can write to." >&2
+        return 1
+    fi
+
+}
+
+# Checks the root CA in a directory: a directory only root can change, a valid,
+# current, self-signed CA certificate owned by root and, if present, its matching
+# private key, owned by root and not readable by group or others.
+function common_caValidate() {
+
+    local dir="${1}"
+    local cert="${dir}/root-ca.pem" key="${dir}/root-ca.key"
+
+    common_caCheckDir "${dir}" || return 1
+    if [ ! -e "${cert}" ] && [ ! -L "${cert}" ]; then
         echo "There is no root-ca.pem in ${dir}." >&2
+        return 1
+    fi
+    if [ -L "${cert}" ] || [ ! -f "${cert}" ] || ! common_isRootOnly "${cert}" 022; then
+        echo "${cert} must be a regular file owned by root and not writable by group or others." >&2
         return 1
     fi
     if ! openssl x509 -in "${cert}" -noout -checkend 0 > /dev/null 2>&1; then
@@ -151,8 +185,12 @@ function common_caValidate() {
         echo "${cert} is not a self-signed CA." >&2
         return 1
     fi
-    if [ ! -e "${key}" ]; then
+    if [ ! -e "${key}" ] && [ ! -L "${key}" ]; then
         return 0
+    fi
+    if [ -L "${key}" ] || [ ! -f "${key}" ] || ! common_isRootOnly "${key}" 066; then
+        echo "${key} must be a regular file owned by root and not readable or writable by group or others." >&2
+        return 1
     fi
     if [ "$(openssl x509 -in "${cert}" -noout -pubkey 2>/dev/null)" != "$(openssl pkey -in "${key}" -pubout 2>/dev/null)" ]; then
         echo "root-ca.key does not match root-ca.pem in ${dir}." >&2
@@ -167,8 +205,8 @@ function common_caEnsure() {
 
     local dir="${1}" tmp
 
-    if [ -e "${dir}/root-ca.pem" ] || [ -e "${dir}/root-ca.key" ]; then
-        if [ ! -e "${dir}/root-ca.pem" ]; then
+    if [ -e "${dir}/root-ca.pem" ] || [ -e "${dir}/root-ca.key" ] || [ -L "${dir}/root-ca.pem" ] || [ -L "${dir}/root-ca.key" ]; then
+        if [ ! -e "${dir}/root-ca.pem" ] && [ ! -L "${dir}/root-ca.pem" ]; then
             echo "root-ca.key exists without root-ca.pem in ${dir}." >&2
             return 1
         fi
@@ -176,6 +214,10 @@ function common_caEnsure() {
         return $?
     fi
 
+    # An existing directory may hold files of another user, such as credentials.env.
+    if [ -e "${dir}" ] || [ -L "${dir}" ]; then
+        common_caCheckDir "${dir}" || return 1
+    fi
     if ! (umask 077 && mkdir -p "${dir}") || [ -L "${dir}" ]; then
         echo "Could not create ${dir}." >&2
         return 1

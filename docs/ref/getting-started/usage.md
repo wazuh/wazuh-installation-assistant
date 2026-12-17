@@ -252,6 +252,14 @@ The tool must be run as root. An existing root CA is validated and reused, never
 sudo WAZUH_CA_DIR=/path/to/ca bash wazuh-certs-tool-5.0.1.sh -A
 ```
 
+Only root may be able to change the CA directory and the root CA. The tool and `--generate-config-files` stop when:
+
+- The CA directory is not owned by root, or group or others can write to it. Mode `0750`, as in `/etc/wazuh-indexer/ca`, is accepted.
+- `root-ca.pem` or `root-ca.key` is not a regular file owned by root, group or others can write to `root-ca.pem`, or group or others can read or write `root-ca.key`.
+- `credentials.env` is not a regular file owned by root (`--generate-config-files` only).
+
+Run the tools from a directory that only root can write to, such as `/root`. In a shared directory such as `/tmp`, another user can create `wazuh-ca` first, with a root CA or passwords of their own. If the tool stops because of the owner of `wazuh-ca` and you did not create it, remove it instead of changing its owner.
+
 Back up the CA directory in a safe place. When there is no root CA in the CA directory, `-A`, `-ca` and `--generate-config-files` create a new one and log a message that says so. That is expected for a new deployment, but the nodes of an existing deployment only trust the root CA they were issued from: a certificate issued from a new root CA does not work in it. To issue certificates for an existing deployment, run the tool on the node that holds its root CA, or point `WAZUH_CA_DIR` at a copy of it. See [Add a Wazuh manager node to an existing deployment](#add-a-wazuh-manager-node-to-an-existing-deployment).
 
 ### Certificate subjects
