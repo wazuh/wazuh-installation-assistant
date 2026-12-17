@@ -193,6 +193,10 @@ usual "successful sudo to ROOT" alert for each one. That is the export, not an i
 - It checks that every node runs a Wazuh 4.14.x.
 - It reads each worker's own settings over SSH.
 - It reads the agents, users, rules, alerts, archives and dashboards through the master and the APIs.
+- For the users, the old alerts and the archives, it takes the indexer's admin certificate and its CA from
+  `wazuh-install-files.tar` (without that file, from an indexer node over SSH). It checks the indexer node's
+  certificate with that CA before it sends the indexer's admin password, and stops if the CA did not sign it. They are
+  kept in a private folder for the run, then deleted.
 - It writes nothing on any node.
 - Before it copies, it stops and disables `wazuh-manager` and `filebeat` on every manager, and leaves them so. The
   last lines name the managers with their addresses, the master as "this machine". To start them again, see
