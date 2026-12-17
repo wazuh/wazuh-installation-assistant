@@ -411,16 +411,26 @@ class TestCertGenerateRootCA:
         result = self._run(tmp_path, ensure="return 1")
         assert_failure(result)
         assert "could not be created or is not valid" in result.stdout
+        assert "There is no root CA in" not in result.stdout
+
+    def test_an_existing_ca_that_fails_its_checks_is_not_reported_as_used(self, tmp_path):
+        (tmp_path / "ca").mkdir()
+        (tmp_path / "ca" / "root-ca.pem").touch()
+        result = self._run(tmp_path, ensure="return 1")
+        assert_failure(result)
+        assert "could not be created or is not valid" in result.stdout
+        assert "Using the existing root CA" not in result.stdout
 
 
 class TestCertCheckRootCA:
     """cert_checkRootCA reads the root CA from the CA directory. The key stays
     there: only root-ca.pem is copied next to the new certificates."""
 
-    def _run(self, tmp_path, mode="", validate="return 0", with_key=True):
+    def _run(self, tmp_path, mode="", validate="return 0", with_key=True, with_pem=True):
         ca_dir = tmp_path / "ca"
         ca_dir.mkdir()
-        (ca_dir / "root-ca.pem").write_text("anchor")
+        if with_pem:
+            (ca_dir / "root-ca.pem").write_text("anchor")
         if with_key:
             (ca_dir / "root-ca.key").write_text("key")
         work = tmp_path / "work"
@@ -458,6 +468,14 @@ class TestCertCheckRootCA:
         assert_failure(result)
         assert "There is no valid root CA in" in result.stdout
         assert not (work / "root-ca.pem").exists()
+        # -ca never replaces an existing CA, so it is not suggested.
+        assert "Create it with -ca" not in result.stdout
+
+    def test_fail_without_a_root_ca_suggests_creating_one(self, tmp_path):
+        result, _, _ = self._run(tmp_path, validate="return 1", with_pem=False)
+        assert_failure(result)
+        assert "There is no valid root CA in" in result.stdout
+        assert "Create it with -ca|--root-ca-certificates" in result.stdout
 
     def test_fail_without_the_private_key(self, tmp_path):
         result, _, _ = self._run(tmp_path, with_key=False)
@@ -492,8 +510,11 @@ class TestCertRootCAOfAnotherUser:
             {"cert_tmp_path": str(work), "WAZUH_CA_DIR": str(ca_dir), "NOT_ROOT": str(ca_dir)},
         )
         assert_failure(result)
-        assert f"{ca_dir} must be owned by root and not writable by group or others" in result.stdout
+        assert f"{ca_dir} is not owned by root" in result.stdout
         assert not (work / "root-ca.pem").exists()
+        # Neither message fits a CA that another user created.
+        assert "Using the existing root CA" not in result.stdout
+        assert "Create it with -ca" not in result.stdout
 
 
 class TestCertRejectCAPaths:

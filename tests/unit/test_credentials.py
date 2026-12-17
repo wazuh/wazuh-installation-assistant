@@ -32,7 +32,8 @@ OWNER_MOCKS = {
     "stat": 'if [ "$2" == "%u" ]; then case " ${NOT_ROOT} " in *" $3 "*) echo 1000 ;; *) echo 0 ;; esac; '
             'else command stat "$@"; fi',
 }
-OWNER_MESSAGE = "must be owned by root and not writable by group or others"
+NOT_OWNED_MESSAGE = "is not owned by root. If you did not create it, another user may have: remove it instead of changing its owner"
+WRITABLE_MESSAGE = "must not be writable by group or others, so other users may have added files to it"
 
 
 def validate(password: str) -> subprocess.CompletedProcess:
@@ -270,8 +271,7 @@ class TestCaOwnership:
         make_ca(ca)
         result = run_ca(f'{func} "{ca}"', ca)
         assert_failure(result)
-        assert OWNER_MESSAGE in result.stderr
-        assert "remove it instead of changing its owner" in result.stderr
+        assert NOT_OWNED_MESSAGE in result.stderr
 
     @pytest.mark.parametrize("mode", [0o770, 0o707, 0o1777], ids=oct)
     def test_refuses_a_ca_directory_group_or_others_can_write(self, tmp_path, mode):
@@ -280,7 +280,9 @@ class TestCaOwnership:
         ca.chmod(mode)
         result = run_ca(f'common_caEnsure "{ca}"')
         assert_failure(result)
-        assert OWNER_MESSAGE in result.stderr
+        assert WRITABLE_MESSAGE in result.stderr
+        # The directory is root's: changing its owner is not the advice.
+        assert "changing its owner" not in result.stderr
 
     def test_refuses_a_key_of_another_user(self, tmp_path):
         ca = tmp_path / "wazuh-ca"
@@ -349,7 +351,7 @@ class TestCaOwnership:
         env.write_text("WAZUH_MANAGER_API_PASSWORD=Planted.Pass1\n")
         result = run_ca(f'common_caEnsure "{ca}"', ca)
         assert_failure(result)
-        assert OWNER_MESSAGE in result.stderr
+        assert NOT_OWNED_MESSAGE in result.stderr
         assert not (ca / "root-ca.pem").exists()
         assert not (ca / "root-ca.key").exists()
         assert env.read_text() == "WAZUH_MANAGER_API_PASSWORD=Planted.Pass1\n"
@@ -360,8 +362,25 @@ class TestCaOwnership:
         ca.chmod(0o777)
         result = run_ca(f'common_caEnsure "{ca}"')
         assert_failure(result)
-        assert OWNER_MESSAGE in result.stderr
+        assert WRITABLE_MESSAGE in result.stderr
         assert not (ca / "root-ca.pem").exists()
+
+    def test_ensure_refuses_a_directory_another_user_creates_in_the_meantime(self, tmp_path):
+        # The directory does not exist when common_caEnsure starts. The other user
+        # creates it, with a credentials.env, right before mkdir -p, which then succeeds.
+        ca = tmp_path / "wazuh-ca"
+        calls = tmp_path / "chown_calls"
+        mocks = {
+            **OWNER_MOCKS,
+            "chown": f'echo "$*" >> "{calls}"',
+            "mkdir": f'command mkdir -m 755 "{ca}"; echo planted > "{ca}/credentials.env"; command mkdir "$@"',
+        }
+        result = run_bash_function([LIB], f'common_caEnsure "{ca}"', mock_funcs=mocks, env_vars={"NOT_ROOT": str(ca)})
+        assert_failure(result)
+        assert NOT_OWNED_MESSAGE in result.stderr
+        assert not calls.exists()
+        assert oct(ca.stat().st_mode & 0o777) == "0o755"
+        assert sorted(path.name for path in ca.iterdir()) == ["credentials.env"]
 
     def test_ensure_creates_the_ca_in_an_empty_directory_of_root(self, tmp_path):
         ca = tmp_path / "wazuh-ca"

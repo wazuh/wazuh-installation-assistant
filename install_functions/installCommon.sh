@@ -113,26 +113,53 @@ function installCommon_createCertificates() {
 
 }
 
+# Stops when credentials.env is not a regular file owned by root: another user may
+# have written its passwords.
+function installCommon_checkCredentialsFile() {
+
+    local file="${1}" env_status=0
+
+    common_envGet "${file}" WAZUH_INDEXER_ADMIN_PASSWORD > /dev/null 2>&1 || env_status=$?
+    if [ "${env_status}" -eq 2 ]; then
+        common_logger -e "${file} is not a regular file owned by root, so its passwords cannot be trusted: another user may have written them. Remove it, or, if it is your own copy of the passwords of the deployment, make it owned by root. Then run the tool again."
+        exit 1
+    fi
+
+}
+
+# Checks the CA directory of -g and its credentials.env before anything is created.
+function installCommon_checkCADir() {
+
+    local ca_dir dir_error
+
+    if ! ca_dir=$(common_caGetDir 2>/dev/null); then
+        common_logger -e "WAZUH_CA_DIR must be an absolute path."
+        exit 1
+    fi
+    if [ -e "${ca_dir}" ] || [ -L "${ca_dir}" ]; then
+        if ! dir_error=$(common_caCheckDir "${ca_dir}" 2>&1); then
+            common_logger -e "${dir_error}"
+            exit 1
+        fi
+    fi
+    installCommon_checkCredentialsFile "${ca_dir}/credentials.env"
+
+}
+
 # Generates the passwords of every component and adds them to the tar. They are kept
 # in credentials.env next to the root CA, so running -g again gives the same ones.
 function installCommon_createPasswords() {
 
-    local key value ca_dir env_status
+    local key value ca_dir
 
     common_logger -d "Generating the Wazuh passwords."
     if ! ca_dir=$(common_caGetDir 2>/dev/null); then
         common_logger -e "WAZUH_CA_DIR must be an absolute path."
         exit 1
     fi
+    installCommon_checkCredentialsFile "${ca_dir}/credentials.env"
     for key in "${credential_keys[@]}"; do
-        # A file not owned by root may hold passwords chosen by another user.
-        env_status=0
-        value=$(common_envGet "${ca_dir}/credentials.env" "${key}" 2>/dev/null) || env_status=$?
-        if [ "${env_status}" -eq 2 ]; then
-            common_logger -e "${ca_dir}/credentials.env is not a regular file owned by root, so its passwords cannot be trusted: another user may have written them. Remove it, or, if it is your own copy of the passwords of the deployment, make it owned by root. Then run the tool again."
-            exit 1
-        fi
-        if [ "${env_status}" -eq 0 ] && common_passwordValidate "${value}" 2>/dev/null; then
+        if value=$(common_envGet "${ca_dir}/credentials.env" "${key}") && common_passwordValidate "${value}" 2>/dev/null; then
             continue
         fi
         if ! common_envSet "${ca_dir}/credentials.env" "${key}" "$(common_passwordGenerate)"; then
@@ -237,6 +264,8 @@ function installCommon_createClusterKey() {
 }
 
 function installCommon_createInstallFiles() {
+
+    installCommon_checkCADir
 
     if [ -d /tmp/wazuh-install-files ]; then
         eval "rm -rf /tmp/wazuh-install-files ${debug}"

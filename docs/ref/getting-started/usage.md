@@ -62,7 +62,7 @@ The steps to perform the installation are as follows:
     sudo bash wazuh-install-5.0.1.sh -g
     ```
 
-    The root CA, its private key and the passwords are kept in the `wazuh-ca` directory next to the script. Back it up. See [Root CA](#root-ca).
+    The root CA, its private key and the passwords are kept in the `wazuh-ca` directory next to the script. Back it up. Run the command from a directory other users cannot write to, not from `/tmp`. See [Root CA](#root-ca).
 
 3. The `wazuh-install-files.tar` file will be necessary for the installation of each component that will be part of the distributed installation as it includes the certificates for each of the components specified in the `config.yml` file. Therefore, copy this file to each of the machines where you will install a Wazuh component.
 4. Once you have the `wazuh-install-files.tar` file on the machine where you will install the component, you just need to run the installation command for the desired component, with the name of the node in `config.yml`:
@@ -130,7 +130,7 @@ See the [Installation Assistant Installation](../installation/installation-assis
     sudo bash wazuh-install-5.0.1.sh -g
     ```
 
-    This command will generate the `wazuh-install-files.tar` file which contains the necessary certificates for offline installation. An all-in-one installation does not need it: the Wazuh packages create the root CA, the certificates and the passwords on the host.
+    This command will generate the `wazuh-install-files.tar` file which contains the necessary certificates for offline installation. An all-in-one installation does not need it: the Wazuh packages create the root CA, the certificates and the passwords on the host. Run the command from a directory other users cannot write to, not from `/tmp`: see [Root CA](#root-ca).
 
 3. Transfer all files (`wazuh-offline.tar.gz`, `wazuh-install-files.tar` for a distributed deployment, and `wazuh-install-5.0.1.sh`) to the offline system where you want to install Wazuh using your preferred method (USB, SCP, etc). The assistant runs as root, so `wazuh-offline.tar.gz` and `wazuh-install-files.tar` are owned by `root` with mode `0600`: copy them with `sudo`, for example `sudo scp`.
 
@@ -252,13 +252,13 @@ The tool must be run as root. An existing root CA is validated and reused, never
 sudo WAZUH_CA_DIR=/path/to/ca bash wazuh-certs-tool-5.0.1.sh -A
 ```
 
-Only root may be able to change the CA directory and the root CA. The tool and `--generate-config-files` stop when:
+Only root must be able to change the CA directory and the root CA. The tool and `--generate-config-files` stop when:
 
 - The CA directory is not owned by root, or group or others can write to it. Mode `0750`, as in `/etc/wazuh-indexer/ca`, is accepted.
 - `root-ca.pem` or `root-ca.key` is not a regular file owned by root, group or others can write to `root-ca.pem`, or group or others can read or write `root-ca.key`.
 - `credentials.env` is not a regular file owned by root (`--generate-config-files` only).
 
-Run the tools from a directory that only root can write to, such as `/root`. In a shared directory such as `/tmp`, another user can create `wazuh-ca` first, with a root CA or passwords of their own. If the tool stops because of the owner of `wazuh-ca` and you did not create it, remove it instead of changing its owner.
+Run the tools from a directory other users cannot write to, such as `/root` or your home directory. Never run them from `/tmp`, `/var/tmp` or `/dev/shm`: there, another user can create `wazuh-ca` first, with a root CA or passwords of their own. If the tool stops because `wazuh-ca` is not owned by root and you did not create it, remove it instead of changing its owner.
 
 Back up the CA directory in a safe place. When there is no root CA in the CA directory, `-A`, `-ca` and `--generate-config-files` create a new one and log a message that says so. That is expected for a new deployment, but the nodes of an existing deployment only trust the root CA they were issued from: a certificate issued from a new root CA does not work in it. To issue certificates for an existing deployment, run the tool on the node that holds its root CA, or point `WAZUH_CA_DIR` at a copy of it. See [Add a Wazuh manager node to an existing deployment](#add-a-wazuh-manager-node-to-an-existing-deployment).
 

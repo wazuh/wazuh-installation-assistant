@@ -149,8 +149,12 @@ function common_caCheckDir() {
         echo "${dir} is not a directory." >&2
         return 1
     fi
+    if ! common_isRootOnly "${dir}" 0; then
+        echo "${dir} is not owned by root. If you did not create it, another user may have: remove it instead of changing its owner, and run the tool from a directory other users cannot write to." >&2
+        return 1
+    fi
     if ! common_isRootOnly "${dir}" 022; then
-        echo "${dir} must be owned by root and not writable by group or others. If you did not create it, another user may have: remove it instead of changing its owner, and run the tool from a directory that only root can write to." >&2
+        echo "${dir} must not be writable by group or others, so other users may have added files to it. Check its content, then remove that access (chmod go-w)." >&2
         return 1
     fi
 
@@ -214,14 +218,13 @@ function common_caEnsure() {
         return $?
     fi
 
-    # An existing directory may hold files of another user, such as credentials.env.
-    if [ -e "${dir}" ] || [ -L "${dir}" ]; then
-        common_caCheckDir "${dir}" || return 1
-    fi
     if ! (umask 077 && mkdir -p "${dir}") || [ -L "${dir}" ]; then
         echo "Could not create ${dir}." >&2
         return 1
     fi
+    # Checked after mkdir -p: another user may have created the directory, before or
+    # in the meantime, with files of their own such as credentials.env.
+    common_caCheckDir "${dir}" || return 1
     chown root:root "${dir}" && chmod 700 "${dir}" || return 1
 
     tmp=$(mktemp -d "${dir}/.root-ca.XXXXXX") || return 1

@@ -7,7 +7,8 @@ Covers: installCommon_getConfig, installCommon_installPrerequisites,
         installCommon_placeCredentials, installCommon_createPasswords,
         installCommon_scanDependencies, installCommon_extractConfig,
         installCommon_createCertificates, installCommon_logRunHeader,
-        installCommon_rollBack, installCommon_cleanExit
+        installCommon_rollBack, installCommon_cleanExit,
+        installCommon_checkCADir, installCommon_checkCredentialsFile
 """
 
 import shutil
@@ -393,6 +394,7 @@ class TestInstallCommonCreateInstallFiles:
                 "common_logger": 'echo "LOG:$*"',
                 "rm": "true",
                 "mkdir": "return 1",
+                "installCommon_checkCADir": "true",
                 "installCommon_createCertificates": 'echo "CERTS_CREATED"',
             },
             {"debug": debug},
@@ -400,6 +402,67 @@ class TestInstallCommonCreateInstallFiles:
         assert_failure(result)
         assert "LOG:-e Unable to create /tmp/wazuh-install-files" in result.stdout
         assert "CERTS_CREATED" not in result.stdout
+
+
+class TestInstallCommonCheckCADir:
+    """-g checks the CA directory and its credentials.env before it creates anything."""
+
+    OWNER_MOCK = ('if [ "$2" == "%u" ]; then case " ${NOT_ROOT} " in *" $3 "*) echo 1000 ;; *) echo 0 ;; esac; '
+                  'else command stat "$@"; fi')
+
+    def _run(self, ca_dir, *not_root):
+        return run_bash_function(
+            [*BASE_SOURCES, CREDENTIALS],
+            "installCommon_checkCADir",
+            {"common_logger": 'echo "LOG:$*"', "stat": self.OWNER_MOCK, "common_caGetDir": f'echo "{ca_dir}"'},
+            {"NOT_ROOT": " ".join(str(path) for path in not_root)},
+        )
+
+    def test_success_without_a_ca_directory(self, tmp_path):
+        assert_success(self._run(tmp_path / "wazuh-ca"))
+        assert not (tmp_path / "wazuh-ca").exists()
+
+    def test_success_with_a_directory_and_a_credentials_file_of_root(self, tmp_path):
+        ca_dir = tmp_path / "wazuh-ca"
+        ca_dir.mkdir(mode=0o700)
+        (ca_dir / "credentials.env").write_text("WAZUH_INDEXER_ADMIN_PASSWORD=Kept.Password1\n")
+        assert_success(self._run(ca_dir))
+
+    def test_failure_a_directory_of_another_user(self, tmp_path):
+        ca_dir = tmp_path / "wazuh-ca"
+        ca_dir.mkdir(mode=0o755)
+        (ca_dir / "credentials.env").write_text("WAZUH_INDEXER_ADMIN_PASSWORD=Planted.Pass1\n")
+        result = self._run(ca_dir, ca_dir, ca_dir / "credentials.env")
+        assert_failure(result)
+        # The directory message comes first: its advice is to remove it, not to take it.
+        assert f"LOG:-e {ca_dir} is not owned by root" in result.stdout
+        assert "credentials.env is not a regular file owned by root" not in result.stdout
+
+    def test_failure_a_credentials_file_of_another_user_in_a_directory_of_root(self, tmp_path):
+        ca_dir = tmp_path / "wazuh-ca"
+        ca_dir.mkdir(mode=0o700)
+        (ca_dir / "credentials.env").write_text("WAZUH_INDEXER_ADMIN_PASSWORD=Planted.Pass1\n")
+        result = self._run(ca_dir, ca_dir / "credentials.env")
+        assert_failure(result)
+        assert f"LOG:-e {ca_dir}/credentials.env is not a regular file owned by root" in result.stdout
+
+    def test_create_install_files_checks_before_creating_anything(self):
+        result = run_bash_function(
+            BASE_SOURCES,
+            "installCommon_createInstallFiles",
+            {
+                "common_logger": 'echo "LOG:$*"',
+                "installCommon_checkCADir": 'echo "CA_DIR_CHECKED"; exit 1',
+                "rm": 'echo "RM_CALLED"',
+                "mkdir": 'echo "MKDIR_CALLED"',
+                "installCommon_createCertificates": 'echo "CERTS_CREATED"',
+            },
+            {"debug": ""},
+        )
+        assert_failure(result)
+        assert "CA_DIR_CHECKED" in result.stdout
+        for call in ("RM_CALLED", "MKDIR_CALLED", "CERTS_CREATED"):
+            assert call not in result.stdout
 
 
 class TestInstallCommonDownloadArtifactURLs:
