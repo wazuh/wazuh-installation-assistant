@@ -62,6 +62,8 @@ _np=$(nproc 2>/dev/null || echo 2); _hp=$(( _np / 2 )); [ "$_hp" -ge 1 ] || _hp=
 HISTORY_PROCS="${HISTORY_PROCS:-$_hp}"           # processes shaping the old alerts at import
 # --upgrade-agents: where the Wazuh 5.0.1 manager fetches agent packages (development builds only; empty for a release)
 WPK_REPO="${WPK_REPO-}"
+# the Wazuh 5.0.1 manager's own agent package location, used when no <wpk_repository> is set: nothing to set for it
+WPK_DEFAULT=packages.wazuh.com/production/5.x/wpk/
 FEED_WAIT_MAX="${FEED_WAIT_MAX:-0}"              # seconds to wait for the vulnerability feed after the upgrade (0: report only)
 PACKAGES_GIVEN="${PACKAGES_GIVEN:-0}"
 ASK_GIVEN="${ASK_GIVEN:-0}"
@@ -3664,7 +3666,7 @@ wpk_keep() { # E19-cluster-rpm R2: the location kept for the later runs (the nex
   mkdir -p "$IMPORT_HOME/fleet"; printf '%s\n%s\n%s\n' "$1" "${WPK_FROM:-given}" "$by" > "$f"; }
 ag_wpk_repo() { # Wazuh 5.0.1 refuses an upgrade whose package repository is not its own <task-manager><wpk_repository>
   local repo="$WPK_REPO" n r a out k=0
-  case "$([ -z "$repo" ] || python3 "$HELPER" repo-norm "$repo")" in ""|packages.wazuh.com/5.x/wpk/)
+  case "$([ -z "$repo" ] || python3 "$HELPER" repo-norm "$repo")" in ""|"$WPK_DEFAULT")
     [ -z "$repo" ] || rm -f "$IMPORT_HOME/fleet/packages-location"
     echo "agent upgrade packages: the manager's default repository"; return 0;; esac
   # E20-aio-same: a run with no agent to upgrade never restarts a manager (it restarted one to set the location again)
@@ -3710,7 +3712,7 @@ im_wpk() { # B12 (E24-events): the agent package location (--packages, or the ar
   if [ -n "$f" ]; then
     r=$(python3 "$HELPER" wpk-repo "$f" 2>&1) || { echo "agent upgrade packages: $f names no single place for them: left to --upgrade-agents"; return 0; }
     WPK_REPO=$r; WPK_FROM=list; fi
-  case "$([ -z "$WPK_REPO" ] || python3 "$HELPER" repo-norm "$WPK_REPO")" in ""|packages.wazuh.com/5.x/wpk/)
+  case "$([ -z "$WPK_REPO" ] || python3 "$HELPER" repo-norm "$WPK_REPO")" in ""|"$WPK_DEFAULT")
     echo "agent upgrade packages: the manager's default repository (nothing to set)"; return 0;; esac
   export WPK_FROM
   if ! wpk_all "$WPK_REPO"; then

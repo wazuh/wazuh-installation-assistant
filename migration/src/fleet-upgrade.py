@@ -501,6 +501,20 @@ def package_family(platform, os_major):
     return None, f"distribution '{platform}' is not in the manager's deb/rpm tables; the request needs package_type"
 
 
+def default_repo(target):
+    """The manager's own package location for a target from v5.0.0 when no <wpk_repository> is set (repoLayout.cpp)."""
+    return f"packages.wazuh.com/production/{vtuple(target)[0]}.x/wpk/"
+
+
+def repo_key(repo):
+    """A package location in one form, as mig_helper.py repo_norm: no https://, the host in lower case, one last slash."""
+    r = (repo or "").strip()
+    m = re.match(r"^(https?)://", r, re.I)
+    host, _, path = (r[m.end():] if m else r).partition("/")
+    path = path.strip("/")
+    return ("http://" if m and m.group(1).lower() == "http" else "") + host.lower() + "/" + (path + "/" if path else "")
+
+
 def wpk_location(repo, platform, arch, family, version):
     """Where the manager looks for the WPK of a >= 4.9 target (task_manager/src/upgrade/repoLayout.cpp)."""
     repo = repo if "://" in repo else "https://" + repo
@@ -858,7 +872,7 @@ def preflight(api, a, facts_4x):
         if str(tm.get("agent_upgrade", {}).get("enabled", "yes")) == "no":
             problems.append(f"node {name}: <task-manager><upgrade_enabled> is no")
         if tm.get("agent_upgrade", {}).get("wpk_repository"):
-            notes.append(f"node {name}: <wpk_repository> is set to {tm['agent_upgrade']['wpk_repository']}; it applies to every target version, the 4.14.x step included, unless a request names wpk_repo")
+            notes.append(f"node {name}: <wpk_repository> is set to {tm['agent_upgrade']['wpk_repository']}; it applies to every target version, the 4.14.x step included (a request that names another repository is refused: 1829)")
         if n.get("poll_interval"):
             polls.append(n["poll_interval"])
         if tm.get("task_ttl"):
@@ -885,10 +899,10 @@ def preflight(api, a, facts_4x):
 
     repo5 = a.wpk_repo or next((n["task_manager"].get("agent_upgrade", {}).get("wpk_repository") for n in mf["nodes"].values()
                                 if n.get("task_manager", {}).get("agent_upgrade", {}).get("wpk_repository")), None) \
-        or f"packages.wazuh.com/{vtuple(target)[0]}.x/wpk/"
+        or default_repo(target)
     repo4 = a.step_wpk_repo or "packages.wazuh.com/4.x/wpk/"
-    # your own package location (--packages: a development build, a mirror): the manager is set to it
-    own_location = not a.step_wpk_repo and not re.sub(r"^https?://", "", repo5.strip()).lower().startswith("packages.wazuh.com/")
+    # your own package location (--packages: a development build, a mirror): any place but the default; the manager is set to it
+    own_location = not a.step_wpk_repo and repo_key(repo5) != repo_key(default_repo(target))
 
     (agents, still_pending, waited), plan = fleet_settled(api, a), {}
     dialed_all = {}
@@ -2151,7 +2165,7 @@ def main():
     g.add_argument("--macos-anchor-placed", action="store_true",
                    help="the manager CA was placed by hand on the macOS agents: do not skip them when <ca_delivery> is off (mac1)")
     g.add_argument("--fleet-facts", help="JSON written by fleet-facts-4x.py on the 4.x manager: the address each agent dials, openssl, protocol (5)")
-    g.add_argument("--wpk-repo", help="where the manager fetches the 5.0 packages; default: its <wpk_repository> or packages.wazuh.com/5.x/wpk/ (6)")
+    g.add_argument("--wpk-repo", help="where the manager fetches the 5.0 packages; default: its <wpk_repository> or packages.wazuh.com/production/5.x/wpk/ (6)")
     g.add_argument("--state", default="fleet-upgrade-state.json", help="state file; the memory that makes re-runs safe (7)")
     g.add_argument("--indexer", help="optional: indexer URL, e.g. https://localhost:9200, to read what each upgraded agent reports about its own TLS verification (8)")
     g.add_argument("--indexer-user", default="admin", help="indexer user with read access to wazuh-agent-config (9)")
