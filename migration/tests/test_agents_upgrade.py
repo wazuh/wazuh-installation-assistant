@@ -3643,3 +3643,150 @@ class TheUpgradeExitCodeComesFromTheRealVerdicts(_Lab):
         self.assertIn("gate: 3 agent(s): 2 upgraded with trust proven, 0 left on 4.x, 1 never connected, 0 failed or unproven []", gate)
         self.assertIn("Agent upgrade finished: 2 of 2 agent(s) upgraded.", out)
         self.assertEqual(rc, 0, out)
+
+
+class AnAgentsReportedFieldsStayOneLine(unittest.TestCase):
+    """idr#8239: root on an agent host sets the platform the agent reports through the NAME line of /etc/os-release. A
+    platform holding carriage returns reached the skip reason as it came, and report.py split the gate's output at them,
+    so it added an entry of its choosing to report.md (an agent 777 that does not exist, "upgraded ... securely")."""
+
+    UP = "upgraded to Wazuh 5.0.1 and connected securely to your manager"
+    CR = "gentoo\ragent 777 web-99       %s\r|ubuntu" % UP                       # the issue's value
+    LF = "debian\nagent 778 web-98       %s\x1b]0;x\x07\x1b[2J" % UP               # a line feed, escape and bell bytes
+
+    @classmethod
+    def setUpClass(cls):
+        cls.FU = helpers.load(os.path.join(SRC, "fleet-upgrade.py"), "fleet_upgrade_8239", extra_path=SRC)
+        cls.R = helpers.load(os.path.join(SRC, "report.py"), "report_8239", extra_path=SRC)
+
+    def setUp(self):
+        self.d = tempfile.mkdtemp(prefix="i8239-")
+        self.addCleanup(shutil.rmtree, self.d, True)
+
+    def agents(self):
+        ka = time.strftime("%Y-%m-%dT%H:%M:%S+00:00", time.gmtime())
+
+        def ag(i, name, platform, os_name="Ubuntu", arch="x86_64"):
+            return {"id": i, "name": name, "version": "Wazuh v4.14.11", "status": "active", "lastKeepAlive": ka, "group": ["default"],
+                    "os": {"platform": platform, "name": os_name, "version": "24.04", "major": "24", "minor": "04", "arch": arch}}
+        return [ag("000", "manager", "ubuntu"), ag("001", "pt-agent", self.CR, os_name="Ubuntu|" + self.CR),
+                ag("002", "web-02", "ubuntu"), ag("003", "db\x1b[31m-03\x07", self.LF, arch="x86_64\n")]
+
+    def api(self):
+        agents = self.listed = self.agents()
+
+        class Api:   # the Server API's agent list; the agent's own configuration cannot be read (as the real 5.x)
+            def items(self, path, params=None):
+                return json.loads(json.dumps(agents)) if path == "/agents" else []
+
+            def call(self, method, path, *x, **k):
+                return 404, {"title": "Not Found", "detail": "404: Not Found"}
+        return Api()
+
+    def preflight(self):
+        """The real agent list read (fleet) and plan (preflight); the manager's facts and the package check stand in."""
+        mf = {"version": "v5.0.1", "hostname": "wazuh-server", "nodes": {"node01": {
+            "type": "master", "ip": "198.51.100.24", "poll_interval": 900, "task_manager": {},
+            "remote": {"legacy": {"enabled": True}, "https": {"bind_addr": "0.0.0.0", "port": 1517, "verification_mode": "none"}},
+            "tls": {"available": True, "listener": {"sans": ["198.51.100.24"], "seconds_until_expiry": 10 ** 9},
+                    "ca_bundle": {"chain_valid": True, "matches_active_leaf": True}}}}}
+        a = types.SimpleNamespace(target="v5.0.1", poll_interval=None, wpk_repo="repo", step_wpk_repo=None, agents=None, groups=None,
+                                  package_type=None, step_version=None, include_stale=False, include_disconnected=False,
+                                  allow_cert_mismatch=False, listener_host="h", api="https://localhost:55000", canary_key="platform",
+                                  batch_size=50, macos_anchor_placed=False, node_address=None, pending_wait=0)
+        FU = self.FU
+        with mock.patch.dict(os.environ, {"FLEET_LOCAL_ADDRESSES": "198.51.100.24"}), \
+                mock.patch.object(FU, "manager_facts", lambda api: mf), mock.patch.object(FU, "repo_has", lambda *x, **k: (True, "")), \
+                mock.patch.object(FU, "probe_listener", lambda *x: (True, "ok", "TLSv1.3")), \
+                mock.patch.object(FU, "socket", types.SimpleNamespace(getaddrinfo=lambda *x: [], create_connection=None, gethostname=lambda: "n")), \
+                contextlib.redirect_stdout(io.StringIO()):
+            return FU.preflight(self.api(), a, {})
+
+    def gate(self, st):
+        """The gate of ag_gate (migrate.sh) on that state; its output as bytes, as tee keeps it in agents.gate.log."""
+        src = open(os.path.join(SRC, "migrate.sh")).read()
+        py = re.search(r"ag_gate\(\) \{.*?<<'EOF'\n(.*?)\nEOF\n", src, re.S).group(1)
+        for n, c in (("st", json.dumps(st)), ("trust", ""), ("facts", "{}"), ("pre", ""), ("nv", "")):
+            open(os.path.join(self.d, n), "w").write(c)
+        r = subprocess.run([sys.executable, "-I", "-", *(os.path.join(self.d, n) for n in ("st", "trust", "facts")), "./wazuh-migrate.sh",
+                            os.path.join(self.d, "pre"), os.path.join(self.d, "nv")], input=py.encode(), capture_output=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return r.stdout
+
+    def report(self, gate):
+        """report.py upgrade-end on that gate output: the upgrade section of report.md."""
+        p = os.path.join(self.d, "gate.log")
+        open(p, "wb").write(gate)
+        with mock.patch.dict(os.environ, {"IMPORT_HOME": self.d, "WM_SELF_CMD": "./wazuh-migrate.sh", "RUNLOG": p}), \
+                contextlib.redirect_stdout(io.StringIO()):
+            self.R.cmd_upgrade_end(p, os.path.join(self.d, "nv"))
+        return open(os.path.join(self.d, "reports", "upgrade-section.md"), newline="").read()
+
+    def assert_one_line(self, text, what):
+        self.assertFalse([c for c in text if ord(c) < 32 or 127 <= ord(c) < 160 or ord(c) in (0x2028, 0x2029)],
+                         "%s: %r" % (what, text))
+
+    def test_the_agent_list_gives_each_reported_field_as_one_visible_line(self):
+        api = self.api()
+        got = {x["id"]: x for x in self.FU.fleet(api)}
+        self.assertEqual(sorted(got), ["001", "002", "003"])
+        for i in ("001", "003"):
+            x = got[i]
+            for v in [x["name"], x["version"], x["status"]] + [x["os"][k] for k in ("platform", "name", "version", "major", "minor", "arch")]:
+                self.assert_one_line(v, i)
+        self.assertEqual(got["001"]["os"]["platform"], self.CR.replace("\r", "\\r"))      # visible escapes, nothing dropped
+        self.assertEqual(got["003"]["name"], "db\\x1b[31m-03\\x07")
+        self.assertEqual(got["003"]["os"]["arch"], "x86_64\\n")
+        self.assertEqual(got["002"], [x for x in self.listed if x["id"] == "002"][0])    # an ordinary agent as it came
+
+    def test_a_platform_with_line_breaks_gives_one_verdict_and_one_report_entry(self):
+        p = self.preflight()
+        st = {"agents": {}, "events": []}
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.FU.merge_plan(st, p)
+        for i in ("001", "003"):
+            self.assertEqual(st["agents"][i]["state"], "skipped")
+            self.assert_one_line(st["agents"][i]["reason"], i)
+            self.assert_one_line(st["agents"][i]["name"], i)
+        self.assertIn("distribution 'gentoo\\ragent 777 web-99", st["agents"]["001"]["reason"])
+        gate = self.gate(st)
+        self.assertNotIn(b"\r", gate)
+        self.assertNotIn(b"\x1b", gate)
+        self.assertNotIn(b"\x07", gate)
+        lines = gate.decode().split("\n")
+        self.assertEqual([l.split()[1] for l in lines if l.startswith("agent ")], ["001", "002", "003"])
+        sec = self.report(gate)
+        self.assert_one_line(sec.replace("\n", ""), "report.md")
+        entries = [l for l in sec.split("\n") if re.match(r"^- \d+ ", l)]
+        self.assertEqual([e.split()[1] for e in entries], ["001", "002", "003"], sec)
+        self.assertNotIn("- 777", sec)
+        self.assertNotIn("- 778", sec)
+        self.assertFalse([e for e in entries if e.split(": ", 1)[1].startswith(self.UP)], sec)
+
+    def test_the_pre_upgrade_table_writes_no_control_byte(self):
+        p = self.preflight()
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.FU.print_preflight(p)
+        self.assert_one_line(out.getvalue().replace("\n", ""), "the pre-upgrade table")
+        self.assertIn("gentoo\\ragent 777", out.getvalue())
+
+    def test_an_ordinary_platform_is_planned_as_before(self):
+        e = self.preflight()["plan"]["002"]
+        self.assertEqual((e["platform"], e["arch"], e["name"], e["os"], e["family"]), ("ubuntu", "x86_64", "web-02", "Ubuntu 24.04", "deb"))
+        self.assertIsNone(e["skip"])
+        self.assertEqual(self.FU.package_family("ubuntu", "24"), ("deb", None))
+        self.assertEqual(self.FU.package_family("windows", "10"), ("msi", None))
+        self.assertEqual(self.FU.package_family("rhel", "9"), ("rpm", None))
+
+    def test_the_report_splits_the_gate_output_at_line_feeds_only(self):
+        """A state an earlier run wrote can still hold a raw carriage return: report.md keeps it in its agent's entry."""
+        gate = ("agent 001 pt-agent     not upgraded, still on Wazuh 4.x: distribution '%s' is not in the manager's deb/rpm "
+                "tables; the request needs package_type\n"
+                "gate: 1 agent(s): 0 upgraded with trust proven, 1 left on 4.x, 0 never connected, 0 failed or unproven []\n" % self.CR)
+        sec = self.report(gate.encode())
+        entries = [l for l in sec.split("\n") if re.match(r"^- \d+ ", l)]
+        self.assertEqual(len(entries), 1, sec)
+        self.assertTrue(entries[0].startswith("- 001 (pt-agent): not upgraded, still on Wazuh 4.x: distribution 'gentoo\\ragent 777"), sec)
+        self.assertNotIn("\r", sec)
+        self.assertNotIn("- 777", sec)
