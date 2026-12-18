@@ -18,8 +18,8 @@ import unittest
 import unittest.mock
 
 from cases import (_ScreensLab, _Lab, _Lab_2, _Screen, _Upgrade, CLEAN, CON, CON_3, CONSOLE, DEFAULT, FU, FU_13, FU_2,
-    FU_4, FU_5, FU_6, FU_7, FU_8, H_6 as H, IS, IS_5, IS_6, MH_2 as MH, MH_3, NIGHTLY, NOWPK, PCI, quiet, quiet_3, RAW,
-    rbac_touch, README, guide, REPORT, SAMPLE_2 as SAMPLE, screen_lines, SHORT, SRC, SS)
+    FU_4, FU_5, FU_6, FU_7, FU_8, H_6 as H, IS, IS_5, IS_6, MH_2 as MH, MH_3, NIGHTLY, NOWPK, PCI, PUBLISHED_WPK, quiet,
+    quiet_3, RAW, rbac_touch, README, guide, REPORT, SAMPLE_2 as SAMPLE, screen_lines, SHORT, SRC, SS)
 
 
 class AnHonestAgentUpgrade(_Lab):
@@ -68,6 +68,40 @@ class AnHonestAgentUpgrade(_Lab):
         rc, out = self.lab.import_("--upgrade-agents", FAKE_NO_PACKAGES="1")
         self.assertEqual(rc, 4, out)     # some agents stay on Wazuh 4.x: a partial upgrade exits 4
         self.assertIn("The agent packages: packages-dev.example/x/wpk/ (read from", out)
+
+    def run_log(self):
+        logs = os.path.join(self.lab.home(self.lab.v5root), "import", "logs")
+        return "".join(open(os.path.join(logs, x)).read() for x in sorted(os.listdir(logs)) if x.startswith("run-"))
+
+    def assert_nothing_set(self, out):
+        """No <wpk_repository> written, no manager restarted for it, no location kept for later runs."""
+        self.assertNotIn("<wpk_repository>", open(os.path.join(self.lab.v5root, "etc/wazuh-manager/wazuh-manager.conf")).read())
+        self.assertNotIn("restarted", out)
+        self.assertFalse(os.path.exists(os.path.join(self.lab.home(self.lab.v5root), "import", "fleet", "packages-location")))
+        self.assertIn("agent upgrade packages: the manager's default repository", self.run_log())
+
+    def test_the_published_location_given_sets_nothing(self):
+        """#1300: packages.wazuh.com/production/5.x/wpk/ is the Wazuh 5.0.1 manager's default: given with --packages, the
+        tool wrote it as <wpk_repository> and restarted the manager, and the 4.14 step then looked for its package there."""
+        rc, out = self.lab.import_("--upgrade-agents", "--packages", "https://packages.wazuh.com/production/5.x/wpk/")
+        self.assertEqual(rc, 4, out)     # some agents stay on Wazuh 4.x: a partial upgrade exits 4
+        self.assertIn("Agent upgrade finished: 2 of 3 agent(s) upgraded.", out)
+        self.assert_nothing_set(out)
+
+    def test_a_published_artifact_urls_file_sets_nothing(self):
+        """#1300: the artifact_urls.yaml of a published release names its packages in packages.wazuh.com/production/5.x/wpk/."""
+        fakehost.write(os.path.join(self.lab.v5root, "root", "artifact_urls.yaml"), PUBLISHED_WPK)
+        rc, out = self.lab.import_("--upgrade-agents")
+        self.assertEqual(rc, 4, out)     # some agents stay on Wazuh 4.x: a partial upgrade exits 4
+        self.assertIn("The agent packages: packages.wazuh.com/production/5.x/wpk/ (read from", out)
+        self.assert_nothing_set(out)
+
+    def test_the_old_5x_location_is_not_the_default(self):
+        """#1300: packages.wazuh.com/5.x/wpk/ is not where Wazuh 5.0.1 looks: given, it is set like any other location."""
+        rc, out = self.lab.import_("--upgrade-agents", "--packages", "packages.wazuh.com/5.x/wpk/")
+        self.assertEqual(rc, 4, out)     # some agents stay on Wazuh 4.x: a partial upgrade exits 4
+        self.assertIn("<wpk_repository>packages.wazuh.com/5.x/wpk/</wpk_repository>",
+                      open(os.path.join(self.lab.v5root, "etc/wazuh-manager/wazuh-manager.conf")).read())
 
 
 class UpgradeWordsAndArchitecture(unittest.TestCase):
@@ -2124,9 +2158,26 @@ class TheStepTo414WithYourOwnPackageLocation(unittest.TestCase):
         self.assertIn('upgrade it to 4.14 by hand first (migration guide, "Upgrading a Wazuh agent manually")', e["skip"])
 
     def test_with_the_published_packages_the_414_step_is_as_before(self):
-        """guard"""
+        """guard; #1300: the 5.0.1 package comes from the manager's default, packages.wazuh.com/production/5.x/wpk/"""
         e, asked = self.preflight(None, {"packages.wazuh.com/4.x/wpk/": "v4.14.11"})
-        self.assertEqual(e["steps"][0], {"version": "v4.14.11", "repo": "packages.wazuh.com/4.x/wpk/"})
+        self.assertEqual(e["steps"], [{"version": "v4.14.11", "repo": "packages.wazuh.com/4.x/wpk/"},
+                                      {"version": "v5.0.1", "repo": "packages.wazuh.com/production/5.x/wpk/"}])
+
+    def test_the_published_location_written_another_way_is_the_default(self):
+        """#1300: the 4.14 step still comes from packages.wazuh.com/4.x/wpk/, the manager's default for a 4.x target"""
+        repo = "https://Packages.wazuh.com/production/5.x/wpk"
+        e, asked = self.preflight(repo, {"packages.wazuh.com/4.x/wpk/": "v4.14.11"})
+        self.assertEqual(e["steps"], [{"version": "v4.14.11", "repo": "packages.wazuh.com/4.x/wpk/"}, {"version": "v5.0.1", "repo": repo}])
+        self.assertEqual(asked, ["packages.wazuh.com/4.x/wpk/"])
+
+    def test_the_old_5x_location_is_your_own(self):
+        """#1300: packages.wazuh.com/5.x/wpk/ is not the default any more: the manager is set to it, so the 4.14 step is
+        looked for there too"""
+        repo = "packages.wazuh.com/5.x/wpk/"
+        e, asked = self.preflight(repo, {"packages.wazuh.com/4.x/wpk/": "v4.14.11"})
+        self.assertEqual(asked, [repo])
+        self.assertFalse([x for x in e["steps"] if x["version"].startswith("v4.14")], e["steps"])
+        self.assertIn("the manager takes every agent package from your package location (%s)" % repo, e["skip"])
 
 
 from cases import DOCS as _DOCS_B22
@@ -3245,7 +3296,7 @@ def _b50_five(fake, t_before):
 
 class _B50Upgrade(unittest.TestCase):
     """In process: the real Api and Indexer clients over HTTP to the fake manager, a state made by the real merge_plan."""
-    REPO5 = "packages.wazuh.com/5.x/wpk/"
+    REPO5 = "packages.wazuh.com/production/5.x/wpk/"
 
     def setUp(self):
         self.d = tempfile.mkdtemp(prefix="b50-fleet-")
@@ -3289,6 +3340,13 @@ class TheUpgradeRequestReachesTheManagerOnce(_B50Upgrade):
             self.assertNotIn("uncertain", s["requests"][0])
         self.assertEqual([(e["agent"], e["event"]) for e in st["events"]], [("001", "requested"), ("002", "requested")])
         self.assertEqual([(x["agents"], x["http"]) for x in st["requests_log"]], [(["001", "002"], 200)])
+
+    def test_always_name_repo_names_the_production_location(self):
+        """#1300: with --always-name-repo the request named packages.wazuh.com/5.x/wpk/, which Wazuh 5.0.1 refuses (1829)"""
+        st = self.state(B50_FIVE[:1])
+        B50_FU.request_upgrade(self.api, st, ["001"], "v5.0.1", self.REPO5, self.options("--always-name-repo"))
+        self.assertEqual(self.fake.puts, [{"agents_list": "001", "upgrade_version": "v5.0.1", "wait_for_complete": "true",
+                                           "wpk_repo": "packages.wazuh.com/production/5.x/wpk/"}])
 
     def test_your_own_package_location_and_type_are_named(self):
         st = self.state(B50_FIVE[:1])

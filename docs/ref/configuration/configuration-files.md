@@ -20,6 +20,8 @@ The steps to perform the installation are as follows:
     sudo bash wazuh-install-5.0.1.sh -g
     ```
 
+    Run the command from a directory other users cannot write to, not from `/tmp`: see [Root CA](../getting-started/usage.md#root-ca).
+
 3. The `wazuh-install-files.tar` file will be necessary for the installation of each component that will be part of the distributed installation as it includes the certificates for each of the components specified in the `config.yml` file. Therefore, copy this file to each of the machines where you will install a Wazuh component.
 4. Once you have the `wazuh-install-files.tar` file on the machine where you will install the component, you just need to run the installation command for the desired component:
 
