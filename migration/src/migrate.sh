@@ -656,6 +656,21 @@ cl_setup5() { # cl_setup5 [upgrade]: the node list, the SSH access, the indexer'
   ! grep -q '^REFUSED: ' "$IMPORT_HOME/cluster-nodes.txt" || { say "Not started: $(sed -n 's/^REFUSED: //p' "$IMPORT_HOME/cluster-nodes.txt" | head -n1) $NOTHING"; exit 2; }
   [ "$cn" = 0 ] \
     || { say "Not started: the Wazuh 5.0.1 Server API on this master did not give the cluster's nodes (see $RUNLOG): is the manager running?"; exit 2; }
+  # IDR#8197: the API lists running managers only; a worker an earlier run of this file planned and did not apply (its
+  # manager stopped since) is kept from that run's node list, so its pending step runs
+  local kept=""
+  if [ -s "$NODES_FILE" ]; then
+    kept=$(python3 -I - "$IMPORT_HOME/managers5.json" "$NODES_FILE" "$STATE" 2>> "$RUNLOG" <<'PY'
+import json, os, sys
+m = json.load(open(sys.argv[1])); s = sys.argv[3]
+old = [n for n in json.load(open(sys.argv[2])).get("nodes") or [] if n.get("role") == "worker" and n.get("name") not in {x["name"] for x in m}
+       and os.path.exists(os.path.join(s, "plan.settings." + n["name"])) and not os.path.exists(os.path.join(s, "settings.apply." + n["name"]))]
+old and json.dump(m + old, open(sys.argv[1], "w"))
+print(", ".join("%s (%s)" % (n["name"], n["address"]) for n in old))
+PY
+) || { say "Not started: the node list of an earlier run ($NODES_FILE) could not be read (see $RUNLOG). $NOTHING"; exit 2; }
+    [ -z "$kept" ] || say "   $kept: not in the cluster's node list now (its manager does not run), kept from an earlier run of this file: its pending step runs now."
+  fi
   if [ "${1:-}" != upgrade ]; then MIG_DASH5_URL=$(cl_dash5); [ -n "$MIG_DASH5_URL" ] || dash5_ask; export MIG_DASH5_URL; fi
   local dash; dash=$(sed -E 's#^https?://##; s#[:/].*$##' <<<"${MIG_DASH5_URL:-}")
   python3 "$HERE/next_flow.py" nodes5 "$NODES_FILE" "$IMPORT_HOME/managers5.json" "$V5ETC/wazuh-manager.conf" "$dash" "${V5_INSTALL_FILES_TAR:-$R/root/wazuh-install-files.tar}" >> "$RUNLOG" 2>&1 \
@@ -3180,6 +3195,7 @@ run_import() { # the parts, in the order they depend on each other (a child of t
     part_end import users
   fi
   if part_on settings && [ "$CLUSTER" = 1 ]; then local w
+    done_ settings.done || rm -f "$STATE/settings.convert"   # its candidates are in the file's copy, which every run deletes
     step settings.convert "settings: convert for every manager and check them together" cl_settings_convert
     step settings.apply "settings: convert and apply" cl_settings_master
     for w in $(nodes_of worker | awk '{print $1}'); do export CL_NODE=$w; step "settings.apply.$w" "$w: settings: apply on the worker" cl_settings_worker; done
