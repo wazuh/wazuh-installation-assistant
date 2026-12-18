@@ -10,6 +10,7 @@
 | Issue | Comment |
 | - | - |
 | [#974](https://github.com/wazuh/wazuh-installation-assistant/pull/974) | Adapt Allocator install and invocation to the new installable Python package |
+| [#1098](https://github.com/wazuh/wazuh-installation-assistant/issues/1098) | Run the 5.x unit tests workflow only when a pull request changes the code it tests |
 
 ### Removed
 
