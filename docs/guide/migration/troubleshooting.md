@@ -150,7 +150,11 @@ After an export or an import, whether it finished or failed:
   line stored as keyword stays searchable up to 8191 characters; a longer one is kept in the alert but not searchable.
 - **The export says that some files "have a second name (a hard link)"**: a file of your rules, decoders, lists, the
   stock ruleset or the agent groups has two names on disk. Make each file it names a file of its own, then export again:
-  `sudo cp -p FILE FILE.new && sudo mv FILE.new FILE`. Nothing was stopped.
+  `sudo cp -p FILE FILE.new && sudo mv FILE.new FILE`. Nothing was stopped. The message names the first five. To list
+  them all:
+  ```
+  sudo find /var/ossec/etc/rules /var/ossec/etc/decoders /var/ossec/etc/lists /var/ossec/ruleset /var/ossec/etc/shared -type f -links +1
+  ```
 - **The import says "the file holds a hard link"**: the file comes from an export that carried a file with two names,
   which the import does not open. While Wazuh 4.x is still installed, export again with the same `wazuh-migrate.sh` as
   the import: it names those files before it stops anything.

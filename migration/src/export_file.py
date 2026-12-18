@@ -138,7 +138,7 @@ def links_refusal(bad):
 
 
 HARD_LINK = ("the file holds a hard link (%s, a second name of %s), which the import does not open: a file of the Wazuh "
-             "4.x rules, decoders, lists or agent groups had two names when the file was exported. Export again with this "
+             "4.x rules, decoders, lists or stock ruleset had two names when the file was exported. Export again with this "
              "wazuh-migrate.sh: it names such files before it stops Wazuh 4.x")
 
 
