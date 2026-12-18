@@ -696,6 +696,13 @@ cl_clean_nodes() { # the tool's work folder on every Wazuh 5.0.1 worker it was c
     [ -n "$n" ] && [ -e "$IMPORT_HOME/pushed.$n" ] || continue
     if remote "$a" clean < /dev/null >> "$RUNLOG" 2>&1; then rm -f "$IMPORT_HOME/pushed.$n"; fi
   done < <(nodes_of worker); }
+cl_cleanup() { # on any exit of --upgrade-agents and --rules-on on a cluster: the indexer credentials copy, then the workers'
+  # copies of the tool. As import_cleanup: INT, TERM, HUP and PIPE ignored from here on and the local copy wiped first, so
+  # a second Ctrl-C while the workers are cleaned leaves no copy of the indexer's admin credentials in import/work/idx5
+  local rc=$?; trap '' INT TERM HUP PIPE; trap - ERR; set +e
+  cl_wipe_creds 2>/dev/null
+  cl_clean_nodes 2>/dev/null
+  exit "$rc"; }
 cl_push() { # cl_push <worker> <address>: the tool on that worker, for its settings
   tar -C "$HERE" -czf - --exclude=__pycache__ . | remote "$2" push && : > "$IMPORT_HOME/pushed.$1"; }
 m4_name() { python3 -I -c 'import json,sys; f=json.load(open(sys.argv[1])); s=f.get("source") or {}; print(next((n["name"] for n in s.get("nodes") or [] if n.get("role") == "master"), s.get("host") or "4.x"))' "$BUNDLE_DIR/FORMAT.json"; }
@@ -2810,7 +2817,7 @@ cmd_rules_on() { # import --rules-on: the rules an earlier import loaded but lef
   ( im_check ) >> "$RUNLOG" 2>&1 || { local rc=$?; say_refusal "$RUNLOG"; exit "$rc"; }
   [ "$(cat "$IMPORT_HOME/deployment" 2>/dev/null)" != cluster ] || CLUSTER=1
   export CLUSTER NOTHING
-  if [ "$CLUSTER" = 1 ]; then trap 'rc_=$?; trap - ERR; cl_clean_nodes 2>/dev/null || true; cl_wipe_creds; exit $rc_' EXIT; cl_setup5 upgrade; fi
+  if [ "$CLUSTER" = 1 ]; then trap cl_cleanup EXIT; cl_setup5 upgrade; fi
   local rc=0; ( rules_on_now ) >> "$RUNLOG" 2>&1 || rc=$?
   rm -f "$IMPORT_HOME/state/run.pid"
   if [ "$rc" = 0 ]; then
@@ -3913,7 +3920,7 @@ cmd_upgrade_agents() {
   ( im_check ) >> "$RUNLOG" 2>&1 || { local rc=$?; say_refusal "$RUNLOG"; exit "$rc"; }
   [ "$(cat "$IMPORT_HOME/deployment" 2>/dev/null)" != cluster ] || CLUSTER=1
   NOTHING="No agent was upgraded."; export CLUSTER NOTHING
-  if [ "$CLUSTER" = 1 ]; then trap 'rc_=$?; trap - ERR; cl_clean_nodes 2>/dev/null || true; cl_wipe_creds; exit $rc_' EXIT; cl_setup5 upgrade; fi   # the indexer's credentials, from an indexer node
+  if [ "$CLUSTER" = 1 ]; then trap cl_cleanup EXIT; cl_setup5 upgrade; fi   # the indexer's credentials, from an indexer node
   ag_packages
   # E15-cluster-deb: Ctrl-C during the upgrade ended with no line: what state the agents are in, and what to run next
   # E17-cluster-rpm P4: an agent already asked may still install Wazuh 5.0.1 (the Windows one did, then refused the manager): said

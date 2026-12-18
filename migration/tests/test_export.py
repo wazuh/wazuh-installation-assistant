@@ -2224,6 +2224,78 @@ class TheCleanupIsNotCutShort(unittest.TestCase):
 
 
 
+class TheClusterCleanupIsNotCutShort(unittest.TestCase):
+    """On a cluster, import --upgrade-agents and import --rules-on removed the copy of the Wazuh 5.0.1 indexer's admin
+    certificate, key, CA and password (import/work/idx5) from an exit trap that did not ignore Ctrl-C and cleaned the
+    workers first: a second Ctrl-C while the workers were cleaned ended the run with that copy left. Both commands now
+    exit through cl_cleanup, which ignores the signals from its first line and wipes the copy before it cleans the
+    workers; one Ctrl-C still says the run's stop line and removes the workers' copies of the tool."""
+
+    def setUp(self):
+        self.sh = helpers.Shell(os.path.join(SRC, "migrate.sh"), stop_marker="###### main\n")
+        self.addCleanup(self.sh.close)
+        lib = open(self.sh.lib).read()
+        open(self.sh.lib, "w").write("set -- __step\n" + lib)
+        t = self.sh.tmp
+        self.ih = os.path.join(t, "wm", "import")
+        self.idx5 = os.path.join(self.ih, "work", "idx5")
+        for f in ("certs/admin.pem", "certs/admin-key.pem", "certs/root-ca.pem", "export/credentials.env"):
+            os.makedirs(os.path.dirname(os.path.join(self.idx5, f)), exist_ok=True)
+            open(os.path.join(self.idx5, f), "w").write("x")
+        self.pushed = os.path.join(self.ih, "pushed.worker-1")
+        open(self.pushed, "w").close()
+        self.nodes = os.path.join(t, "nodes.json")
+        open(self.nodes, "w").write("{}")
+
+    def start(self, out):
+        # the worker's clean stands in for the SSH call: a wait, as a slow worker does; the INT trap has the shape of
+        # cmd_upgrade_agents' own
+        code = textwrap.dedent('''
+            set -Eeuo pipefail
+            HERE=%(src)s; CLUSTER=1; IMPORT_HOME=%(ih)s; IDXETC=%(ih)s/work/idx5; RUNLOG=%(t)s/run.log; NODES_FILE=%(nodes)s
+            nodes_of() { echo "worker-1 worker 10.0.0.2"; }
+            remote() { sleep 3; }
+            trap cl_cleanup EXIT
+            trap 'trap - INT; echo "Stopped (Ctrl-C)."; exit 130' INT
+            sleep 30
+        ''') % {"src": SRC, "t": self.sh.tmp, "ih": self.ih, "nodes": self.nodes}
+        return subprocess.Popen(["bash", "-c", "source %s\n%s" % (self.sh.lib, code)], stdout=out, stderr=subprocess.STDOUT,
+                                start_new_session=True,
+                                env=dict(os.environ, PATH=self.sh.bin + ":" + os.environ["PATH"], PYTHONDONTWRITEBYTECODE="1"))
+
+    def ctrl_c(self, times):
+        import signal
+        out_path = os.path.join(self.sh.tmp, "out.txt")
+        with open(out_path, "w") as out:
+            p = self.start(out)
+            time.sleep(1)
+            for _ in range(times):
+                os.killpg(p.pid, signal.SIGINT)        # Ctrl-C reaches every process of the run
+                time.sleep(1)                          # the second one lands while the worker is cleaned
+            p.wait(timeout=60)
+        return p.returncode, open(out_path).read()
+
+    def test_both_commands_exit_through_cl_cleanup(self):
+        text = open(os.path.join(SRC, "migrate.sh")).read()
+        for cmd in ("cmd_upgrade_agents", "cmd_rules_on"):
+            start = text.index("\n%s() {" % cmd) + 1
+            end = re.search(r"\n[A-Za-z_0-9]+\(\) \{", text[start:]).start() + start
+            self.assertIn("trap cl_cleanup EXIT", text[start:end], cmd)
+        self.assertNotIn("cl_clean_nodes 2>/dev/null || true; cl_wipe_creds", text)
+
+    def test_a_second_ctrl_c_while_the_workers_are_cleaned(self):
+        rc, out = self.ctrl_c(2)
+        self.assertFalse(os.path.exists(self.idx5), out)
+        self.assertEqual(rc, 130, out)
+
+    def test_one_ctrl_c_says_the_stop_line_and_cleans_the_workers(self):
+        rc, out = self.ctrl_c(1)
+        self.assertIn("Stopped (Ctrl-C).", out)
+        self.assertFalse(os.path.exists(self.idx5), out)
+        self.assertFalse(os.path.exists(self.pushed), out)   # the worker's copy of the tool was removed
+        self.assertEqual(rc, 130, out)
+
+
 class EveryCleanupStepRunsAndFailuresAreSaid(TheCleanupIsNotCutShort):
     """A failed deletion was silent (the input copies, a worker's copy of the tool) and a secret the export's sweep found
     was not said; the import's temporary copies that can hold a secret (an agent.conf checked, a securityconfig) went to
