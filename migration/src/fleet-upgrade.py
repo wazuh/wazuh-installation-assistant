@@ -244,12 +244,28 @@ def manager_facts(api):
     return f
 
 
+AGENT_OWN_FIELDS = ("name", "version", "status")
+AGENT_OS_FIELDS = ("platform", "name", "version", "major", "minor", "arch")
+
+
+def one_line_agent(ag):
+    """An agent of the agent list with the fields it reports for itself (its name, version and status, and its system's
+    platform, name, version and architecture) as one visible line each (vis): root on the agent host sets the platform
+    from /etc/os-release, so a line break there must never start a line in the plan, the state, the verdicts or report.md."""
+    for d, keys in ((ag, AGENT_OWN_FIELDS), (ag.get("os"), AGENT_OS_FIELDS)):
+        if isinstance(d, dict):
+            for k in keys:
+                if isinstance(d.get(k), str):
+                    d[k] = vis(d[k])
+    return ag
+
+
 def fleet(api, agents=None, groups=None):
     params = {"select": "id,name,version,status,group,ip,registerIP,lastKeepAlive,dateAdd,"
                         "os.platform,os.name,os.version,os.major,os.minor,os.arch", "sort": "+id"}
     if agents:
         params["agents_list"] = ",".join(agents)
-    out = [a for a in api.items("/agents", params) if a["id"] != "000"]
+    out = [one_line_agent(a) for a in api.items("/agents", params) if a["id"] != "000"]
     if groups:
         out = [a for a in out if set(a.get("group") or []) & set(groups)]
     return out

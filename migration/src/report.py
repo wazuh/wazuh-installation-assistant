@@ -2114,13 +2114,23 @@ def never_connected_todo(home):
                 named)]
 
 
+def gate_lines(p):
+    """The lines of the agent upgrade's gate output (or of its never-connected log), split at line feeds only and each as
+    one visible line (vis): a carriage return in an agent's verdict never starts an entry of report.md."""
+    try:
+        with open(p, errors="replace", newline="") as f:
+            return [vis(l) for l in f.read().split("\n")]
+    except (OSError, TypeError):
+        return []
+
+
 def cmd_upgrade_end(gate_log, never_log=""):
     home = env("IMPORT_HOME")
     cmd = env("WM_SELF_CMD", "./wazuh-migrate.sh")
-    lines = [l for l in read(gate_log).splitlines()]
+    lines = gate_lines(gate_log)
     agents = []
     # the verdicts of the agents that never connected are set aside (one line for them on the screen): report.md lists them
-    for l in lines + (read(never_log).splitlines() if never_log else []):
+    for l in lines + (gate_lines(never_log) if never_log else []):
         m = re.match(r"^agent (\d+) +(\S*) +(.*)$", l)
         if m:
             agents.append(m.groups())
