@@ -1369,16 +1369,18 @@ class TheClusterIndexerIsChecked(unittest.TestCase):
 
     def test_a_cluster_without_the_ca_is_not_copied(self):
         """A cluster export without the users part had no CA file: dump.py ran with --insecure and sent the admin password
-        to whatever answered at the node's address. Without the CA, the copy does not start and says why."""
+        to whatever answered at the node's address. Without the CA, the copy does not start and says why, before it waits
+        for the indices."""
         stub = os.path.join(self.sh.tmp, "dump.py")
         open(stub, "w").write("import sys\nprint('DUMP ' + ' '.join(sys.argv[1:]))\n")
         for ca in ("none", "empty"):
             if ca == "empty":
                 open(self.ca, "w").close()
-            rc, out = self.run_('stagep() { echo %s; }; idx_ready() { return 0; }; dump_indices "wazuh-alerts-4.x-*" /tmp/x; echo "rc=$?"' % stub,
+            rc, out = self.run_('stagep() { echo %s; }; idx_ready() { echo WAITED; return 0; }; dump_indices "wazuh-alerts-4.x-*" /tmp/x; echo "rc=$?"' % stub,
                                 ca=(ca == "empty"))
             self.assertIn("rc=1", out)
             self.assertNotIn("DUMP", out)
+            self.assertNotIn("WAITED", out)
             self.assertNotIn("--insecure", out)
             self.assertIn("the copy is not started: no CA certificate to check the indexer node 10.0.0.9 with", out)
 

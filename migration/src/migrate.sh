@@ -1277,11 +1277,11 @@ ex_dashboards() {
   part_note dashboards 1 "$n saved object(s) (dashboards, visualizations and saved searches)${adv:+; not carried: the Advanced settings changed on Wazuh 4.x ($adv)}"
 }
 dump_indices() { # dump_indices <pattern> <out>: the indexed documents while 4.x runs (dump.py resumes a cut run)
-  idx_ready idx4 "$1" || return 1   # the health of the indices it copies, not of the whole cluster
   local tls=(--insecure)   # this host's indexer
   if [ -n "${IDX_HOST:-}" ]; then   # a cluster's indexer node: checked with its CA (ex_idx_certs), never --insecure
     [ -s "${MIG_REMOTE_CA:-}" ] || { echo "the copy is not started: no CA certificate to check the indexer node $IDX_HOST with (${MIG_REMOTE_CA:-none}), and the admin password is not sent to another host unchecked"; return 1; }
     tls=(--cafile "$MIG_REMOTE_CA"); fi
+  idx_ready idx4 "$1" || return 1   # the health of the indices it copies, not of the whole cluster
   python3 "$(stagep dump.py)" --url "https://$(idxhost):9200" --user admin --password-env V4_INDEXER_ADMIN_PASSWORD ${tls[@]+"${tls[@]}"} --indices "$1" \
     --out "$2" --workers 4
 }

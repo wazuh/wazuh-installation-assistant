@@ -1209,6 +1209,20 @@ class ClusterExportWithoutInstallFiles(_C):
         self.assertNotIn("wazuh-install-files.tar", out)
         self.assertEqual(json.load(open(dec)).get("inputs") or [], [])
 
+    def test_the_alerts_and_archives_copies_check_the_node_with_its_ca(self):
+        """--only alerts, then --only archives: the CA is read on the indexer node, and the copy checks the node with it"""
+        tls = os.path.join(self.lab.v4root, "fake", "dump-tls.log")
+        home = self.lab.home(self.lab.v4root)
+        for part, pat in (("alerts", "wazuh-alerts-4.x-*"), ("archives", "wazuh-archives-4.x-*")):
+            if os.path.exists(tls):
+                os.remove(tls)
+            self.export("--only", part)
+            self.assertRegex(open(tls).read(), r"(?m)^%s --cafile \S+/idx4/certs/root-ca\.pem$" % re.escape(pat))
+            self.assertNotIn("--insecure", open(tls).read())
+            self.assertEqual([x for r, _, fs in os.walk(home) for x in fs if x == "admin-key.pem"], [])      # deleted at the end
+        logs = "".join(open(os.path.join(r, x), errors="replace").read() for r, _, fs in os.walk(home) for x in fs if x.endswith(".log"))
+        self.assertIn("the indexer's admin certificate: from the indexer node 192.0.2.21", logs)
+
 
 def dashboard4_answer(lab, address):
     """The Wazuh 4.x dashboard's address answered in the export's decisions file."""
