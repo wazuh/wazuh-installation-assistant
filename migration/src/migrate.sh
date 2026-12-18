@@ -545,6 +545,8 @@ idx_certs_tar() { # the indexer's admin certificate and its CA from the 4.x inst
     tar -axf "$V4_INSTALL_FILES_TAR" "wazuh-install-files/$m" -O > "$c/$m" 2>/dev/null || rm -f "${c:?}/${m:?}"; done
   chmod 600 "$c"/* 2>/dev/null || true
   [ -s "$c/admin.pem" ] && [ -s "$c/admin-key.pem" ] && [ -s "$c/root-ca.pem" ]; }
+cl_idx_certs_on() { # a cluster export whose parts read the indexer node (users, alerts, archives): its CA is needed
+  [ "$CLUSTER" = 1 ] && { part_on users || part_on alerts || part_on archives; }; }
 ex_idx_certs() { # the indexer's admin certificate: from the 4.x install files, else from the indexer node (read only)
   local c="${IDXETC:?}/certs"
   if idx_certs_tar; then echo "the indexer's admin certificate: from the 4.x install files (its CA: $(tar_shown), wazuh-install-files/root-ca.pem)"; return 0; fi
@@ -1277,9 +1279,11 @@ ex_dashboards() {
   part_note dashboards 1 "$n saved object(s) (dashboards, visualizations and saved searches)${adv:+; not carried: the Advanced settings changed on Wazuh 4.x ($adv)}"
 }
 dump_indices() { # dump_indices <pattern> <out>: the indexed documents while 4.x runs (dump.py resumes a cut run)
+  local tls=(--insecure)   # this host's indexer
+  if [ -n "${IDX_HOST:-}" ]; then   # a cluster's indexer node: checked with its CA (ex_idx_certs), never --insecure
+    [ -s "${MIG_REMOTE_CA:-}" ] || { echo "the copy is not started: no CA certificate to check the indexer node $IDX_HOST with (${MIG_REMOTE_CA:-none}), and the admin password is not sent to another host unchecked"; return 1; }
+    tls=(--cafile "$MIG_REMOTE_CA"); fi
   idx_ready idx4 "$1" || return 1   # the health of the indices it copies, not of the whole cluster
-  local tls=(--insecure)   # this host's indexer; a cluster's indexer node is checked with its CA when the CA is here
-  [ -z "${IDX_HOST:-}" ] || [ ! -s "${MIG_REMOTE_CA:-}" ] || tls=(--cafile "$MIG_REMOTE_CA")
   python3 "$(stagep dump.py)" --url "https://$(idxhost):9200" --user admin --password-env V4_INDEXER_ADMIN_PASSWORD ${tls[@]+"${tls[@]}"} --indices "$1" \
     --out "$2" --workers 4
 }
@@ -1433,7 +1437,7 @@ PY
 run_export() { # the export's steps (a child of the run, its output through the console)
   log "=== PHASE 1 export BEGIN"
   load_v4_passwords
-  if [ "$CLUSTER" = 1 ] && part_on users; then step cluster.certs "the indexer's admin certificate" ex_idx_certs; fi
+  if cl_idx_certs_on; then step cluster.certs "the indexer's admin certificate" ex_idx_certs; fi
   if part_on alerts || part_on archives; then step check.space "space for the copy" ex_space; fi
   # B10 (J-B): what only a running manager tells is read first; then Wazuh 4.x is stopped, so nothing arrives after the copy
   if part_on agents; then step agents.facts "agents: what Wazuh 4.x knows of each agent, read while it runs" ex_facts; fi
@@ -1562,7 +1566,7 @@ cmd_export() {
     # CA, taken now, not another one of this host (Filebeat's), so a CA that did not sign the indexer's certificate is
     # found while Wazuh 4.x still runs
     local tarca=""
-    if [ "$CLUSTER" = 1 ] && part_on users && [ -n "$V4_INSTALL_FILES_TAR" ]; then
+    if cl_idx_certs_on && [ -n "$V4_INSTALL_FILES_TAR" ]; then
       if idx_certs_tar; then tarca="the CA certificate in $(tar_shown) (wazuh-install-files/root-ca.pem)"; log "the 4.x indexer's certificate is checked with $tarca, the one the copy uses" >> "$RUNLOG"
       else rm -rf "${IDXETC:?}"; fi
     fi

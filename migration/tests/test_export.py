@@ -1367,6 +1367,23 @@ class TheClusterIndexerIsChecked(unittest.TestCase):
         rc, out = self.run_('IDX_HOST=""; stagep() { echo %s; }; idx_ready() { return 0; }; dump_indices "wazuh-alerts-4.x-*" /tmp/x' % stub)
         self.assertIn("--insecure", out)                                 # this host's own indexer: loopback, as before
 
+    def test_a_cluster_without_the_ca_is_not_copied(self):
+        """A cluster export without the users part had no CA file: dump.py ran with --insecure and sent the admin password
+        to whatever answered at the node's address. Without the CA, the copy does not start and says why, before it waits
+        for the indices."""
+        stub = os.path.join(self.sh.tmp, "dump.py")
+        open(stub, "w").write("import sys\nprint('DUMP ' + ' '.join(sys.argv[1:]))\n")
+        for ca in ("none", "empty"):
+            if ca == "empty":
+                open(self.ca, "w").close()
+            rc, out = self.run_('stagep() { echo %s; }; idx_ready() { echo WAITED; return 0; }; dump_indices "wazuh-alerts-4.x-*" /tmp/x; echo "rc=$?"' % stub,
+                                ca=(ca == "empty"))
+            self.assertIn("rc=1", out)
+            self.assertNotIn("DUMP", out)
+            self.assertNotIn("WAITED", out)
+            self.assertNotIn("--insecure", out)
+            self.assertIn("the copy is not started: no CA certificate to check the indexer node 10.0.0.9 with", out)
+
     def test_the_helper_and_dump_check_the_chain(self):
         seen = []
         with mock.patch.object(MH_B29E, "http", lambda m, url, **k: (seen.append((url, k.get("user"))), (200, b"{}"))[1]), \
@@ -1588,6 +1605,54 @@ class AWrongCaIsFoundBeforeTheStop(_CLUSTER):
                       "the one the copy uses" % self.tar, logs)
         self.assertRegex(logs, r"login-check indexer: the certificate of https://192\.0\.2\.21:9200/? is checked with the CA \S+/idx4/certs/root-ca\.pem")
         self.assertIn("login-check indexer: HTTP 200", logs)
+
+
+class TheClusterCopyChecksTheNodeWithoutUsers(AWrongCaIsFoundBeforeTheStop):
+    """A cluster export without the users part (--only alerts, --only archives) did not take the indexer node's CA, so
+    dump.py copied with --insecure: the 4.x indexer admin password went to whatever answered at the node's address. The
+    CA is taken for those parts too: the check before the stop and the copy use it."""
+
+    def tls(self):
+        return open(os.path.join(self.lab.v4root, "fake", "dump-tls.log")).read()
+
+    def test_a_ca_of_another_deployment_is_refused_before_the_stop(self):
+        """--only alerts: the same refusal as a whole export, before the stop"""
+        self.tar_ca("another-deployment-ca")
+        args = ("--passphrase-file", self.pf, "--only", "alerts")
+        rc, out = self.lab.export(*args, FAKE_IDX4_SIGNED_BY="fake-4x-root-ca.pem")
+        if rc == 3 and "ssh-access" in out:
+            self.lab.ssh_answer(self.lab.v4root)
+            rc, out = self.lab.export(*args, FAKE_IDX4_SIGNED_BY="fake-4x-root-ca.pem")
+        self.assertEqual(rc, 2, out)
+        self.assertIn("Not started: the CA certificate in %s (wazuh-install-files/root-ca.pem) did not sign the certificate of the "
+                      "Wazuh 4.x indexer at https://192.0.2.21:9200" % self.tar, out)
+        self.assertNotIn("systemctl stop", open(os.path.join(self.lab.v4root, "fake", "calls.log")).read())
+        self.assertFalse(os.path.exists(os.path.join(self.lab.v4root, "fake", "dump-tls.log")))
+
+    def test_the_ca_of_this_deployment_passes_and_the_log_names_it(self):
+        """--only alerts, then --only archives: the node's CA is taken and the copy checks the node with it"""
+        seen = 0
+        for part, pat in (("alerts", "wazuh-alerts-4.x-*"), ("archives", "wazuh-archives-4.x-*")):
+            if os.path.exists(os.path.join(self.lab.v4root, "fake", "dump-tls.log")):
+                os.remove(os.path.join(self.lab.v4root, "fake", "dump-tls.log"))
+            f, out = self.export("--only", part, FAKE_IDX4_SIGNED_BY="fake-4x-root-ca.pem")
+            n = self.logs().count("the indexer's admin certificate: from the 4.x install files")
+            self.assertGreater(n, seen, part)
+            seen = n
+            self.assertRegex(self.tls(), r"(?m)^%s --cafile \S+/idx4/certs/root-ca\.pem$" % re.escape(pat))
+            self.assertNotIn("--insecure", self.tls())
+            self.assertNotIn("unchecked", self.tls())
+            home = self.lab.home(self.lab.v4root)
+            self.assertEqual([x for r, _, fs in os.walk(home) for x in fs if x == "admin-key.pem"], [])      # deleted at the end
+
+
+class ThisHostsCopyStaysOnLoopback(_ScreensLab):
+    """guard: an all-in-one export copies its own indexer's alerts and archives with --insecure, as before (no CA)"""
+
+    def test_the_all_in_one_copy_is_unchanged(self):
+        f, out = self.export()
+        self.assertEqual(open(os.path.join(self.lab.v4root, "fake", "dump-tls.log")).read(),
+                         "wazuh-alerts-4.x-* --insecure\nwazuh-archives-4.x-* --insecure\n")
 
 
 class NoInputCopyIsLeft(_ScreensLab):

@@ -419,6 +419,35 @@ class ClosedAlertIndicesAreCopiedOrSaid(unittest.TestCase):
         self.assertIn("NOT COPIED wazuh-alerts-4.x-2026.10.11: it is closed and could not be opened", out)
 
 
+class OnlyTheAskedIndexNamesAreWritten(unittest.TestCase):
+    """dump.py made a path of every index name the indexer's answer gave: a name that was an absolute path (from a party
+    on the path answering for a cluster's indexer node) was written outside --out. Only names of the patterns asked for,
+    with no "/", are copied now; the others are named in the log and left out."""
+
+    def test_names_outside_the_patterns_or_with_a_slash_are_left_out(self):
+        t = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, t, True)
+        bad = [os.path.join(t, "elsewhere"), "wazuh-alerts-4.x-2026.10.10/../../../escaped", "another-index"]
+
+        class Hostile(FakeOpenSearch):
+            def match(self, pats):          # every name, whatever was asked for
+                return sorted(self.idx)
+        fake = Hostile(dict({"wazuh-alerts-4.x-2026.10.10": (None, 3)}, **{n: (None, 2) for n in bad}))
+        s = Served(fake)
+        self.addCleanup(s.close)
+        out = os.path.join(t, "b")
+        r = subprocess.run([sys.executable, os.path.join(SRC, "dump.py"), "--url", s.url, "--user", "admin", "--password-env", "P",
+                            "--out", out, "--workers", "1"], env=dict(os.environ, P="pw", PYTHONDONTWRITEBYTECODE="1"),
+                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=120)
+        log = r.stdout.decode()
+        self.assertEqual(r.returncode, 0, log)
+        self.assertEqual(os.listdir(t), ["b"], log)          # nothing written outside --out
+        self.assertEqual(list(json.load(open(os.path.join(out, "manifest.json")))["indices"]), ["wazuh-alerts-4.x-2026.10.10"])
+        self.assertEqual(sorted(os.listdir(os.path.join(out, "data"))), ["wazuh-alerts-4.x-2026.10.10"])
+        for n in bad:
+            self.assertIn("NOT COPIED %s: the indexer gave this name, which is not one of wazuh-alerts-4.x-* or holds a /" % n, log)
+
+
 class PagedOpenSearch(FakeOpenSearch):
     """A 4.x indexer that serves its documents by scroll pages (the body's size). drop_after: the scroll page with that
     number (1 = the first after the search) is served (the scroll moves on) and its connection closed before the answer,

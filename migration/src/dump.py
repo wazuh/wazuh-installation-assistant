@@ -24,6 +24,7 @@ import atexit
 import base64
 import datetime
 import fcntl
+import fnmatch
 import getpass
 import gzip
 import hashlib
@@ -115,6 +116,11 @@ class PageLost(Exception):
 
 def q(name):
     return urllib.parse.quote(name, safe=",*")
+
+
+def asked_name(n, pats):
+    """An index name from the indexer's answer: one of the patterns asked for, with no "/" (it becomes a path under --out)."""
+    return isinstance(n, str) and "/" not in n and any(fnmatch.fnmatchcase(n, p) for p in pats.split(",") if p)
 
 
 def dumps(o):
@@ -422,7 +428,12 @@ def main():
     # closed indices too: a closed 4.x index (closed to save memory, by hand or by a job) is opened for the copy and closed
     # again; one that cannot be opened is listed in the manifest ("closed"), never left out without a word
     _, cat = c.request("GET", "/_cat/indices/%s?format=json&h=index,status,pri,docs.count,store.size&bytes=b&expand_wildcards=all" % q(pats))
-    cat = [x for x in cat if not x["index"].startswith(".")]
+    # the answer is data: a name outside the patterns asked for, or with a "/" (an absolute path), is not copied, so
+    # nothing is written outside --out
+    for x in cat:
+        if not asked_name(x["index"], pats):
+            log("NOT COPIED %s: the indexer gave this name, which is not one of %s or holds a /" % (x["index"], pats))
+    cat = [x for x in cat if asked_name(x["index"], pats) and not x["index"].startswith(".")]
     closed = sorted(x["index"] for x in cat if x.get("status") == "close")
     reopened, left = [], []
     for n in closed:

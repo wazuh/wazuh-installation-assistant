@@ -140,6 +140,8 @@ def flag(name):
 FAKES = {
     "dump.py": COMMON + r'''
 out, pats = arg("--out"), arg("--indices", "wazuh-alerts-4.x-*").split(",")
+with open(os.path.join(os.environ.get("WM_ROOT", ""), "fake", "dump-tls.log"), "a") as f:   # how it checks the indexer
+    f.write("%s %s\n" % (pats[0], "--cafile " + arg("--cafile") if arg("--cafile") else "--insecure" if flag("--insecure") else "unchecked"))
 if os.environ.get("FAKE_DUMP_FAIL") and "alerts" in pats[0]:
     sys.exit("dump: HTTP 500 from the indexer (a test's failure)")
 if os.environ.get("FAKE_DUMP_SLEEP") and "alerts" in pats[0]:     # a long copy of the old alerts, for Ctrl-C
