@@ -32,6 +32,7 @@ Credentials come from the environment, never from the command line:
 import base64, glob, gzip, shutil, hashlib, json, os, re, socket, sqlite3, ssl, subprocess, sys, time, urllib.error, urllib.parse, urllib.request
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from oneline import vis, print1 as print  # noqa: E402  one visible line per message (oneline.py)
+import bundle_secrets  # noqa: E402  standard library only, so no cycle: the one definition of a command line block
 
 CTX = ssl.create_default_context()
 CTX.verify_flags &= ~getattr(ssl, "VERIFY_X509_STRICT", 0)  # Python 3.13+: keep the 4.x root CA (no Key Usage); chain still checked
@@ -1083,7 +1084,7 @@ SECRET_TAG = re.compile(r"pass|secret|token|key|auth|cred|hook", re.I)
 
 # the blocks whose <command> is a command line, which can hold a password (bundle_secrets.carried_values searches the
 # same); an active response's <command> is the name of a <command> block, which the ruleset tool looks up
-COMMAND_LINE_BLOCK = re.compile(r"<localfile\b[^>]*>.*?</localfile\s*>|<wodle\s[^>]*\bname\s*=\s*[\"']command[\"'][^>]*>.*?</wodle\s*>", re.S)
+COMMAND_LINE_BLOCK = bundle_secrets.COMMAND_LINE_BLOCK
 
 
 def conf_mask(conf):
