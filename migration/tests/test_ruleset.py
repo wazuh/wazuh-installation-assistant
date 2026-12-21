@@ -2494,3 +2494,78 @@ class AHandStockAnswerOnTheRealRulesetTool(unittest.TestCase):
         self.assertEqual(self.states(), {"rule:100120": "AUTO", "rule:100121": "AUTO"})
         self.assertTrue(glob.glob(os.path.join(self.w, "out", "integrations", "*", "rules", "100120.json")))
         self.assertEqual(cases.REPORT.rules_left(back, (), home), [])
+
+
+class ACustomRuleFileBeforeAStockFileIsBuilt(_Ruleset):
+    """An import stopped at the ruleset step with KeyError: 'stock-rule:0850-audit_rules.xml:11', and then with
+    FileNotFoundError on decisions.json. Wazuh 4.x links a stock <if_group> or <if_matched_group> rule to each rule of
+    that group loaded before it, so a custom rule file whose name sorts before a stock rule file gives its rules stock
+    child rules. The ruleset tool 1.3.0 stopped on them with a traceback and exit 1, its code for "questions open", and
+    wrote no decisions.json; since 1.3.1 it builds them. The import's own step, with the real ruleset tool and the
+    4.14.10 stock ruleset: one rule per stock link (group audit and rule 92600 of 0850-audit_rules.xml,
+    authentication_failed and 60204 of 0580-win-security_rules.xml, connection_attempt and 40601 of
+    0280-attack_rules.xml)."""
+    DECODERS = """<decoder name="acme-gw">
+  <program_name>^acme-gw$</program_name>
+</decoder>
+<decoder name="acme-gw-fields">
+  <parent>acme-gw</parent>
+  <regex>user=(\\S+) action=(\\S+)</regex>
+  <order>user, action</order>
+</decoder>
+"""
+    RULE = """<group name="acme-gw,%s,">
+  <rule id="%s" level="5">
+    <decoded_as>acme-gw</decoded_as>
+    <match>%s</match>
+    <description>ACME gateway: %s.</description>
+  </rule>
+</group>
+"""
+    LINKS = (("audit", "100500", "config-change", "configuration changed", "92600"),
+             ("authentication_failed", "100501", "login-denied", "login denied", "60204"),
+             ("connection_attempt", "100502", "probe", "connection probe", "40601"))
+    BUILT = {"rule:100500": "AUTO", "rule:100501": "AUTO", "rule:100502": "AUTO"}
+
+    def shell(self, tree, name):
+        sh = helpers.Shell(os.path.join(tree, "migrate.sh"), stop_marker="###### main\n")   # as EveryManagersAlertLevelIsKept
+        self.addCleanup(sh.close)
+        lib = open(sh.lib).read()
+        open(sh.lib, "w").write("set -- __step\n" + lib)
+        etc = os.path.join(sh.bundle, "ruleset-src", "etc")
+        fakehost.write(os.path.join(etc, "ossec.conf"), cases.OSSEC_CONF)
+        fakehost.write(os.path.join(etc, "decoders", "acme-gw_decoders.xml"), self.DECODERS)
+        fakehost.write(os.path.join(etc, "rules", name), "".join(self.RULE % l[:4] for l in self.LINKS))
+        os.makedirs(os.path.join(etc, "lists"))
+        os.symlink(STOCK_2, os.path.join(sh.bundle, "ruleset-src", "ruleset"))
+        return sh
+
+    def build(self, sh, env=None):
+        return super().build(sh, dict({"STATE": os.path.join(sh.tmp, "state"), "LOGS": os.path.join(sh.tmp, "logs"),
+                                       "RESULTS": os.path.join(sh.tmp, "results")}, **(env or {})))
+
+    def built(self, name):
+        sh = self.shell(SRC, name)
+        rc, out = self.build(sh)
+        self.assertNotIn("Traceback", out)
+        self.assertNotIn("KeyError", out)
+        self.assertIn("rmig migrate exit 0 ", out)
+        self.assertIn(rc, (0, 3), out)                                 # 3: the review question is open
+        self.assertEqual(self.rdec(sh)["stock"], {})                   # decisions.json is written, with no question
+        rules = {i["ref"]: i for i in self.report(sh)["items"] if i.get("kind") == "rule"}
+        self.assertEqual({r: i["state"] for r, i in rules.items()}, self.BUILT)
+        for rid in ("100500", "100501", "100502"):
+            self.assertTrue(glob.glob(os.path.join(sh.bundle, "ruleset-migration", "out", "integrations", "*", "rules", rid + ".json")), rid)
+        return {r: " ".join(i.get("notes") or []) for r, i in rules.items()}
+
+    @unittest.skipUnless(RMIG and STOCK_2, "needs MIG_TEST_RMIG_DIR and MIG_TEST_STOCK_RULESET")
+    def test_the_rules_with_stock_child_rules_are_built(self):
+        notes = self.built("0100-acme-gw_rules.xml")
+        for _, rid, _, _, stock in self.LINKS:                         # the case is the one meant: each stock rule is named
+            self.assertIn(stock, notes["rule:" + rid])
+
+    @unittest.skipUnless(RMIG and STOCK_2, "needs MIG_TEST_RMIG_DIR and MIG_TEST_STOCK_RULESET")
+    def test_the_same_rules_after_the_stock_files_have_no_stock_child_rule(self):
+        """guard: the file name's place among the stock files makes the case, not the rules"""
+        notes = self.built("acme-gw_rules.xml")
+        self.assertEqual(set(notes.values()), {""})
