@@ -2016,7 +2016,7 @@ def report(st, a):
             o[1] += 1
             o[0] += s["state"] in TERMINAL_OK
     if byos:
-        print("requested agents that ended upgraded, per operating system: " + ", ".join(f"{k} {v[0]}/{v[1]}" for k, v in sorted(byos.items())))
+        print(vis("requested agents that ended upgraded, per operating system: " + ", ".join(f"{k} {v[0]}/{v[1]}" for k, v in sorted(byos.items()))))
     for w, d in sorted(st.get("waves", {}).items()):
         if "first_request" not in d:
             continue
@@ -2047,6 +2047,7 @@ def report(st, a):
         for w in s.get("warn", []):
             out.append(f"     warning:  {w}")
         out.append(f"     action:   {ACTIONS.get(s['state'], '?')}")
+        out = [vis(x) for x in out]     # a state from an older tool may hold an agent's name or reason with line breaks in it
         if NEVER_LOG and s["state"] == "skipped" and is_never(s.get("reason")):
             nv += out
             nvi.append(i)

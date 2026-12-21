@@ -1743,10 +1743,10 @@ class TheNameLine(unittest.TestCase):
         self.addCleanup(shutil.rmtree, d, True)
         src = open(os.path.join(SRC, "migrate.sh")).read()
         py = re.search(r"ag_gate\(\) \{.*?<<'EOF'\n(.*?)\nEOF\n", src, re.S).group(1)
-        for n, c in (("st", json.dumps(st)), ("trust", ""), ("facts", "{}"), ("pre", "")):
+        for n, c in (("st", json.dumps(st)), ("trust", ""), ("facts", "{}"), ("pre", ""), ("nv", "")):
             open(os.path.join(d, n), "w").write(c)
         r = subprocess.run([sys.executable, "-I", "-", *(os.path.join(d, n) for n in ("st", "trust", "facts")), "./wazuh-migrate.sh",
-                            os.path.join(d, "pre")], input=py, capture_output=True, text=True)
+                            os.path.join(d, "pre"), os.path.join(d, "nv"), SRC], input=py, capture_output=True, text=True)
         line = [l for l in r.stdout.splitlines() if l.startswith("agent 002")][0]
         shown = "002 (acme-w-02): " + re.sub(r"^agent 002 +acme-w-02 +", "", line)
         self.assertLess(len(shown), 180, shown)
@@ -2798,7 +2798,7 @@ class TheAgentsAddressesAreCheckedWhereTheyEnter(unittest.TestCase):
         for n, c in (("st", json.dumps(st)), ("trust", "".join(l + "\n" for l in lines.values())), ("facts", "{}"), ("pre", ""), ("nv", "")):
             open(os.path.join(d, n), "w").write(c)
         r = subprocess.run([sys.executable, "-I", "-", *(os.path.join(d, n) for n in ("st", "trust", "facts")), "./wazuh-migrate.sh",
-                            os.path.join(d, "pre"), os.path.join(d, "nv")], input=py, capture_output=True, text=True)
+                            os.path.join(d, "pre"), os.path.join(d, "nv"), SRC], input=py, capture_output=True, text=True)
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("1 upgraded with trust proven", r.stdout)
         self.assertIn("failed or unproven ['001', '002', '003']", r.stdout)
@@ -3709,7 +3709,7 @@ class AnAgentsReportedFieldsStayOneLine(unittest.TestCase):
         for n, c in (("st", json.dumps(st)), ("trust", ""), ("facts", "{}"), ("pre", ""), ("nv", "")):
             open(os.path.join(self.d, n), "w").write(c)
         r = subprocess.run([sys.executable, "-I", "-", *(os.path.join(self.d, n) for n in ("st", "trust", "facts")), "./wazuh-migrate.sh",
-                            os.path.join(self.d, "pre"), os.path.join(self.d, "nv")], input=py.encode(), capture_output=True)
+                            os.path.join(self.d, "pre"), os.path.join(self.d, "nv"), SRC], input=py.encode(), capture_output=True)
         self.assertEqual(r.returncode, 0, r.stderr)
         return r.stdout
 
@@ -3780,7 +3780,7 @@ class AnAgentsReportedFieldsStayOneLine(unittest.TestCase):
         self.assertEqual(self.FU.package_family("rhel", "9"), ("rpm", None))
 
     def test_the_report_splits_the_gate_output_at_line_feeds_only(self):
-        """A state an earlier run wrote can still hold a raw carriage return: report.md keeps it in its agent's entry."""
+        """A gate output that still holds a raw carriage return (an older tool's): report.md keeps it in its agent's entry."""
         gate = ("agent 001 pt-agent     not upgraded, still on Wazuh 4.x: distribution '%s' is not in the manager's deb/rpm "
                 "tables; the request needs package_type\n"
                 "gate: 1 agent(s): 0 upgraded with trust proven, 1 left on 4.x, 0 never connected, 0 failed or unproven []\n" % self.CR)
@@ -3790,3 +3790,24 @@ class AnAgentsReportedFieldsStayOneLine(unittest.TestCase):
         self.assertTrue(entries[0].startswith("- 001 (pt-agent): not upgraded, still on Wazuh 4.x: distribution 'gentoo\\ragent 777"), sec)
         self.assertNotIn("\r", sec)
         self.assertNotIn("- 777", sec)
+
+    def test_a_state_from_an_older_tool_prints_one_line(self):
+        """An older tool stored the agent's platform and reason as they came. An agent this run leaves out (removed from the
+        manager, or not in --agents) keeps them: the gate and the fleet report still print each as one visible line."""
+        st = {"target": "5.0.1", "agents": {
+            "001": {"name": "pt-agent", "state": "failed", "platform": self.CR, "warn": [self.LF],
+                    "requests": [{"t": 1765000000, "version": "v5.0.1", "closed": "failed"}],
+                    "reason": "distribution '%s' is not in the manager's deb/rpm tables" % self.CR},
+            "002": {"name": "db\x1b[31m-02\x07", "state": "skipped", "platform": "ubuntu", "requests": [], "reason": self.LF}}}
+        gate = self.gate(st)
+        for b in (b"\r", b"\x1b", b"\x07"):
+            self.assertNotIn(b, gate)
+        lines = gate.decode().split("\n")
+        self.assertEqual([l.split()[1] for l in lines if l.startswith("agent ")], ["001", "002"], lines)
+        self.assertIn("distribution 'gentoo\\ragent 777", gate.decode())
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.FU.report(st, types.SimpleNamespace(report=None))
+        self.assert_one_line(out.getvalue().replace("\n", ""), "the fleet report")
+        self.assertIn("gentoo\\ragent 777", out.getvalue())
+        self.assertEqual(len([l for l in out.getvalue().split("\n") if re.match(r"^\d{3} ", l)]), 2, out.getvalue())
