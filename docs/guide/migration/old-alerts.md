@@ -1,7 +1,7 @@
 # Old alerts and archives
 
-The import loads your Wazuh 4.x alerts (and archives, when Wazuh 4.x had them) into Wazuh 5.0.1. You can read them in the
-Wazuh 5.0.1 dashboard: the import's report says where to look. Three names stand for the same old alerts:
+The import loads your Wazuh 4.x alerts (and archives, when Wazuh 4.x had them) into Wazuh 5.0.4. You can read them in the
+Wazuh 5.0.4 dashboard: the import's report says where to look. Three names stand for the same old alerts:
 
 - the indices: one a month, `wazuh-legacy-4x-alerts-YYYY.MM` (for example `wazuh-legacy-4x-alerts-2026.10`);
 - the alias over them: `wazuh-findings-v5-legacy-4x`;
@@ -19,10 +19,10 @@ still cannot place is named, with its count and why, and never counted as loaded
 
 ## Top-N tables can list other rows
 
-The old alerts on Wazuh 5.0.1 are the same as on Wazuh 4.x: the same count for every day, agent, rule and value. But
+The old alerts on Wazuh 5.0.4 are the same as on Wazuh 4.x: the same count for every day, agent, rule and value. But
 a "top 10" table (a terms aggregation, such as "attackers by source IP") can show other rows after the migration, and
 other counts from its third or fourth row on. Such a table is an estimate on both versions: each index gives its own
-top list and the dashboard adds them up. Wazuh 4.x kept the alerts in one index a day, and Wazuh 5.0.1 keeps the old
+top list and the dashboard adds them up. Wazuh 4.x kept the alerts in one index a day, and Wazuh 5.0.4 keeps the old
 alerts in one index a month, so the estimates differ. An exact count of one value (a filter on it, for example
 `legacy.alert.data.srcip: 203.0.113.7`) gives the same number on both. Nothing was lost.
 
@@ -47,7 +47,7 @@ sudo ./wazuh-migrate.sh import wazuh-export-wazuh-aio-20261130-102355.tar.gz.gpg
 For the archives, use `--archives-retention` the same way. A time is a whole number of days followed by `d`, at least
 `1d`, for example `400d`. Any other value is refused before anything is loaded.
 
-- The time you give applies to every old month on Wazuh 5.0.1, the ones loaded before included.
+- The time you give applies to every old month on Wazuh 5.0.4, the ones loaded before included.
 - Later imports keep it without the option.
 - To go back to the Wazuh 4.x time, give it again, for example `--alerts-retention 90d`.
 - Alerts already loaded are not loaded twice.
@@ -56,12 +56,12 @@ For the archives, use `--archives-retention` the same way. A time is a whole num
   `--alerts-retention 365d`. The import checks the disk and the shards for every month it loads, before it loads
   anything; a month the retention leaves out is not counted. When they do not fit, it says what to change: the
   indexer's `cluster.max_shards_per_node`, more disk, or a shorter `--alerts-retention`.
-- A month that someone put under a retention rule of their own on Wazuh 5.0.1 keeps it. The import says so in one line
+- A month that someone put under a retention rule of their own on Wazuh 5.0.4 keeps it. The import says so in one line
   and does not change it.
 
 ## When a new time takes effect
 
-The Wazuh 5.0.1 indexer applies a new time to the months loaded before at its own next check of each month, about every
+The Wazuh 5.0.4 indexer applies a new time to the months loaded before at its own next check of each month, about every
 5 minutes. This is also true when that check has not come yet for a month the import before just loaded. The import
 says how many months get it "within a few minutes".
 

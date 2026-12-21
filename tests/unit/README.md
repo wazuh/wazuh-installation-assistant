@@ -354,7 +354,7 @@ class TestManagerInstall:
         ext = "rpm" if sys_type == "yum" else "deb"
         pkg_dir = tmp_path / "packages"
         pkg_dir.mkdir()
-        (pkg_dir / f"wazuh-manager-5.0.1.x86_64.{ext}").touch()
+        (pkg_dir / f"wazuh-manager-5.0.4.x86_64.{ext}").touch()
 
         install_result  = "0" if pkg_install_success else "1"
         wazuh_installed = "1" if pkg_install_success else ""
@@ -373,7 +373,7 @@ class TestManagerInstall:
             {
                 "sys_type":                    sys_type,
                 "sep":                         sep,
-                "wazuh_version":               "5.0.1",
+                "wazuh_version":               "5.0.4",
                 "wazuh_revision":              "1",
                 "base_path":                   str(tmp_path),
                 "download_packages_directory": "packages",
