@@ -107,9 +107,9 @@ jobs:
           echo "$sum  $dest" | sha256sum -c -
           echo "MIG_TEST_IDENTITY_TOOL=$dest" >> "$GITHUB_ENV"
 
-      # The identity stage runs on the Wazuh 5.0.0 manager with the manager's own Python, which bundles PyYAML;
+      # The identity stage runs on the Wazuh 5.0.1 manager with the manager's own Python, which bundles PyYAML;
       # the tests that cover it need the same module here.
-      - name: Install PyYAML (bundled with the Wazuh 5.0.0 manager's Python)
+      - name: Install PyYAML (bundled with the Wazuh 5.0.1 manager's Python)
         run: python -m pip install --disable-pip-version-check pyyaml
 
       - name: Run the migration tool unit tests

@@ -18,7 +18,7 @@ later"; "yet too much logs"). Python 3.8+, standard library only.
                                               items (an agent left on Wazuh 4.x and what to do; one line on upgrading by
                                               hand)
     report.py monitoring BUNDLE               what the 4.x manager watched on its own machine (agent 000) that differs
-                                              from what the 4.x package sets: the XML a Wazuh 5.0.0 agent on that machine needs
+                                              from what the 4.x package sets: the XML a Wazuh 5.0.1 agent on that machine needs
 
 The environment of the run names the rest (BUNDLE_DIR, PARTNOTES, STATE, IMPORT_HOME, RUNLOG, MIGRATION_DECISIONS,
 CLUSTER, NODES_FILE, PARTS_SEL, AUTO_LOG, WM_SELF_CMD).
@@ -224,7 +224,7 @@ def export_status(part):
 
 def cmd_point_now(facts_path, rest):
     """Right after the agents are registered, when the old alerts or archives load next: the agents can be pointed to
-    Wazuh 5.0.0 now; nothing to say when they already use this machine's address (Wazuh 5.0.0 on the same machine) or
+    Wazuh 5.0.1 now; nothing to say when they already use this machine's address (Wazuh 5.0.1 on the same machine) or
     when the file carries no agents."""
     facts = (jload(facts_path, {}) or {}).get("agents") or {}
     here = env("WM_HOST_ADDRS").split()
@@ -232,12 +232,12 @@ def cmd_point_now(facts_path, rest):
         here += managers_here(env("NODES_FILE"))
     if not facts or same_address(sorted(facts), facts, here):     # no agents in the file: none to point
         return 0
-    # a cluster's agents on an address the Wazuh 5.0.0 certificate carries (a load balancer) have nothing to point either
+    # a cluster's agents on an address the Wazuh 5.0.1 certificate carries (a load balancer) have nothing to point either
     if env("CLUSTER") == "1" and len(agents_wait(sorted(facts), facts, None, [], here, env("WM_REMOTED_PEM") or None)) == len(facts):
         return 0
     parts = rest.split(",")
     what = " and ".join(w for p, w in (("alerts", "old alerts"), ("archives", "archives")) if p in parts)
-    print('   Your agents are registered: you can point them to Wazuh 5.0.0 now (migration guide, "Pointing the Wazuh agents to Wazuh 5.0"). '
+    print('   Your agents are registered: you can point them to Wazuh 5.0.1 now (migration guide, "Pointing the Wazuh agents to Wazuh 5.0"). '
           "The %s keep loading meanwhile." % what)
     return 0
 
@@ -333,7 +333,7 @@ def watched(conf):
 
 
 # B11 (E23-cluster-rpm F6): the stock reference is the Ubuntu (deb) package's ossec.conf; the rpm package (RHEL, Amazon
-# Linux) sets other log files, such as audit.log, which a Wazuh 5.0.0 agent already reads (pasting it again gave "Log file
+# Linux) sets other log files, such as audit.log, which a Wazuh 5.0.1 agent already reads (pasting it again gave "Log file
 # '/var/log/audit/audit.log' is duplicated"). A log file some 4.x Linux package (rpm or deb) sets is never listed: when
 # unsure, a stock line is left out.
 PACKAGE_LOGS = {("audit", "/var/log/audit/audit.log"), ("syslog", "/var/ossec/logs/active-responses.log"),
@@ -405,7 +405,7 @@ def monitoring_section(bundle):
         return False, []
     lines = ["## Wazuh 4.x watched its own machine (agent 000)", "",
              "On Wazuh 4.x the manager also watched the machine it ran on, as agent 000: file integrity (syscheck), log "
-             "collection (localfile), rootcheck and SCA. The Wazuh 5.0.0 manager does not: its configuration has none of "
+             "collection (localfile), rootcheck and SCA. The Wazuh 5.0.1 manager does not: its configuration has none of "
              "these. Nothing was installed for this. To keep watching that machine, install a Wazuh agent on it (migration "
              "guide, \"Monitoring the Wazuh manager host\"). The alerts agent 000 raised on Wazuh 4.x stay in the old alerts.", ""]
     any_own = False
@@ -473,7 +473,7 @@ def settings_left(d, names=None):
                     continue
             if fr:
                 key = fr[0]
-                t = "%s %s not migrated: set %s up again in Wazuh 5.0.0 if you need %s." % (fr[0], "were" if fr[1] else "was",
+                t = "%s %s not migrated: set %s up again in Wazuh 5.0.1 if you need %s." % (fr[0], "were" if fr[1] else "was",
                                                                                           "them" if fr[1] else "it", "them" if fr[1] else "it")
             elif section and leaf == "wodle" and names is not None:
                 continue                     # each module has its own line (modules_todo), not "the wodle settings"
@@ -484,27 +484,27 @@ def settings_left(d, names=None):
                         names.append(n)
                     continue
                 key = leaf
-                t = "The %s section of %s was not migrated: Wazuh 5.0.0 has none. Set it up again in Wazuh 5.0.0 if you need it." % (
+                t = "The %s section of %s was not migrated: Wazuh 5.0.1 has none. Set it up again in Wazuh 5.0.1 if you need it." % (
                     leaf, where or os.path.basename(q.get("file") or "ossec.conf"))
             elif q.get("rule") == "xml.duplicate":
-                # one section sets it several times, which Wazuh 5.0.0 does not accept: the person's value is not there
+                # one section sets it several times, which Wazuh 5.0.1 does not accept: the person's value is not there
                 key = name
-                t = ("The setting %s is set more than once in one section of %s, which Wazuh 5.0.0 does not accept: it was not "
-                     "migrated, and Wazuh 5.0.0 uses its own value. Set it again in Wazuh 5.0.0 if you need it." % (
+                t = ("The setting %s is set more than once in one section of %s, which Wazuh 5.0.1 does not accept: it was not "
+                     "migrated, and Wazuh 5.0.1 uses its own value. Set it again in Wazuh 5.0.1 if you need it." % (
                          name, where or os.path.basename(q.get("file") or "ossec.conf")))
             elif names is not None:
                 # B11 (E23-cluster-deb D4: "The setting remote/queue_size was not migrated", a path and no action): Wazuh
-                # Wazuh 5.0.0 uses its own value, nothing to do; the settings report says it
+                # Wazuh 5.0.1 uses its own value, nothing to do; the settings report says it
                 continue
             else:
                 key = name
-                t = "The setting %s%s was not migrated: Wazuh 5.0.0 uses its own value. Set it again in Wazuh 5.0.0 if you need it." % (
+                t = "The setting %s%s was not migrated: Wazuh 5.0.1 uses its own value. Set it again in Wazuh 5.0.1 if you need it." % (
                     name, " (%s)" % where if where else "")
             if key not in seen:
                 seen.add(key)
                 out.append(t)
     walk(d.get("settings"), "")
-    # a group setting left out is gone from what its agents get (no Wazuh 5.0.0 value takes its place): one line per group
+    # a group setting left out is gone from what its agents get (no Wazuh 5.0.1 value takes its place): one line per group
     # names them, from either pass. A file that is not well-formed has its own line (group_files_left)
     pre, post = d.get("groups-pre-upgrade") or {}, d.get("groups-post-upgrade") or {}
     for g in sorted(set(pre) | set(post)):
@@ -519,8 +519,8 @@ def settings_left(d, names=None):
                     left.append(n)
         if left:
             it = "it" if len(left) == 1 else "them"
-            out.append("Agent group %s: %s %s left out of its agent.conf for Wazuh 5.0.0 agents. Check %s, and set %s on the group in "
-                       "Wazuh 5.0.0 if your agents need %s." % (g, ", ".join(left), "was" if len(left) == 1 else "were", it, it, it))
+            out.append("Agent group %s: %s %s left out of its agent.conf for Wazuh 5.0.1 agents. Check %s, and set %s on the group in "
+                       "Wazuh 5.0.1 if your agents need %s." % (g, ", ".join(left), "was" if len(left) == 1 else "were", it, it, it))
     for node, nd in sorted((d.get("nodes") or {}).items()):
         if isinstance(nd, dict):
             walk(nd.get("settings"), "")
@@ -550,12 +550,12 @@ def integration_names(bundle):
     return names
 
 
-# the 4.x manager modules with another place in Wazuh 5.0.0 (the agent's inventory, SCA): not named as data sources lost
+# the 4.x manager modules with another place in Wazuh 5.0.1 (the agent's inventory, SCA): not named as data sources lost
 MODULES_ELSEWHERE = ("syscollector", "open-scap", "cis-cat")
 
 
 def raw_events_todo(bundle, host="", ca="/etc/wazuh-indexer/certs/root-ca.pem"):
-    """RC3: Wazuh 4.x kept a copy of every event (<logall> or <logall_json> yes, its archives). Wazuh 5.0.0 keeps raw events
+    """RC3: Wazuh 4.x kept a copy of every event (<logall> or <logall_json> yes, its archives). Wazuh 5.0.1 keeps raw events
     instead (engine.index_raw_events, the data stream wazuh-events-raw-v5), off by default; the import does not switch
     them on. One line: how to, and that they are kept a short time."""
     on = False
@@ -567,17 +567,17 @@ def raw_events_todo(bundle, host="", ca="/etc/wazuh-indexer/certs/root-ca.pem"):
             on = on or bool(re.search(r"<logall(_json)?>\s*yes\s*</logall", text))
     if not on:
         return []
-    return ["Switch raw events on to keep every event, as the archives of Wazuh 4.x did: Wazuh 5.0.0 keeps them in "
+    return ["Switch raw events on to keep every event, as the archives of Wazuh 4.x did: Wazuh 5.0.1 keeps them in "
             "wazuh-events-raw-v5, off by default, and the import does not switch them on. To switch them on, run on this "
             "machine (it asks for the indexer's admin password): curl --cacert %s -u admin -X PUT "
             "https://%s:9200/_plugins/_setup/settings -H 'Content-Type: application/json' -d '{\"engine\":{\"index_raw_events\":true}}'. "
-            "Wazuh 5.0.0 keeps raw events a short time (each index is deleted soon after it rolls over): they are not a "
+            "Wazuh 5.0.1 keeps raw events a short time (each index is deleted soon after it rolls over): they are not a "
             "long-term archive. Your old archives, loaded by this import, keep their own retention." % (ca, host or "127.0.0.1")]
 
 
 def modules_todo(bundle):
     """One line per module (<wodle name=...>, not switched off) a Wazuh 4.x manager ran: aws-s3, docker-listener, osquery,
-    command... A Wazuh 5.0.0 manager runs none, so the events of that source stop until an agent runs it."""
+    command... A Wazuh 5.0.1 manager runs none, so the events of that source stop until an agent runs it."""
     names = []
     nd = os.path.join(bundle or "", "nodes")
     tops = [os.path.join(bundle or "", "v4")] + [os.path.join(nd, w, "v4") for w in (sorted(os.listdir(nd)) if os.path.isdir(nd) else [])]
@@ -588,8 +588,8 @@ def modules_todo(bundle):
                 for n, blk in re.findall(r"<wodle\s+name\s*=\s*[\"']([^\"']+)[\"']\s*>(.*?)</wodle>", text, re.S):
                     if n not in MODULES_ELSEWHERE and n not in names and not re.search(r"<disabled>\s*yes\s*</disabled>", blk):
                         names.append(n)
-    return ["The %s module ran on your Wazuh 4.x manager and was not migrated: a Wazuh 5.0.0 manager runs no such module, so "
-            "its events are not collected until a Wazuh 5.0.0 agent runs it (the same <wodle name=\"%s\"> block in that agent's "
+    return ["The %s module ran on your Wazuh 4.x manager and was not migrated: a Wazuh 5.0.1 manager runs no such module, so "
+            "its events are not collected until a Wazuh 5.0.1 agent runs it (the same <wodle name=\"%s\"> block in that agent's "
             "ossec.conf)." % (n, n) for n in names]
 
 
@@ -613,7 +613,7 @@ def redo_name(setting, bundle):
 
 
 def settings_redo(home, bundle):
-    """The names of the settings to set up again on Wazuh 5.0.0, from the settings report(s), each once, in order."""
+    """The names of the settings to set up again on Wazuh 5.0.1, from the settings report(s), each once, in order."""
     out = []
     d = os.path.join(home, "reports")
     for x in sorted(os.listdir(d)) if os.path.isdir(d) else []:
@@ -630,7 +630,7 @@ def settings_redo(home, bundle):
 
 def port_todo(home):
     """The Server API port row of the settings report(s) (migrate.sh report_applied): when the Wazuh 4.x port was not the
-    one Wazuh 5.0.0 keeps, what its last column says, once."""
+    one Wazuh 5.0.1 keeps, what its last column says, once."""
     out = []
     d = os.path.join(home, "reports")
     for x in sorted(os.listdir(d)) if os.path.isdir(d) else []:
@@ -649,9 +649,9 @@ def redo_line(names):
     first = names[0][:1].upper() + names[0][1:]
     if len(names) == 1:
         one = not (names[0].endswith("s") or names[0].startswith("the integrations"))
-        return "%s %s not migrated: set %s up again in Wazuh 5.0.0 if you need %s." % (
+        return "%s %s not migrated: set %s up again in Wazuh 5.0.1 if you need %s." % (
             first, "was" if one else "were", "it" if one else "them", "it" if one else "them")
-    return "%s and %s were not migrated: set them up again in Wazuh 5.0.0 if you need them." % (
+    return "%s and %s were not migrated: set them up again in Wazuh 5.0.1 if you need them." % (
         ", ".join([first] + names[1:-1]), names[-1])
 
 
@@ -677,7 +677,7 @@ def own_rule_items(d, home):
 
 
 def recipe_todo(rv, own, home):
-    """The rules and decoders Wazuh 5.0.0 cannot express, to set up by hand: one item, its count every one of them, as the
+    """The rules and decoders Wazuh 5.0.1 cannot express, to set up by hand: one item, its count every one of them, as the
     ruleset report counts them. A rule that has an item of its own (left out, refused) is counted and said to be named
     above, never listed as if it were another; the count is the number of names the item gives. [] when none."""
     items = []
@@ -698,7 +698,7 @@ def recipe_todo(rv, own, home):
     named = named_items(main)
     if above:
         named = " (%s%s named above)" % (named[2:-1] + ", and " if named else "", named_items(above)[2:-1])
-    return ["%d of your rules cannot be written as Wazuh 5.0.0 rules%s: set %s up by hand with the written steps in %s.%s" % (
+    return ["%d of your rules cannot be written as Wazuh 5.0.1 rules%s: set %s up by hand with the written steps in %s.%s" % (
         n, named, "it" if n == 1 else "them", os.path.join(home, "reports", "recipes"), decoders_unread(main))]
 
 
@@ -710,18 +710,18 @@ def recipe_place(item, home):
 
 
 def decoders_unread(items):
-    """A decoder of the person's left as written steps: no decoder reads its source on Wazuh 5.0.0, and Wazuh 5.0.0 keeps no
+    """A decoder of the person's left as written steps: no decoder reads its source on Wazuh 5.0.1, and Wazuh 5.0.1 keeps no
     event that no decoder reads, so that source's events are not stored until it is set up again. "" for none."""
     dec = [str(x)[8:] for x in items or [] if str(x).startswith("decoder ")]
     if not dec:
         return ""
     one = len(dec) == 1
-    return " Wazuh 5.0.0 does not store the events of the source%s your decoder%s %s read until %s set up again." % (
+    return " Wazuh 5.0.1 does not store the events of the source%s your decoder%s %s read until %s set up again." % (
         "" if one else "s", "" if one else "s", ", ".join(dec), "it is" if one else "they are")
 
 
 def listeners_left(d):
-    """A 4.x <remote> Wazuh 5.0.0 cannot carry (a syslog listener, a second agent listener): one line each, what was left
+    """A 4.x <remote> Wazuh 5.0.1 cannot carry (a syslog listener, a second agent listener): one line each, what was left
     out and what to do (settings_stage.py section_question words it)."""
     out = []
     secs = [d.get("settings")] + [(nd or {}).get("settings") for _, nd in sorted((d.get("nodes") or {}).items()) if isinstance(nd, dict)]
@@ -756,7 +756,7 @@ def group_files_left(d, home=""):
                 seen.add(g)
                 copy = os.path.join(home, "groups4", g, "agent.conf") if home else ""
                 out.append("The agent group %s was carried without its agent.conf, which is not well-formed XML%s: its agents get the "
-                           "Wazuh 5.0.0 default group settings. Correct the file%s and set it on the group in Wazuh 5.0.0 if you need what "
+                           "Wazuh 5.0.1 default group settings. Correct the file%s and set it on the group in Wazuh 5.0.1 if you need what "
                            "it set." % (g, (" (line %s)" % q["line"]) if q.get("line") else "", (" (a copy: %s)" % copy) if copy else ""))
     return out
 
@@ -772,7 +772,7 @@ def built_left(home):
 
 
 def rules_left_by(d, home=""):
-    """{"rule 100203": [the Wazuh 4.x stock items it builds on that Wazuh 5.0.0 does not have]}: the custom rules the import
+    """{"rule 100203": [the Wazuh 4.x stock items it builds on that Wazuh 5.0.1 does not have]}: the custom rules the import
     left out (rules_left). RC 3 test (slot 13): an answer changed to bring a rule back took the item away while the rule
     was still not loaded. What the last load built decides: a rule it did not build stays here whatever the answer says
     now; one it built is gone (the answers alone count when no load left its report)."""
@@ -800,7 +800,7 @@ def left_out_since_built(line, d, home):
 
 
 def rules_left(d, recipes=(), home=""):
-    """The custom rules the import left out (they build on a 4.x stock rule or decoder Wazuh 5.0.0 does not have): one
+    """The custom rules the import left out (they build on a 4.x stock rule or decoder Wazuh 5.0.1 does not have): one
     line per custom rule (the rules that build on the same stock items share it), the stock items named in short. One
     rule with <if_level> builds on some 200 stock rules: one line per stock item buried the rest of the list. A rule the
     ruleset tool wrote steps for (recipes: "rule 100806") is named with them, never "set it up again" alone."""
@@ -813,8 +813,8 @@ def rules_left(d, recipes=(), home=""):
         w = lost.get(r.split(" ", 1)[-1]) if isinstance(lost, dict) and r not in recipes else None
         if w:
             said.add(r)
-            out.append("%s was not migrated: it builds on the Wazuh 4.x %s, which Wazuh 5.0.0 does not have. It %s. Set it "
-                       "up again in Wazuh 5.0.0 if you need it." % (r[:1].upper() + r[1:], " and ".join(k.replace(":", " ") for k in on[r]),
+            out.append("%s was not migrated: it builds on the Wazuh 4.x %s, which Wazuh 5.0.1 does not have. It %s. Set it "
+                       "up again in Wazuh 5.0.1 if you need it." % (r[:1].upper() + r[1:], " and ".join(k.replace(":", " ") for k in on[r]),
                                                                     w.split(" ", 2)[-1]))
     on = {r: k for r, k in on.items() if r not in said}
     by = {}
@@ -834,16 +834,16 @@ def rules_left(d, recipes=(), home=""):
             todo = "Set %s up by hand with the written steps in %s." % ("it" if one else "them", ", ".join(
                 sorted({recipe_place(r, home) for r in written})))
         else:
-            todo = "Set %s up again in Wazuh 5.0.0 if you need %s.%s" % ("it" if one else "them", "it" if one else "them", (
+            todo = "Set %s up again in Wazuh 5.0.1 if you need %s.%s" % ("it" if one else "them", "it" if one else "them", (
                 " The written steps for %s are in %s." % (", ".join(written), ", ".join(sorted({recipe_place(r, home) for r in written}))))
                 if written else "")
-        out.append("%s%s %s not migrated: %s on %s, which Wazuh 5.0.0 does not have. %s" % (
+        out.append("%s%s %s not migrated: %s on %s, which Wazuh 5.0.1 does not have. %s" % (
             names[:1].upper(), names[1:], "was" if one else "were", "it builds" if one else "they build", what, todo))
     return out
 
 
 def managers_here(nodes_file):
-    """The names and addresses of the Wazuh 5.0.0 managers (master and workers) of the nodes file."""
+    """The names and addresses of the Wazuh 5.0.1 managers (master and workers) of the nodes file."""
     return [str(x) for n in (jload(nodes_file, {}) or {}).get("nodes") or [] if isinstance(n, dict)
             and n.get("role") in ("master", "worker") for x in (n.get("name"), n.get("address")) if x]
 
@@ -881,7 +881,7 @@ def resolves_here(names, here, wait=RESOLVE_WAIT):
 
 def same_address(ids, facts, here):
     """True when every one of these agents used, on Wazuh 4.x, only addresses of this machine (the fleet facts' "dialed"):
-    Wazuh 5.0.0 on the same machine as Wazuh 4.x. They connect again by themselves; there is nothing to point. A name
+    Wazuh 5.0.1 on the same machine as Wazuh 4.x. They connect again by themselves; there is nothing to point. A name
     they dial counts as this machine's when it resolves to one of its addresses."""
     here = {str(h).lower() for h in here if h}
     if not (ids and here):
@@ -901,9 +901,9 @@ def cert_carries(names, sans):
 def agents_wait(ids, facts, now, managers, here, cert=None):
     """RC 3 testing: on a cluster, agents behind a load balancer that were still coming back when the import ended were
     told to be pointed to a manager and named with --agents-moved, although nothing had to change on them. The agents
-    among `ids` with nothing to change: every address they dial is (a) a Wazuh 5.0.0 manager's or this machine's (a name
-    that resolves to one counts), (b) one the Wazuh 5.0.0 certificate carries (`cert`: the agent listener's certificate
-    file), or (c) one that another agent already came back through to Wazuh 5.0.0 (connected now, `now`)."""
+    among `ids` with nothing to change: every address they dial is (a) a Wazuh 5.0.1 manager's or this machine's (a name
+    that resolves to one counts), (b) one the Wazuh 5.0.1 certificate carries (`cert`: the agent listener's certificate
+    file), or (c) one that another agent already came back through to Wazuh 5.0.1 (connected now, `now`)."""
     dial = lambda i: [str(d).lower() for d in (facts.get(i) or {}).get("dialed") or []]
     ids = [i for i in ids if dial(i)]
     if not ids:
@@ -942,7 +942,7 @@ def cmd_host_names(facts_path):
 
 
 def cert_names(path):
-    """The names and addresses the Wazuh 5.0.0 agent listener's certificate carries (its subjectAltName), or None when it
+    """The names and addresses the Wazuh 5.0.1 agent listener's certificate carries (its subjectAltName), or None when it
     cannot be read here."""
     import subprocess
     try:
@@ -976,7 +976,7 @@ def nat_only(a):
 
 
 def agent_addresses(ip, here=(), cert=None, facts=None, nets=None):
-    """The addresses of this machine to offer the agents as their manager address, best first: those the Wazuh 5.0.0
+    """The addresses of this machine to offer the agents as their manager address, best first: those the Wazuh 5.0.1
     certificate carries and that are on the network the agents' connections came from (the address Wazuh 4.x saw each
     agent at), else either of them (several: all, the person picks), else this machine's first address. A VirtualBox NAT
     address (10.0.2.15 on the OVA) is never offered when another one is known: the agents cannot reach it. nets: this
@@ -1032,7 +1032,7 @@ def cmd_agent_address(facts_path="", cert=""):
 
 
 def names_todo(names, cert, ip):
-    """A name the agents dial must be in the Wazuh 5.0.0 certificate for their upgrade (the installer checks it): one
+    """A name the agents dial must be in the Wazuh 5.0.1 certificate for their upgrade (the installer checks it): one
     line when the certificate does not carry it (or cannot be read, then said as a condition)."""
     sans = cert_names(cert) if cert else None
     low = {x.lower() for x in sans or []}
@@ -1040,10 +1040,10 @@ def names_todo(names, cert, ip):
             and not any(s.startswith("*.") and "." in n and n.lower().split(".", 1)[1] == s[2:] for s in low)]
     if not miss:
         return []
-    how = ("which the Wazuh 5.0.0 certificate does not carry" if sans is not None else
-           "which must be in the Wazuh 5.0.0 certificate (sudo openssl x509 -in /etc/wazuh-manager/certs/remoted.pem -noout "
+    how = ("which the Wazuh 5.0.1 certificate does not carry" if sans is not None else
+           "which must be in the Wazuh 5.0.1 certificate (sudo openssl x509 -in /etc/wazuh-manager/certs/remoted.pem -noout "
            "-ext subjectAltName shows what it carries)")
-    return ["Your agents reach the manager by the name%s %s, %s: their upgrade to Wazuh 5.0.0 needs it there (migration guide, "
+    return ["Your agents reach the manager by the name%s %s, %s: their upgrade to Wazuh 5.0.1 needs it there (migration guide, "
             "\"Adding an address to the Wazuh manager certificate\"), or change their manager address to %s before you "
             "upgrade them." % ("s" if len(miss) > 1 else "", ", ".join(miss), how, ip or "this machine's address")]
 
@@ -1068,13 +1068,13 @@ def old_machines_todo(fmt, here):
     many = len(names) > 1
     who = (", ".join(names[:-1]) + " and " + names[-1]) if many else names[0]
     return ["Wazuh 4.x on %s (the machine%s the file was exported from) stays as the export left it: the manager%s and Filebeat "
-            "stopped and disabled (unless you started them again), the indexer, the dashboard and the data still there. Once Wazuh 5.0.0 works as you want, "
+            "stopped and disabled (unless you started them again), the indexer, the dashboard and the data still there. Once Wazuh 5.0.1 works as you want, "
             "remove Wazuh 4.x from %s, or retire %s; until then %s your way back." % (
                 who, "s" if many else "", "s" if many else "", "them" if many else "it", "them" if many else "the machine",
                 "they are" if many else "it is")]
 
 
-# what the "Point your agents to Wazuh 5.0.0" section of report.md fills in (agents_todo sets it): the addresses the agents
+# what the "Point your agents to Wazuh 5.0.1" section of report.md fills in (agents_todo sets it): the addresses the agents
 # use now, the address(es) to give them, the agents to name with --agents-moved, the commands
 POINT = {}
 
@@ -1091,13 +1091,13 @@ def agents_todo(cmd, cluster, nodes_file, ip, state, facts_path, here=(), cert=N
     else:
         own, ip_words, ip_inside = [ip], ip, ip
     on4x = [i for i in (now or {}).get("never", []) if (facts.get(i) or {}).get("status") == "active"]
-    # the agents the "Point" line is about: those not connected yet (every agent when Wazuh 5.0.0 could not be read)
+    # the agents the "Point" line is about: those not connected yet (every agent when Wazuh 5.0.1 could not be read)
     pending = sorted(set((now or {}).get("disconnected", []) + on4x)) if now is not None else sorted(facts)
     waiting, wait_line = [], ""
     if cluster:
         m = [n for n in (jload(nodes_file, {}) or {}).get("nodes") or [] if n.get("role") in ("master", "worker")]
         # RC 3 testing: agents still coming back through a load balancer were told to be pointed to a manager and named
-        # with --agents-moved. Nothing changes on an agent whose addresses are the managers', ones the Wazuh 5.0.0
+        # with --agents-moved. Nothing changes on an agent whose addresses are the managers', ones the Wazuh 5.0.1
         # certificate carries, or ones other agents already came back through (agents_wait): they are told to wait
         waiting = agents_wait(pending, facts, now, managers_here(nodes_file), here, cert)
         if waiting:
@@ -1111,7 +1111,7 @@ def agents_todo(cmd, cluster, nodes_file, ip, state, facts_path, here=(), cert=N
                             "it" if nw == 1 else "them", "it shows as" if nw == 1 else "they show as", cmd,
                             " (it upgrades the connected ones too)" if n4w else "")
             pending = [i for i in pending if i not in waiting]
-        where = "the Wazuh 5.0.0 managers (%s)" % ", ".join("%s %s" % (n["name"], n["address"]) for n in m)
+        where = "the Wazuh 5.0.1 managers (%s)" % ", ".join("%s %s" % (n["name"], n["address"]) for n in m)
         by_node = node_words(m, {i: f for i, f in facts.items() if i in pending}, jload(os.path.join(state, "match.json"), {}) or {})
         if by_node:
             where = by_node
@@ -1155,8 +1155,8 @@ def agents_todo(cmd, cluster, nodes_file, ip, state, facts_path, here=(), cert=N
         out.append(wait_line)
         n4 += len(waiting)        # the point line below is about the others: "the N agents not connected yet"
     if now.get("off5"):
-        out.append("Agent%s %s %s on Wazuh 5.0.0 but %s not connect: the log on the agent (ossec.log) says why; most often the "
-                   "address %s for the manager is not one Wazuh 5.0.0 accepts." % (
+        out.append("Agent%s %s %s on Wazuh 5.0.1 but %s not connect: the log on the agent (ossec.log) says why; most often the "
+                   "address %s for the manager is not one Wazuh 5.0.1 accepts." % (
                        "" if len(now["off5"]) == 1 else "s", ", ".join(now["off5"]), "is" if len(now["off5"]) == 1 else "are",
                        "does" if len(now["off5"]) == 1 else "do", "it uses" if len(now["off5"]) == 1 else "they use"))
     if nd and same:
@@ -1170,10 +1170,10 @@ def agents_todo(cmd, cluster, nodes_file, ip, state, facts_path, here=(), cert=N
         out.append("Point the %d agent%s not connected yet to %s, then run: %s (it upgrades the connected ones too)%s" % (
             nd, "" if nd == 1 else "s", where, point_up, alt))
     elif n4 and not wait_line:
-        out.append("Upgrade your agents to Wazuh 5.0.0: %s" % up)
+        out.append("Upgrade your agents to Wazuh 5.0.1: %s" % up)
     w = windows_line(facts, now, up)
     if w:      # the plain upgrade line gives way to it (the same command)
-        out = [l for l in out if not l.startswith("Upgrade your agents to Wazuh 5.0.0: ")]
+        out = [l for l in out if not l.startswith("Upgrade your agents to Wazuh 5.0.1: ")]
     if not cluster:      # a cluster's agent upgrade says it per node (the certificate of the node each agent reaches)
         on4 = [i for i in set(pending) | set(now.get("on4") or []) | set(now.get("back") or [])]
         out += names_todo(sorted({str(d) for i in on4 for d in (facts.get(i) or {}).get("dialed") or []} - set(here)), cert, ip_words)
@@ -1181,9 +1181,9 @@ def agents_todo(cmd, cluster, nodes_file, ip, state, facts_path, here=(), cert=N
 
 
 def node_words(nodes5, facts, match):
-    """Which Wazuh 5.0.0 manager each agent goes to, on a cluster: the one that took the settings of the Wazuh 4.x manager
+    """Which Wazuh 5.0.1 manager each agent goes to, on a cluster: the one that took the settings of the Wazuh 4.x manager
     the agent reported to (fleet facts "node4", match.json "pairs"). Without the agents' 4.x managers (an older export),
-    which Wazuh 5.0.0 manager took which 4.x manager's place. "" when neither is known."""
+    which Wazuh 5.0.1 manager took which 4.x manager's place. "" when neither is known."""
     addr = {n["name"]: n.get("address") for n in nodes5}
     back = {}
     for n5, n4 in (match.get("pairs") or {}).items():
@@ -1197,15 +1197,15 @@ def node_words(nodes5, facts, match):
         if n5:
             groups.setdefault(n5, []).append(i)
     if groups and sum(len(v) for v in groups.values()) == len(facts):
-        return "their Wazuh 5.0.0 manager: %s" % "; ".join(
+        return "their Wazuh 5.0.1 manager: %s" % "; ".join(
             "%s to %s %s" % (", ".join(ids), n5, addr[n5]) for n5, ids in sorted(groups.items(), key=lambda x: x[1][0]))
-    return "the Wazuh 5.0.0 manager that took the place of the Wazuh 4.x manager each one used (%s)" % "; ".join(
+    return "the Wazuh 5.0.1 manager that took the place of the Wazuh 4.x manager each one used (%s)" % "; ".join(
         "%s's agents to %s %s" % (n4, n5, addr[n5]) for n4, n5 in sorted(back.items()))
 
 
 def windows_line(facts, now, up):
-    """B12 (E24-events): a 4.x Windows agent's event-log events are not analysed by Wazuh 5.0.0 until the agent runs Wazuh 5.0.0: one
-    plain line when the file has Windows agents not on Wazuh 5.0.0 yet."""
+    """B12 (E24-events): a 4.x Windows agent's event-log events are not analysed by Wazuh 5.0.1 until the agent runs Wazuh 5.0.1: one
+    plain line when the file has Windows agents not on Wazuh 5.0.1 yet."""
     on5 = set(now.get("on5") or []) | set(now.get("off5") or [])
     if any(((a or {}).get("os") or {}).get("platform") == "windows" and i not in on5 for i, a in (facts or {}).items()):
         # the trade-off, as the guide says it: an upgraded agent cannot go back to Wazuh 4.x
@@ -1215,7 +1215,7 @@ def windows_line(facts, now, up):
 
 
 def ruleset_notes_todo(home, cmd, infile, flow, not_loaded=()):
-    """What the person's rules do differently on Wazuh 5.0.0 (mig_helper ruleset-notes, import/ruleset-notes.json): the
+    """What the person's rules do differently on Wazuh 5.0.1 (mig_helper ruleset-notes, import/ruleset-notes.json): the
     rules that can still give a finding together with another rule for the same event, the cluster's managers that
     alerted from different levels, and the decoder fields whose values are not kept, each with what to do. The
     conversion itself is the ruleset tool's."""
@@ -1231,7 +1231,7 @@ def ruleset_notes_todo(home, cmd, infile, flow, not_loaded=()):
             said += ("; rule%s %s can do the same" if said else "rule%s %s") % ("" if len(pos) == 1 else "s", ", ".join(sorted(pos)))
         out.append("Some events %s a finding of two of your rules where Wazuh 4.x gave one alert: %s. Each migrated rule "
                    "leaves out the events of its child rules and of the rules Wazuh 4.x tried before it, but not when the "
-                   "other rule is a Wazuh 5.0.0 rule or its conditions cannot be left out. What to do: read \"Rules that "
+                   "other rule is a Wazuh 5.0.1 rule or its conditions cannot be left out. What to do: read \"Rules that "
                    "can give a finding together\" in %s." % ("give" if sh else "can give", said, rep))
     lv = n.get("alert_levels") or {}
     if lv:
@@ -1244,15 +1244,15 @@ def ruleset_notes_todo(home, cmd, infile, flow, not_loaded=()):
     ns = n.get("not_stored") or {}
     if ns:
         pr = n.get("proposed") or {}
-        out.append("Some fields of your decoders are not kept on Wazuh 5.0.0 (%s): your rules still check them, but their "
+        out.append("Some fields of your decoders are not kept on Wazuh 5.0.1 (%s): your rules still check them, but their "
                    "values are not stored in the events, and finding titles leave them out.%s To keep one, map it to a "
-                   "Wazuh 5.0.0 field in %s (section \"ruleset\", \"fields\": \"action\": \"map\", \"wcs\": the field; the "
+                   "Wazuh 5.0.1 field in %s (section \"ruleset\", \"fields\": \"action\": \"map\", \"wcs\": the field; the "
                    "field names are in %s), "
                    "then run: sudo %s import %s --only ruleset (migration guide, \"Differences in rule behavior\")." % (
                        "; ".join("decoder %s: %s" % (d, ", ".join(f)) for d, f in sorted(ns.items())),
                        (" The decisions file proposes a field for %s: to accept one, set \"wcs\" to the proposed field." % "; ".join(
                            "%s (%s)" % (f, w) for f, w in sorted(pr.items()))) if pr else "",
-                       flow or "the decisions file", os.path.join(home, "reports", "wazuh-5.0.0-fields.csv"), cmd, infile))
+                       flow or "the decisions file", os.path.join(home, "reports", "wazuh-5.0.1-fields.csv"), cmd, infile))
     return out
 
 
@@ -1266,7 +1266,7 @@ def and_list(xs):
 
 
 def agents_known5(state):
-    """How many agents Wazuh 5.0.0 has registered (the manager itself aside), read at the end of a run that did not take
+    """How many agents Wazuh 5.0.1 has registered (the manager itself aside), read at the end of a run that did not take
     the file's agents (state/agents.known); 0 when it could not be read. A run that does not take the agents part does not
     open it, so the file's own agent IDs are not at hand here."""
     k = jload(os.path.join(state, "agents.known"))
@@ -1291,7 +1291,7 @@ POINT_GUIDE = "migration guide, \"Pointing the Wazuh agents to Wazuh 5.0\""
 
 
 def point_section(cmd, fmt=None):
-    """report.md's "Point your agents to Wazuh 5.0.0": the two ways, with the addresses the tool knows filled in (the one
+    """report.md's "Point your agents to Wazuh 5.0.1": the two ways, with the addresses the tool knows filled in (the one
     the agents use now, the one to give them), the file and the restart on each system, and the commands that follow.
     [] when no agent is to be pointed (POINT empty: the agents already use this machine's address)."""
     if not POINT:
@@ -1306,10 +1306,10 @@ def point_section(cmd, fmt=None):
     one_new = new if is_plain_address(new) else "NEW-ADDRESS"
     up = POINT.get("up") or "sudo %s import --upgrade-agents" % cmd
     moved = POINT.get("moved") or ""
-    r = ["## Point your agents to Wazuh 5.0.0", "",
+    r = ["## Point your agents to Wazuh 5.0.1", "",
          "Your agents still send to Wazuh 4.x, at %s. Wazuh 4.x cannot change an agent's manager address from the manager: "
          "this step is yours. There are two ways." % old, "",
-         "**The simplest: move the address.** Give the address the agents use (%s) to the Wazuh 5.0.0 machine: move the DNS "
+         "**The simplest: move the address.** Give the address the agents use (%s) to the Wazuh 5.0.1 machine: move the DNS "
          "name, the Elastic IP, the NAT rule or the load balancer target. Nothing changes on the agents: they reconnect by "
          "themselves. Once they show as connected, run: %s" % (old, up), "",
          "**Or change the address on each agent.** In the agent's ossec.conf, inside `<client><server>`, change "
@@ -1417,7 +1417,7 @@ def short_todo(pairs, cmd):
         elif g == "agents" and re.match(r"^(Your agents already use the address of |The \d+ agents? not connected yet already uses? )", l):
             rank = 1
             t = "Upgrade your Wazuh agents once they show as connected: %s" % l.rsplit("run: ", 1)[-1].split(" (it upgrades")[0]
-        elif g == "agents" and l.startswith("Upgrade your agents to Wazuh 5.0.0: "):
+        elif g == "agents" and l.startswith("Upgrade your agents to Wazuh 5.0.1: "):
             rank, t = 1, l
         elif g == "agents" and l.startswith("Windows event logs from your Windows agents"):
             rank, t = 2, "Upgrade your Windows Wazuh agents: Wazuh 5.0 doesn't analyze their event logs until then (%s)" % at
@@ -1434,7 +1434,7 @@ def short_todo(pairs, cmd):
                 "decoders'" if "decoders" in recipe_kinds(l) else "decoder's") if dec else ". The report has the steps", at)
         elif l.startswith("Switch raw events on to keep every event"):
             t = "Switch raw events on to keep every event, as Wazuh 4.14 archives did (%s)" % at
-        elif g == "ruleset" and l.startswith("Set up by hand on Wazuh 5.0.0 your rule "):
+        elif g == "ruleset" and l.startswith("Set up by hand on Wazuh 5.0.1 your rule "):
             m = re.match(r"^Set up by hand on Wazuh 5\.0\.0 your rule (\S+)", l)
             t = "Set up rule %s by hand: Wazuh 5.0 refuses it (%s)" % (m.group(1), at)
         elif g == "ruleset" and re.match(r"^Your rules? [\d, ]+(?: and \d+ more)?(?: \(of [^)]*\))? (?:is|are) loaded, but no detector runs", l):
@@ -1502,9 +1502,9 @@ def todo_pairs(home, groups, sel):
 
 
 def enrollment_todo(bundle, home="", cluster=False, nodes_file="", match=None):
-    """Wazuh 4.x let agents enroll without a password, and Wazuh 5.0.0 kept its own rule (settings_stage.py
+    """Wazuh 4.x let agents enroll without a password, and Wazuh 5.0.1 kept its own rule (settings_stage.py
     keep_5x_enrollment): one line saying what that means and how a new agent enrolls. Read from the import's own state
-    (home/enrollment-kept/<Wazuh 5.0.0 manager>.json, written by the settings step), which a stopped run's cleanup leaves
+    (home/enrollment-kept/<Wazuh 5.0.1 manager>.json, written by the settings step), which a stopped run's cleanup leaves
     in place, and from the candidate folders when this run still has them. On a cluster each manager has its own file:
     the line names the Wazuh 4.x managers it applies to (match.json "pairs": whose settings each one took), since another
     manager may have had a password, which the import carried."""
@@ -1533,27 +1533,27 @@ def enrollment_todo(bundle, home="", cluster=False, nodes_file="", match=None):
         if named:
             by = [(r, [n for n in sorted(named) if named[n] == r]) for r in ("master", "worker")]
             who = "Your Wazuh 4.x " + " and ".join("%s%s %s" % (r, "s" if len(ns) > 1 else "", ", ".join(ns)) for r, ns in by if ns)
-    return [who + " let new agents enroll without a password; Wazuh 5.0.0 keeps asking for one. Your agents already "
+    return [who + " let new agents enroll without a password; Wazuh 5.0.1 keeps asking for one. Your agents already "
             "registered are not affected. A new agent enrolls with the password in /etc/wazuh-manager/authd.pass, or with a "
             "one-time token: sudo /var/wazuh-manager/bin/wazuh-manager-authd --create-enrollment-token --address <the "
             "manager's address your agents use> --max-uses 1"]
 
 
 def users_todo(home):
-    """The users import replaced Server API users, roles or policies made on Wazuh 5.0.0 (migrate.sh rbac_replaced): which,
+    """The users import replaced Server API users, roles or policies made on Wazuh 5.0.1 (migrate.sh rbac_replaced): which,
     where the copy is, and how to get them back."""
     r = jload(os.path.join(home, "users-replaced.json")) if home else None
     if not isinstance(r, dict) or not r.get("replaced"):
         return []
     what = "; ".join("%s %s" % (w, ", ".join(v)) for w, v in r["replaced"].items())
-    return ["The users import replaced the Server API users, roles and policies Wazuh 5.0.0 had, and these are not in the file: %s. "
-            "Create them again on Wazuh 5.0.0 (Server management > Security), or read them from the copy kept before the import, "
+    return ["The users import replaced the Server API users, roles and policies Wazuh 5.0.1 had, and these are not in the file: %s. "
+            "Create them again on Wazuh 5.0.1 (Server management > Security), or read them from the copy kept before the import, "
             "%s (a SQLite database, root only)." % (what, r.get("copy", "rbac.db.before-import-*"))]
 
 
 def rules_refused(home):
-    """The rules of an integration Wazuh 5.0.0 refused at the apply (migrate.sh im_ruleset, mig_helper ruleset-set-aside):
-    one line each, with the rules, Wazuh 5.0.0's own message and what to do."""
+    """The rules of an integration Wazuh 5.0.1 refused at the apply (migrate.sh im_ruleset, mig_helper ruleset-set-aside):
+    one line each, with the rules, Wazuh 5.0.1's own message and what to do."""
     r = jload(os.path.join(home, "ruleset-set-aside.json")) if home else None
     out = []
     for k, v in sorted((r or {}).items() if isinstance(r, dict) else []):
@@ -1561,25 +1561,25 @@ def rules_refused(home):
         ids = v.get("rules") or []
         what = ("%d of your rules (%s%s)" % (len(ids), ", ".join(ids[:10]), " and %d more" % (len(ids) - 10) if len(ids) > 10 else "")
                 if ids else "your rules")
-        out.append("Wazuh 5.0.0 refused %s, of %s, so they are not on Wazuh 5.0.0. Its message: %s. Correct what it names (a CDB "
-                   "list larger than Wazuh 5.0.0 accepts, for example, made smaller or split) on Wazuh 4.x and export again, or "
-                   "write those rules on Wazuh 5.0.0 by hand; details in %s." % (
+        out.append("Wazuh 5.0.1 refused %s, of %s, so they are not on Wazuh 5.0.1. Its message: %s. Correct what it names (a CDB "
+                   "list larger than Wazuh 5.0.1 accepts, for example, made smaller or split) on Wazuh 4.x and export again, or "
+                   "write those rules on Wazuh 5.0.1 by hand; details in %s." % (
                        what, k, (v.get("message") or "none").rstrip("."), os.path.join(home, "reports", "ruleset-report-full.md")))
     return out
 
 
 def rules_left_alone(home):
-    """The rules Wazuh 5.0.0 refuses, left out alone (mig_helper ruleset-limits and ruleset-refused-rule): one line each,
+    """The rules Wazuh 5.0.1 refuses, left out alone (mig_helper ruleset-limits and ruleset-refused-rule): one line each,
     the rule, why in plain words, and that the rest of its integration is loaded."""
     r = jload(os.path.join(home, "ruleset-refused-rules.json")) if home else None
     out = []
     for x in (r if isinstance(r, list) else [])[:50]:
         if not isinstance(x, dict):
             continue
-        out.append("Set up by hand on Wazuh 5.0.0 your rule %s%s, of %s: Wazuh 5.0.0 refuses it, because %s. It is not loaded; "
+        out.append("Set up by hand on Wazuh 5.0.1 your rule %s%s, of %s: Wazuh 5.0.1 refuses it, because %s. It is not loaded; "
                    "the other rules that came with it are. Details in %s." % (
                        x.get("id") or "?", " (%s)" % x["title"] if x.get("title") else "", x.get("integration") or "?",
-                       re.sub(r"^Wazuh 5\.0\.0 refused it: ", "Wazuh 5.0.0 said: ", str(x.get("why") or "it is refused")),
+                       re.sub(r"^Wazuh 5\.0\.0 refused it: ", "Wazuh 5.0.1 said: ", str(x.get("why") or "it is refused")),
                        os.path.join(home, "reports", "ruleset-report.md")))
     return out
 
@@ -1605,9 +1605,9 @@ def rules_no_detector(home, cmd):
     for (integ, det, index, st, table), ids in sorted(by.items()):
         one = len(ids) == 1
         named = "%s %s%s" % ("rule" if one else "rules", ", ".join(ids[:10]), " and %d more" % (len(ids) - 10) if len(ids) > 10 else "")
-        out.append("Your %s%s %s loaded, but no detector runs %s, so %s no findings on Wazuh 5.0.0 (the ruleset tool said: %s). "
+        out.append("Your %s%s %s loaded, but no detector runs %s, so %s no findings on Wazuh 5.0.1 (the ruleset tool said: %s). "
                    "Try again with: sudo %s import --rules-on. If it still says no detector runs %s, create a detector for %s in "
-                   "the Wazuh 5.0.0 dashboard (Security Analytics > Detectors)%s, with %s %s. Details: %s, table \"%s\"." % (
+                   "the Wazuh 5.0.1 dashboard (Security Analytics > Detectors)%s, with %s %s. Details: %s, table \"%s\"." % (
                        named, " (of %s)" % integ if integ else "", "is" if one else "are", "it" if one else "them",
                        "it gives" if one else "they give", st or "no detector", cmd, "it" if one else "them",
                        "it" if one else "them", " on the index %s" % index if index else "",
@@ -1622,12 +1622,12 @@ def rules_off_todo(home, cmd):
     if not home or not os.path.exists(os.path.join(home, "ruleset.off")):
         return []
     return ["Switch your rules on: they are loaded but off, because some did not give the same alerts as on Wazuh 4.x. Until "
-            "they are on, Wazuh 5.0.0 does not store the events that only your own decoders read. Read %s first, then run: "
+            "they are on, Wazuh 5.0.1 does not store the events that only your own decoders read. Read %s first, then run: "
             "sudo %s import --rules-on" % (os.path.join(home, "reports", "ruleset-report.md"), cmd)]
 
 
 def roles_todo(home):
-    """Indexer role permissions the import did not give on Wazuh 5.0.0 because it cannot carry them exactly
+    """Indexer role permissions the import did not give on Wazuh 5.0.1 because it cannot carry them exactly
     (indexer_stage.py: a pattern naming only some days of the old alerts or archives, a document filter it cannot translate): the
     roles by name, why, and that they read less than on 4.x until set by hand. Never wider: such a permission is not
     granted at all."""
@@ -1650,8 +1650,8 @@ def roles_todo(home):
                 w.append(t)
         return " and ".join(w)
     named = "; ".join("%s (%s)" % (k, why(v)) for k, v in sorted(r.items()))
-    return ["Some permissions of your Wazuh 4.x indexer roles were not given on Wazuh 5.0.0, because the tool cannot carry "
-            "them exactly: %s. Those roles read less than on Wazuh 4.x, never more: give them what they need on Wazuh 5.0.0 "
+    return ["Some permissions of your Wazuh 4.x indexer roles were not given on Wazuh 5.0.1, because the tool cannot carry "
+            "them exactly: %s. Those roles read less than on Wazuh 4.x, never more: give them what they need on Wazuh 5.0.1 "
             "(the dashboard's Security > Roles)." % named]
 
 
@@ -1708,7 +1708,7 @@ def fls_todo(home):
         if back is None:
             out.append("The indexer role %s now also reads your old Wazuh 4.x alerts, whose fields are under legacy.alert.* with "
                        "their Wazuh 4.x names, so its field-level security does not hide them there: add those fields "
-                       "(legacy.alert. and the Wazuh 4.x name) to its field-level security on Wazuh 5.0.0 (the dashboard's "
+                       "(legacy.alert. and the Wazuh 4.x name) to its field-level security on Wazuh 5.0.1 (the dashboard's "
                        "Security > Roles)." % n)
             continue
         miss = []
@@ -1718,7 +1718,7 @@ def fls_todo(home):
             shown = ", ".join("~" + m for m in miss[:20]) + (" and %d more" % (len(miss) - 20) if len(miss) > 20 else "")
             out.append("The indexer role %s now also reads your old Wazuh 4.x alerts, whose fields are under legacy.alert.* "
                        "with their Wazuh 4.x names, and its field-level security does not hide these there: %s. Add them to "
-                       "its field-level security on Wazuh 5.0.0 (the dashboard's Security > Roles)." % (n, shown))
+                       "its field-level security on Wazuh 5.0.1 (the dashboard's Security > Roles)." % (n, shown))
     return out
 
 
@@ -1730,39 +1730,39 @@ def role_loss_todo(home):
     roles = sorted({str(x) for x in ((r or {}).get("lose_modules") or [] if isinstance(r, dict) else []) if x})
     if not roles:
         return []
-    return ["The indexer role%s %s lost access to the Wazuh 5.0.0 modules when your old alerts were switched on, as you "
+    return ["The indexer role%s %s lost access to the Wazuh 5.0.1 modules when your old alerts were switched on, as you "
             "accepted: %s the finding streams by their exact names. To give %s access again, add "
             "wazuh-findings-v5-legacy-4x and wazuh-findings-v5-cloud-services-legacy-4x to %s index patterns (%s "
-            "your old alerts too) on Wazuh 5.0.0 (the dashboard's Security > Roles)." % (
+            "your old alerts too) on Wazuh 5.0.1 (the dashboard's Security > Roles)." % (
                 "s" if len(roles) > 1 else "", ", ".join(roles), "they name" if len(roles) > 1 else "it names",
                 "them" if len(roles) > 1 else "it", "their" if len(roles) > 1 else "its", "they then read" if len(roles) > 1 else "it then reads")]
 
 
 def password_todo(home):
-    """The 4.x enrollment password was shorter than the 16 bytes Wazuh 5.0.0 accepts, so the agents were loaded without it
+    """The 4.x enrollment password was shorter than the 16 bytes Wazuh 5.0.1 accepts, so the agents were loaded without it
     (migrate.sh pw_short): what that means for an agent that still enrolls."""
     k = jload(os.path.join(home, "enrollment-short.json")) if home else None
     if not isinstance(k, dict):
         return []
-    return ["Your Wazuh 4.x enrollment password was not carried: it is %s characters, and Wazuh 5.0.0 needs at least 16, so Wazuh "
-            "5.0.0 kept its own, in /etc/wazuh-manager/authd.pass. Your agents already registered are not affected. An agent that "
+    return ["Your Wazuh 4.x enrollment password was not carried: it is %s characters, and Wazuh 5.0.1 needs at least 16, so Wazuh "
+            "5.0.1 kept its own, in /etc/wazuh-manager/authd.pass. Your agents already registered are not affected. An agent that "
             "still enrolls needs that password, or a one-time token: sudo /var/wazuh-manager/bin/wazuh-manager-authd "
             "--create-enrollment-token --address <the manager's address your agents use> --max-uses 1" % k.get("bytes", "fewer than 16")]
 
 
 def others_todo(home):
-    """Agents Wazuh 5.0.0 has and this (newer) file does not carry, left as they are by the agents step (identity_stage.py
-    --keep-others): an agent removed on Wazuh 4.x since an earlier export keeps a valid key on Wazuh 5.0.0. Named, with
-    how to remove them; never removed by the tool (an agent enrolled on Wazuh 5.0.0 since looks the same)."""
+    """Agents Wazuh 5.0.1 has and this (newer) file does not carry, left as they are by the agents step (identity_stage.py
+    --keep-others): an agent removed on Wazuh 4.x since an earlier export keeps a valid key on Wazuh 5.0.1. Named, with
+    how to remove them; never removed by the tool (an agent enrolled on Wazuh 5.0.1 since looks the same)."""
     st = jload(os.path.join(home, "identity-stage", "state.json")) if home else None
     runs = [r for r in ((st or {}).get("runs") or []) if isinstance(r, dict)]
     ids = (runs[-1].get("kept_others") or []) if runs else []      # the last agents run's
     if not ids:
         return []
     shown = ", ".join(str(i) for i in ids[:20]) + (" and %d more" % (len(ids) - 20) if len(ids) > 20 else "")
-    return ["Wazuh 5.0.0 has %d agent(s) this file does not carry: %s. Each was removed from Wazuh 4.x after an earlier export, "
-            "or enrolled on Wazuh 5.0.0 since. One removed on Wazuh 4.x can still connect to Wazuh 5.0.0 with its key: remove "
-            "those in Wazuh 5.0.0 (Agents management > Summary)." % (len(ids), shown)]
+    return ["Wazuh 5.0.1 has %d agent(s) this file does not carry: %s. Each was removed from Wazuh 4.x after an earlier export, "
+            "or enrolled on Wazuh 5.0.1 since. One removed on Wazuh 4.x can still connect to Wazuh 5.0.1 with its key: remove "
+            "those in Wazuh 5.0.1 (Agents management > Summary)." % (len(ids), shown)]
 
 
 def limit_todo(home):
@@ -1772,7 +1772,7 @@ def limit_todo(home):
     st = jload(os.path.join(home, "identity-stage", "state.json")) if home else None
     if not ((st or {}).get("limit") or {}).get("at_next_restart"):
         return []
-    return ["The Server API request limit was raised for the agents step and is back in api.yaml, but Wazuh 5.0.0 uses it "
+    return ["The Server API request limit was raised for the agents step and is back in api.yaml, but Wazuh 5.0.1 uses it "
             "again only from the manager's next restart (no restart was made after your agents, to keep their events). "
             "Restart it at a quiet time if you need it back now: sudo systemctl restart wazuh-manager"]
 
@@ -1798,15 +1798,15 @@ def cmd_import_end(summary_path, *kept):
         n_known = agents_known5(state)
         earlier = ((jload(os.path.join(home, "imported.json"), {}) or {}).get("agents") or {}).get("summary")
         if n_known:
-            # a later file's run that did not take its agents (--only): Wazuh 5.0.0 has agents (an earlier import's), and
+            # a later file's run that did not take its agents (--only): Wazuh 5.0.1 has agents (an earlier import's), and
             # they work; only this file's copy (agents added or changed on Wazuh 4.x since) is not loaded
             groups["agents.notloaded"] = [
-                "This file's agents were not loaded. Wazuh 5.0.0 already has %d agent(s)%s: they keep working. To load this "
+                "This file's agents were not loaded. Wazuh 5.0.1 already has %d agent(s)%s: they keep working. To load this "
                 "file's agents too (agents added or changed on Wazuh 4.x since): sudo %s import %s --only agents" % (
                     n_known, ", from an earlier import" if earlier else "", cmd, infile)]
         else:
             groups["agents.notloaded"] = [
-                "Your agents are not loaded yet: Wazuh 5.0.0 does not know them, so they cannot send it events. Load them with: "
+                "Your agents are not loaded yet: Wazuh 5.0.1 does not know them, so they cannot send it events. Load them with: "
                 "sudo %s import %s --only agents" % (cmd, infile)]
     # a part of this file that no import loaded yet (no record of it from any file), and that this run was not asked for
     # (--only): named, with the command. A part an earlier file loaded is said in the summary ("this file's copy is not
@@ -1820,8 +1820,8 @@ def cmd_import_end(summary_path, *kept):
             "Not loaded yet: %s (this run was not asked for %s). To load %s: sudo %s import %s --only %s" % (
                 and_list([END_WORDS[p] for p in rest]), "it" if len(rest) == 1 else "them", "it" if len(rest) == 1 else "them",
                 cmd, infile, ",".join(rest))]
-    # the last line of the screen: every part of this file that is not in Wazuh 5.0.0: this file's copy failed, or no
-    # import loaded it (agents Wazuh 5.0.0 already has are not "not loaded")
+    # the last line of the screen: every part of this file that is not in Wazuh 5.0.1: this file's copy failed, or no
+    # import loaded it (agents Wazuh 5.0.1 already has are not "not loaded")
     agents_there = bool(groups.get("agents.notloaded")) and groups["agents.notloaded"][0].startswith("This file's agents")
     notl = [p for p in carried if p not in loaded and (os.path.exists(os.path.join(state, p + ".failed"))
                                                        or (p in sel and p != "agents")
@@ -1861,7 +1861,7 @@ def cmd_import_end(summary_path, *kept):
         todo += rules_no_detector(home, cmd)
         own = own_rule_items(dec, home)
         todo += recipe_todo(rv, own, home)
-        # a rule that is not on Wazuh 5.0.0 (left out, refused, written steps) gives no finding with another one
+        # a rule that is not on Wazuh 5.0.1 (left out, refused, written steps) gives no finding with another one
         todo += ruleset_notes_todo(home, cmd, env("IN_FILE") or "FILE", env("MIGRATION_DECISIONS"),
                                    not_loaded={str(x)[5:] for x in set(own) | set(rv.get("recipe_items") or []) if str(x).startswith("rule ")})
         todo += rules_off_todo(home, cmd)
@@ -1877,15 +1877,15 @@ def cmd_import_end(summary_path, *kept):
     if kept5:
         # never said as loaded: each named, with why it was kept and how to load the Wazuh 4.x copy
         groups.setdefault("dashboards.left", []).append(
-            "%d of your dashboards, visualizations or saved searches were not loaded: they exist on Wazuh 5.0.0 and were left as "
-            "they are there: %s. To load the Wazuh 4.x copy of one, delete it on Wazuh 5.0.0 (Dashboards Management > Saved "
+            "%d of your dashboards, visualizations or saved searches were not loaded: they exist on Wazuh 5.0.1 and were left as "
+            "they are there: %s. To load the Wazuh 4.x copy of one, delete it on Wazuh 5.0.1 (Dashboards Management > Saved "
             "objects), then run the same import again with --only dashboards." % (len(kept5), "; ".join(kept5[:10]) + (
                 "; and %d more (the log names them)" % (len(kept5) - 10) if len(kept5) > 10 else "")))
     adv = ((jload(os.path.join(bundle, "dashboard", "advanced-settings-4x.json"), {}) or {}).get("settings") or []) \
         if "dashboards" in loaded else []
     if adv:     # never carried (saved-object type config): named, to be set again by hand
         groups.setdefault("dashboards.left", []).append(
-            "Your Wazuh 4.x dashboard's Advanced settings are not carried: %s. Set them again on Wazuh 5.0.0 if you need them "
+            "Your Wazuh 4.x dashboard's Advanced settings are not carried: %s. Set them again on Wazuh 5.0.1 if you need them "
             "(Dashboards Management > Advanced settings)." % ", ".join(map(str, adv)))
     for p in ("dashboards", "users", "alerts", "archives"):
         n, _ = note_of(p)
@@ -1895,11 +1895,11 @@ def cmd_import_end(summary_path, *kept):
     if mon:
         w = [n for n, c, _ in managers4(bundle) if watched(c)]
         if len(w) > 1:       # B11 (E23-cluster-deb D6): a cluster: the 4.x manager machines by name
-            groups.setdefault("settings.agent000", []).append("Wazuh 5.0.0 does not watch its manager machines as 4.x did (agent 000 on %s). To keep watching them, install "
+            groups.setdefault("settings.agent000", []).append("Wazuh 5.0.1 does not watch its manager machines as 4.x did (agent 000 on %s). To keep watching them, install "
                         "a Wazuh agent on each (migration guide, \"Monitoring the Wazuh manager host\")." % (", ".join(w[:-1]) + " and " + w[-1]))
         else:
             groups.setdefault("settings.agent000", []).append(
-                "Wazuh 5.0.0 does not watch its own machine as 4.x did (agent 000). To keep watching it, install a Wazuh agent on it "
+                "Wazuh 5.0.1 does not watch its own machine as 4.x did (agent 000). To keep watching it, install a Wazuh agent on it "
                 "(migration guide, \"Monitoring the Wazuh manager host\").")
     if "agents" in loaded and not os.path.exists(os.path.join(bundle, "identity-noagents", "MANIFEST")):
         groups["agents"] = agents_todo(cmd, cluster, env("NODES_FILE"), ip, state, os.path.join(home, "preflight", "fleet-facts.json"),
@@ -1932,7 +1932,7 @@ def cmd_import_end(summary_path, *kept):
     if part1:
         r += ["## What was loaded", ""] + bullets(part1) + [""]
     if part2:
-        r += ["## Where to look in the Wazuh 5.0.0 dashboard", ""] + ["- " + l.strip() for l in part2[1:] if l.strip()] + [""]
+        r += ["## Where to look in the Wazuh 5.0.1 dashboard", ""] + ["- " + l.strip() for l in part2[1:] if l.strip()] + [""]
     decided = log_lines(env("RUNLOG"), DECIDED)
     took = log_lines(env("RUNLOG"), TOOK)
     for l in read(env("AUTO_LOG")).splitlines():
@@ -1953,7 +1953,7 @@ def cmd_import_end(summary_path, *kept):
     r += mon_lines
     if kept:
         r += ["## Copies kept to go back", "",
-              "Root only. Delete them once Wazuh 5.0.0 works as you want: %s." % ", ".join(kept), ""]
+              "Root only. Delete them once Wazuh 5.0.1 works as you want: %s." % ", ".join(kept), ""]
     reps = sorted(x for x in os.listdir(os.path.join(home, "reports")) if x.endswith(".md")) if os.path.isdir(os.path.join(home, "reports")) else []
     r += ["## The other reports", ""]
     for x in reps:
@@ -1962,7 +1962,7 @@ def cmd_import_end(summary_path, *kept):
         elif x == "ruleset-report.md":
             r.append("- Your rules, in plain words: %s" % os.path.join(home, "reports", x))
         elif x == "ruleset-report-full.md":
-            r.append("- The ruleset tool's full report, for someone who knows Wazuh 5.0.0: %s" % os.path.join(home, "reports", x))
+            r.append("- The ruleset tool's full report, for someone who knows Wazuh 5.0.1: %s" % os.path.join(home, "reports", x))
     if os.path.isdir(os.path.join(home, "reports", "recipes")):
         r.append("- The written steps for the rules to set up by hand: %s" % os.path.join(home, "reports", "recipes"))
     r += ["- The questions and the answers taken: %s" % env("MIGRATION_DECISIONS"), "",
@@ -2027,11 +2027,11 @@ def todo_agent(i, name, words, cmd):
     m = NAME_LEFT.match(words)
     if m:
         return ("%s uses the name %s: change its manager address to %s, then run: %s; or, with nothing to "
-                "change on the agent, add %s to the Wazuh 5.0.0 certificate "
+                "change on the agent, add %s to the Wazuh 5.0.1 certificate "
                 "(migration guide, \"Adding an address to the Wazuh manager certificate\"), then run: %s" % (
                     who, m.group(3), m.group(1), moved, m.group(3), up))
     w = re.sub(r"\(([^()]*?) is not in the certificate\)", r"(it uses the name \1)", words)
-    w = w.replace("point it at an address in the Wazuh 5.0.0 certificate", "point it at the manager's IP address")
+    w = w.replace("point it at an address in the Wazuh 5.0.1 certificate", "point it at the manager's IP address")
     w = re.sub(r";\s*it stays on 4\.x until then$", "", w)
     # the ";" that ends the tool's own words after the agent's ID stays (the next way follows it); anything else after
     # the option is dropped with it
@@ -2041,7 +2041,7 @@ def todo_agent(i, name, words, cmd):
     w = re.sub(r"(certificate\"\)), then run again$", lambda m: "%s, then run: %s" % (m.group(1), up), w)
     # B12 (E25-aio-same G2): an agent still opening its session ("pending"): plain words and the command at the end
     w = re.sub(r"agent is pending after \d+s of waiting \(.*?\): run the agents? (?:phase|upgrade) again once it is active",
-               "it was still connecting to Wazuh 5.0.0; in a few minutes, run: %s" % up, w)
+               "it was still connecting to Wazuh 5.0.1; in a few minutes, run: %s" % up, w)
     w = re.sub(r"\brun the upgrade again once it is connected", "once it is connected, run: %s" % up, w)
     w = re.sub(r"\s*\(run again once it is back\)", "; once it is back, run: %s" % up, w)
     return "%s: %s" % (who, w)
@@ -2079,7 +2079,7 @@ def import_todo_after_upgrade(home):
 
 def where_after_upgrade(home):
     """B12 (E25-cluster-rpm F-b): the import's "Where to look" said where the agents were at the import ("4 still report
-    to Wazuh 4.x") after every agent had moved to Wazuh 5.0.0: after --upgrade-agents it points to the upgrade's section,
+    to Wazuh 4.x") after every agent had moved to Wazuh 5.0.1: after --upgrade-agents it points to the upgrade's section,
     which each run rewrites from its own state."""
     p = os.path.join(home, "reports", "import-section.md")
     t = read(p)
@@ -2107,9 +2107,9 @@ def never_connected_todo(home):
     named = "; ".join("%s: %s agent%s that never connected, %s file%s removed" % (
         g, n(e["never_connected"]), "" if str(e["never_connected"]) == "1" else "s", n(len(e.get("removed") or [])),
         "" if len(e.get("removed") or []) == 1 else "s") for g, e in gs)
-    return ["The Wazuh 4.x-only files of %s %s were removed for the Wazuh 5.0.0 agents, although agents that never connected "
+    return ["The Wazuh 4.x-only files of %s %s were removed for the Wazuh 5.0.1 agents, although agents that never connected "
             "are in %s (%s). An agent that never connected and connects later as a Wazuh 4.x agent gets its group without "
-            "those files: install it as a Wazuh 5.0.0 agent." % (
+            "those files: install it as a Wazuh 5.0.1 agent." % (
                 "the group" if len(gs) == 1 else "the groups", and_list([g for g, _ in gs]), "it" if len(gs) == 1 else "them",
                 named)]
 
@@ -2126,14 +2126,14 @@ def cmd_upgrade_end(gate_log, never_log=""):
             agents.append(m.groups())
     todo, hand = [], []
     for i, name, words in agents:
-        if words.startswith(("upgraded to Wazuh 5.0.0 and connected", "already on Wazuh 5.0.0 and connected", "never connected")):
+        if words.startswith(("upgraded to Wazuh 5.0.1 and connected", "already on Wazuh 5.0.1 and connected", "never connected")):
             continue
         todo.append(todo_agent(i, name, words, cmd))
         if words.startswith("change its manager address"):
             hand.append(i)
     todo += never_connected_todo(home)
     todo += profile_todo(home, [(i, name) for i, name, words in agents
-                                if words.startswith(("upgraded", "installed Wazuh 5.0.0"))])
+                                if words.startswith(("upgraded", "installed Wazuh 5.0.1"))])
     r = ["## Agent upgrade", "", "The last run of --upgrade-agents, %s. Its whole output: %s" % (
         time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime()), env("RUNLOG")), ""]
     for i, name, words in agents:
@@ -2168,10 +2168,10 @@ PROFILE_IDS_MAX = 20
 
 
 def profile_todo(home, upgraded):
-    """An upgraded agent keeps its Wazuh 4.x ossec.conf, and Wazuh 5.0.0 reads <config-profile> only under <agent>, not in
+    """An upgraded agent keeps its Wazuh 4.x ossec.conf, and Wazuh 5.0.1 reads <config-profile> only under <agent>, not in
     <client>: the <agent_config profile="..."> blocks of its groups stop applying to it until the person moves it. One
     line for the agents this run upgraded whose profile (read on Wazuh 4.x before the export) one of those blocks names;
-    none when no block names it. The group files are Wazuh 5.0.0's own (WM_SHARED5), else the export's copy."""
+    none when no block names it. The group files are Wazuh 5.0.1's own (WM_SHARED5), else the export's copy."""
     facts = (jload(os.path.join(home, "preflight", "fleet-facts.json"), {}) or {}).get("agents") or {}
     shared = [d for d in (env("WM_SHARED5"), os.path.join(home, "groups4")) if d]
     blocks = {}
@@ -2208,7 +2208,7 @@ TRUST_LINE = re.compile(r"^(\d{3,})\s+(\S+)\s+v?(\d+)\.\S*\s+(\S+)\s+(.*)$")
 def cmd_fleet_refresh(report_json, trust_txt):
     """B11 (E23-cluster-rpm F7): import/fleet/report.json is written while the agents upgrade; an agent this run upgraded
     kept its 4.x address under "dialed" (and an earlier run's state and reason later on). At the end of the run, what the
-    trust audit of the same run read from each agent on Wazuh 5.0.0: "dialed" is what it dials now (the 4.x address kept
+    trust audit of the same run read from each agent on Wazuh 5.0.1: "dialed" is what it dials now (the 4.x address kept
     apart as "dialed_4x"), and "now" says what it is now. Nothing else in the file changes."""
     rep = jload(report_json)
     if not isinstance(rep, dict) or not isinstance(rep.get("agents"), dict):
@@ -2264,15 +2264,15 @@ def cmd_export_end(summary_path, out_file, size, stopped):
               "The export stopped the Wazuh 4.x manager and Filebeat before it copied, so nothing arrives after the copy, and "
               "left them stopped (the indexer and the dashboard keep running). The events your agents produce while the "
               "manager is stopped are lost. A Wazuh 4.x agent keeps some of them while it waits, but it reloads its settings "
-              "when it first connects to Wazuh 5.0.0 and loses them then: all of them on a Linux agent, part of them on a "
-              "Windows agent. So install Wazuh 5.0.0 and import soon after the export.", ""]
+              "when it first connects to Wazuh 5.0.1 and loses them then: all of them on a Linux agent, part of them on a "
+              "Windows agent. So install Wazuh 5.0.1 and import soon after the export.", ""]
     body = read(summary_path).splitlines()
     r += ["## What the file carries", ""] + bullets(body) + [""]
     notes = log_lines(env("RUNLOG"), WARN)
     if notes:
         r += ["## Notes", ""] + ["- " + l for l in notes] + [""]
     r += ["## Keep the file safe", "",
-          "Copy the file to the machine where Wazuh 5.0.0 runs, or to a safe place, before you remove Wazuh 4.x from this "
+          "Copy the file to the machine where Wazuh 5.0.1 runs, or to a safe place, before you remove Wazuh 4.x from this "
           "machine. Keep the passphrase: the file cannot be opened without it. The file holds your agents' keys and "
           "password hashes: store it like a password.", ""]
     write(os.path.join(w, "report.md"), "\n".join(r) + "\n")

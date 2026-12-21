@@ -36,12 +36,12 @@ Check the package signatures first, as described in [Verify the package signatur
 When you configure the Wazuh indexer, disable its scheduled content synchronization, and optionally its daily update check, as described in [Installing the Wazuh indexer](#installing-the-wazuh-indexer), step 5.
 
 > [!NOTE]
-> Each Wazuh indexer package ships a snapshot of the ruleset, IoCs and vulnerabilities content, and loads it on its first start without Internet access, so vulnerability detection works offline. The content is as recent as the package. To update it later, see [Offline content updates](https://github.com/wazuh/wazuh-indexer-plugins/blob/v5.0.0/docs/ref/modules/content-manager/offline-update.md).
+> Each Wazuh indexer package ships a snapshot of the ruleset, IoCs and vulnerabilities content, and loads it on its first start without Internet access, so vulnerability detection works offline. The content is as recent as the package. To update it later, see [Offline content updates](https://github.com/wazuh/wazuh-indexer-plugins/blob/v5.0.1/docs/ref/modules/content-manager/offline-update.md).
 
 ## Distributed deployment
 
 > [!NOTE]
-> Each Wazuh indexer package ships a snapshot of the ruleset, IoCs and vulnerabilities content, and loads it on its first start without Internet access, so vulnerability detection works offline. The content is as recent as the package. To update it later, see [Offline content updates](https://github.com/wazuh/wazuh-indexer-plugins/blob/v5.0.0/docs/ref/modules/content-manager/offline-update.md).
+> Each Wazuh indexer package ships a snapshot of the ruleset, IoCs and vulnerabilities content, and loads it on its first start without Internet access, so vulnerability detection works offline. The content is as recent as the package. To update it later, see [Offline content updates](https://github.com/wazuh/wazuh-indexer-plugins/blob/v5.0.1/docs/ref/modules/content-manager/offline-update.md).
 
 ### How the passwords and certificates are shared
 
@@ -61,7 +61,7 @@ Each package needs these keys in its `local.env` file:
 
 A host that runs more than one component needs one file for each package.
 
-The private key of the root CA, `root-ca.key`, is not in `wazuh-install-files.tar`: it stays in the `wazuh-ca` directory next to `wazuh-install-5.0.0.sh` on the host where you ran `wazuh-install-5.0.0.sh -g` (or in the directory set in `WAZUH_CA_DIR`). Back it up in a safe place: you need it to add nodes or renew certificates later. See [Security](../security.md).
+The private key of the root CA, `root-ca.key`, is not in `wazuh-install-files.tar`: it stays in the `wazuh-ca` directory next to `wazuh-install-5.0.1.sh` on the host where you ran `wazuh-install-5.0.1.sh -g` (or in the directory set in `WAZUH_CA_DIR`). Back it up in a safe place: you need it to add nodes or renew certificates later. See [Security](../security.md).
 
 ### Decompress necessary installation files
 
@@ -178,7 +178,7 @@ Follow these steps on every Wazuh indexer node.
         - "C=US,L=California,O=Wazuh,OU=Wazuh,CN=indexer-2"
         ```
 
-5. Disable the scheduled synchronization of the content, which needs Internet access. Offline, it runs every hour, tries to reach Wazuh CTI for about 30 minutes and logs `WARN` and `ERROR` lines in `/var/log/wazuh-indexer/wazuh-cluster.log`. Instead, you update the content on demand, as described in [Offline content updates](https://github.com/wazuh/wazuh-indexer-plugins/blob/v5.0.0/docs/ref/modules/content-manager/offline-update.md). Add these settings to `/etc/wazuh-indexer/opensearch.yml`. The second one is optional: it stops the daily update check, which also needs Internet access.
+5. Disable the scheduled synchronization of the content, which needs Internet access. Offline, it runs every hour, tries to reach Wazuh CTI for about 30 minutes and logs `WARN` and `ERROR` lines in `/var/log/wazuh-indexer/wazuh-cluster.log`. Instead, you update the content on demand, as described in [Offline content updates](https://github.com/wazuh/wazuh-indexer-plugins/blob/v5.0.1/docs/ref/modules/content-manager/offline-update.md). Add these settings to `/etc/wazuh-indexer/opensearch.yml`. The second one is optional: it stops the daily update check, which also needs Internet access.
 
     ```yaml
     plugins.content_manager.catalog.update_on_schedule: false
@@ -188,7 +188,7 @@ Follow these steps on every Wazuh indexer node.
 
     Do not set `plugins.content_manager.catalog.update_on_start` to `false`: the first content update, at start, is what loads the snapshots shipped in the package. Without it, the Wazuh indexer ends with no rules, decoders or CVE documents, and logs no error.
 
-    The content update at start still tries to reach Wazuh CTI for about 30 minutes and logs `WARN` and `ERROR` lines. They are expected, and they do not affect the content loaded from the snapshots. It ends with `Immediate retry also failed; waiting for the next scheduled run.`, and no scheduled synchronization follows. For more information, see [Offline installations](https://github.com/wazuh/wazuh-indexer-plugins/blob/v5.0.0/docs/ref/modules/content-manager/configuration.md#offline-installations) in the Content Manager documentation.
+    The content update at start still tries to reach Wazuh CTI for about 30 minutes and logs `WARN` and `ERROR` lines. They are expected, and they do not affect the content loaded from the snapshots. It ends with `Immediate retry also failed; waiting for the next scheduled run.`, and no scheduled synchronization follows. For more information, see [Offline installations](https://github.com/wazuh/wazuh-indexer-plugins/blob/v5.0.1/docs/ref/modules/content-manager/configuration.md#offline-installations) in the Content Manager documentation.
 
 6. Set the Java heap of the Wazuh indexer. The package sets 1 GB, which is not enough: the Wazuh dashboard fails on its first start with `circuit_breaking_exception`. On a host dedicated to the Wazuh indexer, use half of the memory of the host:
 
@@ -312,8 +312,8 @@ Follow these steps on the master node and on every worker node.
 
     ```text
     NAME    TYPE    VERSION  ADDRESS
-    master  master  5.0.0    10.0.0.3
-    worker  worker  5.0.0    10.0.0.4
+    master  master  5.0.1    10.0.0.3
+    worker  worker  5.0.1    10.0.0.4
     ```
 
 ### Installing the Wazuh dashboard

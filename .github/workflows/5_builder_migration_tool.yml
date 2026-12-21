@@ -1,7 +1,7 @@
 run-name: Build Migration Tool ${{ inputs.id }} - Branch ${{ github.ref_name }} - Launched by @${{ github.actor }}
 name: (5.x) Build Migration Tool
 
-# Builds wazuh-migrate.sh, the Wazuh 4.14.x to Wazuh 5.0.0 migration tool as one file (migration/), with the ruleset tool
+# Builds wazuh-migrate.sh, the Wazuh 4.14.x to Wazuh 5.0.1 migration tool as one file (migration/), with the ruleset tool
 # (rmig, tools/ruleset-migration of wazuh/intelligence-data) embedded at the version migration/src/manifest/builds.json
 # pins ("ruleset_tool"); the build refuses a copy that is not that one. A ruleset tool reference given here overrides it,
 # for testing: the file then says it is not the pinned version. The unit tests run on pull requests
@@ -15,7 +15,7 @@ on:
       wazuh_installation_assistant_reference:
         description: "Branch or tag of the wazuh-installation-assistant repository."
         required: true
-        default: '5.0.0'
+        default: '5.0.1'
       ruleset_tool_reference:
         description: "Empty: the ruleset migration tool version the build manifest pins. A branch, tag or commit overrides it (testing only)."
         required: false
@@ -43,7 +43,7 @@ on:
         description: "Branch or tag of the wazuh-installation-assistant repository."
         type: string
         required: true
-        default: '5.0.0'
+        default: '5.0.1'
       ruleset_tool_reference:
         description: "Empty: the ruleset migration tool version the build manifest pins. A branch, tag or commit overrides it (testing only)."
         type: string
@@ -152,9 +152,9 @@ jobs:
         with:
           python-version: '3.12'
 
-      # The build starts the ruleset tool once to check it; the tool needs PyYAML, which the Wazuh 5.0.0 manager's
+      # The build starts the ruleset tool once to check it; the tool needs PyYAML, which the Wazuh 5.0.1 manager's
       # Python bundles.
-      - name: Install PyYAML (bundled with the Wazuh 5.0.0 manager's Python)
+      - name: Install PyYAML (bundled with the Wazuh 5.0.1 manager's Python)
         run: python -m pip install --disable-pip-version-check pyyaml
 
       - name: Configure aws credentials

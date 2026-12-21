@@ -695,7 +695,7 @@ class TheWorkflowsTakeThePinnedRulesetTool(unittest.TestCase):
 
     def test_the_build_workflow(self):
         w = self.wf("5_builder_migration_tool.yml")
-        self.assertNotIn("default: 'main'", w)
+        self.assertNotIn("default: '5.0.1'", w)
         self.assertEqual(w.count("default: ''"), 2)
         self.assertIn("ref: ${{ steps.rmig.outputs.ref }}", w)
         self.assertIn('["ruleset_tool"]', w)
@@ -816,9 +816,9 @@ def _path_without(folder, *names):
 
 
 class TheLauncherUnpacksWithoutTar(unittest.TestCase):
-    """The Wazuh 5.0.0 manager image (and some minimal systems) has no tar and no gzip: the one file stopped at once,
+    """The Wazuh 5.0.1 manager image (and some minimal systems) has no tar and no gzip: the one file stopped at once,
     "tar: command not found", before anything ran. Without them the launcher unpacks itself with python3's tarfile:
-    the python3 on the PATH, else the one Wazuh 5.0.0 (or 4.x) includes; --self-test passes both ways and says which."""
+    the python3 on the PATH, else the one Wazuh 5.0.1 (or 4.x) includes; --self-test passes both ways and says which."""
 
     STUB = r'''#!/usr/bin/env bash
 top=$(dirname "$(cd "$(dirname "$0")" && pwd)")

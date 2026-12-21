@@ -433,7 +433,7 @@ class TestInstallCommonDownloadArtifactURLs:
         }
 
         env_vars = {
-            "wazuh_version": "5.0.0",
+            "wazuh_version": "5.0.1",
             "wazuh_major": "5",
             "bucket": "packages.wazuh.com",
             "base_path": str(tmp_path),
@@ -484,9 +484,9 @@ class TestInstallCommonDownloadArtifactURLs:
         assert expected_file.exists()
 
     def test_prerelease_mode_constructs_correct_url(self, tmp_path):
-        """Pre-release mode: URL should be https://bucket/pre-release/5.x/artifact-urls/artifact_urls_5.0.0-rc3.yaml"""
+        """Pre-release mode: URL should be https://bucket/pre-release/5.x/artifact-urls/artifact_urls_5.0.1-alpha0.yaml"""
         # The repository bumper keeps this version-stage string in sync
-        release = "5.0.0-rc3"
+        release = "5.0.1-alpha0"
         result = self._run(tmp_path, devrepo="pre-release", staging_url_stage=release.split("-")[1])
         assert_success(result)
 
@@ -517,7 +517,7 @@ class TestInstallCommonDownloadArtifactURLs:
         subdir.mkdir()
 
         env_vars = {
-            "wazuh_version": "5.0.0",
+            "wazuh_version": "5.0.1",
             "wazuh_major": "5",
             "bucket": "packages.wazuh.com",
             "base_path": str(subdir),
@@ -955,9 +955,9 @@ class TestInstallCommonGetPackages:
     """
 
     PACKAGES = [
-        "wazuh-indexer-5.0.0-1.x86_64.rpm",
-        "wazuh-manager-5.0.0-1.x86_64.rpm",
-        "wazuh-dashboard-5.0.0-1.x86_64.rpm",
+        "wazuh-indexer-5.0.1-1.x86_64.rpm",
+        "wazuh-manager-5.0.1-1.x86_64.rpm",
+        "wazuh-dashboard-5.0.1-1.x86_64.rpm",
     ]
 
     def _run(self, tmp_path, packages):
@@ -1158,13 +1158,13 @@ class TestInstallCommonCleanExit:
 class TestInstallCommonLogRunHeader:
     """installCommon_logRunHeader appends a header for the run, keeping the log of the previous runs."""
 
-    HEADER = "INFO: --- Wazuh installation assistant 0.1 (Wazuh 5.0.0). Options: {} ---"
+    HEADER = "INFO: --- Wazuh installation assistant 0.1 (Wazuh 5.0.1). Options: {} ---"
 
     def _run(self, logfile, args=""):
         return run_bash_function(
             BASE_SOURCES,
             f"installCommon_logRunHeader {args}",
-            env_vars={"logfile": str(logfile), "wazuh_install_vesion": "0.1", "wazuh_version": "5.0.0"},
+            env_vars={"logfile": str(logfile), "wazuh_install_vesion": "0.1", "wazuh_version": "5.0.1"},
         )
 
     def test_appends_after_previous_runs(self, tmp_path):

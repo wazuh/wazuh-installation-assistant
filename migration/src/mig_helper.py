@@ -6,14 +6,14 @@
   source-version <node> <component> <version> ...   every 4.14.x is a source; exit 1 otherwise
   retention-4x <out.json> [alerts|archives]   ISM policies covering the alert (or archive) indices and their delete age;
                                  every policy's body and each index's policy into ism-4x.json beside it
-Wazuh 5.0.0 side (import)
+Wazuh 5.0.1 side (import)
   import-saved-objects <ndjson> custom dashboards as a view of the migrated history
   group-versions, feed-status, feed-wait, sync-seen, task-manager-repo, wpk-repo, wpk-guess, repo-norm   the agent upgrade
-  agents-state [OUT]            where the agents are now: connected on Wazuh 5.0.0 or 4.x, disconnected, never connected
+  agents-state [OUT]            where the agents are now: connected on Wazuh 5.0.1 or 4.x, disconnected, never connected
   decisions-section, ruleset-review, ruleset-answers-differ, ruleset-open, ruleset-merge, ruleset-hints, rmig-check,
   rmig-outcome                  the ruleset tool's questions and outcomes
-  ruleset-set-aside             the rules Wazuh 5.0.0 refused at the apply
-  ruleset-limits, ruleset-refused-rule   one rule Wazuh 5.0.0 refuses is left out alone, before or at the apply
+  ruleset-set-aside             the rules Wazuh 5.0.1 refused at the apply
+  ruleset-limits, ruleset-refused-rule   one rule Wazuh 5.0.1 refuses is left out alone, before or at the apply
   ruleset-held                  the rules switched on that no detector runs (they give no findings)
   mask-commands                 the 4.x <command> values masked in the ruleset tool's verification files
   ruleset-samples               the 4.x alerts the verification picks, read one line at a time, in one small file
@@ -27,7 +27,7 @@ Both
   merged-sums <shared dir>      the md5 of each group's merged.mg, as JSON (what a 4.x agent compares)
 
 Credentials come from the environment, never from the command line:
-  V4_API_PASSWORD, V4_INDEXER_ADMIN_PASSWORD (4.x);  the Wazuh 5.0.0 ones are read from the export/credentials.env files.
+  V4_API_PASSWORD, V4_INDEXER_ADMIN_PASSWORD (4.x);  the Wazuh 5.0.1 ones are read from the export/credentials.env files.
 """
 import base64, glob, gzip, shutil, hashlib, json, os, re, socket, sqlite3, ssl, subprocess, sys, time, urllib.error, urllib.parse, urllib.request
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -385,7 +385,7 @@ def say1(*parts):
     print(vis(" ".join(str(p) for p in parts)), flush=False)
 
 
-# the saved-object types the dashboards part sends to Wazuh 5.0.0 (those it reads, retitles or makes); no other
+# the saved-object types the dashboards part sends to Wazuh 5.0.1 (those it reads, retitles or makes); no other
 IMPORTED_TYPES = ("dashboard", "visualization", "search", "query", "index-pattern")
 
 
@@ -394,7 +394,7 @@ def import_saved_objects(ndjson):
     pattern points at the history indices and every field is read under legacy.alert.* (the preserved alert); a 4.x
     archives pattern points at the archives, which keep the 4.x fields. An index pattern an object reads and the file
     lacks (the stock wazuh-alerts-* of the 4.x dashboard, for example) is made with the title the old alerts use, or the
-    object is pointed at the one Wazuh 5.0.0 has with that title: on a first import nothing has made it yet, since the
+    object is pointed at the one Wazuh 5.0.1 has with that title: on a first import nothing has made it yet, since the
     old alerts load after the dashboards. An object that reads a pattern of other data the file lacks is left out and
     named (with the objects that show it), never a failure for the others. Exit 1 only when the dashboard refuses the
     import, or gives no field for the old alerts: one line "problem: ..." says why, and the caller goes on with the
@@ -409,7 +409,7 @@ def import_saved_objects(ndjson):
               "dashboards are imported and show them once they are loaded")
     out = []
     have5 = [o for o in (saved_objects(os.environ.get("MIG_DASH5_URL", "https://127.0.0.1:443"), "admin", pw) or []) if isinstance(o, dict)]
-    # what Wazuh 5.0.0 has, by type and id: an object of another type with the same id (a visualization with the id
+    # what Wazuh 5.0.1 has, by type and id: an object of another type with the same id (a visualization with the id
     # wazuh-alerts-*, for example) never stands for the index pattern
     stock = {(o.get("type"), o.get("id")) for o in have5}
     # Rule 20: the tool records, per object it writes, each attribute it changed with the
@@ -426,7 +426,7 @@ def import_saved_objects(ndjson):
     res = {"new": 0, "updated": 0, "unchanged": 0, "skipped": 0}
 
     def stored(otype, oid):
-        """The fingerprint of an object as Wazuh 5.0.0 keeps it now; None when it cannot be read."""
+        """The fingerprint of an object as Wazuh 5.0.1 keeps it now; None when it cannot be read."""
         c, d5 = jget("GET", "%s/api/saved_objects/%s/%s" % (dash5, otype, urllib.parse.quote(str(oid), safe="")),
                      user="admin", password=pw, headers={"osd-xsrf": "true"})
         if c != 200 or not isinstance(d5, dict):
@@ -457,7 +457,7 @@ def import_saved_objects(ndjson):
             o = json.loads(line)
             if not isinstance(o, dict) or "exportedCount" in o:
                 continue
-            # only the types this part carries go to Wazuh 5.0.0: an object of another type (the Advanced settings,
+            # only the types this part carries go to Wazuh 5.0.1: an object of another type (the Advanced settings,
             # config, for example) that rode along as a reference is not sent, and is named by type and count only
             if o.get("type") in IMPORTED_TYPES:
                 objs.append(o)
@@ -472,7 +472,7 @@ def import_saved_objects(ndjson):
     if other:
         say1("import-saved-objects: not imported: %s (types the migration does not carry)" % ", ".join(
             "%s %d" % (t, c) for t, c in sorted(other.items())))
-    # which data each index pattern reads: the file's patterns by title, Wazuh 5.0.0's by title, a missing one by its id
+    # which data each index pattern reads: the file's patterns by title, Wazuh 5.0.1's by title, a missing one by its id
     kinds = {o.get("id"): pattern_kind((o.get("attributes") or {}).get("title")) for o in objs if o.get("type") == "index-pattern"}
     kinds_5 = {o["id"]: pattern_kind(o.get("title")) for o in have5 if o.get("type") == "index-pattern"}
     titled_5 = {o.get("title"): o["id"] for o in have5 if o.get("type") == "index-pattern"}
@@ -488,7 +488,7 @@ def import_saved_objects(ndjson):
             title = {"alerts": HISTORY_PATTERN, "archives": ARCHIVES_PATTERN}.get(k)
             if title and title in titled_5:
                 remap[rid] = titled_5[title]
-                say1(f"import-saved-objects: index pattern {rid}: not in the file; the objects that read it use the Wazuh 5.0.0 "
+                say1(f"import-saved-objects: index pattern {rid}: not in the file; the objects that read it use the Wazuh 5.0.1 "
                       f"pattern {titled_5[title]} ('{title}')")
             elif title:
                 made[rid] = {"type": "index-pattern", "id": rid, "references": [],
@@ -508,7 +508,7 @@ def import_saved_objects(ndjson):
                 rid, rt = r.get("id"), r.get("type")
                 if rt == "index-pattern" and ("index-pattern", rid) not in in_file and ("index-pattern", rid) not in stock and rid not in made \
                         and rid not in remap:
-                    left[key] = "it reads the index pattern %s, which neither the file nor Wazuh 5.0.0 has" % rid
+                    left[key] = "it reads the index pattern %s, which neither the file nor Wazuh 5.0.1 has" % rid
                 elif (rt, rid) in left:
                     left[key] = "it shows %s %s, left out" % (rt, rid)
                 elif rt == "index-pattern" and ("index-pattern", rid) in in_file and kinds.get(rid) is None and ("index-pattern", rid) not in stock:
@@ -540,9 +540,9 @@ def import_saved_objects(ndjson):
                 say1(f"import-saved-objects: {key} exists on 5.0 (written by an earlier run, not changed there since): "
                       "changed on Wazuh 4.x, updated")
             else:
-                why = ("changed on Wazuh 5.0.0 since the import that loaded it" if rec.get("stored") and now5 is not None else
-                       "written by an earlier run; whether it was changed on Wazuh 5.0.0 since cannot be read" if rec else
-                       "made on Wazuh 5.0.0, not by this tool")
+                why = ("changed on Wazuh 5.0.1 since the import that loaded it" if rec.get("stored") and now5 is not None else
+                       "written by an earlier run; whether it was changed on Wazuh 5.0.1 since cannot be read" if rec else
+                       "made on Wazuh 5.0.1, not by this tool")
                 n["skipped_stock"] += 1
                 if view:
                     res["skipped"] += 1
@@ -613,7 +613,7 @@ def import_saved_objects(ndjson):
         say1("import-saved-objects: result new=%d updated=%d unchanged=%d skipped=%d" % (
             res["new"], res["updated"], res["unchanged"], res["skipped"]))
         for k, t, why in kept5:
-            say1("import-saved-objects: kept as on Wazuh 5.0.0: %s%s: %s" % (k, " (%s)" % t if t else "", why))
+            say1("import-saved-objects: kept as on Wazuh 5.0.1: %s%s: %s" % (k, " (%s)" % t if t else "", why))
     if not out:
         say1(f"import-saved-objects: {json.dumps(n)}; nothing to import")
         result()
@@ -635,10 +635,10 @@ def import_saved_objects(ndjson):
         errs = (d or {}).get("errors") or [] if isinstance(d, dict) else []
         what = ", ".join("%s %s: %s" % (e.get("type"), e.get("id"), (e.get("error") or {}).get("type", "refused"))
                          for e in errs[:5] if isinstance(e, dict))
-        say1("import-saved-objects: problem: the Wazuh 5.0.0 dashboard refused %s%s" % (
+        say1("import-saved-objects: problem: the Wazuh 5.0.1 dashboard refused %s%s" % (
             "%d object(s) (%s)" % (len(errs), what) if errs else "them (HTTP %s)" % code, "" if len(errs) <= 5 else ", ..."))
         return 1
-    # each object as Wazuh 5.0.0 keeps it now: a later import tells an object nobody changed on 5.0 from one changed there
+    # each object as Wazuh 5.0.1 keeps it now: a later import tells an object nobody changed on 5.0 from one changed there
     for line in out:
         o = json.loads(line)
         k = "%s/%s" % (o.get("type"), o.get("id"))
@@ -659,7 +659,7 @@ def import_saved_objects(ndjson):
     say1(f"import-saved-objects: field list of {HISTORY_PATTERN}: HTTP {fcode}, {nf} field(s)")
     if fcode == 200 and nf:
         return 0
-    say1(f"import-saved-objects: problem: the Wazuh 5.0.0 dashboard took them, but gives no field for {HISTORY_PATTERN} (HTTP {fcode})")
+    say1(f"import-saved-objects: problem: the Wazuh 5.0.1 dashboard took them, but gives no field for {HISTORY_PATTERN} (HTTP {fcode})")
     return 1
 
 
@@ -756,7 +756,7 @@ def source_digest(o):
 
 
 def fingerprint5(otype, attrs):
-    """The digest of a saved object as Wazuh 5.0.0 keeps it. An index pattern: its title and time field only (the
+    """The digest of a saved object as Wazuh 5.0.1 keeps it. An index pattern: its title and time field only (the
     dashboard writes its field list into it when it is opened, which is no change of the person's)."""
     if otype == "index-pattern":
         attrs = {k: attrs.get(k) for k in ("title", "timeFieldName")}
@@ -976,7 +976,7 @@ def source_versions_check(rows, series, minimum):
         if t is None:
             bad.append("%s on %s: version %r cannot be read: not a Wazuh %s.x source" % (comp, node, ver, series))
         elif t[:2] != want:
-            bad.append("%s %s on %s is not a Wazuh %s.x source: this tool migrates only Wazuh %s.x to Wazuh 5.0.0" % (comp, ver, node, series, series))
+            bad.append("%s %s on %s is not a Wazuh %s.x source: this tool migrates only Wazuh %s.x to Wazuh 5.0.1" % (comp, ver, node, series, series))
         elif t < low:
             bad.append("%s %s on %s is older than %s, the oldest release this tool takes: upgrade every node to Wazuh %s.x "
                        "first, then run the export again" % (comp, ver, node, minimum, series))
@@ -1241,42 +1241,42 @@ REVIEW_ROWS = {"covered by 5.0 stock": "covered", "migrate": "migrate", "needs y
 PERSON_REPORT = "report-for-you.md"
 
 
-PLAIN_ROWS = (   # (count key of review_summary, row name, what it means) in the words of a person with no Wazuh 5.0.0 knowledge
-    ("covered", "Covered by Wazuh 5.0.0", "Not migrated: a rule Wazuh 5.0.0 ships for the same source detects the same kind of "
+PLAIN_ROWS = (   # (count key of review_summary, row name, what it means) in the words of a person with no Wazuh 5.0.1 knowledge
+    ("covered", "Covered by Wazuh 5.0.1", "Not migrated: a rule Wazuh 5.0.1 ships for the same source detects the same kind of "
      "attack. To migrate them anyway, choose so at the review question."),
     # E21-aio-same 1: at the review question (before loading) the row said the import "switches them on" and "asks you
     # about these" after the person had answered: the words now hold before and after the answers of that round
-    ("migrate", "Migrated", "Converted for Wazuh 5.0.0. The import loads them and checks them against your old alerts, "
+    ("migrate", "Migrated", "Converted for Wazuh 5.0.1. The import loads them and checks them against your old alerts, "
      "then switches them on if every check passes, or asks you first."),
     ("decision", "Your answers", "Your answers in the terminal decide what happens to them."),
-    ("recipe", "To set up by hand", "Wazuh 5.0.0 cannot express them as rules: the written steps for each one are in %(recipes)s."),
+    ("recipe", "To set up by hand", "Wazuh 5.0.1 cannot express them as rules: the written steps for each one are in %(recipes)s."),
     ("telemetry", "Events, no finding", "Their level is below the level Wazuh 4.x alerted from (log_alert_level), so Wazuh 4.x "
-     "stored their events without an alert: Wazuh 5.0.0 stores them without a finding too. Each such event carries the "
+     "stored their events without an alert: Wazuh 5.0.1 stores them without a finding too. Each such event carries the "
      "Wazuh 4.x rule's ID, description and level."),
-    ("untagged", "Events, no finding, not marked", "As the row above, but Wazuh 5.0.0 cannot check their conditions where it "
+    ("untagged", "Events, no finding, not marked", "As the row above, but Wazuh 5.0.1 cannot check their conditions where it "
      "reads the events: their events are stored without the Wazuh 4.x rule's ID."),
     ("finding_untagged", "Findings without a technique", "RMIG_FINDINGS=mitre: no MITRE technique, but their events cannot be "
      "marked otherwise, so they stay findings, as the alerts Wazuh 4.x gave."),
-    ("not_applicable", "Not needed", "Nothing in them changes what Wazuh 5.0.0 detects (they only group or adjust other "
+    ("not_applicable", "Not needed", "Nothing in them changes what Wazuh 5.0.1 detects (they only group or adjust other "
      "rules, or Wazuh 4.x never loaded them)."),
 )
 
 
-# the note the ruleset tool writes on a rule it built from its stock equivalence table: what the Wazuh 5.0.0 version of the
+# the note the ruleset tool writes on a rule it built from its stock equivalence table: what the Wazuh 5.0.1 version of the
 # stock rule, group or decoder matches differently from the Wazuh 4.x one
 STOCK_DIFFERENCE = re.compile(r"^Stock (rule|group|decoder) (\S+): (.+)$", re.S)
 
 
 def ruleset_notes(rwork):
-    """What the person's rules do differently on Wazuh 5.0.0, from the ruleset tool's own files (never changed here):
+    """What the person's rules do differently on Wazuh 5.0.1, from the ruleset tool's own files (never changed here):
     "shadowed": {4.x rule: [other rules of theirs whose finding the same old events also gave]} (verification.json,
     the rules checked against the old alerts); "possible": [4.x rules that can give a finding together with a parent or
     a sibling the ruleset tool could not leave out] (report.json, RM-R-SHADOWING, those the check did not see);
     "not_stored": {decoder: [fields]} (report.json, RM-F-NOT-STORED: the decoder extracts the field, rules can check it,
     but its value is not kept in the event; a field answered in the decisions file is left out), with "proposed":
-    {field: the Wazuh 5.0.0 field the decisions file proposes for it}; "alert_levels" (alert-levels.json beside the
+    {field: the Wazuh 5.0.1 field the decisions file proposes for it}; "alert_levels" (alert-levels.json beside the
     build) when the Wazuh 4.x managers of a cluster alerted from different levels; "differs": {4.x rule: [what the
-    Wazuh 5.0.0 version of the stock rule it builds on matches differently]} (report.json, the notes the ruleset tool
+    Wazuh 5.0.1 version of the stock rule it builds on matches differently]} (report.json, the notes the ruleset tool
     writes for a rule it built from its stock equivalence table)."""
     out = {"shadowed": {}, "possible": [], "not_stored": {}, "proposed": {}, "checked": False, "differs": {},
            "raised": raised_or_narrowed(rwork)}
@@ -1332,7 +1332,7 @@ def notes_words(notes, flow):
         out += ["## Rules that can give a finding together", "",
                 "On Wazuh 4.x an event gave one alert, from the deepest of your rules that matched it. Your migrated rules do "
                 "the same: each one leaves out the events of its child rules and of the rules Wazuh 4.x tried before it. "
-                "Where the other rule is a Wazuh 5.0.0 rule, or its conditions cannot be left out, the same event gives a "
+                "Where the other rule is a Wazuh 5.0.1 rule, or its conditions cannot be left out, the same event gives a "
                 "finding of both rules: more findings than Wazuh 4.x gave alerts, for those events.", ""]
         if sh:
             out += ["Seen in the check against your old alerts: " + "; ".join(
@@ -1341,14 +1341,14 @@ def notes_words(notes, flow):
             out += ["%s: rule%s %s." % ("Can happen too (the old alerts did not show it)" if notes.get("checked") else
                                         "Rules this can happen to", "" if len(pos) == 1 else "s", ", ".join(sorted(pos))), ""]
         out += ["What to do: count and search these events by the rule ID (rule.id) of the rule Wazuh 4.x alerted with; if "
-                "you do not want the other rule's findings for them, someone who knows Wazuh 5.0.0 rules can add to that rule "
+                "you do not want the other rule's findings for them, someone who knows Wazuh 5.0.1 rules can add to that rule "
                 "the conditions that leave these events out.", ""]
     dif = notes.get("differs") or {}
     if dif:
         rules = sorted(dif, key=lambda r: (len(r), r))
-        out += ["## Rules on a Wazuh 4.x rule that Wazuh 5.0.0 matches differently", "",
-                "These rules of yours build on a Wazuh 4.x rule that Wazuh 5.0.0 also has, so they were migrated. The Wazuh "
-                "5.0.0 rule does not match exactly the same lines, so some of their findings can differ from the alerts "
+        out += ["## Rules on a Wazuh 4.x rule that Wazuh 5.0.1 matches differently", "",
+                "These rules of yours build on a Wazuh 4.x rule that Wazuh 5.0.1 also has, so they were migrated. The Wazuh "
+                "5.0.1 rule does not match exactly the same lines, so some of their findings can differ from the alerts "
                 "Wazuh 4.x gave:", ""]
         out += ["- Rule %s, %s" % (r, "; ".join(dif[r])) for r in rules[:20]]
         if len(rules) > 20:
@@ -1365,17 +1365,17 @@ def notes_words(notes, flow):
     if ns:
         pr = notes.get("proposed") or {}
         out += ["## Fields of your decoders that are not kept", "",
-                "These fields of your decoders have no Wazuh 5.0.0 field to go to: your rules still check them, but their "
+                "These fields of your decoders have no Wazuh 5.0.1 field to go to: your rules still check them, but their "
                 "values are not kept in the events, and a finding title that used one on Wazuh 4.x leaves it out: " + "; ".join(
                     "decoder %s: %s" % (d, ", ".join(f)) for d, f in sorted(ns.items())) + ".", ""]
         if pr:
-            out += ["For some of them the decisions file proposes a Wazuh 5.0.0 field (\"proposed\"): " + "; ".join(
+            out += ["For some of them the decisions file proposes a Wazuh 5.0.1 field (\"proposed\"): " + "; ".join(
                 "%s: %s" % (f, w) for f, w in sorted(pr.items())) + ". A proposal is not used until you accept it.", ""]
-        out += ["To keep one, map it to a Wazuh 5.0.0 field in %s, section \"ruleset\", \"fields\": set its \"action\" "
-                "to \"map\" and \"wcs\" to the Wazuh 5.0.0 field (the proposed one, to accept it, or another: the field names "
+        out += ["To keep one, map it to a Wazuh 5.0.1 field in %s, section \"ruleset\", \"fields\": set its \"action\" "
+                "to \"map\" and \"wcs\" to the Wazuh 5.0.1 field (the proposed one, to accept it, or another: the field names "
                 "are in %s), then run the same import again with --only ruleset. Events stored before keep the field empty." % (
                     flow or "the decisions file", os.path.join(os.path.dirname(flow) if flow else "/root/wazuh-migrate/import",
-                                                               "reports", "wazuh-5.0.0-fields.csv")), ""]
+                                                               "reports", "wazuh-5.0.1-fields.csv")), ""]
     return out
 
 
@@ -1419,7 +1419,7 @@ def raised_or_narrowed(rwork):
     groups it builds on; work/stock-index.json: the stock rules' levels and groups). {rule id: plain words}. Only what the
     tool knows is said: with no stock level known, a rule is "narrowed" only (never "raised"); a rule that only describes
     again, or lowers the level (a narrowed rule below every level it builds on too), is not one of them. A group's rules
-    can have many levels: raised is above all of them, lowered below all of them. Whether Wazuh 5.0.0 has a rule of its
+    can have many levels: raised is above all of them, lowered below all of them. Whether Wazuh 5.0.1 has a rule of its
     own for these events is not known here, so the words never say it gives them a finding. (<if_level> rules are never
     left out: the ruleset tool writes steps for them.)"""
     try:
@@ -1490,7 +1490,7 @@ def raised_or_narrowed(rwork):
             w = "rule %s raised %s to level %d%s" % (rid, base, lv, " for %s" % cw if conds else "")
         else:
             w = "rule %s narrowed %s to %s, at level %d" % (rid, base, cw, lv)
-        w += (": on Wazuh 5.0.0 that alert is lost, and these events get a finding only from one of Wazuh 5.0.0's own rules, "
+        w += (": on Wazuh 5.0.1 that alert is lost, and these events get a finding only from one of Wazuh 5.0.1's own rules, "
               "if one matches them, at that rule's level%s" % (", with no condition on %s" % cw if conds else ""))
         out[rid] = w
     return out
@@ -1507,7 +1507,7 @@ def _named_items(rwork, state):
 
 def migrated_rules(rwork, refused=()):
     """The rules the ruleset tool built ("rule 100500"), as its review counts them for the Migrated row: state AUTO and not
-    covered, events without a finding, or findings with no tag; less those Wazuh 5.0.0 refused (their own row)."""
+    covered, events without a finding, or findings with no tag; less those Wazuh 5.0.1 refused (their own row)."""
     out = []
     for it in _report_items(rwork):
         if it.get("kind") != "rule" or it.get("state") != "AUTO":
@@ -1545,21 +1545,21 @@ def _decision_rows(rwork, flow, n):
             elif e.get("selection") or e.get("integration"):
                 answered.add(r)
     rows = []
-    # IDR review (RC 3): a left-out rule that raised its 4.x rule's level or narrowed its match loses that on Wazuh 5.0.0:
+    # IDR review (RC 3): a left-out rule that raised its 4.x rule's level or narrowed its match loses that on Wazuh 5.0.1:
     # never "recommended", its own row, what changes said per rule
     lost = raised_or_narrowed(rwork)
     gone = [r for r in named if r in left and r.split(" ", 1)[-1] in lost]
     if gone:
-        rows.append((LOST_ROW, len(gone), "Each builds on a Wazuh 4.x rule or group that Wazuh 5.0.0 does not have, and asked more of "
-                     "it: %s. Set them up again on Wazuh 5.0.0 if you need them." % "; ".join(
+        rows.append((LOST_ROW, len(gone), "Each builds on a Wazuh 4.x rule or group that Wazuh 5.0.1 does not have, and asked more of "
+                     "it: %s. Set them up again on Wazuh 5.0.1 if you need them." % "; ".join(
                          lost[r.split(" ", 1)[-1]] for r in gone[:20]) + (" And %d more: see %s." % (len(gone) - 20, flow or "the decisions file")
                                                                            if len(gone) > 20 else "")))
     # B11 (E23-cluster-rpm F1): a rule the tool left out (its recommended answer, nobody was asked) is never "as you chose"
     for label, lo in (("Left out by the tool (recommended)", [r for r in named if r in left and r in by_tool and r not in gone]),
                       ("Left out, as you chose", [r for r in named if r in left and r not in by_tool and r not in gone])):
         if lo:
-            rows.append((label, len(lo), "Each builds on a Wazuh 4.x rule or group that Wazuh 5.0.0 does not have: %s. "
-                         "Set them up again on Wazuh 5.0.0 if you need them." % "; ".join("%s (on the 4.x %s)" % (r, left[r]) for r in lo[:20])))
+            rows.append((label, len(lo), "Each builds on a Wazuh 4.x rule or group that Wazuh 5.0.1 does not have: %s. "
+                         "Set them up again on Wazuh 5.0.1 if you need them." % "; ".join("%s (on the 4.x %s)" % (r, left[r]) for r in lo[:20])))
     an = [r for r in named if r in answered and r not in left]
     if an:
         rows.append(("Your answers", len(an), "Answered in the terminal: %s." % ", ".join(an[:20])))
@@ -1569,17 +1569,17 @@ def _decision_rows(rwork, flow, n):
     return rows
 
 
-# its title says only what is sure: whether Wazuh 5.0.0 has a rule of its own for these events is not known here
+# its title says only what is sure: whether Wazuh 5.0.1 has a rule of its own for these events is not known here
 LOST_ROW = "Left out: their level or condition is lost"
 
 
 # E20-aio-same: the Migrated row at the activation question said the import "switches them on" while the person could
 # still keep them off: until the answer it says "if you say yes", then the result
-MIGRATED_WORDS = {"pending": "Converted for Wazuh 5.0.0, loaded and checked against your old alerts; switched on if you say yes.",
-                  "on": "Converted for Wazuh 5.0.0, checked against your old alerts and switched on.",
-                  "off": "Converted for Wazuh 5.0.0 and checked against your old alerts; not switched on, as you chose.",
+MIGRATED_WORDS = {"pending": "Converted for Wazuh 5.0.1, loaded and checked against your old alerts; switched on if you say yes.",
+                  "on": "Converted for Wazuh 5.0.1, checked against your old alerts and switched on.",
+                  "off": "Converted for Wazuh 5.0.1 and checked against your old alerts; not switched on, as you chose.",
                   # the default run asked nothing: the tool kept them off (some did not give the same alerts)
-                  "off-tool": "Converted for Wazuh 5.0.0 and checked against your old alerts; not switched on, as the tool recommends: "
+                  "off-tool": "Converted for Wazuh 5.0.1 and checked against your old alerts; not switched on, as the tool recommends: "
                               "some did not give the same alerts as on Wazuh 4.x."}
 RULES_ON_WORDS = "To switch them on, run: sudo %s import --rules-on"
 
@@ -1612,10 +1612,10 @@ def verify_failures_words(rwork):
         why = "; ".join(one(w) for w in (e.get("not_met") or [])[:5] if str(w).strip()) or "the ruleset tool gives no reason"
         n, m = int(e.get("matched") or 0), int(e.get("samples") or 0)
         if e.get("result") == "NOT_SILENCED":
-            items.append("- Rule %s (it silences other rules): on Wazuh 5.0.0 the rules it silences still give findings "
+            items.append("- Rule %s (it silences other rules): on Wazuh 5.0.1 the rules it silences still give findings "
                          "for its old alerts. Why: %s." % (one(e.get("rule_id_4x")), why.rstrip(".")))
         elif m:
-            items.append("- Rule %s: %d of %d of its old alerts gave its finding on Wazuh 5.0.0. Why not the others: %s."
+            items.append("- Rule %s: %d of %d of its old alerts gave its finding on Wazuh 5.0.1. Why not the others: %s."
                          % (one(e.get("rule_id_4x")), n, m, why.rstrip(".")))
         else:
             items.append("- Rule %s: not checked against its old alerts. Why: %s." % (one(e.get("rule_id_4x")), why.rstrip(".")))
@@ -1623,14 +1623,14 @@ def verify_failures_words(rwork):
         items.append("- And %d more: see the ruleset tool's verification.md, in %s." % (len(bad) - 20, rwork))
     return ["## Rules that did not give the same alerts as on Wazuh 4.x", "",
             "The import checked your migrated rules against your old alerts (the first ones of each rule). These did not "
-            "give the same findings on Wazuh 5.0.0:", ""] + items + [""]
+            "give the same findings on Wazuh 5.0.1:", ""] + items + [""]
 
 
 def person_report(rwork, flow=None, activation=None):
     """E17-cluster-deb C8, E18 (A2, D2): the report the review and activation questions point to, in plain words. The
     ruleset tool's own report.md speaks of its codes, files and commands; this one is built from its counts only: what
     happened to the person's rules, what each count means, the rules left out and why, and the full report named for
-    someone who knows Wazuh 5.0.0. It never asks the person to edit a file (the import asks in the terminal), never lists an
+    someone who knows Wazuh 5.0.1. It never asks the person to edit a file (the import asks in the terminal), never lists an
     answered question as waiting, and names each path once. Returns its path (the full report's when it cannot be
     written)."""
     rep = os.path.join(rwork, "report.md")
@@ -1656,8 +1656,8 @@ def person_report(rwork, flow=None, activation=None):
         counts["migrate"] = max(0, counts["migrate"] - len(idle))
     if counts.get("not_applicable"):
         counts["not_applicable"] = max(0, counts["not_applicable"] - len(not_applicable_items(rwork, stock_too=True)))
-    lines = ["# Your rules on Wazuh 5.0.0", "",
-             "What the import does with your own rules, decoders and lists. Wazuh 5.0.0 already detects most attacks on the "
+    lines = ["# Your rules on Wazuh 5.0.1", "",
+             "What the import does with your own rules, decoders and lists. Wazuh 5.0.1 already detects most attacks on the "
              "usual sources with its own rules: the import migrates only those of yours it does not cover. It loads them once "
              "this review is accepted: the default run accepts it, as the tool recommends; a run with --ask asks you first.", ""]
     flow = flow or os.environ.get("MIGRATION_DECISIONS") or ""
@@ -1678,27 +1678,27 @@ def person_report(rwork, flow=None, activation=None):
         if k == "migrate":      # S13-005: the Migrated row names its rules, as the other rows do
             mig = migrated_rules(rwork, {str(x.get("id")) for x in refused} | set(idle_ids))
             if mig:
-                what = what.replace("Converted for Wazuh 5.0.0", "Converted for Wazuh 5.0.0 (%s%s)" % (
+                what = what.replace("Converted for Wazuh 5.0.1", "Converted for Wazuh 5.0.1 (%s%s)" % (
                     ", ".join(mig[:20]), " and %d more" % (len(mig) - 20) if len(mig) > 20 else ""), 1)
         if k == "recipe":       # E19-aio-same A5: which rules
             named = _named_items(rwork, "RECIPE")
             if named:
-                what = what.replace("Wazuh 5.0.0 cannot express them as rules:", "Wazuh 5.0.0 cannot express them as rules (%s):" % ", ".join(named[:20]))
+                what = what.replace("Wazuh 5.0.1 cannot express them as rules:", "Wazuh 5.0.1 cannot express them as rules (%s):" % ", ".join(named[:20]))
         rows.append((name, counts[k], what))
     if any(r[0] == LOST_ROW for r in rows):
         lines[2] = lines[2].replace("the import migrates only those of yours it does not cover.",
                                     "the import migrates only those of yours it does not cover. The rules under \"%s\" "
-                                    "raised a level or narrowed a match: that is lost on Wazuh 5.0.0 unless you set them up "
+                                    "raised a level or narrowed a match: that is lost on Wazuh 5.0.1 unless you set them up "
                                     "again." % LOST_ROW)
     if refused:
-        rows.append(("Left out, refused by Wazuh 5.0.0", len(refused), "Converted, but Wazuh 5.0.0 refuses them, so they are not "
-                     "loaded; the other rules that came with them are. Set them up by hand on Wazuh 5.0.0: "
+        rows.append(("Left out, refused by Wazuh 5.0.1", len(refused), "Converted, but Wazuh 5.0.1 refuses them, so they are not "
+                     "loaded; the other rules that came with them are. Set them up by hand on Wazuh 5.0.1: "
                      + "; ".join(refused_words(x) for x in refused[:20]) + (" and %d more" % (len(refused) - 20) if len(refused) > 20 else "")
                      + "."))
     if idle:
-        rows.append(("Loaded, but no detector runs them", len(idle), "Converted for Wazuh 5.0.0 and loaded, but no detector runs "
+        rows.append(("Loaded, but no detector runs them", len(idle), "Converted for Wazuh 5.0.1 and loaded, but no detector runs "
                      "them, so they give no findings: %s. Try again with: sudo %s import --rules-on. If it still names them, "
-                     "create a detector for them in the Wazuh 5.0.0 dashboard (Security Analytics > Detectors), on the index the "
+                     "create a detector for them in the Wazuh 5.0.1 dashboard (Security Analytics > Detectors), on the index the "
                      "full report's table \"Detector, Status, Rules, Index\" gives." % (
                          ", ".join("rule " + i for i in idle_ids[:20]) + (" and %d more" % (len(idle_ids) - 20) if len(idle_ids) > 20 else ""),
                          os.environ.get("WM_SELF_CMD", "./wazuh-migrate.sh"))))
@@ -1711,16 +1711,16 @@ def person_report(rwork, flow=None, activation=None):
     except Exception:
         cov = []
     if cov:
-        lines += ["Covered by Wazuh 5.0.0: " + "; ".join("rule %s by %s" % (r, re.sub(r"\s*\([0-9a-f-]{8,}\)", "", str(st)).replace(" (exact)", ""))
+        lines += ["Covered by Wazuh 5.0.1: " + "; ".join("rule %s by %s" % (r, re.sub(r"\s*\([0-9a-f-]{8,}\)", "", str(st)).replace(" (exact)", ""))
                                                     for r, st in cov[:20]) + ".", ""]
     if na:
-        lines += ["Not needed on Wazuh 5.0.0: " + "; ".join(na) + ".", ""]
+        lines += ["Not needed on Wazuh 5.0.1: " + "; ".join(na) + ".", ""]
     cl = custom_lists(rwork)
     if cl:      # a migrated list was named only in the ruleset tool's full report
         lines += ["Your lists, migrated with the rules that use them: " + "; ".join(cl) + ".", ""]
     lines += verify_failures_words(rwork)
     lines += notes_words(ruleset_notes(rwork), flow)
-    lines += ["For someone who knows Wazuh 5.0.0, the ruleset tool's full report: %s" % rep, ""]
+    lines += ["For someone who knows Wazuh 5.0.1, the ruleset tool's full report: %s" % rep, ""]
     out = os.path.join(rwork, PERSON_REPORT)
     try:
         with open(out, "w") as h:
@@ -1827,10 +1827,10 @@ RULE_GROUPS = ("covered", "migrate", "telemetry", "untagged", "finding_untagged"
 
 def not_migrated(rwork, flow="", home=""):
     """RC 3 testing: the import said "no rule of yours needed migrating" while rules were left out or had to be set up by
-    hand, and its rules line counted only the rules Wazuh 5.0.0 refused. (left out, by hand, refused, your rules): left
-    out are the rules a question was about that were left out (each builds on Wazuh 4.x content Wazuh 5.0.0 does not
-    have; all of that row when the report names none); by hand are the manual recipes and the rules Wazuh 5.0.0 refuses
-    alone; refused are the rules of a file Wazuh 5.0.0 refused whole (set aside). Your rules: every custom rule in the
+    hand, and its rules line counted only the rules Wazuh 5.0.1 refused. (left out, by hand, refused, your rules): left
+    out are the rules a question was about that were left out (each builds on Wazuh 4.x content Wazuh 5.0.1 does not
+    have; all of that row when the report names none); by hand are the manual recipes and the rules Wazuh 5.0.1 refuses
+    alone; refused are the rules of a file Wazuh 5.0.1 refused whole (set aside). Your rules: every custom rule in the
     ruleset tool's review."""
     s = review_summary(rwork)
     mine = sum(int(s.get(k) or 0) for k in RULE_GROUPS)
@@ -1864,11 +1864,11 @@ def not_migrated(rwork, flow="", home=""):
 
 def not_migrated_words(rwork, flow="", home=""):
     """not-migrated-words RWORK FLOW HOME: "N of your M rules not migrated: X left out, Y to set up by hand, Z refused by
-    Wazuh 5.0.0 (see To do later)", or nothing when every rule of yours is migrated, covered or not needed."""
+    Wazuh 5.0.1 (see To do later)", or nothing when every rule of yours is migrated, covered or not needed."""
     left, hand, refused, mine = not_migrated(rwork, flow, home)
     if left + hand + refused:
         parts = (["%d left out" % left] if left else []) + (["%d to set up by hand" % hand] if hand else []) + \
-            (["%d refused by Wazuh 5.0.0" % refused] if refused else [])
+            (["%d refused by Wazuh 5.0.1" % refused] if refused else [])
         print("%d of your %d rules not migrated: %s (see To do later)" % (left + hand + refused, mine, ", ".join(parts)))
     return 0
 
@@ -1897,7 +1897,7 @@ def not_applicable_items(rwork, stock_too=False):
         if bool(kind == "list" and STOCK_LISTS.search(ref)) != stock_too:
             continue
         why = next((NOT_APPLICABLE_WHY[c.get("code")] for c in it.get("codes") or [] if c.get("code") in NOT_APPLICABLE_WHY),
-                   "nothing in it changes how Wazuh 5.0.0 works")
+                   "nothing in it changes how Wazuh 5.0.1 works")
         out.append("%s %s (%s)" % (kind, ref, why))
     return out[:20]
 
@@ -2235,7 +2235,7 @@ def ruleset_hints(flow, src, rmig_dir):
 
 
 def ruleset_set_aside(work, out):
-    """ruleset-set-aside WORKDIR OUT: the integrations Wazuh 5.0.0 refused at the apply (the ruleset tool sets each one
+    """ruleset-set-aside WORKDIR OUT: the integrations Wazuh 5.0.1 refused at the apply (the ruleset tool sets each one
     aside: its content is taken out and the engine's message kept in work/state.json), with the 4.x rules each held
     (work/mapping-applied.csv). Written to OUT as JSON (empty when none) and said one line each. Without this the import
     said the rules were loaded while those were gone."""
@@ -2258,12 +2258,12 @@ def ruleset_set_aside(work, out):
         json.dump(res, f, indent=1)
     os.replace(out + ".tmp", out)
     for k, v in res.items():
-        print("WARNING: Wazuh 5.0.0 refused your rules of %s%s: they are not loaded. Its message: %s" % (
+        print("WARNING: Wazuh 5.0.1 refused your rules of %s%s: they are not loaded. Its message: %s" % (
             k, " (%d rule(s): %s)" % (len(v["rules"]), ", ".join(v["rules"][:10])) if v["rules"] else "", v["message"] or "none"))
     return 0
 
 
-# What the Security Analytics plugin of Wazuh 5.0.0 refuses in a Sigma rule before it parses its condition
+# What the Security Analytics plugin of Wazuh 5.0.1 refuses in a Sigma rule before it parses its condition
 # (SigmaCondition.validateSize): longer than 4096 characters, parentheses nested deeper than 32 levels, or more than 128
 # logical operators (and, or, not, in any case, as whole words). One such rule made the ruleset tool set its whole
 # integration aside, so every rule that came with it stayed out.
@@ -2273,11 +2273,11 @@ REFUSED_RULES = "ruleset-refused-rules.json"       # in the ruleset tool's work 
 
 
 def sigma_refusal(condition):
-    """The reason, in plain words, Wazuh 5.0.0 refuses a rule with this condition (a string, or a list of them), or ""."""
+    """The reason, in plain words, Wazuh 5.0.1 refuses a rule with this condition (a string, or a list of them), or ""."""
     for c in condition if isinstance(condition, list) else [condition]:
         c = c if isinstance(c, str) else ""
         if len(c) > SIGMA_MAX_LENGTH:
-            return "its condition is %d characters long, and Wazuh 5.0.0 accepts at most %d" % (len(c), SIGMA_MAX_LENGTH)
+            return "its condition is %d characters long, and Wazuh 5.0.1 accepts at most %d" % (len(c), SIGMA_MAX_LENGTH)
         depth = deepest = 0
         for ch in c:
             if ch == "(":
@@ -2286,10 +2286,10 @@ def sigma_refusal(condition):
             elif ch == ")" and depth > 0:
                 depth -= 1
         if deepest > SIGMA_MAX_NESTING:
-            return "its condition nests parentheses %d levels deep, and Wazuh 5.0.0 accepts at most %d" % (deepest, SIGMA_MAX_NESTING)
+            return "its condition nests parentheses %d levels deep, and Wazuh 5.0.1 accepts at most %d" % (deepest, SIGMA_MAX_NESTING)
         n = len(_SIGMA_OPERATOR.findall(c))
         if n > SIGMA_MAX_OPERATORS:
-            return ("its condition has %d logical operators (and, or, not), and Wazuh 5.0.0 accepts at most %d"
+            return ("its condition has %d logical operators (and, or, not), and Wazuh 5.0.1 accepts at most %d"
                     % (n, SIGMA_MAX_OPERATORS))
     return ""
 
@@ -2324,7 +2324,7 @@ def take_out_rule(work, path, doc, why, when, message=""):
             if d["rules"]:
                 durable_json(f, d)
             else:
-                os.unlink(f)        # a detector with no rule is refused by Wazuh 5.0.0: none is made
+                os.unlink(f)        # a detector with no rule is refused by Wazuh 5.0.1: none is made
     import csv
     m = os.path.join(work, "out", "mapping.csv")
     if os.path.isfile(m):
@@ -2365,7 +2365,7 @@ def refused_words(rec):
 
 
 def ruleset_limits(work):
-    """ruleset-limits WORKDIR: before the apply, every rule of the build whose condition Wazuh 5.0.0 refuses (sigma_refusal)
+    """ruleset-limits WORKDIR: before the apply, every rule of the build whose condition Wazuh 5.0.1 refuses (sigma_refusal)
     is left out alone (take_out_rule), one line each; the rest of its integration is loaded and checked as usual."""
     n = 0
     for f, d in list(_rule_files(work)):
@@ -2375,7 +2375,7 @@ def ruleset_limits(work):
             n += 1
             print("WARNING: left out before loading, %s. The other rules of %s are loaded as usual." % (refused_words(rec), rec["integration"]))
     if not n:
-        print("ruleset-limits: every rule is within what Wazuh 5.0.0 accepts")
+        print("ruleset-limits: every rule is within what Wazuh 5.0.1 accepts")
     return 0
 
 
@@ -2383,7 +2383,7 @@ _REFUSED_WRITE = re.compile(r"^(?:create|update) rule (.+?): (.*)$", re.S)
 
 
 def ruleset_refused_rule(work):
-    """ruleset-refused-rule WORKDIR: after an apply, an integration the ruleset tool set aside because Wazuh 5.0.0 refused
+    """ruleset-refused-rule WORKDIR: after an apply, an integration the ruleset tool set aside because Wazuh 5.0.1 refused
     one of its rules (its message: "create rule <title>: <why>"): that rule is left out alone and the integration is
     applied again. Exit 10 when a rule was taken out (apply again), 0 when none can be (whole integrations stay aside)."""
     try:
@@ -2399,7 +2399,7 @@ def ruleset_refused_rule(work):
                and ((d["resource"].get("metadata") or {}).get("title")) == m.group(1)]
         if len(hit) != 1:
             continue
-        rec = take_out_rule(work, hit[0][0], hit[0][1], "Wazuh 5.0.0 refused it: %s" % m.group(2).strip().rstrip("."), "apply",
+        rec = take_out_rule(work, hit[0][0], hit[0][1], "Wazuh 5.0.1 refused it: %s" % m.group(2).strip().rstrip("."), "apply",
                             m.group(2))
         took += 1
         print("WARNING: left out, %s. The other rules of %s are loaded again." % (refused_words(rec), key))
@@ -2448,7 +2448,7 @@ def activate_exit1(work, log):
 
 def ruleset_held(work, out):
     """ruleset-held WORKDIR OUT: after the ruleset tool switched the rules on, the loaded rules that no Security Analytics
-    detector runs. A rule gives findings on Wazuh 5.0.0 only through a detector; the ruleset tool skips a detector (none
+    detector runs. A rule gives findings on Wazuh 5.0.1 only through a detector; the ruleset tool skips a detector (none
     of its rules reached the custom space, its integration was set aside) or leaves some rules out of one, and still ends
     "ok" with exit 0, so the import said "switched on" for rules that give nothing. Read from the ruleset tool's own files:
     work/mapping-applied.csv (each 4.x rule and its server id), work/state.json "detectors" (name -> {id, rules: server ids,
@@ -2522,7 +2522,7 @@ def ruleset_held(work, out):
     nr = res["not_running"]
     if nr:
         ids = [x["id"] for x in nr]
-        print("WARNING: no detector runs %d of your %d rules loaded on Wazuh 5.0.0 (%s %s): %s no findings (see To do later)"
+        print("WARNING: no detector runs %d of your %d rules loaded on Wazuh 5.0.1 (%s %s): %s no findings (see To do later)"
               % (len(nr), res["loaded"], "rule" if len(nr) == 1 else "rules",
                  ", ".join(ids[:10]) + (" and %d more" % (len(ids) - 10) if len(ids) > 10 else ""),
                  "it gives" if len(nr) == 1 else "they give"))
@@ -2563,7 +2563,7 @@ def held_words(path, short=""):
                 it, rule_ids_words(ids), "it gives" if len(nr) == 1 else "they give"))
         else:
             print("Your rules are switched on, except %d that no detector runs (%s): %s no findings until one does. "
-                  "Wazuh 5.0.0 uses the others within about 2 minutes." % (len(nr), rule_ids_words(ids), "it gives" if len(nr) == 1 else "they give"))
+                  "Wazuh 5.0.1 uses the others within about 2 minutes." % (len(nr), rule_ids_words(ids), "it gives" if len(nr) == 1 else "they give"))
         return 0
     if loaded is not None and len(nr) >= loaded:
         if short:
@@ -3059,14 +3059,14 @@ def wpk_repo(manifest):
 PACKAGE_FOLDERS = ("yum", "apt", "windows", "macos", "installation-assistant", "debug-symbols", "wpk", "artifact-urls")
 
 
-VERSION_SEGMENT = re.compile(r"^\d+\.(\d+|x)(\.\d+)*$")      # 5.0.0, 5.x, 5.0: a build's own folder
+VERSION_SEGMENT = re.compile(r"^\d+\.(\d+|x)(\.\d+)*$")      # 5.0.1, 5.x, 5.0: a build's own folder
 
 
 def wpk_guess(manifest):
     """wpk-guess <artifact_urls.yaml>: E19-aio-same A1, E19-cluster-deb E1: a development build's list without agent
     upgrade packages (a nightly published in pieces): where they most likely are, the wpk/ folder under the build's own
-    folder (https://HOST/nightly/5.0.0/yum/... -> https://HOST/nightly/5.0.0/wpk/). E20-cluster-rpm J2: that folder is
-    the address up to its version part (nightly/5.0.0/), so lines in other folders under it (the OVA under vm/) do not
+    folder (https://HOST/nightly/5.0.1/yum/... -> https://HOST/nightly/5.0.1/wpk/). E20-cluster-rpm J2: that folder is
+    the address up to its version part (nightly/5.0.1/), so lines in other folders under it (the OVA under vm/) do not
     stop the guess; an address without a version part counts up to its package folder (yum/, apt/, ...). Printed only
     when every address of the list has the same such folder and it is not the published one (packages.wazuh.com: the
     manager's default is used there); else exit 1."""
@@ -3105,7 +3105,7 @@ def wpk_guess(manifest):
 def cluster_nodes(side, out):
     """cluster-nodes 4|5 OUT: the managers of the cluster this master runs, from its Server API (/cluster/nodes on
     loopback): [{"name", "role", "address", "version"}] into OUT, the master first. 4: the 4.x API password
-    (V4_API_PASSWORD); 5: the one the Wazuh 5.0.0 install published. Unreadable: exit 1 with the reason (rule 19); a
+    (V4_API_PASSWORD); 5: the one the Wazuh 5.0.1 install published. Unreadable: exit 1 with the reason (rule 19); a
     node name the tool does not take: exit 2, a REFUSED line naming the node."""
     pw = os.environ.get("V4_API_PASSWORD") if side == "4" else api_password5()
     if not pw:
@@ -3138,7 +3138,7 @@ def cluster_nodes(side, out):
 
 
 def agent_delete5(aid):
-    """agent-delete5 ID: one agent removed from Wazuh 5.0.0 through its Server API (this machine's own agent, which holds
+    """agent-delete5 ID: one agent removed from Wazuh 5.0.1 through its Server API (this machine's own agent, which holds
     an ID the import needs). Exit 0 removed or not there."""
     api = Api(api_password5())
     code, r = api.call("DELETE", "/agents?agents_list=%s&status=all&older_than=0s&purge=true" % aid)
@@ -3265,7 +3265,7 @@ def _seen_lately(ts, within=900):
 
 def agents_state(out=None):
     """E16 (D7, A5): where the agents are now, for the last lines of an import: one JSON object with the IDs that are
-    connected on Wazuh 5.0.0, connected on 4.x, disconnected, and never connected (the manager itself left out). Exit 1 when
+    connected on Wazuh 5.0.1, connected on 4.x, disconnected, and never connected (the manager itself left out). Exit 1 when
     the Server API does not answer (the import then keeps its general words)."""
     try:
         api = Api(api_password5())
@@ -3286,10 +3286,10 @@ def agents_state(out=None):
             s["on5" if re.search(r"v?5\.", v) else "on4"].append(i)
         elif st == "never_connected" or not v:
             s["never"].append(i)
-        elif re.search(r"v?5\.", v):     # E17-cluster-rpm P4: on Wazuh 5.0.0 and not connecting (pointing it again is not the fix)
+        elif re.search(r"v?5\.", v):     # E17-cluster-rpm P4: on Wazuh 5.0.1 and not connecting (pointing it again is not the fix)
             s["off5"].append(i)
         elif _seen_lately(a.get("lastKeepAlive")):
-            # E18-cluster-rpm R1: a 4.x agent this Wazuh 5.0.0 heard from already (a restart of this run cut it off a moment
+            # E18-cluster-rpm R1: a 4.x agent this Wazuh 5.0.1 heard from already (a restart of this run cut it off a moment
             # ago): it points here and comes back by itself; telling the person to point it here was wrong
             s["back"].append(i)
         else:

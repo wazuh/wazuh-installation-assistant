@@ -630,7 +630,7 @@ def glob_reports(lab):
 
 
 class AnIndexerOfAnotherBuild(unittest.TestCase):
-    """E31-ansible: a Wazuh 5.0.0 indexer of another build (rc2) maps `message` as keyword where the tool was checked with
+    """E31-ansible: a Wazuh 5.0.1 indexer of another build (rc2) maps `message` as keyword where the tool was checked with
     match_only_text; the whole old-alerts load stopped on "ERROR: installed findings types differ from the tested map:
     ['message']". A field of the same kind (text or keyword) still takes every value: the alerts are loaded with the
     indexer's own type and the difference is said. Another kind (a date stored as text) or a missing field stops, in plain
@@ -653,7 +653,7 @@ class AnIndexerOfAnotherBuild(unittest.TestCase):
         body, out = self.build(lambda ty: ty.__setitem__("message", {"type": "keyword"}))
         leaf = body["template"]["mappings"]["properties"]["message"]
         self.assertEqual(leaf, {"type": "keyword", "ignore_above": 8191})
-        self.assertIn("note: the Wazuh 5.0.0 indexer stores message as keyword", out)
+        self.assertIn("note: the Wazuh 5.0.1 indexer stores message as keyword", out)
 
     def test_a_lower_limit_of_the_indexer_is_raised_for_the_old_alerts(self):
         """E32-ansible: the rc2 indexer maps message as keyword with its own ignore_above 4096; the tool kept it, so a log
@@ -661,7 +661,7 @@ class AnIndexerOfAnotherBuild(unittest.TestCase):
         now take 8191 (the longest that is never refused), said in one note."""
         body, out = self.build(lambda ty: ty.__setitem__("message", {"type": "keyword", "ignore_above": 4096}))
         self.assertEqual(body["template"]["mappings"]["properties"]["message"], {"type": "keyword", "ignore_above": 8191})
-        self.assertIn("note: message keeps values up to 8191 characters searchable in the old alerts (the Wazuh 5.0.0 indexer's "
+        self.assertIn("note: message keeps values up to 8191 characters searchable in the old alerts (the Wazuh 5.0.1 indexer's "
                       "own limit, 4096, would leave longer log lines in the alert but not searchable)", out)
 
     def test_a_higher_limit_of_the_indexer_is_kept(self):
@@ -673,7 +673,7 @@ class AnIndexerOfAnotherBuild(unittest.TestCase):
     def test_another_kind_stops_in_plain_words(self):
         with self.assertRaises(SystemExit) as e:
             self.build(lambda ty: ty.__setitem__("@timestamp", {"type": "keyword"}))
-        self.assertIn("STOP: the Wazuh 5.0.0 indexer is a different build from the one this tool was checked with: it stores "
+        self.assertIn("STOP: the Wazuh 5.0.1 indexer is a different build from the one this tool was checked with: it stores "
                       "@timestamp as keyword, not date", str(e.exception))
         self.assertNotIn("tested map", str(e.exception))
 
@@ -1819,7 +1819,7 @@ class ArchivesLoadKeepsMonthsAndTypes(unittest.TestCase):
 
 class ArchivesValueOneDayObjectAnother(unittest.TestCase):
     """RC3 (all-in-one and distributed reports): two 4.x archive days of one month, data.event a keyword one day and an
-    object another. The month's mapping got a type and sub-fields at once, which Wazuh 5.0.0 refuses
+    object another. The month's mapping got a type and sub-fields at once, which Wazuh 5.0.1 refuses
     (mapper_parsing_exception), and the archives stopped. The field is mapped as an object that is not indexed: both
     documents load, the value stays in each one (shown in Discover), and the import says the field is not searchable."""
     LU = LOAD_UNCHANGED
@@ -2238,9 +2238,9 @@ class AShorterRetentionGetsPastTheChecks(_ShardChecks):
         open(f, "w").write(out)
         sl = helpers.load(os.path.join(SRC, "shard_limit.py"), "shard_limit_b41b", extra_path=SRC)
         (say, do), = sl.words(f, "--alerts-retention")
-        self.assertEqual(say, "The old alerts do not fit: the Wazuh 5.0.0 indexer can hold 18 shards (cluster.max_shards_per_node, "
+        self.assertEqual(say, "The old alerts do not fit: the Wazuh 5.0.1 indexer can hold 18 shards (cluster.max_shards_per_node, "
                               "18 per data node, 1 data node). It holds 10, and the old alerts add 12.")
-        self.assertIn("Raise cluster.max_shards_per_node on the Wazuh 5.0.0 indexer (PUT _cluster/settings), or load "
+        self.assertIn("Raise cluster.max_shards_per_node on the Wazuh 5.0.1 indexer (PUT _cluster/settings), or load "
                       "fewer months with a shorter --alerts-retention (the months it leaves out are not loaded, and not counted)", do)
 
 
@@ -2258,9 +2258,9 @@ class TheIndexersRefusalIsSaidInPlainWords(unittest.TestCase):
 
     def test_the_maximum_shards_open_answer(self):
         (say, do), = self.words("history: loaded 3 of 9 file(s)\nERROR create wazuh-legacy-4x-alerts-2026.11: HTTP 400 %s\n" % SHARDS_REFUSED)
-        self.assertEqual(say, "The old alerts stopped: the Wazuh 5.0.0 indexer refused to add 2 shards, which would take it over "
+        self.assertEqual(say, "The old alerts stopped: the Wazuh 5.0.1 indexer refused to add 2 shards, which would take it over "
                               "its limit of 3 open shards (cluster.max_shards_per_node times its data nodes). It holds 3.")
-        self.assertTrue(do.startswith("Raise cluster.max_shards_per_node on the Wazuh 5.0.0 indexer (PUT _cluster/settings), "
+        self.assertTrue(do.startswith("Raise cluster.max_shards_per_node on the Wazuh 5.0.1 indexer (PUT _cluster/settings), "
                                       "or load fewer months with a shorter --alerts-retention"), do)
         self.assertTrue(do.endswith("then run the same command again: what is loaded is not loaded again."), do)
 
@@ -2273,7 +2273,7 @@ class TheIndexersRefusalIsSaidInPlainWords(unittest.TestCase):
         (say, do), = self.words('ERROR create wazuh-legacy-4x-alerts-2026.11: HTTP 400 {"error": {"root_cause": [{"type": '
                                 '"illegal_argument_exception", "reason": "unknown setting [index.foo]"}], "type": '
                                 '"illegal_argument_exception", "reason": "unknown setting [index.foo]"}, "status": 400}')
-        self.assertEqual(say, 'The old alerts stopped: the Wazuh 5.0.0 indexer refused "create wazuh-legacy-4x-alerts-2026.11" '
+        self.assertEqual(say, 'The old alerts stopped: the Wazuh 5.0.1 indexer refused "create wazuh-legacy-4x-alerts-2026.11" '
                               '(HTTP 400): unknown setting [index.foo].')
         self.assertNotIn("--alerts-retention", do)
 

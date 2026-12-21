@@ -20,7 +20,7 @@ A script (`wazuh-passwords-tool.sh`) for securely generating, managing, and rese
 
 ### Builder Script
 
-The `builder.sh` script used to build the installation assistant and tools. It combines multiple source files into single, distributable shell scripts (`wazuh-install.sh`, `wazuh-certs-tool.sh`, and `wazuh-passwords-tool.sh`). Accepts options to build the installer (`-i`), certificate tool (`-c`), or password tool (`-p`). The version suffix seen on the published files (for example `wazuh-install-5.0.0.sh`) is added later, when `5_builder_installation_assistant.yml` publishes them.
+The `builder.sh` script used to build the installation assistant and tools. It combines multiple source files into single, distributable shell scripts (`wazuh-install.sh`, `wazuh-certs-tool.sh`, and `wazuh-passwords-tool.sh`). Accepts options to build the installer (`-i`), certificate tool (`-c`), or password tool (`-p`). The version suffix seen on the published files (for example `wazuh-install-5.0.1.sh`) is added later, when `5_builder_installation_assistant.yml` publishes them.
 
 ---
 
