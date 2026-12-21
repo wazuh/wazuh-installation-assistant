@@ -1112,6 +1112,19 @@ class TheLowerLevelCopyHoldsNoSecret(unittest.TestCase):
         self.assertEqual(vals.get("4.x <command> 2"), "/usr/local/bin/backup --token e39tokenvalue")
         self.assertNotIn("df -P", vals.values())                    # shorter than 8 characters: not searched
 
+    def test_the_secret_check_takes_any_form_of_a_command_block(self):
+        """A command wodle in single quotes or with spaces around "=", or a <localfile> with an attribute, is carried."""
+        BS = helpers.load(os.path.join(SRC, "bundle_secrets.py"), "b38_bundle_secrets_forms")
+        for opening, closing in (("<wodle name='command'>", "</wodle>"), ('<wodle  name = "command">', "</wodle >"),
+                                 ('<localfile id="x">', "</localfile>"), ('<wodle name="command">', "</wodle>")):
+            with self.subTest(opening=opening):
+                b = tempfile.mkdtemp(prefix="b38-bs-")
+                self.addCleanup(shutil.rmtree, b, True)
+                os.makedirs(os.path.join(b, "v4", "config"))
+                open(os.path.join(b, "v4", "config", "ossec.conf"), "w").write("<ossec_config>%s<command timeout=\"5\">"
+                    "/usr/bin/push --token S3cretPushToken</command>%s</ossec_config>" % (opening, closing))
+                self.assertEqual(BS.carried_values(b).get("4.x <command> 1"), "/usr/bin/push --token S3cretPushToken")
+
 
 # the stock Wazuh 4.x firewall-drop command and an active response that uses it, with a localfile command line and a
 # command wodle that can hold a password
