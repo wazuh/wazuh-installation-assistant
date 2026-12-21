@@ -130,9 +130,9 @@ SHA=$(sha256sum "$STAGE/payload.tgz" | cut -d' ' -f1)
 {
 cat <<'LAUNCHER' | sed -e "s|@FP@|$FP|" -e "s|@RMIG@|$RMIG|" -e "s|@RMIGC@|$RMIG_COMMIT|" -e "s|@RMIGV@|$RMIG_VERSION|" -e "s|@RMIGPIN@|$RMIG_PIN|" -e "s|@RMIGFP@|$RMIG_FP|" -e "s|@SHA@|$SHA|" -e "s|@IDENTITY@|$IDENTITY|" -e "s|@IDSHA@|$ID_SHA|"
 #!/usr/bin/env bash
-# wazuh-migrate.sh - any Wazuh 4.14.x to Wazuh 5.0.0 only, as one file, in two steps. As root on the
+# wazuh-migrate.sh - any Wazuh 4.14.x to Wazuh 5.0.1 only, as one file, in two steps. As root on the
 # Wazuh 4.14.x all-in-one, while it keeps running: `wazuh-migrate.sh export` writes one encrypted file (it asks for a
-# passphrase). Install Wazuh 5.0.0 your own way, then as root on it: `wazuh-migrate.sh import FILE` loads it (it asks the passphrase, and in a terminal every
+# passphrase). Install Wazuh 5.0.1 your own way, then as root on it: `wazuh-migrate.sh import FILE` loads it (it asks the passphrase, and in a terminal every
 # question, Enter taking the recommended answer). Later, `wazuh-migrate.sh import --upgrade-agents` upgrades the agents.
 #   --version     the tool fingerprint, the ruleset tool version and commit, and the identity tool it carries
 #   --self-test   checks the embedded tool for damage (sha256, fingerprints, syntax); changes nothing
@@ -156,7 +156,7 @@ wm_extract() { # wm_extract <dir>: the embedded tool, checked against its sha256
   fi
   wm_untar "$1/payload.tgz" "$1" || return 1; rm -f "$1/payload.tgz"; }
 wm_py() { # a Python 3.8 or later with what the tool uses: python3 on the PATH, else python3.13 to python3.8 there (a
-  # package of that version leaves an older python3, as on RHEL 8), else the one Wazuh 5.0.0 or Wazuh 4.x includes (the
+  # package of that version leaves an older python3, as on RHEL 8), else the one Wazuh 5.0.1 or Wazuh 4.x includes (the
   # python3 of CentOS 7, RHEL 8 and Amazon Linux 2 is 3.6 or 3.7; WM_ROOT: tests only)
   local p
   for p in python3 python3.13 python3.12 python3.11 python3.10 python3.9 python3.8 \

@@ -2,7 +2,7 @@
 
 ## Wazuh installation assistant
 
-The Wazuh Installation Assistant is used by running the previously downloaded `wazuh-install-5.0.0.sh` script. Depending on the type of installation you want to perform (AIO or a specific component), the steps vary.
+The Wazuh Installation Assistant is used by running the previously downloaded `wazuh-install-5.0.1.sh` script. Depending on the type of installation you want to perform (AIO or a specific component), the steps vary.
 
 ### Option list
 
@@ -11,7 +11,7 @@ The Wazuh Installation Assistant is used by running the previously downloaded `w
 | `-a`, `--all-in-one` | Install and configure Wazuh server, Wazuh indexer, Wazuh dashboard. |
 | `-as`, `--agent-san <ip\|dns>` | Adds an extra address to the subject alternative name of the agent listener certificate of every Wazuh manager node. Repeat it for more than one. Must be used along with `-a` or `-g`. See [Name the address agents dial](#name-the-address-agents-dial). |
 | `-ap`, `--api-san <ip\|dns>` | Adds an extra address to the subject alternative name of the Server API certificate of every Wazuh manager node. Repeat it for more than one. With `-a`, the Server API also listens on all network interfaces instead of only on the local host. Must be used along with `-a` or `-g`. See [Name the address API clients dial](#name-the-address-api-clients-dial). |
-| `-d [pre-release\|local]`, `--development` | Use development repositories. By default it uses the pre-release package repository. If local is specified, it will use a local `artifact_urls.yaml` file located in the same path as the wazuh-install-5.0.0.sh. Must be used along with `-a`, `-wm`, `-s`, `-wi`, `-wd` or `-dw`. See [Use development packages](#use-development-packages). |
+| `-d [pre-release\|local]`, `--development` | Use development repositories. By default it uses the pre-release package repository. If local is specified, it will use a local `artifact_urls.yaml` file located in the same path as the wazuh-install-5.0.1.sh. Must be used along with `-a`, `-wm`, `-s`, `-wi`, `-wd` or `-dw`. See [Use development packages](#use-development-packages). |
 | `--skip-signature-check` | Install packages that are not signed with the Wazuh key. Only for development packages, must be used along with `-d`. See [Use development packages](#use-development-packages). |
 | `-dw`, `--download-wazuh <deb\|rpm>` | Download all the packages necessary for offline installation. Type of packages to download for offline installation (rpm, deb). Must be used along with `-da`. |
 | `-da`, `--download-arch <amd64\|arm64\|x86_64\|aarch64>` | Define the architecture of the packages to download for offline installation. It must match the package type: `amd64` or `arm64` for `deb`, `x86_64` or `aarch64` for `rpm`. |
@@ -33,9 +33,9 @@ The Wazuh Installation Assistant is used by running the previously downloaded `w
 To perform an AIO (All In One) installation, simply run the following command:
 
 ```bash
-sudo bash wazuh-install-5.0.0.sh --all-in-one
+sudo bash wazuh-install-5.0.1.sh --all-in-one
 # or use the short form
-sudo bash wazuh-install-5.0.0.sh -a
+sudo bash wazuh-install-5.0.1.sh -a
 ```
 
 This command will download, install, and configure all Wazuh components on the same machine automatically without the need to configure anything else.
@@ -57,9 +57,9 @@ The steps to perform the installation are as follows:
 2. Create the necessary files for installation that will be stored in `wazuh-install-files.tar` with the following command:
 
     ```bash
-    sudo bash wazuh-install-5.0.0.sh --generate-config-files
+    sudo bash wazuh-install-5.0.1.sh --generate-config-files
     # or use the short form
-    sudo bash wazuh-install-5.0.0.sh -g
+    sudo bash wazuh-install-5.0.1.sh -g
     ```
 
     The root CA, its private key and the passwords are kept in the `wazuh-ca` directory next to the script. Back it up. See [Root CA](#root-ca).
@@ -70,25 +70,25 @@ The steps to perform the installation are as follows:
     4.1 To install the Wazuh Manager:
 
     ``` bash
-    sudo bash wazuh-install-5.0.0.sh --wazuh-manager <manager-node-name>
+    sudo bash wazuh-install-5.0.1.sh --wazuh-manager <manager-node-name>
     # or use the short form
-    sudo bash wazuh-install-5.0.0.sh -wm <manager-node-name>
+    sudo bash wazuh-install-5.0.1.sh -wm <manager-node-name>
     ```
 
     4.2 To install the Wazuh Indexer:
 
     ``` bash
-    sudo bash wazuh-install-5.0.0.sh --wazuh-indexer <indexer-node-name>
+    sudo bash wazuh-install-5.0.1.sh --wazuh-indexer <indexer-node-name>
     # or use the short form
-    sudo bash wazuh-install-5.0.0.sh -wi <indexer-node-name>
+    sudo bash wazuh-install-5.0.1.sh -wi <indexer-node-name>
     ```
 
     4.3 To install the Wazuh Dashboard:
 
     ``` bash
-    sudo bash wazuh-install-5.0.0.sh --wazuh-dashboard <dashboard-node-name>
+    sudo bash wazuh-install-5.0.1.sh --wazuh-dashboard <dashboard-node-name>
     # or use the short form
-    sudo bash wazuh-install-5.0.0.sh -wd <dashboard-node-name>
+    sudo bash wazuh-install-5.0.1.sh -wd <dashboard-node-name>
     ```
 
 ### Change the passwords
@@ -105,15 +105,15 @@ You can install Wazuh even without an Internet connection. Installing the soluti
 
 #### Download packages necessary for offline installation
 
-1. On a system with Internet access, download the packages of the central components you want to install on the offline system. Note that you also need to have the `wazuh-install-5.0.0.sh` on the system with Internet access.
-See the [Installation Assistant Installation](../installation/installation-assistant/ia-installation.md) section to learn how to download `wazuh-install-5.0.0.sh`.
+1. On a system with Internet access, download the packages of the central components you want to install on the offline system. Note that you also need to have the `wazuh-install-5.0.1.sh` on the system with Internet access.
+See the [Installation Assistant Installation](../installation/installation-assistant/ia-installation.md) section to learn how to download `wazuh-install-5.0.1.sh`.
 
     To download the packages necessary for offline installation, run the following command:
 
     ```bash
-    sudo bash wazuh-install-5.0.0.sh --download-wazuh <TYPE> --download-arch <ARCH>
+    sudo bash wazuh-install-5.0.1.sh --download-wazuh <TYPE> --download-arch <ARCH>
     # or use the short form
-    sudo bash wazuh-install-5.0.0.sh -dw <TYPE> -da <ARCH>
+    sudo bash wazuh-install-5.0.1.sh -dw <TYPE> -da <ARCH>
     ```
 
     Where `<TYPE>` is the Linux distribution of the offline system (`deb` or `rpm`) and `<ARCH>` is the architecture of the offline system: `amd64` or `arm64` for `deb`, `x86_64` or `aarch64` for `rpm`. Other combinations are rejected.
@@ -125,32 +125,32 @@ See the [Installation Assistant Installation](../installation/installation-assis
   If you need DNS-based configurations, see [Other `config.yml` examples](../configuration/configuration-files.md#other-configyml-examples).
 
     ```bash
-    sudo bash wazuh-install-5.0.0.sh --generate-config-files
+    sudo bash wazuh-install-5.0.1.sh --generate-config-files
     # or use the short form
-    sudo bash wazuh-install-5.0.0.sh -g
+    sudo bash wazuh-install-5.0.1.sh -g
     ```
 
     This command will generate the `wazuh-install-files.tar` file which contains the necessary certificates for offline installation. An all-in-one installation does not need it: the Wazuh packages create the root CA, the certificates and the passwords on the host.
 
-3. Transfer all files (`wazuh-offline.tar.gz`, `wazuh-install-files.tar` for a distributed deployment, and `wazuh-install-5.0.0.sh`) to the offline system where you want to install Wazuh using your preferred method (USB, SCP, etc). The assistant runs as root, so `wazuh-offline.tar.gz` and `wazuh-install-files.tar` are owned by `root` with mode `0600`: copy them with `sudo`, for example `sudo scp`.
+3. Transfer all files (`wazuh-offline.tar.gz`, `wazuh-install-files.tar` for a distributed deployment, and `wazuh-install-5.0.1.sh`) to the offline system where you want to install Wazuh using your preferred method (USB, SCP, etc). The assistant runs as root, so `wazuh-offline.tar.gz` and `wazuh-install-files.tar` are owned by `root` with mode `0600`: copy them with `sudo`, for example `sudo scp`.
 
 #### Perform the offline installation
 
-Once you have the `wazuh-offline.tar.gz`, `wazuh-install-files.tar` and `wazuh-install-5.0.0.sh` files on the offline system, the installation is done the same way as a normal Wazuh installation (you can see how it's done in the `AIO Installation` and `Specific Component Installation` sections found above in this document), but by specifying the `-of, --offline-installation` option to the installation command.
+Once you have the `wazuh-offline.tar.gz`, `wazuh-install-files.tar` and `wazuh-install-5.0.1.sh` files on the offline system, the installation is done the same way as a normal Wazuh installation (you can see how it's done in the `AIO Installation` and `Specific Component Installation` sections found above in this document), but by specifying the `-of, --offline-installation` option to the installation command.
 For example, to perform an offline AIO installation, the command would be:
 
 ```bash
-sudo bash wazuh-install-5.0.0.sh --all-in-one --offline-installation
+sudo bash wazuh-install-5.0.1.sh --all-in-one --offline-installation
 # or use the short form
-sudo bash wazuh-install-5.0.0.sh -a -of
+sudo bash wazuh-install-5.0.1.sh -a -of
 ```
 
 If you want to install a specific Wazuh component, the command would be similar to the following (depending on the component you are going to install):
 
 ```bash
-sudo bash wazuh-install-5.0.0.sh --wazuh-manager <MANAGER_NODE_NAME> --offline-installation
+sudo bash wazuh-install-5.0.1.sh --wazuh-manager <MANAGER_NODE_NAME> --offline-installation
 # or use the short form
-sudo bash wazuh-install-5.0.0.sh -wm <MANAGER_NODE_NAME> -of
+sudo bash wazuh-install-5.0.1.sh -wm <MANAGER_NODE_NAME> -of
 ```
 
 ### Use development packages in the installation
@@ -162,14 +162,14 @@ When you use the installation assistant to install Wazuh, the official Wazuh pac
 If you want to use Wazuh `pre-release` packages instead of the official ones, simply add the `-d pre-release, --development pre-release` option to the installation command. For example, to perform an AIO installation using `pre-release` packages, the command would be:
 
 ```bash
-sudo bash wazuh-install-5.0.0.sh --all-in-one --development pre-release
+sudo bash wazuh-install-5.0.1.sh --all-in-one --development pre-release
 # or use the short form
-sudo bash wazuh-install-5.0.0.sh -a -d pre-release
+sudo bash wazuh-install-5.0.1.sh -a -d pre-release
 ```
 
 #### Use development packages
 
-To use packages that are in development, create an `artifact_urls.yaml` file in the same directory as the `wazuh-install-5.0.0.sh` script. It holds one `<key>: "<URL>"` line per package. The key is `wazuh_<component>_<architecture>_<package type>`, and the architecture is named as each package type names it:
+To use packages that are in development, create an `artifact_urls.yaml` file in the same directory as the `wazuh-install-5.0.1.sh` script. It holds one `<key>: "<URL>"` line per package. The key is `wazuh_<component>_<architecture>_<package type>`, and the architecture is named as each package type names it:
 
 | Package type | x86_64 host | aarch64 host |
 | ------------ | ----------- | ------------ |
@@ -179,9 +179,9 @@ To use packages that are in development, create an `artifact_urls.yaml` file in 
 Only the keys of the host where the assistant runs, and of the components it installs, are required. For example, for an all-in-one installation on an x86_64 RPM host:
 
 ``` yaml
-wazuh_indexer_x86_64_rpm: "https://example.com/wazuh-indexer-5.0.0-1.x86_64.rpm"
-wazuh_manager_x86_64_rpm: "https://example.com/wazuh-manager-5.0.0-1.x86_64.rpm"
-wazuh_dashboard_x86_64_rpm: "https://example.com/wazuh-dashboard-5.0.0-1.x86_64.rpm"
+wazuh_indexer_x86_64_rpm: "https://example.com/wazuh-indexer-5.0.1-1.x86_64.rpm"
+wazuh_manager_x86_64_rpm: "https://example.com/wazuh-manager-5.0.1-1.x86_64.rpm"
+wazuh_dashboard_x86_64_rpm: "https://example.com/wazuh-dashboard-5.0.1-1.x86_64.rpm"
 ```
 
 And on an x86_64 DEB host:
@@ -197,9 +197,9 @@ A file with the keys of every architecture and package type works on any host. A
 Then add the `-d local, --development local` option to every installation command, including the ones of a distributed deployment (`-wi`, `-s`, `-wm`, `-wd` and `-dw`). `-g|--generate-config-files` downloads no packages and refuses `-d`: run it without the option. For example, to perform an AIO installation using development packages:
 
 ```bash
-sudo bash wazuh-install-5.0.0.sh --all-in-one --development local
+sudo bash wazuh-install-5.0.1.sh --all-in-one --development local
 # or use the short form
-sudo bash wazuh-install-5.0.0.sh -a -d local
+sudo bash wazuh-install-5.0.1.sh -a -d local
 ```
 
 The assistant reads `artifact_urls.yaml` from the directory of the script and downloads the packages from the URLs in it. Without the file, it stops with `Cannot find artifact_urls.yaml in <directory>`. Every URL must use `https://`.
@@ -215,12 +215,12 @@ INFO: Signature of wazuh-manager_5.0.0-1_amd64.deb verified with the Wazuh GPG k
 Packages in the nightly, pre-release and production repositories are signed. Development builds that did not go through the signing process are not, and need the `--skip-signature-check` option, which is only accepted along with `-d`:
 
 ```bash
-sudo bash wazuh-install-5.0.0.sh -a -d local --skip-signature-check
+sudo bash wazuh-install-5.0.1.sh -a -d local --skip-signature-check
 ```
 
 ## Wazuh certs tool
 
-The certs-tool is used by running the previously downloaded `wazuh-certs-tool-5.0.0.sh` script along with the `config.yml` configuration file. The certs tool generates the necessary certificates for the nodes specified in the configuration file.
+The certs-tool is used by running the previously downloaded `wazuh-certs-tool-5.0.1.sh` script along with the `config.yml` configuration file. The certs tool generates the necessary certificates for the nodes specified in the configuration file.
 
 ### Options list
 
@@ -240,7 +240,7 @@ The certs-tool is used by running the previously downloaded `wazuh-certs-tool-5.
 
 ### Root CA
 
-The root CA lives in the `wazuh-ca` directory next to the tool, or in the directory set in the `WAZUH_CA_DIR` environment variable (an absolute path). `--generate-config-files` of the installation assistant uses the `wazuh-ca` directory next to `wazuh-install-5.0.0.sh` in the same way:
+The root CA lives in the `wazuh-ca` directory next to the tool, or in the directory set in the `WAZUH_CA_DIR` environment variable (an absolute path). `--generate-config-files` of the installation assistant uses the `wazuh-ca` directory next to `wazuh-install-5.0.1.sh` in the same way:
 
 - `root-ca.pem` (mode `0644`) is copied to the `wazuh-certificates` directory with the new certificates.
 - `root-ca.key` (mode `0400`) stays in the CA directory. It is never copied to the `wazuh-certificates` directory, so it does not travel to the other nodes.
@@ -249,7 +249,7 @@ The root CA lives in the `wazuh-ca` directory next to the tool, or in the direct
 The tool must be run as root. An existing root CA is validated and reused, never replaced. To use a root CA created elsewhere, place `root-ca.pem` and `root-ca.key` in a `root:root` directory with mode `0700`, with the modes above, and point `WAZUH_CA_DIR` at it:
 
 ```bash
-sudo WAZUH_CA_DIR=/path/to/ca bash wazuh-certs-tool-5.0.0.sh -A
+sudo WAZUH_CA_DIR=/path/to/ca bash wazuh-certs-tool-5.0.1.sh -A
 ```
 
 Back up the CA directory in a safe place. When there is no root CA in the CA directory, `-A`, `-ca` and `--generate-config-files` create a new one and log a message that says so. That is expected for a new deployment, but the nodes of an existing deployment only trust the root CA they were issued from: a certificate issued from a new root CA does not work in it. To issue certificates for an existing deployment, run the tool on the node that holds its root CA, or point `WAZUH_CA_DIR` at a copy of it. See [Add a Wazuh manager node to an existing deployment](#add-a-wazuh-manager-node-to-an-existing-deployment).
@@ -307,7 +307,7 @@ nodes:
 
 Each node must have a unique name and an associated IP address. In the case of Wazuh server nodes, if there is more than one node, it is necessary to specify the node type (master or worker) using the `node_type` field.
 
-For the certs-tool to detect the file, it must be located in the same path as the `wazuh-certs-tool-5.0.0.sh` script.
+For the certs-tool to detect the file, it must be located in the same path as the `wazuh-certs-tool-5.0.1.sh` script.
 
 ### Create certificates
 
@@ -316,9 +316,9 @@ For the certs-tool to detect the file, it must be located in the same path as th
 To create all the certificates specified in the `config.yml` file, run the following command:
 
 ```bash
-sudo bash wazuh-certs-tool-5.0.0.sh --all
+sudo bash wazuh-certs-tool-5.0.1.sh --all
 # or use the short version
-sudo bash wazuh-certs-tool-5.0.0.sh -A
+sudo bash wazuh-certs-tool-5.0.1.sh -A
 ```
 
 This will generate all the necessary certificates for the nodes defined in the configuration file. If there is no root CA in the CA directory yet, it is created first. See [Root CA](#root-ca).
@@ -330,41 +330,41 @@ You can create only the certificates for a component as well as the CA or admin 
 - Create root CA:
 
     ```bash
-    sudo bash wazuh-certs-tool-5.0.0.sh --root-ca-certificates
+    sudo bash wazuh-certs-tool-5.0.1.sh --root-ca-certificates
     # or use the short version
-    sudo bash wazuh-certs-tool-5.0.0.sh -ca
+    sudo bash wazuh-certs-tool-5.0.1.sh -ca
     ```
 
 - Create Wazuh indexer certificates:
 
     ```bash
-    sudo bash wazuh-certs-tool-5.0.0.sh --wazuh-indexer-certificates
+    sudo bash wazuh-certs-tool-5.0.1.sh --wazuh-indexer-certificates
     # or use the short version
-    sudo bash wazuh-certs-tool-5.0.0.sh -wi
+    sudo bash wazuh-certs-tool-5.0.1.sh -wi
     ```
 
 - Create Wazuh manager certificates:
 
     ```bash
-    sudo bash wazuh-certs-tool-5.0.0.sh --wazuh-manager-certificates
+    sudo bash wazuh-certs-tool-5.0.1.sh --wazuh-manager-certificates
     # or use the short version
-    sudo bash wazuh-certs-tool-5.0.0.sh -wm
+    sudo bash wazuh-certs-tool-5.0.1.sh -wm
     ```
 
 - Create Wazuh dashboard certificates:
 
     ```bash
-    sudo bash wazuh-certs-tool-5.0.0.sh --wazuh-dashboard-certificates
+    sudo bash wazuh-certs-tool-5.0.1.sh --wazuh-dashboard-certificates
     # or use the short version
-    sudo bash wazuh-certs-tool-5.0.0.sh -wd
+    sudo bash wazuh-certs-tool-5.0.1.sh -wd
     ```
 
 - Create admin certificates:
 
     ```bash
-    sudo bash wazuh-certs-tool-5.0.0.sh --admin-certificates
+    sudo bash wazuh-certs-tool-5.0.1.sh --admin-certificates
     # or use the short version
-    sudo bash wazuh-certs-tool-5.0.0.sh -a
+    sudo bash wazuh-certs-tool-5.0.1.sh -a
     ```
 
 #### Name the address agents dial
@@ -377,7 +377,7 @@ agent on the Wazuh manager node can enroll through loopback. When agents dial an
 no single node owns, add it with `-as`, `--agent-san`, repeated once per value:
 
 ```bash
-sudo bash wazuh-certs-tool-5.0.0.sh -A --agent-san wazuh.example.com --agent-san 203.0.113.10
+sudo bash wazuh-certs-tool-5.0.1.sh -A --agent-san wazuh.example.com --agent-san 203.0.113.10
 ```
 
 Each value reaches the subject alternative name of the listener certificate of **every**
@@ -385,12 +385,12 @@ manager node, which is what a cluster behind a single address needs, and of no o
 certificate. Use it for a layer 4 (passthrough) load balancer, a published name, or a NAT
 address.
 
-`wazuh-install-5.0.0.sh` takes the same option with `-a` and `-g`. An all-in-one install
+`wazuh-install-5.0.1.sh` takes the same option with `-a` and `-g`. An all-in-one install
 adds the addresses of the host on its own, so `--agent-san` is only needed there when the
 address agents dial is one the host cannot see, such as a NAT or a cloud balancer:
 
 ```bash
-sudo bash wazuh-install-5.0.0.sh -a --agent-san wazuh.example.com
+sudo bash wazuh-install-5.0.1.sh -a --agent-san wazuh.example.com
 ```
 
 #### Name the address API clients dial
@@ -406,15 +406,15 @@ When API clients reach the Server API at an address no single node owns, such as
 name or a load balancer, add it with `-ap`, `--api-san`, repeated once per value:
 
 ```bash
-sudo bash wazuh-certs-tool-5.0.0.sh -A --api-san api.example.com --api-san 203.0.113.20
+sudo bash wazuh-certs-tool-5.0.1.sh -A --api-san api.example.com --api-san 203.0.113.20
 ```
 
-`wazuh-install-5.0.0.sh` takes the same option with `-a` and `-g`. On an all-in-one install
+`wazuh-install-5.0.1.sh` takes the same option with `-a` and `-g`. On an all-in-one install
 the Wazuh manager package issues the certificate with the addresses of the host, and the
 option adds the ones the host cannot see:
 
 ```bash
-sudo bash wazuh-install-5.0.0.sh -a --api-san api.example.com
+sudo bash wazuh-install-5.0.1.sh -a --api-san api.example.com
 ```
 
 With this option, the Wazuh server API of an all-in-one install keeps the default of the
@@ -429,9 +429,9 @@ validate. Declare it in the `load_balancer` section of `config.yml` and issue it
 same root-ca, so the agents' pinned anchor still verifies it:
 
 ```bash
-sudo bash wazuh-certs-tool-5.0.0.sh --load-balancer-certificates
+sudo bash wazuh-certs-tool-5.0.1.sh --load-balancer-certificates
 # or use the short version
-sudo bash wazuh-certs-tool-5.0.0.sh -lb
+sudo bash wazuh-certs-tool-5.0.1.sh -lb
 ```
 
 This produces `<name>.pem` and `<name>-key.pem`, the leaf followed by the CA, so the proxy
@@ -444,12 +444,12 @@ All these certificates will be generated in the `wazuh-certificates` directory w
 
 To renew the certificates of a deployment, run the certs tool again on the node that holds the root CA and copy the new certificates to each node.
 
-1. Go to the node that holds `root-ca.key`. In a deployment installed with the Wazuh installation assistant, it is the node where `--generate-config-files` was run, in the `wazuh-ca` directory next to `wazuh-install-5.0.0.sh`. In a step-by-step deployment, it is `/etc/wazuh-indexer/ca` of the first Wazuh indexer node. The tool must run as root, in a directory with the `config.yml` of the deployment, which is also inside `wazuh-install-files.tar`. A step-by-step deployment has no `wazuh-install-files.tar`: use the tool and the `config.yml` template shipped in the Wazuh indexer package, `/usr/share/wazuh-indexer/tools/wazuh-certs-tool.sh` and `/usr/share/wazuh-indexer/tools/config.yml`, and fill in the nodes of the deployment. Set `CA_DIR` to the directory of the root CA:
+1. Go to the node that holds `root-ca.key`. In a deployment installed with the Wazuh installation assistant, it is the node where `--generate-config-files` was run, in the `wazuh-ca` directory next to `wazuh-install-5.0.1.sh`. In a step-by-step deployment, it is `/etc/wazuh-indexer/ca` of the first Wazuh indexer node. The tool must run as root, in a directory with the `config.yml` of the deployment, which is also inside `wazuh-install-files.tar`. A step-by-step deployment has no `wazuh-install-files.tar`: use the tool and the `config.yml` template shipped in the Wazuh indexer package, `/usr/share/wazuh-indexer/tools/wazuh-certs-tool.sh` and `/usr/share/wazuh-indexer/tools/config.yml`, and fill in the nodes of the deployment. Set `CA_DIR` to the directory of the root CA:
 
     ```bash
     CA_DIR=/path/to/wazuh-ca
     mkdir -p ~/certs-tool && cd ~/certs-tool
-    cp /path/to/wazuh-certs-tool-5.0.0.sh .
+    cp /path/to/wazuh-certs-tool-5.0.1.sh .
     sudo tar -xf ~/wazuh-install-files.tar --strip-components 1 wazuh-install-files/config.yml
     ```
 
@@ -457,7 +457,7 @@ To renew the certificates of a deployment, run the certs tool again on the node 
 
     ```bash
     sudo rm -rf wazuh-certificates
-    sudo WAZUH_CA_DIR=$CA_DIR bash wazuh-certs-tool-5.0.0.sh -wi
+    sudo WAZUH_CA_DIR=$CA_DIR bash wazuh-certs-tool-5.0.1.sh -wi
     ```
 
     Use `-wd` for the Wazuh dashboard, `-wm` for the Wazuh manager nodes, `-a` for the admin certificate, or `-A` for all of them. The existing root CA is reused, so every node keeps trusting the others, and agents keep trusting the Wazuh manager.
@@ -484,7 +484,7 @@ To renew the certificates of a deployment, run the certs tool again on the node 
 4. Restart the services:
 
     - Wazuh indexer: restart one node at a time, and wait until the cluster is `green` with every node before the next one. The certificates keep the subject format of `nodes_dn`, so it does not change as long as the node names do not.
-    - Admin certificate: no restart is needed. It is only used to load the security configuration, for example by `wazuh-passwords-tool-5.0.0.sh`.
+    - Admin certificate: no restart is needed. It is only used to load the security configuration, for example by `wazuh-passwords-tool-5.0.1.sh`.
     - Wazuh manager: restart every node. Agents keep their connection: the new agent listener certificate is signed by the same root CA.
     - Wazuh dashboard: restart the service.
 
@@ -494,7 +494,7 @@ To renew the certificates of a deployment, run the certs tool again on the node 
 
 [Renew and deploy certificates](#renew-and-deploy-certificates) keeps the root CA. To replace the root CA itself, for example before it expires or after its private key was exposed, every certificate of the deployment is issued again from a new root CA, and every component is set to trust it. Nodes with different root CAs cannot talk to each other, so the deployment is stopped during steps 4 to 6.
 
-Agents trust the root CA of the Wazuh manager. The Wazuh manager can publish the new root CA to the agents before the switch, so that they keep connecting after it: see the [CA Bundle Rotation Runbook](https://github.com/wazuh/wazuh/blob/v5.0.0/docs/ref/modules/remoted/ca-rotation.md) of the Wazuh manager, which step 3 follows. If the old root CA has already expired, agents do not connect anymore: skip step 3 and update every agent as in step 8.
+Agents trust the root CA of the Wazuh manager. The Wazuh manager can publish the new root CA to the agents before the switch, so that they keep connecting after it: see the [CA Bundle Rotation Runbook](https://github.com/wazuh/wazuh/blob/v5.0.1/docs/ref/modules/remoted/ca-rotation.md) of the Wazuh manager, which step 3 follows. If the old root CA has already expired, agents do not connect anymore: skip step 3 and update every agent as in step 8.
 
 1. Back up the root CA directory of the deployment (see [Root CA](#root-ca)) and, on every node, `/etc/wazuh-indexer`, `/etc/wazuh-manager` and `/etc/wazuh-dashboard`.
 
@@ -503,7 +503,7 @@ Agents trust the root CA of the Wazuh manager. The Wazuh manager can publish the
     ```bash
     NEW_CA_DIR=/root/wazuh-ca-new
     sudo rm -rf wazuh-certificates
-    sudo WAZUH_CA_DIR=$NEW_CA_DIR bash wazuh-certs-tool-5.0.0.sh -A
+    sudo WAZUH_CA_DIR=$NEW_CA_DIR bash wazuh-certs-tool-5.0.1.sh -A
     ```
 
 3. Recommended: publish the new root CA to the agents. Copy `wazuh-certificates/root-ca.pem` to the Wazuh manager master node, for example with `scp`. There, in the directory where you copied it, add it to the bundle served to the agents, then pull the bundle on every worker node. No restart is needed. Then wait for the overlap window described in the runbook, so that the agents adopt the new root CA.
@@ -564,9 +564,9 @@ Agents trust the root CA of the Wazuh manager. The Wazuh manager can publish the
 8. Clean up:
 
     - If you did step 3, remove the old root CA from the bundle served to the agents: `sudo /var/wazuh-manager/bin/wazuh-manager-certs inspect` on the master node lists both root CAs with the same subject. The old one is the entry that does not sign the listener certificate (`signsLeaf: no`); its identity (`x509-sha256:<hex>`) is the SHA-256 fingerprint of the old `root-ca.pem`, in lowercase and without colons. Run `sudo /var/wazuh-manager/bin/wazuh-manager-certs remove <identity>` on the master node, and `--from-master` again on every worker node.
-    - Pinned enrollment tokens minted before step 5 stop working, and so do `--embed-ca` tokens minted before step 3. Agents already enrolled are not affected. Mint new ones and revoke the old ones, as described in [Enrollment tokens and a rotation](https://github.com/wazuh/wazuh/blob/v5.0.0/docs/ref/modules/remoted/ca-rotation.md#enrollment-tokens-and-a-rotation).
+    - Pinned enrollment tokens minted before step 5 stop working, and so do `--embed-ca` tokens minted before step 3. Agents already enrolled are not affected. Mint new ones and revoke the old ones, as described in [Enrollment tokens and a rotation](https://github.com/wazuh/wazuh/blob/v5.0.1/docs/ref/modules/remoted/ca-rotation.md#enrollment-tokens-and-a-rotation).
     - An agent that did not adopt the new root CA (it was offline during the overlap window, step 3 was skipped, or it uses its own `<certificate_authorities>` file) does not connect anymore. With the agent stopped, install the new root CA with a new enrollment token: `sudo /var/ossec/bin/wazuh-agent-auth --token-file <token-file> --certs-only`. The agent keeps its ID.
-    - Keep the new root CA as the root CA of the deployment: copy `root-ca.pem` and `root-ca.key` from the new CA directory over the ones in the current CA directory (`wazuh-ca` next to `wazuh-install-5.0.0.sh`, or `WAZUH_CA_DIR`; in a step-by-step deployment this was done in step 5), and back it up. Do not replace the whole directory: the new one has no `credentials.env`, and `--generate-config-files` would then create new passwords that do not match the deployment. Then remove the new CA directory. Store the backup of the old root CA offline, or destroy it once every agent is connected.
+    - Keep the new root CA as the root CA of the deployment: copy `root-ca.pem` and `root-ca.key` from the new CA directory over the ones in the current CA directory (`wazuh-ca` next to `wazuh-install-5.0.1.sh`, or `WAZUH_CA_DIR`; in a step-by-step deployment this was done in step 5), and back it up. Do not replace the whole directory: the new one has no `credentials.env`, and `--generate-config-files` would then create new passwords that do not match the deployment. Then remove the new CA directory. Store the backup of the old root CA offline, or destroy it once every agent is connected.
     - `wazuh-install-files.tar` holds the old certificates: remove it. Running `--generate-config-files` again creates a new one with the current passwords, but also a new cluster key, so that bundle is only valid to add Wazuh indexer or Wazuh dashboard nodes (see [Root CA](#root-ca)).
     - Users who imported the old root CA in their browsers must import the new one.
     - Remove the `wazuh-certificates` directory, and every copy of it: it holds private keys.
@@ -590,7 +590,7 @@ Every Wazuh manager node of a cluster must serve an agent listener certificate s
 
     ```bash
     sudo rm -rf wazuh-certificates
-    sudo WAZUH_CA_DIR=$CA_DIR bash wazuh-certs-tool-5.0.0.sh -wm
+    sudo WAZUH_CA_DIR=$CA_DIR bash wazuh-certs-tool-5.0.1.sh -wm
     ```
 
     `-wm` only uses an existing root CA, never creates one. If it stops with `There is no valid root CA in …` or `… has no private key (root-ca.key)…`, you are not on the node that holds the root CA of the deployment: go back to step 1.
@@ -623,7 +623,7 @@ A new Wazuh indexer node must hold a certificate signed by the root CA of the de
 
     ```bash
     sudo rm -rf wazuh-certificates
-    sudo WAZUH_CA_DIR=$CA_DIR bash wazuh-certs-tool-5.0.0.sh -wi -a
+    sudo WAZUH_CA_DIR=$CA_DIR bash wazuh-certs-tool-5.0.1.sh -wi -a
     sudo openssl verify -CAfile $CA_DIR/root-ca.pem wazuh-certificates/indexer-4.pem wazuh-certificates/admin.pem
     ```
 
@@ -653,7 +653,7 @@ A new Wazuh indexer node must hold a certificate signed by the root CA of the de
 
     ```bash
     sudo rm -rf wazuh-certificates
-    sudo WAZUH_CA_DIR=$CA_DIR bash wazuh-certs-tool-5.0.0.sh -wd
+    sudo WAZUH_CA_DIR=$CA_DIR bash wazuh-certs-tool-5.0.1.sh -wd
     ```
 
 2. On the new node, **before** installing the package, place `WAZUH_INDEXER_KIBANASERVER_PASSWORD` and `WAZUH_MANAGER_WUI_PASSWORD` with their current values in `/etc/wazuh-dashboard/local.env`, the pair of the node as `certs/dashboard.pem` and `certs/dashboard-key.pem`, and `root-ca.pem` as `certs/indexer-ca.pem` and `certs/manager-ca.pem`, as in [Wazuh dashboard](../../guide/step-by-step-deployments/clusterized.md#wazuh-dashboard). Then install and configure the package: `opensearch.hosts` lists the Wazuh indexer nodes, and `wazuh_core.hosts` points to the master node. Remove the `wazuh-certificates` directory, and every copy of it: it holds private keys.
@@ -666,7 +666,7 @@ The name of a Wazuh indexer node is in the subject of its certificate, and every
 
     ```bash
     sudo rm -rf wazuh-certificates
-    sudo WAZUH_CA_DIR=$CA_DIR bash wazuh-certs-tool-5.0.0.sh -wi
+    sudo WAZUH_CA_DIR=$CA_DIR bash wazuh-certs-tool-5.0.1.sh -wi
     sudo openssl verify -CAfile $CA_DIR/root-ca.pem wazuh-certificates/<new-name>.pem
     ```
 
@@ -684,7 +684,7 @@ The Wazuh manager and Wazuh dashboard nodes reach the Wazuh indexer nodes by add
 
 ### Options
 
-The `wazuh-passwords-tool-5.0.0.sh` script provides the following options for managing the passwords of the Wazuh indexer and Wazuh server API users:
+The `wazuh-passwords-tool-5.0.1.sh` script provides the following options for managing the passwords of the Wazuh indexer and Wazuh server API users:
 
 | Options | Purpose |
 | --------- | --------- |
@@ -743,7 +743,7 @@ Editing a value in these files does not change the deployment: use the tool to c
 The `-a`, `--change-all` option rotates, in a single execution, the password of every user of the table above that is installed on the host: the Wazuh indexer users when the Wazuh indexer is installed, and the Wazuh server API users when the Wazuh manager is installed. No Wazuh server API admin credentials are needed. A different random password is generated for each user.
 
 ```bash
-sudo ./wazuh-passwords-tool-5.0.0.sh -a
+sudo ./wazuh-passwords-tool-5.0.1.sh -a
 ```
 
 The command output will be similar to the following:
@@ -883,7 +883,7 @@ ssh <WAZUH_INDEXER_NODE> "sudo grep '^WAZUH_INDEXER_MANAGER_PASSWORD=' /etc/wazu
 To change the password of a Wazuh indexer user, use the following syntax:
 
 ```bash
-sudo ./wazuh-passwords-tool-5.0.0.sh -u <USER> [-p]
+sudo ./wazuh-passwords-tool-5.0.1.sh -u <USER> [-p]
 ```
 
 Where `<USER>` is `admin`, `kibanaserver` or `wazuh-manager`. With `-p`, the tool asks for the new password twice, without showing it, or reads it from the standard input when it is not a terminal. Without `-p`, the tool generates a random password and saves it in the credential files of the host.
@@ -891,7 +891,7 @@ Where `<USER>` is `admin`, `kibanaserver` or `wazuh-manager`. With `-p`, the too
 For example, to change the password of the `admin` user to a password saved in a file:
 
 ```bash
-sudo ./wazuh-passwords-tool-5.0.0.sh -u admin -p < /root/new-admin-password.txt
+sudo ./wazuh-passwords-tool-5.0.1.sh -u admin -p < /root/new-admin-password.txt
 ```
 
 The command output will be similar to the following:
@@ -911,7 +911,7 @@ The tool only warns about what it cannot do on this host: after changing `wazuh-
 The Wazuh server API passwords are changed with `rbac_control change-password` on the Wazuh manager, so no Wazuh server API admin credentials are needed. Run the tool on the Wazuh manager node, the master node in a cluster:
 
 ```bash
-sudo ./wazuh-passwords-tool-5.0.0.sh -u <USER> [-p]
+sudo ./wazuh-passwords-tool-5.0.1.sh -u <USER> [-p]
 ```
 
 Where `<USER>` is `wazuh` or `wazuh-internal-client`. `-p` works as for the Wazuh indexer users.

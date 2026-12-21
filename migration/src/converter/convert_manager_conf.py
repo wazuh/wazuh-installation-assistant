@@ -940,7 +940,7 @@ def main(argv=None):
     parser.add_argument('--decisions', help='JSON object keyed by report option id; see README.md')
     parser.add_argument('--base-5x', help='directory with the installed 5.0 wazuh-manager.conf, wazuh-manager-internal-options.conf, api.yaml, cluster.json and wazuh-manager.schema.json; output is then complete files merged into them')
     parser.add_argument('--stock-4x', help='directory with the stock 4.x ossec.conf, internal_options.conf and cluster.json of the same version and OS')
-    parser.add_argument('--ranges', help='5.0 internal-option range table (tool/ranges-5.0.0.json)')
+    parser.add_argument('--ranges', help='5.0 internal-option range table (tool/ranges-5.0.1.json)')
     args = parser.parse_args(argv)
     CTX.update(base=None, stock=None, ranges=None, standalone=False)
     CTX.pop('changes', None); CTX.pop('cluster_patch', None)

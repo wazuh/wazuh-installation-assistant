@@ -135,9 +135,9 @@ class TheRulesetReportNamesTheRulesTheCheckDidNotReproduce(unittest.TestCase):
     def test_each_rule_with_its_samples_and_reason(self):
         t = self.report(self.VER)
         self.assertIn("## Rules that did not give the same alerts as on Wazuh 4.x", t)
-        self.assertIn("- Rule 100100: 10 of 20 of its old alerts gave its finding on Wazuh 5.0.0. Why not the others: "
+        self.assertIn("- Rule 100100: 10 of 20 of its old alerts gave its finding on Wazuh 5.0.1. Why not the others: "
                       "data.srcuser: expected 'admin', the event has 'root'.", t)
-        self.assertIn("- Rule 100110 (it silences other rules): on Wazuh 5.0.0 the rules it silences still give findings", t)
+        self.assertIn("- Rule 100110 (it silences other rules): on Wazuh 5.0.1 the rules it silences still give findings", t)
         self.assertNotIn("Rule 100101", t)            # reproduced
         self.assertNotIn("Rule 100120", t)            # no sample: not a failed check
 
@@ -241,7 +241,7 @@ class ARuleTheToolLeftOutIsTheTools(unittest.TestCase):
         from unittest import mock
         with mock.patch.object(self.MH, "ruleset_kinds", lambda w: {"covered": {}}):
             t = open(self.MH.person_report(d, flow)).read()
-        self.assertIn("| Left out by the tool (recommended) | 1 | Each builds on a Wazuh 4.x rule or group that Wazuh 5.0.0 does not have: rule "
+        self.assertIn("| Left out by the tool (recommended) | 1 | Each builds on a Wazuh 4.x rule or group that Wazuh 5.0.1 does not have: rule "
                       "100300 (on the 4.x rule 5716).", t)
         self.assertNotIn("as you chose", t)
 
@@ -257,7 +257,7 @@ class TheRulesWaitBeforeTheAgents(_ScreensLab):
                                    WM_CONSOLE_WAIT_S="1", WM_CONSOLE_SYNC_AFTER="0", **SHORT)
         self.assertEqual(rc, 0, out)
         self.assertLess(time.time() - t0, 200)
-        waits = [l for l in out.splitlines() if "Waiting until Wazuh 5.0.0 uses your rules" in l]
+        waits = [l for l in out.splitlines() if "Waiting until Wazuh 5.0.1 uses your rules" in l]
         self.assertEqual(len(waits), 1, out)
         # the wait has its one line, never a "Still ..." one (another step, slow on a loaded machine, may say Still)
         self.assertNotRegex(out, r"(?m)^ *Still waiting until Wazuh 5\.0\.0 uses your rules")
@@ -357,15 +357,15 @@ class TheSyncWaitIsOneLine(unittest.TestCase):
     def test_in_a_terminal_one_line_in_place_then_cleared(self):
         raw, log = self.run_console(True)
         self.assertNotIn("Still", raw)
-        self.assertIn("Waiting until Wazuh 5.0.0 uses your rules, before your agents come in (at most 4 min)", raw)
+        self.assertIn("Waiting until Wazuh 5.0.1 uses your rules, before your agents come in (at most 4 min)", raw)
         seen = [l.split("\r")[-1].replace("\x1b[K", "") for l in raw.replace("\r\n", "\n").split("\n")]
         self.assertEqual([l for l in seen if l.strip()], ["  Agents        done (3)"], raw)
-        self.assertIn("Waiting until Wazuh 5.0.0 uses your rules", log)
+        self.assertIn("Waiting until Wazuh 5.0.1 uses your rules", log)
 
     def test_without_a_terminal_one_line(self):
         raw, _ = self.run_console(False)
         self.assertNotIn("Still", raw)
-        self.assertEqual(raw.count("Waiting until Wazuh 5.0.0 uses your rules"), 1, raw)
+        self.assertEqual(raw.count("Waiting until Wazuh 5.0.1 uses your rules"), 1, raw)
 
 
 class SecondImportKeepsTheRulesActive(_Lab):
@@ -458,7 +458,7 @@ class PackageExamplesAndStockLists(_Lab):
         self.assertEqual(s["not_applicable_items"], ["rule 100200 (it only groups other rules, which keep its conditions)"])
         self.assertEqual(s["not_applicable"], 1)
         text = "".join(open(os.path.join(fakehost.SRC, x)).read() for x in ("next_flow.py", "mig_helper.py", "ask_terminal.py"))
-        # "Wazuh 5.0" alone was the old wording; the target is now named Wazuh 5.0.0
+        # "Wazuh 5.0" alone was the old wording; the target is now named Wazuh 5.0.1
         for gone in (r"Not needed on Wazuh 5\.0(?!\.0)", r"which Wazuh 5\.0 does not have", r"how 5\.0 works", r'"it is called %s"'):
             self.assertNotRegex(text, gone)
 
@@ -511,7 +511,7 @@ class TheRulesetReportReadsPlainly(unittest.TestCase):
         text = open(s["report"]).read()
         for x in ("RM-P-REVIEW-PENDING", "decisions.json", "rmig", "`"):
             self.assertNotIn(x, text)
-        self.assertNotRegex(text, r"(?<![\d.])5\.0(?!\.\d)")      # the ruleset tool's "5.0": the report says Wazuh 5.0.0
+        self.assertNotRegex(text, r"(?<![\d.])5\.0(?!\.\d)")      # the ruleset tool's "5.0": the report says Wazuh 5.0.1
         self.assertIn("| Migrated | 5 |", text)
         self.assertIn("the ruleset tool's full report: %s" % os.path.join(d, "report.md"), text)
 
@@ -536,7 +536,7 @@ class TheRulesetReportNamesTheRules(unittest.TestCase):
     def test_the_rules_are_named_and_an_answer_is_said_as_given(self):
         t = self.report(True)
         self.assertIn("rule 100203", t)
-        self.assertIn("| Left out, as you chose | 1 | Each builds on a Wazuh 4.x rule or group that Wazuh 5.0.0 does not have: rule 100300 "
+        self.assertIn("| Left out, as you chose | 1 | Each builds on a Wazuh 4.x rule or group that Wazuh 5.0.1 does not have: rule 100300 "
                       "(on the 4.x rule 5716).", t)
         self.assertNotIn("asks you about these", t)
         for x in ("decisions", "stock", "Waiting", "`"):
@@ -548,33 +548,33 @@ class TheRulesetReportNamesTheRules(unittest.TestCase):
 
 
 class TheToDoNamesTheRulesToSetUpByHand(_ScreensLab):
-    """QA (E32): "To do later" said "2 of your rules cannot be written as Wazuh 5.0.0 rules" without saying which; only
+    """QA (E32): "To do later" said "2 of your rules cannot be written as Wazuh 5.0.1 rules" without saying which; only
     the ruleset report named them (100203, 100603). The To do line names them now."""
 
     def test_the_import_names_the_rule_on_screen_and_in_the_report(self):
         f, _ = self.export()
         rc, out = self.lab.import_(f, "--passphrase-file", self.pf, FAKE_RMIG_RECIPE="1", NX_PROMPT="", NX_QUIET="1")
         self.assertEqual(rc, 0, out)
-        line = ("1 of your rules cannot be written as Wazuh 5.0.0 rules (rule 100203): set it up by hand with the written "
+        line = ("1 of your rules cannot be written as Wazuh 5.0.1 rules (rule 100203): set it up by hand with the written "
                 "steps in %s." % self.home5("reports", "recipes"))
         self.assertIn(line, open(self.home5("report.md")).read())
         self.assertRegex(out, r"(?m)^  \d\. Set up 1 rule by hand\. The report has the steps \(report\.md, item \d\)$")   # J1: short
 
     def test_a_decoder_set_up_by_hand_says_its_events_are_not_stored(self):
-        """QA: the events of a source whose decoder became written steps were stored nowhere on Wazuh 5.0.0, and the To do
+        """QA: the events of a source whose decoder became written steps were stored nowhere on Wazuh 5.0.1, and the To do
         line said only "set them up by hand"."""
         f, _ = self.export()
         rc, out = self.lab.import_(f, "--passphrase-file", self.pf, FAKE_RMIG_RECIPE="decoder", NX_PROMPT="", NX_QUIET="1")
         self.assertEqual(rc, 0, out)
-        line = ("2 of your rules cannot be written as Wazuh 5.0.0 rules (rule 100203, decoder migtest): set them up by hand with "
-                "the written steps in %s. Wazuh 5.0.0 does not store the events of the source your decoder migtest read until "
+        line = ("2 of your rules cannot be written as Wazuh 5.0.1 rules (rule 100203, decoder migtest): set them up by hand with "
+                "the written steps in %s. Wazuh 5.0.1 does not store the events of the source your decoder migtest read until "
                 "it is set up again." % self.home5("reports", "recipes"))
         self.assertIn(line, open(self.home5("report.md")).read())
         self.assertRegex(out, r"(?m)^  \d\. Set up 1 rule and 1 decoder by hand; the decoder's events are lost until then "
                               r"\(report\.md, item \d\)$")                                  # J1: the short screen
         R = helpers.load(os.path.join(SRC, "report.py"), "b25_report_recipes", extra_path=SRC)
         self.assertEqual(R.decoders_unread(["rule 1", "decoder a", "decoder b"]),
-                         " Wazuh 5.0.0 does not store the events of the sources your decoders a, b read until they are set up again.")
+                         " Wazuh 5.0.1 does not store the events of the sources your decoders a, b read until they are set up again.")
         self.assertEqual(R.decoders_unread(["rule 1"]), "")
 
     def test_two_rules_are_named_and_none_named_says_nothing_more(self):
@@ -794,12 +794,12 @@ class OneToDoLinePerRuleLeftOut(unittest.TestCase):
         stock["decoder:sshd"] = {"leave_out": True, "used_by": ["rule:100700"]}
         lines = R.rules_left({"ruleset": {"stock": stock}})
         self.assertEqual(lines, [
-            "Rule 100300, rule 100301 were not migrated: they build on the Wazuh 4.x rule 5716, which Wazuh 5.0.0 does not have. "
-            "Set them up again in Wazuh 5.0.0 if you need them.",
+            "Rule 100300, rule 100301 were not migrated: they build on the Wazuh 4.x rule 5716, which Wazuh 5.0.1 does not have. "
+            "Set them up again in Wazuh 5.0.1 if you need them.",
             "Rule 100514 was not migrated: it builds on 212 Wazuh 4.x stock rules (rule 5701, rule 5702, rule 5703 and 209 more), "
-            "which Wazuh 5.0.0 does not have. Set it up again in Wazuh 5.0.0 if you need it.",
-            "Rule 100700 was not migrated: it builds on the Wazuh 4.x decoder sshd, which Wazuh 5.0.0 does not have. Set it up "
-            "again in Wazuh 5.0.0 if you need it."])
+            "which Wazuh 5.0.1 does not have. Set it up again in Wazuh 5.0.1 if you need it.",
+            "Rule 100700 was not migrated: it builds on the Wazuh 4.x decoder sshd, which Wazuh 5.0.1 does not have. Set it up "
+            "again in Wazuh 5.0.1 if you need it."])
 
 
 class WhatTheRulesDoDifferentlyIsSaid(_ScreensLab):
@@ -828,7 +828,7 @@ class WhatTheRulesDoDifferentlyIsSaid(_ScreensLab):
                       "also give a finding of rule 100100. Each migrated rule leaves out the events of its child rules and of "
                       "the rules Wazuh 4.x tried before it", rep)
         self.assertNotIn("for every rule that matches", rep)
-        self.assertIn("Some fields of your decoders are not kept on Wazuh 5.0.0 (decoder uxapp: uxaction, uxresult)", rep)
+        self.assertIn("Some fields of your decoders are not kept on Wazuh 5.0.1 (decoder uxapp: uxaction, uxresult)", rep)
         self.assertIn("finding titles leave them out", rep)
         self.assertNotIn("<field>", out + rep)
         self.assertIn("--only ruleset (migration guide, \"Differences in rule behavior\")", rep)
@@ -839,7 +839,7 @@ class WhatTheRulesDoDifferentlyIsSaid(_ScreensLab):
         self.assertIn("the events of rule 100101 also gave a finding of rule 100100", plain)
         self.assertIn("## Fields of your decoders that are not kept", plain)
         self.assertIn("decoder uxapp: uxaction, uxresult", plain)
-        fields = self.home5("reports", "wazuh-5.0.0-fields.csv")
+        fields = self.home5("reports", "wazuh-5.0.1-fields.csv")
         self.assertIn("event.action", open(fields).read())            # the field names, where the person finds them
         self.assertIn("the field names are in %s" % fields, rep)
 
@@ -856,7 +856,7 @@ class WhatTheRulesDoDifferentlyIsSaid(_ScreensLab):
         logs = os.path.join(self.home5("logs"))
         last = sorted(x for x in os.listdir(logs) if re.fullmatch(r"run-\d+\.log", x))[-1]
         self.assertIn("they are converted and loaded again", open(os.path.join(logs, last)).read())
-        self.assertIn("Some fields of your decoders are not kept on Wazuh 5.0.0 (decoder uxapp: uxresult)",
+        self.assertIn("Some fields of your decoders are not kept on Wazuh 5.0.1 (decoder uxapp: uxresult)",
                       open(self.home5("report.md")).read())
         self.assertEqual(json.load(open(os.path.join(self.home5("work", "ruleset-migration"), "decisions.json")))["fields"]["uxaction"]["wcs"],
                          "event.action")
@@ -867,27 +867,27 @@ class WhatTheRulesDoDifferentlyIsSaid(_ScreensLab):
 
 
 class RulesWazuhRefusesAreNeverSaidLoaded(_ScreensLab):
-    """Wazuh 5.0.0 refused an integration of the migrated rules (a CDB list over its size limit): the ruleset tool set it
+    """Wazuh 5.0.1 refused an integration of the migrated rules (a CDB list over its size limit): the ruleset tool set it
     aside, its rules were gone, and the screen said the rules were loaded. The rules line counts them, and "To do
-    later" names the rules, Wazuh 5.0.0's message and what to do."""
+    later" names the rules, Wazuh 5.0.1's message and what to do."""
 
     def test_the_refusal_is_said_on_screen_and_in_to_do(self):
         f, _ = self.export()
         rc, out = self.lab.import_(f, "--passphrase-file", self.pf, FAKE_RMIG_SET_ASIDE="wazuh-local-rules",
                                    FAKE_RMIG_REPRODUCED="1", FAKE_RMIG_NO_SAMPLE="1", NX_PROMPT="", NX_QUIET="0")
         self.assertEqual(rc, 0, out)
-        self.assertIn("2 of your 2 rules not migrated: 2 refused by Wazuh 5.0.0 (see To do later)", out)      # RC 3: counted
+        self.assertIn("2 of your 2 rules not migrated: 2 refused by Wazuh 5.0.1 (see To do later)", out)      # RC 3: counted
         rep = open(self.home5("report.md")).read()
-        self.assertIn("Wazuh 5.0.0 refused 2 of your rules (100100, 100101), of wazuh-local-rules, so they are not on Wazuh "
-                      "5.0.0. Its message: Request body exceeds maximum allowed size of 50000 bytes for type 'kvdb'.", rep)
+        self.assertIn("Wazuh 5.0.1 refused 2 of your rules (100100, 100101), of wazuh-local-rules, so they are not on Wazuh "
+                      "5.0.1. Its message: Request body exceeds maximum allowed size of 50000 bytes for type 'kvdb'.", rep)
 
     def test_nothing_is_said_when_nothing_was_refused(self):
         """guard"""
         f, _ = self.export()
         rc, out = self.lab.import_(f, "--passphrase-file", self.pf, FAKE_RMIG_REPRODUCED="1", FAKE_RMIG_NO_SAMPLE="1", NX_PROMPT="", NX_QUIET="0")
         self.assertEqual(rc, 0, out)
-        self.assertNotIn("which Wazuh 5.0.0 refused", out)
-        self.assertNotIn("Wazuh 5.0.0 refused", open(self.home5("report.md")).read())
+        self.assertNotIn("which Wazuh 5.0.1 refused", out)
+        self.assertNotIn("Wazuh 5.0.1 refused", open(self.home5("report.md")).read())
 
 
 class TheToolsLineNamesTheRulesetToolVersion(unittest.TestCase):
@@ -925,14 +925,14 @@ class RulesBelowTheAlertLevelAreSaid(_ScreensLab):
         self.assertEqual(rc, 0, out)
         plain = open(self.home5("reports", "ruleset-report.md")).read()
         self.assertIn("| Events, no finding | 2 | Their level is below the level Wazuh 4.x alerted from (log_alert_level), so "
-                      "Wazuh 4.x stored their events without an alert: Wazuh 5.0.0 stores them without a finding too.", plain)
+                      "Wazuh 4.x stored their events without an alert: Wazuh 5.0.1 stores them without a finding too.", plain)
         self.assertNotIn("not marked", plain)            # a row whose count is 0 is not printed
 
     def test_the_review_question_says_them(self):
         at = helpers.load(os.path.join(SRC, "ask_terminal.py"), "ask_terminal_events", extra_path=SRC)
         q = at.review_q({}, {"review": {"migrate": 2, "telemetry": 3, "untagged": 1, "log_alert_level": 4, "report": "r.md"}}, "")
         self.assertIn(("Events, no finding", "4 custom rule(s) below the level Wazuh 4.x alerted from (log_alert_level 4): "
-                       "Wazuh 4.x stored their events without an alert, and so does Wazuh 5.0.0, with no finding"), q.facts)
+                       "Wazuh 4.x stored their events without an alert, and so does Wazuh 5.0.1, with no finding"), q.facts)
         q = at.review_q({}, {"review": {"migrate": 2, "report": "r.md"}}, "")
         self.assertFalse([x for x in q.facts if x[0] == "Events, no finding"])          # guard: none, nothing said
 
@@ -949,7 +949,7 @@ class RulesBelowTheAlertLevelAreSaid(_ScreensLab):
 
 
 class TheProposedFieldIsSaidAndCanBeAccepted(_ScreensLab):
-    """The ruleset tool proposes a Wazuh 5.0.0 field for an unmapped decoder field ("proposed" in the decisions file),
+    """The ruleset tool proposes a Wazuh 5.0.1 field for an unmapped decoder field ("proposed" in the decisions file),
     used only once the person accepts it. The report, To do later, the question and the decisions-file help say the
     proposal and how to accept it; nothing accepts it for the person."""
     FAKE = {"FAKE_RMIG_NOTSTORED": "1", "FAKE_RMIG_PROPOSE": "1", "NX_PROMPT": "", "NX_QUIET": "1"}
@@ -961,7 +961,7 @@ class TheProposedFieldIsSaidAndCanBeAccepted(_ScreensLab):
         self.assertIn("The decisions file proposes a field for uxaction (event.action); uxresult (event.outcome): to accept "
                       "one, set \"wcs\" to the proposed field.", open(self.home5("report.md")).read())
         plain = open(self.home5("reports", "ruleset-report.md")).read()
-        self.assertIn("For some of them the decisions file proposes a Wazuh 5.0.0 field (\"proposed\"): uxaction: event.action; "
+        self.assertIn("For some of them the decisions file proposes a Wazuh 5.0.1 field (\"proposed\"): uxaction: event.action; "
                       "uxresult: event.outcome. A proposal is not used until you accept it.", plain)
         d = json.load(open(self.home5("decisions.json")))
         self.assertIsNone(d["ruleset"]["fields"]["uxaction"]["action"])        # never accepted for the person
@@ -1216,12 +1216,12 @@ class TheScreenAndTheReportsAgreePerRule(unittest.TestCase):
         l806 = [l for l in lines if l.startswith("Rule 100806 ")][0]
         self.assertTrue(l806.endswith("Set it up by hand with the written steps in %s." % os.path.join(self.home, "reports", "recipes", "rule-100806.md")), l806)
         l300 = [l for l in lines if l.startswith("Rule 100300 ")][0]
-        self.assertTrue(l300.endswith("Set it up again in Wazuh 5.0.0 if you need it."), l300)
+        self.assertTrue(l300.endswith("Set it up again in Wazuh 5.0.1 if you need it."), l300)
 
     def test_the_count_takes_every_rule_with_written_steps(self):
         R = cases.REPORT
         line = R.recipe_todo(self.rv, R.own_rule_items(self.dec, self.home), self.home)[0]
-        self.assertTrue(line.startswith("2 of your rules cannot be written as Wazuh 5.0.0 rules (rule 100203, and rule 100806 named above): "
+        self.assertTrue(line.startswith("2 of your rules cannot be written as Wazuh 5.0.1 rules (rule 100203, and rule 100806 named above): "
                                         "set them up by hand"), line)
 
     def test_can_do_the_same_lists_only_rules_the_build_wrote(self):
@@ -1276,7 +1276,7 @@ class TheRulesToSetUpByHandAreCountedAsListed(unittest.TestCase):
         """a decoder the ruleset tool names counts like a rule"""
         rv, dec = self.case(extra=["decoder mig-json"])
         line = cases.REPORT.recipe_todo(rv, cases.REPORT.own_rule_items(dec, ""), "/root/wazuh-migrate/import")[0]
-        self.assertTrue(line.startswith("29 of your rules cannot be written as Wazuh 5.0.0 rules ("), line)
+        self.assertTrue(line.startswith("29 of your rules cannot be written as Wazuh 5.0.1 rules ("), line)
         self.assertIn("decoder mig-json", line)
 
     def test_a_refused_rule_has_its_own_item_too(self):
@@ -1294,7 +1294,7 @@ class TheRulesToSetUpByHandAreCountedAsListed(unittest.TestCase):
         rv = {"recipe": 1, "recipe_items": ["rule 100300"]}
         dec = {"ruleset": {"stock": {"rule:5700": {"leave_out": True, "used_by": ["rule:100300"]}}}}
         self.assertEqual(cases.REPORT.recipe_todo(rv, cases.REPORT.own_rule_items(dec, ""), ""),
-                         ["1 of your rules cannot be written as Wazuh 5.0.0 rules (rule 100300 named above): set it up by hand with "
+                         ["1 of your rules cannot be written as Wazuh 5.0.1 rules (rule 100300 named above): set it up by hand with "
                           "the written steps in reports/recipes."])
 
 
@@ -1560,9 +1560,9 @@ class TheExportCopiesTodaysAlertsOnce(_ScreensLab):
 
 
 class OneRefusedRuleIsLeftOutAlone(_ScreensLab):
-    """RC3: Wazuh 5.0.0 refused the rule converted from 4.x rule 100301 ("Sigma condition has 168 logical operators, more
+    """RC3: Wazuh 5.0.1 refused the rule converted from 4.x rule 100301 ("Sigma condition has 168 logical operators, more
     than the 128 allowed"), and the ruleset tool set its whole integration aside: every rule that came with it stayed out.
-    A rule over Wazuh 5.0.0's limits is left out alone before the apply; one it refuses at the apply is left out alone and
+    A rule over Wazuh 5.0.1's limits is left out alone before the apply; one it refuses at the apply is left out alone and
     the apply runs again. The screen, report.md, To do and ruleset-report.md name the rule and say why."""
 
     def run_(self, **env):
@@ -1582,37 +1582,37 @@ class OneRefusedRuleIsLeftOutAlone(_ScreensLab):
         self.assertEqual(self.loaded(), (["rule-100100"], {}))
         # RC 3: the rules line counts the rules not migrated; To do later names the rule and says why
         self.assertIn("1 of your 2 rules not migrated: 1 to set up by hand (see To do later)", out)
-        self.assertIn("your rule 100101 (local rule 100101), of wazuh4-local: Wazuh 5.0.0 refuses it, because its condition "
-                      "has 168 logical operators (and, or, not), and Wazuh 5.0.0 accepts at most 128", " ".join(out.split()))
-        self.assertNotIn("which Wazuh 5.0.0 refused (see To do later)", out)     # not the whole integration
-        self.assertIn("Set up by hand on Wazuh 5.0.0 your rule 100101 (local rule 100101), of wazuh4-local: Wazuh 5.0.0 refuses "
-                      "it, because its condition has 168 logical operators (and, or, not), and Wazuh 5.0.0 accepts at most 128. "
+        self.assertIn("your rule 100101 (local rule 100101), of wazuh4-local: Wazuh 5.0.1 refuses it, because its condition "
+                      "has 168 logical operators (and, or, not), and Wazuh 5.0.1 accepts at most 128", " ".join(out.split()))
+        self.assertNotIn("which Wazuh 5.0.1 refused (see To do later)", out)     # not the whole integration
+        self.assertIn("Set up by hand on Wazuh 5.0.1 your rule 100101 (local rule 100101), of wazuh4-local: Wazuh 5.0.1 refuses "
+                      "it, because its condition has 168 logical operators (and, or, not), and Wazuh 5.0.1 accepts at most 128. "
                       "It is not loaded; the other rules that came with it are.", rep)
         short = "".join(open(x).read() for x in glob.glob(self.home5("state", "*", "todo-short.txt")))
         self.assertRegex(short, r"(?m)^Set up rule 100101 by hand: Wazuh 5\.0 refuses it \(report\.md, item \d+\)$")
-        self.assertIn("| Left out, refused by Wazuh 5.0.0 | 1 |", rr)
+        self.assertIn("| Left out, refused by Wazuh 5.0.1 | 1 |", rr)
         self.assertIn("rule 100101 (local rule 100101) of wazuh4-local: its condition has 168 logical operators", rr)
 
     def test_a_rule_refused_at_the_apply_is_left_out_and_the_rest_loaded(self):
         out, rep, rr = self.run_(FAKE_RMIG_APPLY_REFUSE="100100")
         self.assertEqual(self.loaded(), (["rule-100101"], {}))
         self.assertIn("1 of your 2 rules not migrated: 1 to set up by hand (see To do later)", out)
-        self.assertIn("your rule 100100 (local rule 100100), of wazuh4-local: Wazuh 5.0.0 refuses it, because Wazuh 5.0.0 said: "
+        self.assertIn("your rule 100100 (local rule 100100), of wazuh4-local: Wazuh 5.0.1 refuses it, because Wazuh 5.0.1 said: "
                       "Sigma condition has 168 logical operators, more than the 128 allowed", " ".join(out.split()))
-        self.assertIn("Set up by hand on Wazuh 5.0.0 your rule 100100 (local rule 100100), of wazuh4-local: Wazuh 5.0.0 refuses "
-                      "it, because Wazuh 5.0.0 said: Sigma condition has 168 logical operators, more than the 128 allowed.", rep)
-        self.assertNotIn("Wazuh 5.0.0 refused 2 of your rules", rep)
+        self.assertIn("Set up by hand on Wazuh 5.0.1 your rule 100100 (local rule 100100), of wazuh4-local: Wazuh 5.0.1 refuses "
+                      "it, because Wazuh 5.0.1 said: Sigma condition has 168 logical operators, more than the 128 allowed.", rep)
+        self.assertNotIn("Wazuh 5.0.1 refused 2 of your rules", rep)
 
     def test_nothing_is_left_out_when_every_rule_is_within_the_limits(self):
         """guard"""
         out, rep, rr = self.run_(FAKE_RMIG_BIG="none")
         self.assertEqual(self.loaded(), (["rule-100100", "rule-100101"], {}))
-        self.assertNotIn("left out, which Wazuh 5.0.0 refuses", out)
+        self.assertNotIn("left out, which Wazuh 5.0.1 refuses", out)
         self.assertNotIn("Left out, refused", rr)
 
 
 class TheFrequencyMonitorReadsTheRuleTag(unittest.TestCase):
-    """RC 3 testing: a frequency rule's monitor filtered on the field "tags", but Wazuh 5.0.0 findings carry the rule tag
+    """RC 3 testing: a frequency rule's monitor filtered on the field "tags", but Wazuh 5.0.1 findings carry the rule tag
     in wazuh.rule.tags, so the monitor never fired. The ruleset tool writes the filter on wazuh.rule.tags (since 1.0.2) and
     the monitors in out/recipes/monitors, beside the recipes that name them (since 1.1.0); the import copies the recipes
     with their monitors to reports/recipes, as the ruleset tool wrote them."""
@@ -1657,7 +1657,7 @@ class TheFrequencyMonitorReadsTheRuleTag(unittest.TestCase):
 
 
 class TheLimitsAreThoseOfWazuh5(unittest.TestCase):
-    """The limits Wazuh 5.0.0's Security Analytics plugin checks a rule's condition against (SigmaCondition.validateSize),
+    """The limits Wazuh 5.0.1's Security Analytics plugin checks a rule's condition against (SigmaCondition.validateSize),
     and a real build of the ruleset tool with one rule over them: that rule alone is taken out, and the build stays one the
     ruleset tool reads (every detector names rules it has, the rule table matches)."""
 
@@ -1690,7 +1690,7 @@ class TheLimitsAreThoseOfWazuh5(unittest.TestCase):
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
         over = [f for f in glob.glob(os.path.join(w, "out", "integrations", "*", "rules", "*.json"))
                 if MH.sigma_refusal(json.load(open(f))["resource"]["detection"]["condition"])]
-        self.assertTrue(over, "no rule of this build is over Wazuh 5.0.0's limits")
+        self.assertTrue(over, "no rule of this build is over Wazuh 5.0.1's limits")
         total = len(glob.glob(os.path.join(w, "out", "integrations", "*", "rules", "*.json")))
         o = subprocess.run([sys.executable, os.path.join(SRC, "mig_helper.py"), "ruleset-limits", w], capture_output=True, text=True)
         self.assertEqual(o.returncode, 0, o.stderr)
@@ -1730,7 +1730,7 @@ class RulesLeftOffAreSwitchedOnWithOneCommand(_ScreensLab):
         cmd = "sudo %s import --rules-on" % os.path.join(SRC, "migrate.sh")
         rep = open(self.home5("report.md")).read()
         self.assertIn("Switch your rules on: they are loaded but off, because some did not give the same alerts as on Wazuh 4.x. "
-                      "Until they are on, Wazuh 5.0.0 does not store the events that only your own decoders read. "
+                      "Until they are on, Wazuh 5.0.1 does not store the events that only your own decoders read. "
                       "Read %s first, then run: %s" % (self.home5("reports", "ruleset-report.md"), cmd), rep)
         m = re.search(r"(?m)^Switch your rules on when ready: %s \(report\.md, item (\d+)\)$" % re.escape(cmd), self.short())
         self.assertTrue(m, self.short())
@@ -1753,7 +1753,7 @@ class RulesLeftOffAreSwitchedOnWithOneCommand(_ScreensLab):
         self.assertIn("Your rules are switched on.", out)
         self.assertTrue(self.custom())
         self.assertFalse(os.path.exists(self.home5("ruleset.off")))
-        self.assertIn("Converted for Wazuh 5.0.0, checked against your old alerts and switched on.",
+        self.assertIn("Converted for Wazuh 5.0.1, checked against your old alerts and switched on.",
                       open(self.home5("reports", "ruleset-report.md")).read())
         # and the next import no longer asks for it
         rc, out = self.lab.import_(f, "--passphrase-file", self.pf, **self.OFF)
@@ -1782,7 +1782,7 @@ class RulesLeftOffAreSwitchedOnWithOneCommand(_ScreensLab):
 
 class ARuleThatRaisedALevelIsNotLeftOutAsRecommended(unittest.TestCase):
     """RC 3 test (slot 13): rule 100110 built on the 4.x rule 5760 (level 5) for user root at level 10. The default import
-    left it out as "Left out by the tool (recommended)" under "Wazuh 5.0.0 already detects most attacks", and nothing said
+    left it out as "Left out by the tool (recommended)" under "Wazuh 5.0.1 already detects most attacks", and nothing said
     that the level and the root condition were lost. A left-out rule that raised the level or narrowed the match of the 4.x
     rule it builds on has its own row, with what changes; one that only describes again or lowers the level stays as it was.
     The ruleset tool now builds the rules on the sshd stock rules (5760 among them) from its stock equivalence table
@@ -1806,8 +1806,8 @@ class ARuleThatRaisedALevelIsNotLeftOutAsRecommended(unittest.TestCase):
   </rule>
 </group>
 """
-    LOST = ("rule 100110 raised the 4.x rule 5503 to level 10 (it has level 5) for user root: on Wazuh 5.0.0 that alert is "
-            "lost, and these events get a finding only from one of Wazuh 5.0.0's own rules, if one matches them, at that "
+    LOST = ("rule 100110 raised the 4.x rule 5503 to level 10 (it has level 5) for user root: on Wazuh 5.0.1 that alert is "
+            "lost, and these events get a finding only from one of Wazuh 5.0.1's own rules, if one matches them, at that "
             "rule's level, with no condition on user root")
 
     @unittest.skipUnless(RMIG and STOCK_2, "needs MIG_TEST_RMIG_DIR and MIG_TEST_STOCK_RULESET")
@@ -1836,12 +1836,12 @@ class ARuleThatRaisedALevelIsNotLeftOutAsRecommended(unittest.TestCase):
     def test_the_ruleset_report(self):
         t = re.sub(r"\s+", " ", open(self.MH.person_report(self.w, self.flow)).read())
         self.assertIn("| Left out: their level or condition is lost | 1 | Each builds on a Wazuh 4.x rule or group that "
-                      "Wazuh 5.0.0 does not have, and asked more of it: %s. Set them up again on Wazuh 5.0.0 if you need them. |"
+                      "Wazuh 5.0.1 does not have, and asked more of it: %s. Set them up again on Wazuh 5.0.1 if you need them. |"
                       % self.LOST, t)
-        self.assertIn("| Left out by the tool (recommended) | 2 | Each builds on a Wazuh 4.x rule or group that Wazuh 5.0.0 does not "
+        self.assertIn("| Left out by the tool (recommended) | 2 | Each builds on a Wazuh 4.x rule or group that Wazuh 5.0.1 does not "
                       "have: rule 100111 (on the 4.x rule 5504); rule 100112 (on the 4.x rule 5504).", t)
         self.assertIn("the import migrates only those of yours it does not cover. The rules under \"Left out: their level or "
-                      "condition is lost\" raised a level or narrowed a match: that is lost on Wazuh 5.0.0 unless "
+                      "condition is lost\" raised a level or narrowed a match: that is lost on Wazuh 5.0.1 unless "
                       "you set them up again.", t)
 
     def test_the_to_do_later_line(self):
@@ -1849,13 +1849,13 @@ class ARuleThatRaisedALevelIsNotLeftOutAsRecommended(unittest.TestCase):
         os.makedirs(home)
         json.dump(self.MH.ruleset_notes(self.w), open(os.path.join(home, "ruleset-notes.json"), "w"))
         lines = self.RP.rules_left(self.dec, (), home)
-        self.assertIn("Rule 100110 was not migrated: it builds on the Wazuh 4.x rule 5503, which Wazuh 5.0.0 does not have. It "
-                      "raised the 4.x rule 5503 to level 10 (it has level 5) for user root: on Wazuh 5.0.0 that alert is lost, "
-                      "and these events get a finding only from one of Wazuh 5.0.0's own rules, if one matches them, at that "
-                      "rule's level, with no condition on user root. Set it up again in Wazuh 5.0.0 if you need it.", lines)
+        self.assertIn("Rule 100110 was not migrated: it builds on the Wazuh 4.x rule 5503, which Wazuh 5.0.1 does not have. It "
+                      "raised the 4.x rule 5503 to level 10 (it has level 5) for user root: on Wazuh 5.0.1 that alert is lost, "
+                      "and these events get a finding only from one of Wazuh 5.0.1's own rules, if one matches them, at that "
+                      "rule's level, with no condition on user root. Set it up again in Wazuh 5.0.1 if you need it.", lines)
         self.assertEqual(sum("100110" in l for l in lines), 1)
-        self.assertIn("Rule 100111, rule 100112 were not migrated: they build on the Wazuh 4.x rule 5504, which Wazuh 5.0.0 does "
-                      "not have. Set them up again in Wazuh 5.0.0 if you need them.", lines)
+        self.assertIn("Rule 100111, rule 100112 were not migrated: they build on the Wazuh 4.x rule 5504, which Wazuh 5.0.1 does "
+                      "not have. Set them up again in Wazuh 5.0.1 if you need them.", lines)
 
     def test_only_what_the_tool_knows(self):
         """guard: with no level known for the 4.x rule, the rule is said narrowed, never raised"""
@@ -1876,7 +1876,7 @@ class ARuleOnAStockGroupIsNotLeftOutAsRecommended(unittest.TestCase):
     import left it out as "Left out by the tool (recommended)", and nothing said its level 10 alert was lost: only the
     rules on <if_sid> were looked at. A rule on a stock group that narrowed the match or raised the level above every
     rule of the group gets the same row and To do later line, naming the group and its levels; one below every level of
-    the group stays as it was. Wazuh 5.0.0 has rules of its own for file changes (wazuh-fim, at their level) but the tool
+    the group stays as it was. Wazuh 5.0.1 has rules of its own for file changes (wazuh-fim, at their level) but the tool
     cannot know it for every group, so the words never promise a finding. A rule on <if_level> is never left out: the
     ruleset tool writes steps for it. The real ruleset tool and the 4.14.10 stock ruleset."""
     RULES = """<group name="local,">
@@ -1902,10 +1902,10 @@ class ARuleOnAStockGroupIsNotLeftOutAsRecommended(unittest.TestCase):
 </group>
 """
     LOST_120 = ("rule 100120 narrowed the 4.x group syscheck (26 rules, levels 3 to 12) to field file /opt/acme/conf/, at "
-                "level 10: on Wazuh 5.0.0 that alert is lost, and these events get a finding only from one of Wazuh 5.0.0's "
+                "level 10: on Wazuh 5.0.1 that alert is lost, and these events get a finding only from one of Wazuh 5.0.1's "
                 "own rules, if one matches them, at that rule's level, with no condition on field file /opt/acme/conf/")
-    LOST_123 = ("rule 100123 raised the 4.x group syscheck (26 rules, levels 3 to 12) to level 13: on Wazuh 5.0.0 that alert "
-                "is lost, and these events get a finding only from one of Wazuh 5.0.0's own rules, if one matches them, at "
+    LOST_123 = ("rule 100123 raised the 4.x group syscheck (26 rules, levels 3 to 12) to level 13: on Wazuh 5.0.1 that alert "
+                "is lost, and these events get a finding only from one of Wazuh 5.0.1's own rules, if one matches them, at "
                 "that rule's level")
 
     @unittest.skipUnless(RMIG and STOCK_2, "needs MIG_TEST_RMIG_DIR and MIG_TEST_STOCK_RULESET")
@@ -1933,11 +1933,11 @@ class ARuleOnAStockGroupIsNotLeftOutAsRecommended(unittest.TestCase):
     def test_the_ruleset_report(self):
         t = re.sub(r"\s+", " ", open(self.MH.person_report(self.w, self.flow)).read())
         self.assertIn("| Left out: their level or condition is lost | 2 | Each builds on a Wazuh 4.x rule or group that Wazuh "
-                      "5.0.0 does not have, and asked more of it: %s; %s. Set them up again on Wazuh 5.0.0 if you need them. |"
+                      "5.0.1 does not have, and asked more of it: %s; %s. Set them up again on Wazuh 5.0.1 if you need them. |"
                       % (self.LOST_120, self.LOST_123), t)
-        self.assertIn("| Left out by the tool (recommended) | 1 | Each builds on a Wazuh 4.x rule or group that Wazuh 5.0.0 does "
+        self.assertIn("| Left out by the tool (recommended) | 1 | Each builds on a Wazuh 4.x rule or group that Wazuh 5.0.1 does "
                       "not have: rule 100122 (on the 4.x group syscheck).", t)
-        self.assertIn("| To set up by hand | 1 | Wazuh 5.0.0 cannot express them as rules (rule 100121)", t)
+        self.assertIn("| To set up by hand | 1 | Wazuh 5.0.1 cannot express them as rules (rule 100121)", t)
         self.assertNotIn("at its own level", t)
 
     def test_the_to_do_later_line(self):
@@ -1945,10 +1945,10 @@ class ARuleOnAStockGroupIsNotLeftOutAsRecommended(unittest.TestCase):
         os.makedirs(home)
         json.dump(self.MH.ruleset_notes(self.w), open(os.path.join(home, "ruleset-notes.json"), "w"))
         lines = self.RP.rules_left(self.dec, (), home)
-        self.assertIn("Rule 100120 was not migrated: it builds on the Wazuh 4.x group syscheck, which Wazuh 5.0.0 does not have. "
-                      "It %s. Set it up again in Wazuh 5.0.0 if you need it." % self.LOST_120.split(" ", 2)[-1], lines)
-        self.assertIn("Rule 100122 was not migrated: it builds on the Wazuh 4.x group syscheck, which Wazuh 5.0.0 does not have. "
-                      "Set it up again in Wazuh 5.0.0 if you need it.", lines)
+        self.assertIn("Rule 100120 was not migrated: it builds on the Wazuh 4.x group syscheck, which Wazuh 5.0.1 does not have. "
+                      "It %s. Set it up again in Wazuh 5.0.1 if you need it." % self.LOST_120.split(" ", 2)[-1], lines)
+        self.assertIn("Rule 100122 was not migrated: it builds on the Wazuh 4.x group syscheck, which Wazuh 5.0.1 does not have. "
+                      "Set it up again in Wazuh 5.0.1 if you need it.", lines)
         self.assertFalse(any("100121" in l for l in lines), lines)
 
     def test_a_group_with_a_few_rules_names_them(self):
@@ -1966,7 +1966,7 @@ class TheRulesOnAStockRuleTheToolKnowsAreMigrated(unittest.TestCase):
     """RC 3 test (slot 13), with the ruleset tool that builds the rules on the sshd and sudo stock rules from its stock
     equivalence table: rule 100110 (on 5760, level 10, user root) and the two others on 5710 and 5716 are migrated, with no
     question; the Migrated row names them, nothing is left out, and ruleset-report.md says, rule by rule, what the Wazuh
-    5.0.0 version of the stock rule matches differently (the ruleset tool's own sentence). Before, nothing said it. The
+    5.0.1 version of the stock rule matches differently (the ruleset tool's own sentence). Before, nothing said it. The
     real ruleset tool and the 4.14.10 stock ruleset."""
     RULES = """<group name="local,">
   <rule id="100110" level="10">
@@ -2016,9 +2016,9 @@ class TheRulesOnAStockRuleTheToolKnowsAreMigrated(unittest.TestCase):
         t = open(self.MH.person_report(self.w, self.flow)).read()
         row = [l for l in t.splitlines() if l.startswith("| Migrated |")]
         self.assertEqual(len(row), 1, t)
-        self.assertTrue(row[0].startswith("| Migrated | 3 | Converted for Wazuh 5.0.0 (rule 100110, rule 100111, rule 100112). "), row)
+        self.assertTrue(row[0].startswith("| Migrated | 3 | Converted for Wazuh 5.0.1 (rule 100110, rule 100111, rule 100112). "), row)
         self.assertNotIn("Left out", t)
-        self.assertIn("## Rules on a Wazuh 4.x rule that Wazuh 5.0.0 matches differently", t)
+        self.assertIn("## Rules on a Wazuh 4.x rule that Wazuh 5.0.1 matches differently", t)
         self.assertIn("- Rule 100110, on the Wazuh 4.x rule 5760: Wazuh 5.0 also runs this rule on `Failed password for invalid "
                       "user` lines", t)
         self.assertIn("- Rule 100111, on the Wazuh 4.x rule 5710: ", t)
@@ -2057,18 +2057,18 @@ class TheGuideSaysWhichRulesMatchDifferently(unittest.TestCase):
 
     def test_the_guide(self):
         g = cases.guide("import")
-        self.assertIn("### Rules on a Wazuh 4.x rule that Wazuh 5.0.0 matches differently", g)
+        self.assertIn("### Rules on a Wazuh 4.x rule that Wazuh 5.0.1 matches differently", g)
         self.assertIn("Your rules that build on the Wazuh 4.x sshd rules 5710, 5715, 5716 and 5760, or on the sudo rules 5401 "
-                      "and 5402, are migrated on the Wazuh 5.0.0 rule that stands for that rule, with no question.", g)
+                      "and 5402, are migrated on the Wazuh 5.0.1 rule that stands for that rule, with no question.", g)
         self.assertIn("The ruleset report names each of these rules and what changes, in \"Rules on a Wazuh 4.x rule that "
-                      "Wazuh 5.0.0 matches differently\".", g)
+                      "Wazuh 5.0.1 matches differently\".", g)
         section = open(os.path.join(SRC, "mig_helper.py")).read()
-        self.assertIn('"## Rules on a Wazuh 4.x rule that Wazuh 5.0.0 matches differently"', section)
+        self.assertIn('"## Rules on a Wazuh 4.x rule that Wazuh 5.0.1 matches differently"', section)
 
 
 class TheMigratedRowNamesItsRules(unittest.TestCase):
     """S13-005 (RC 3 test): in ruleset-report.md every row named its rules but "Migrated". It names them the same way, at
-    most 20 and "and N more"; a rule covered, kept as events or refused by Wazuh 5.0.0 is not among them."""
+    most 20 and "and N more"; a rule covered, kept as events or refused by Wazuh 5.0.1 is not among them."""
 
     def test_the_row(self):
         MH_ = helpers.load(os.path.join(SRC, "mig_helper.py"), "mh_s13005", extra_path=SRC)
@@ -2088,7 +2088,7 @@ class TheMigratedRowNamesItsRules(unittest.TestCase):
             t = open(MH_.person_report(d, flow)).read()
         row = [l for l in t.splitlines() if l.startswith("| Migrated |")][0]
         named = ", ".join("rule %d" % (100500 + k) for k in range(20))
-        self.assertIn("Converted for Wazuh 5.0.0 (%s and 1 more). The import loads them" % named, row)
+        self.assertIn("Converted for Wazuh 5.0.1 (%s and 1 more). The import loads them" % named, row)
         for x in ("rule 100521", "rule 100600", "rule 100601", "acme"):
             self.assertNotIn(x, row)
 
@@ -2117,11 +2117,11 @@ class TheMigratedRowNamesItsRules(unittest.TestCase):
         json.dump({}, open(flow, "w"))
         rows = [l for l in open(MH_.person_report(w, flow)).read().splitlines() if l.startswith("| Migrated |")]
         self.assertEqual(len(rows), 1, rows)
-        self.assertTrue(rows[0].startswith("| Migrated | 1 | Converted for Wazuh 5.0.0 (rule 100201). "), rows[0])
+        self.assertTrue(rows[0].startswith("| Migrated | 1 | Converted for Wazuh 5.0.1 (rule 100201). "), rows[0])
 
 
 class ARuleNoDetectorRunsIsNotSaidSwitchedOn(_ScreensLab):
-    """RC 3 test (slot 10): rule 100104 gave no finding on Wazuh 5.0.0 while the import said "Your rules done (1, switched
+    """RC 3 test (slot 10): rule 100104 gave no finding on Wazuh 5.0.1 while the import said "Your rules done (1, switched
     on)". The ruleset tool switches the rules on and then makes one Security Analytics detector per integration, the only
     thing that runs them; it skips a detector (none of its rules reached the custom space) or leaves rules out of one, and
     still ends "activate: ok", exit 0. A rule no detector runs is never said switched on: the screen line counts it, To do
@@ -2148,8 +2148,8 @@ class ARuleNoDetectorRunsIsNotSaidSwitchedOn(_ScreensLab):
         todo = rep.split("## To do later", 1)[1].split("\n## ", 1)[0]
         cmd = os.path.join(SRC, "migrate.sh")
         self.assertIn("Your rules 100100, 100101 (of wazuh4-local) are loaded, but no detector runs them, so they give no "
-                      "findings on Wazuh 5.0.0 (the ruleset tool said: it is not in the custom space). Try again with: sudo %s "
-                      "import --rules-on. If it still says no detector runs them, create a detector for them in the Wazuh 5.0.0 "
+                      "findings on Wazuh 5.0.1 (the ruleset tool said: it is not in the custom space). Try again with: sudo %s "
+                      "import --rules-on. If it still says no detector runs them, create a detector for them in the Wazuh 5.0.1 "
                       "dashboard (Security Analytics > Detectors) on the index wazuh-events-v5-other, with the rules tagged "
                       "wazuh4.rule.100100, wazuh4.rule.100101. Details: %s, table \"Rules with no detector\"." % (
                           cmd, self.home5("reports", "ruleset-report-full.md")), todo)
@@ -2159,7 +2159,7 @@ class ARuleNoDetectorRunsIsNotSaidSwitchedOn(_ScreensLab):
         self.assertIn("- Your rules: converted, checked against your old alerts (2 rule(s) gave the same alerts as on 4.x, 0 did "
                       "not, 0 had no old alert to check with) and loaded, but not running: no detector runs them (rules 100100, "
                       "100101; see To do later)", rep)
-        self.assertIn("| Loaded, but no detector runs them | 2 | Converted for Wazuh 5.0.0 and loaded, but no detector runs them, "
+        self.assertIn("| Loaded, but no detector runs them | 2 | Converted for Wazuh 5.0.1 and loaded, but no detector runs them, "
                       "so they give no findings: rule 100100, rule 100101. Try again with: sudo %s import --rules-on." % cmd, rr)
         self.assertNotIn("switched on", rr)
         # import --rules-on runs the activation again: it says what is still not running
@@ -2178,9 +2178,9 @@ class ARuleNoDetectorRunsIsNotSaidSwitchedOn(_ScreensLab):
         f, out, rep, rr = self.run_import("one")
         self.assertIn("  Your rules    done (2 loaded: 1 switched on, 1 not running: no detector, see To do later)", out.splitlines())
         self.assertIn("Your rule 100100 (of wazuh4-local) is loaded, but no detector runs it, so it gives no findings on Wazuh "
-                      "5.0.0 (the ruleset tool said: it is not in the custom space).", rep)
+                      "5.0.1 (the ruleset tool said: it is not in the custom space).", rep)
         self.assertIn("and active, except 1 of the 2 loaded: not running, no detector runs it (rule 100100; see To do later)", rep)
-        self.assertIn("| Migrated | 1 | Converted for Wazuh 5.0.0, checked against your old alerts and switched on. |", rr)
+        self.assertIn("| Migrated | 1 | Converted for Wazuh 5.0.1, checked against your old alerts and switched on. |", rr)
         self.assertIn("| Loaded, but no detector runs them | 1 |", rr)
 
     def test_the_ruleset_tool_exits_1_and_names_them(self):
@@ -2206,7 +2206,7 @@ class ARuleNoDetectorRunsIsNotSaidSwitchedOn(_ScreensLab):
                                    FAKE_RMIG_NO_SAMPLE="0", **SHORT)
         self.assertNotEqual(rc, 0, out)
         self.assertNotIn("Your rules    done", out)
-        self.assertIn("Wazuh 5.0.0 refused to switch on your rules", out)
+        self.assertIn("Wazuh 5.0.1 refused to switch on your rules", out)
 
     def test_every_rule_runs(self):
         """guard: nothing is said when every rule has its detector"""
@@ -2262,7 +2262,7 @@ class TheRulesNoDetectorRunsAreReadFromTheRulesetTool(unittest.TestCase):
 
 class TheRulesetReportNamesYourLists(unittest.TestCase):
     """RC 3 test (slot 9): a migrated CDB list of the person's was named only in the ruleset tool's full report, and a list
-    that works differently on Wazuh 5.0.0 was said nowhere else. The plain report names each list of the person's, with
+    that works differently on Wazuh 5.0.1 was said nowhere else. The plain report names each list of the person's, with
     the ruleset tool's words when it is not exact; the package's own lists are left out. Items as the ruleset tool 1.2.0
     writes them."""
     ITEMS = [
@@ -2319,7 +2319,7 @@ class TheFindingsOfYourRulesAreWhereTheyLand(_Lab):
             buf = io.StringIO()
             with contextlib.redirect_stdout(buf):
                 nf.cmd_finish_notes(p)
-        self.assertIn("The findings of your migrated rules are in the Wazuh 5.0.0 dashboard, Threat Hunting > Findings: search "
+        self.assertIn("The findings of your migrated rules are in the Wazuh 5.0.1 dashboard, Threat Hunting > Findings: search "
                       "wazuh.rule.tags: wazuh4.rule.* for all of them, or wazuh4.rule.ID for one (ID: its Wazuh 4.x rule ID).",
                       buf.getvalue())
 
@@ -2396,8 +2396,8 @@ class BringBackARuleLeftOut(_Lab):
 
     def test_unit_the_answer_taken_goes_once_a_load_builds_the_rule(self):
         home = os.path.join(self.lab.tmp, "home-e2")
-        line = ("one of your rules depends on a Wazuh 4.x rule that Wazuh 5.0.0 does not have: leave rule 100101, 100102 out "
-                "for now: it is listed at the end, to set up again on Wazuh 5.0.0 (recommended)")
+        line = ("one of your rules depends on a Wazuh 4.x rule that Wazuh 5.0.1 does not have: leave rule 100101, 100102 out "
+                "for now: it is listed at the end, to set up again on Wazuh 5.0.1 (recommended)")
         dec = {"ruleset": {"stock": {"rule:5710": {"used_by": ["rule:100101", "rule:100102"], "leave_out": True}}}}
         fakehost.write(os.path.join(home, "work", "ruleset-migration", "report.json"), json.dumps(
             {"items": [{"kind": "rule", "ref": "rule:100101", "state": "DECISION"}, {"kind": "rule", "ref": "rule:100102", "state": "DECISION"}]}))

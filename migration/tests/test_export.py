@@ -253,7 +253,7 @@ class EncryptedFile(unittest.TestCase):
         self.assertEqual(os.listdir(into), [])
 
     def test_an_export_of_another_4x_series_is_refused(self):
-        for v in ("4.13.2", "4.15.0", "5.0.0"):
+        for v in ("4.13.2", "4.15.0", "5.0.1"):
             t = self.raw_seal([("FORMAT.json", json.dumps({"format": "wazuh-migrate-export", "format_version": 1,
                                                            "source": {"version": v}}).encode())], os.path.join(self.t, v + ".gpg"))
             rc, o, into = self.open_(t)
@@ -378,7 +378,7 @@ class Export(_Lab_2):
                      "Settings: the manager configuration", "Your rules: 3 file(s)", "Dashboards: 2 saved object(s) (dashboards, visualizations and saved searches)",
                      "Old alerts: 5 alert(s) in 2 daily index(es)", "Archives: 4 archived event(s) in 1 daily index(es)"):
             self.assertIn(part, out)
-        self.assertIn("Copy it to the machine where Wazuh 5.0.0 runs, or to a safe place, before you remove Wazuh 4.x", out)
+        self.assertIn("Copy it to the machine where Wazuh 5.0.1 runs, or to a safe place, before you remove Wazuh 4.x", out)
         self.assertIn("Each agent's own state (inventory, file integrity baselines, SCA results): the agents send it again", out)
         into = os.path.join(self.lab.tmp, "check")
         with contextlib.redirect_stdout(io.StringIO()):
@@ -420,7 +420,7 @@ class Export(_Lab_2):
         for v, todo in (("4.13.1-1", ": upgrade Wazuh to 4.14.x first, then export"),
                         ("4.13.2-1", ": upgrade Wazuh to 4.14.x first, then export"),
                         ("4.15.0-1", " only, so it cannot migrate this version"),
-                        ("5.0.0-1", ": run the export on your Wazuh 4.14.x")):
+                        ("5.0.1-1", ": run the export on your Wazuh 4.14.x")):
             json.dump({"wazuh-manager": v, "wazuh-indexer": v, "wazuh-dashboard": v}, open(os.path.join(self.lab.v4root, "fake", "packages.json"), "w"))
             rc, out = self.lab.export("--passphrase-file", self.pf)
             self.assertEqual(rc, 2, out)
@@ -558,7 +558,7 @@ class ExportAndImportInATerminal(_Lab_2):
         # The agents come after the users, the settings and the rules
         # right after the agents, that they can be pointed now (the old alerts and archives load meanwhile)
         self.assertEqual(lines[2:10], ["  Users         done", "  Settings      done", "  Your rules    done (2, switched on)",
-                                       "  Agents        done (3)", "   Your agents are registered: you can point them to Wazuh 5.0.0 now "
+                                       "  Agents        done (3)", "   Your agents are registered: you can point them to Wazuh 5.0.1 now "
                                        "(migration guide, \"Pointing the Wazuh agents to Wazuh 5.0\"). The old alerts and archives keep "
                                        "loading meanwhile.", "  Dashboards    done (2)", "  Old alerts    done (5)", "  Archives      done (4)"])
         self.assertEqual(lines[10:13], ["Import finished.", "Each Wazuh 4.x agent reloads once when it first connects, and can lose "
@@ -575,7 +575,7 @@ class ExportAndImportInATerminal(_Lab_2):
         self.assertRegex(ex_lines[0], r"^Exporting Wazuh 4\.14\.11 from \S+ \(Wazuh 4\.x is stopped before the copy\)$")
         self.assertIn("  Archives      done (4)", ex_lines)
         self.assertIn("Wazuh 4.x is stopped, so nothing arrives after the copy. The events your agents produce while it is stopped "
-                      "are lost: install Wazuh 5.0.0 and import soon.", ex_lines)   # The short stop
+                      "are lost: install Wazuh 5.0.1 and import soon.", ex_lines)   # The short stop
         self.assertRegex(ex_lines[-1], r"^Details: \S+/root/wazuh-migrate/export-\d{8}-\d{6}/report\.md$")
         # J1: the passphrase's rule said before the first try; the copy and the import commands (two lines more)
         self.assertLess(ex.index("The passphrase needs at least 12 characters (a few words work well). You type it twice."),
@@ -712,12 +712,12 @@ class KeepTheStopShort(_ScreensLab):
         self.assertEqual(rc, 0, out)
         stop = [l for l in out.splitlines() if l.startswith("Wazuh 4.x is stopped")]
         self.assertEqual(len(stop), 1, out)
-        self.assertIn("The events your agents produce while it is stopped are lost: install Wazuh 5.0.0 and import soon.", stop[0])
+        self.assertIn("The events your agents produce while it is stopped are lost: install Wazuh 5.0.1 and import soon.", stop[0])
         self.assertNotIn("keep only their last few minutes", stop[0])
         rep = re.sub(r"\s+", " ", open(os.path.join(re.search(r"Details: (\S+)", out).group(1))).read())
         self.assertIn("The events your agents produce while the manager is stopped are lost. A Wazuh 4.x agent keeps some of "
-                      "them while it waits, but it reloads its settings when it first connects to Wazuh 5.0.0 and loses them "
-                      "then: all of them on a Linux agent, part of them on a Windows agent. So install Wazuh 5.0.0 and import "
+                      "them while it waits, but it reloads its settings when it first connects to Wazuh 5.0.1 and loses them "
+                      "then: all of them on a Linux agent, part of them on a Windows agent. So install Wazuh 5.0.1 and import "
                       "soon after the export.", rep)
         for old in ("1,000 events", "can be lost then", "send them when they reach a manager again"):
             self.assertNotIn(old, rep)
@@ -909,7 +909,7 @@ class AnyRelease414IsASource(unittest.TestCase):
             self.assertEqual(len(good), 1, v)
 
     def test_other_series_are_refused(self):
-        for v in ("4.13.1", "4.13.2-1", "4.15.0", "5.0.0", "5.0.0-1"):
+        for v in ("4.13.1", "4.13.2-1", "4.15.0", "5.0.1", "5.0.1-1"):
             bad, good = self.check(v)
             self.assertEqual(len(bad), 1, v)
             self.assertIn("is not a Wazuh 4.14.x source", bad[0])
@@ -923,12 +923,12 @@ class AnyRelease414IsASource(unittest.TestCase):
         self.assertNotIn("source_4x", m)
         self.assertEqual(m["source_4x_tested"][0], "4.14.0")
         self.assertEqual(m["source_4x_tested"][-1], "4.14.11")
-        self.assertEqual(m["target_5x"], ["5.0.0"])
+        self.assertEqual(m["target_5x"], ["5.0.1"])
 
     def test_the_import_takes_an_export_of_any_4_14_release(self):
         for v in ("4.14.0", "4.14.11", "4.14.12", "4.14.13"):
             self.assertTrue(EF.supported_source(v)[0], v)
-        for v in ("4.13.1", "4.15.0", "5.0.0"):
+        for v in ("4.13.1", "4.15.0", "5.0.1"):
             self.assertFalse(EF.supported_source(v)[0], v)
 
 
@@ -1021,9 +1021,9 @@ class DeploymentsTheToolDoesNotCover(_Lab_2):
 
     def test_without_wazuh_500_the_import_says_so_first(self):
         """--upgrade-agents said "your agents are not loaded on this machine yet ... Load them first"; an import of a file
-        that is not there said "... is not a file": on a machine without Wazuh 5.0.0 both say that first, with the page."""
+        that is not there said "... is not a file": on a machine without Wazuh 5.0.1 both say that first, with the page."""
         json.dump({}, open(os.path.join(self.lab.v5root, "fake", "packages.json"), "w"))
-        line = ("Not started: Wazuh 5.0.0 is not installed on this machine: install it first (the tool installs nothing), then "
+        line = ("Not started: Wazuh 5.0.1 is not installed on this machine: install it first (the tool installs nothing), then "
                 "import. " + self.POINTER + ". Nothing was changed.")
         for args in (["--upgrade-agents"], [os.path.join(self.lab.tmp, "none.gpg"), "--passphrase-file", self.pf]):
             rc, out = self.lab.import_(*args)
@@ -1172,7 +1172,7 @@ class ExportWithoutInstallFiles(_Lab_2):
 class APythonBelow38IsRefusedFirst(_Lab_2):
     """A python3 older than 3.8 (CentOS 7, RHEL 8, Amazon Linux 2) gave an argparse traceback at the export's first
     Python step, before the 3.8 check, and the import's too: now one plain line first, with the way past, nothing made.
-    A Wazuh 5.0.0 worker whose python3 is old now uses the Python Wazuh 5.0.0 includes, as one with none does."""
+    A Wazuh 5.0.1 worker whose python3 is old now uses the Python Wazuh 5.0.1 includes, as one with none does."""
 
     # the version check says 3.6; anything else runs (the lab's own stubs read their files with python3)
     OLD = '#!/bin/sh\ncase "$*" in *version_info*) echo 3.6; exit 1;; esac\nexec %s "$@"\n' % sys.executable
@@ -1201,7 +1201,7 @@ class APythonBelow38IsRefusedFirst(_Lab_2):
         remote = os.path.join(SRC, "cluster", "remote.sh")
         env = dict(os.environ, PATH=self.old_path(), WM_ROOT=self.lab.v4root, WAZUH_MIGRATE_HOME=os.path.join(self.lab.tmp, "wm"))
         p = subprocess.run(["bash", remote, "facts"], env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-        self.assertIn("python3 no\n", p.stdout.decode())      # no Wazuh 5.0.0 Python there, and python3 is too old
+        self.assertIn("python3 no\n", p.stdout.decode())      # no Wazuh 5.0.1 Python there, and python3 is too old
         py5 = fakehost.write(os.path.join(self.lab.v4root, "var", "wazuh-manager", "framework", "python", "bin", "python3"),
                              "#!/bin/sh\n", 0o755)
         p = subprocess.run(["bash", remote, "facts"], env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
@@ -1406,7 +1406,7 @@ class ThePartFileIsNeverALink(unittest.TestCase):
 class TheGuideSaysWhatIsNotCarried(unittest.TestCase):
     """The guide on what the tool leaves to the person: the limits of a second export (an agent removed on 4.x, a month
     deleted early, a field type that changed, an index without a date), the CA of <auth><ssl_agent_ca>, an address not
-    on the new machine, rules Wazuh 5.0.0 refuses, role permissions not given, and retention in days."""
+    on the new machine, rules Wazuh 5.0.1 refuses, role permissions not given, and retention in days."""
 
     def test_the_second_export(self):
         g = guide("export-again")
@@ -1416,8 +1416,8 @@ class TheGuideSaysWhatIsNotCarried(unittest.TestCase):
 
     def test_the_import_page(self):
         g = guide("import")
-        for w in ("`<auth><ssl_agent_ca>`", "Before the import, copy that file to the same path on the Wazuh 5.0.0 manager",
-                  "`<remote><local_ip>`", "Rules Wazuh 5.0.0 refuses", "is not given at all, never wider"):
+        for w in ("`<auth><ssl_agent_ca>`", "Before the import, copy that file to the same path on the Wazuh 5.0.1 manager",
+                  "`<remote><local_ip>`", "Rules Wazuh 5.0.1 refuses", "is not given at all, never wider"):
             self.assertIn(w, g)
 
     def test_the_retention_is_in_days(self):
@@ -2319,9 +2319,9 @@ class TheFileGoesToTheSudoUsersHome(_ScreensLab):
         self.assertEqual(os.path.dirname(f), self.homed)
         st = os.lstat(f)
         self.assertEqual((st.st_mode & 0o777, st.st_uid), (0o600, os.getuid()))
-        # the same-host path too: the file goes to a safe machine until Wazuh 5.0.0 is installed on this one
-        self.assertIn("Next: copy the file to your Wazuh 5.0.0 machine. On this machine, as %s (NEW-HOST: the address of your "
-                      "Wazuh 5.0.0 machine, or of a safe machine if you install Wazuh 5.0.0 on this one):" % self.user, out)
+        # the same-host path too: the file goes to a safe machine until Wazuh 5.0.1 is installed on this one
+        self.assertIn("Next: copy the file to your Wazuh 5.0.1 machine. On this machine, as %s (NEW-HOST: the address of your "
+                      "Wazuh 5.0.1 machine, or of a safe machine if you install Wazuh 5.0.1 on this one):" % self.user, out)
         self.assertIn("\n  scp %s %s@NEW-HOST:\n" % (f, self.user), out)
         # RC 3: "in the folder you copied the file to" ran the tool where it was not: the tool's own folder
         self.assertRegex(out, r"Then, on Wazuh 5\.0\.0 \(the new machine, or this one once Wazuh 4\.x is removed and Wazuh 5\.0\.0 "

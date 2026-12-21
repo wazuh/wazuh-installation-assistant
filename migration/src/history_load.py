@@ -413,19 +413,19 @@ def build_template(api, b, priority, agent_ids, registry=None):
     missing = sorted(w for w in wanted if w not in types)
     expected = LoaderMapper().spec['target_schema']
     drift = sorted(w for w in wanted if w in expected and w in types and types[w].get('type') != expected[w]['type'])
-    # A field the Wazuh 5.0.0 indexer stores in another type of the same kind (text or keyword, one number type or
+    # A field the Wazuh 5.0.1 indexer stores in another type of the same kind (text or keyword, one number type or
     # another) still takes every value: the old alerts are loaded with the indexer's own type, and the difference is said.
     # A field it lacks, or stores as another kind (a date as text, a number as an address), would refuse documents or
     # make them unsearchable: then nothing is loaded and the stop says why in plain words.
     hard = missing + [w for w in drift if type_kind(types[w].get('type')) != type_kind(expected[w]['type'])]
     if hard:
-        raise SystemExit("STOP: the Wazuh 5.0.0 indexer is a different build from the one this tool was checked with: it %s, so "
+        raise SystemExit("STOP: the Wazuh 5.0.1 indexer is a different build from the one this tool was checked with: it %s, so "
                          "the old alerts cannot be loaded as they should. Nothing of the old alerts was loaded." % "; ".join(
                              ["has no field %s" % w for w in missing] +
                              ["stores %s as %s, not %s" % (w, types[w].get('type'), expected[w]['type']) for w in drift if w not in missing
                               and type_kind(types[w].get('type')) != type_kind(expected[w]['type'])]))
     for w in drift:
-        out("note: the Wazuh 5.0.0 indexer stores %s as %s (this tool was checked with %s, the same kind of field): the old "
+        out("note: the Wazuh 5.0.1 indexer stores %s as %s (this tool was checked with %s, the same kind of field): the old "
             "alerts are loaded with the indexer's own type" % (w, types[w].get('type'), expected[w]['type']))
     props = {}
     for w in sorted(wanted):
@@ -436,7 +436,7 @@ def build_template(api, b, priority, agent_ids, registry=None):
             # a long value of a text field kept in the alert and searchable, not refused: these legacy indices are the
             # tool's own, so a lower limit of the indexer's template (the rc2 build: 4096) is raised for them
             if leaf.get("ignore_above"):
-                out("note: %s keeps values up to %d characters searchable in the old alerts (the Wazuh 5.0.0 indexer's own "
+                out("note: %s keeps values up to %d characters searchable in the old alerts (the Wazuh 5.0.1 indexer's own "
                     "limit, %s, would leave longer log lines in the alert but not searchable)" % (w, KEYWORD_MAX, leaf["ignore_above"]))
             leaf["ignore_above"] = KEYWORD_MAX
         put_path(props, w, leaf)
@@ -1180,7 +1180,7 @@ def cmd_apply(api, a, b):
         have = count(api, "%s,%s" % (main, cloud), mine_)
         out("  %s: %d of %d" % (month, have, x["docs"]))
         if have != x["docs"]:
-            raise SystemExit("ERROR %s: %d of the %d old alerts of this month are in Wazuh 5.0.0. Run the same command again: what "
+            raise SystemExit("ERROR %s: %d of the %d old alerts of this month are in Wazuh 5.0.1. Run the same command again: what "
                              "is loaded is not loaded twice." % (month, have, x["docs"]))
         targets = {}
         present = target_present(api)   # strict listing; a refused HEAD used to skip the index silently
@@ -1311,7 +1311,7 @@ FOREIGN = {}              # index -> the other policy it follows (said once at t
 def foreign(a, dst, pid):
     FOREIGN[dst] = pid
     out("FOREIGN %s %s" % (dst, pid))     # migrate.sh says it in one plain line
-    out("  %s follows a retention rule set on Wazuh 5.0.0 by someone else (%s): left as it is" % (dst, pid))
+    out("  %s follows a retention rule set on Wazuh 5.0.1 by someone else (%s): left as it is" % (dst, pid))
     return "foreign"
 
 
@@ -1523,7 +1523,7 @@ def cmd_prove(api, a, b):
     if gone:
         out("  info deleted by the retention since the load, as planned: %s (%d documents)" % (", ".join(sorted(gone)), gone_docs))
     check(tot == exp_total, "documents: %d = expected %d (bundle %d)" % (tot, exp_total, b.total()),
-          "%d of the %d old alerts expected are in Wazuh 5.0.0 (the file holds %d)" % (tot, exp_total, b.total()))
+          "%d of the %d old alerts expected are in Wazuh 5.0.1 (the file holds %d)" % (tot, exp_total, b.total()))
     diff = sorted(k for k in set(got) | set(want) if got.get(k) != want.get(k))
     check(not diff, "per 4.x index: all %d expected source indices have their exact count" % len(want),
           "per 4.x index: %d differ, e.g. %s" % (len(diff), [(k, want.get(k), got.get(k)) for k in diff[:4]]))
@@ -1550,10 +1550,10 @@ def cmd_prove(api, a, b):
         if all(pol.values()):     # no index left (all expired) is fine too
             break
         time.sleep(ISM_POLL_S)
-    # E17: an index someone put under another retention rule on Wazuh 5.0.0 is left as it is (apply said so)
+    # E17: an index someone put under another retention rule on Wazuh 5.0.1 is left as it is (apply said so)
     other = sorted(k for k, p in pol.items() if p and p != POLICY)
     if other:
-        out("  info under a retention rule someone set on Wazuh 5.0.0, left as it is: %s" % ", ".join(other))
+        out("  info under a retention rule someone set on Wazuh 5.0.1, left as it is: %s" % ", ".join(other))
     check(all(pol.values()), "retention: all %d indices on %s%s" % (len(pol), POLICY, " or their own rule" if other else ""),
           "ISM policies: %s" % pol)
     rej = os.path.join(state_dir(a, b), "rejected.ndjson")

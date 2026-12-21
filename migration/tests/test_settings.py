@@ -29,7 +29,7 @@ class ApiYamlHostListIsKeptAsInstalled(_ScreensLab):
     """RC3 (distributed report): a 4.x api.yaml with host as a list (`host: ['0.0.0.0', '::']`) was refused by the
     settings reader ("Unsupported YAML scalar"), which asked a question about the whole file that no answer closed: every
     answer was refused and the default run stopped too. A list on one line, or one "- item" per line, is now one value:
-    host keeps the value the Wazuh 5.0.0 install set, as for a single address."""
+    host keeps the value the Wazuh 5.0.1 install set, as for a single address."""
 
     def run_with(self, text):
         p = os.path.join(self.lab.v4root, "var/ossec/api/configuration/api.yaml")
@@ -46,12 +46,12 @@ class ApiYamlHostListIsKeptAsInstalled(_ScreensLab):
     def test_a_list_on_one_line(self):
         row, _ = self.run_with("\nhost: ['0.0.0.0', '::']\n")
         # as for a single address: the install's own value stays (api.host-installed)
-        self.assertEqual(row, ["| api.yaml: host | not carried: Wazuh 5.0.0 does this another way | nothing, unless you relied on it |"])
+        self.assertEqual(row, ["| api.yaml: host | not carried: Wazuh 5.0.1 does this another way | nothing, unless you relied on it |"])
 
     def test_a_list_one_item_per_line(self):
         row, _ = self.run_with("\nhost:\n  - 0.0.0.0\n  - '::'\n")
         # as for a single address: the install's own value stays (api.host-installed)
-        self.assertEqual(row, ["| api.yaml: host | not carried: Wazuh 5.0.0 does this another way | nothing, unless you relied on it |"])
+        self.assertEqual(row, ["| api.yaml: host | not carried: Wazuh 5.0.1 does this another way | nothing, unless you relied on it |"])
 
     def test_unit_the_reader(self):
         C = helpers.load(os.path.join(SRC, "converter", "convert_manager_conf.py"), "b40_cmc", extra_path=os.path.join(SRC, "converter"))
@@ -108,7 +108,7 @@ class NoQuestionByDefault(_ScreensLab):
         # the report says what the tool decided, never "as you chose" for it
         rep = open(self.home5("report.md")).read()
         self.assertIn("## What the tool decided for you", rep)
-        self.assertIn("monitord.day_wait (a manager setting Wazuh 5.0.0 cannot use as it is): set it to 10 seconds", rep)
+        self.assertIn("monitord.day_wait (a manager setting Wazuh 5.0.1 cannot use as it is): set it to 10 seconds", rep)
         self.assertIn("the ruleset review: yes, accept it", rep)
         sr = open(self.home5("reports", "settings-report.md")).read()
         self.assertIn("the tool's recommended", sr)
@@ -124,7 +124,7 @@ class NoQuestionByDefault(_ScreensLab):
         rc, scr = self.lab.tty(self.lab.v5root, ["import", f, "--passphrase-file", self.pf, "--ask"], [(r"Your choice \[\d\]: ", "")] * 4)
         self.assertEqual(rc, 0, scr)
         self.assertIn("2 questions before the import can go on", scr)
-        self.assertIn("Question 1 of 2: a manager setting Wazuh 5.0.0 cannot use as it is", scr)
+        self.assertIn("Question 1 of 2: a manager setting Wazuh 5.0.1 cannot use as it is", scr)
         d = json.load(open(self.home5("decisions.json")))
         day = next(e for k, e in d["settings"].items() if "day_wait" in k)
         self.assertNotIn("decided_by", day)                     # the person's own answer
@@ -175,8 +175,8 @@ class AutoAnswersUnit(unittest.TestCase):
 
 class TheSettingsReportRows(_Lab):
     """Syslog rows "left out, as you chose" when the person was never asked (the tool decided: the only
-    possible answer); white_list "Wazuh 5.0.0 has no such setting" beside "nothing: Wazuh 5.0.0 always does this"; email,
-    integration and active-response field by field; "383 setting(s) had the Wazuh 4.x default value, which Wazuh 5.0.0
+    possible answer); white_list "Wazuh 5.0.1 has no such setting" beside "nothing: Wazuh 5.0.1 always does this"; email,
+    integration and active-response field by field; "383 setting(s) had the Wazuh 4.x default value, which Wazuh 5.0.1
     does not use" read as if 5.x ignored them."""
 
     def report(self):
@@ -190,7 +190,7 @@ class TheSettingsReportRows(_Lab):
         syslog = [r for r in rows if "syslog_output" in r]
         self.assertEqual(len(syslog), 1, syslog)
         self.assertNotIn("as you chose", syslog[0])
-        self.assertIn("set it up again on Wazuh 5.0.0", syslog[0])
+        self.assertIn("set it up again on Wazuh 5.0.1", syslog[0])
 
     def test_no_row_contradicts_itself_and_one_row_per_section(self):
         t, rows = self.report()
@@ -198,7 +198,7 @@ class TheSettingsReportRows(_Lab):
             self.assertFalse("has no such setting" in r and "always does this" in r, r)
         for sec in ("email_alerts", "integration", "active-response"):
             self.assertEqual(len([r for r in rows if "ossec.conf: %s >" % sec in r]), 1, sec)
-        self.assertNotIn("which Wazuh 5.0.0 does not use", t)
+        self.assertNotIn("which Wazuh 5.0.1 does not use", t)
         self.assertRegex(t, r"\d+ other setting\(s\) had their Wazuh 4\.x default value, which Wazuh 5\.0\.0 does not need")
 
 
@@ -250,18 +250,18 @@ class EverySettingToSetUpAgain(_ScreensLab):
             "<ossec_config><integration><name>slack</name><hook_url>x</hook_url></integration></ossec_config>")
         open(os.path.join(d, "reports", "settings-report.md"), "w").write("\n".join([
             "| 4.x setting | What happened | What to do |", "|---|---|---|",
-            "| ossec.conf: global > email_notification, smtp_server | not carried: Wazuh 5.0.0 does this another way | if you used it, set it up again on Wazuh 5.0.0 (mail forwarding and reporting) |",
-            "| ossec.conf: ruleset > list | not carried: Wazuh 5.0.0 does this another way | if you used it, set it up again on Wazuh 5.0.0 (the rules part of this import) |",
-            "| ossec.conf: localfile > log_format, location | not carried: Wazuh 5.0.0 does this another way | if you used it, set it up again on Wazuh 5.0.0 (the agents' own configuration) |",
-            "| ossec.conf: email_alerts > email_to | not carried: Wazuh 5.0.0 does this another way | if you used it, set it up again on Wazuh 5.0.0 (mail forwarding and reporting) |",
-            "| ossec.conf: integration > name, hook_url | not carried: Wazuh 5.0.0 does this another way | if you used it, set it up again on Wazuh 5.0.0 (the dashboard's notifications) |",
-            "| ossec.conf: active-response > command | not carried: Wazuh 5.0.0 does this another way | if you used it, set it up again on Wazuh 5.0.0 (Wazuh 5.0.0 active response) |",
+            "| ossec.conf: global > email_notification, smtp_server | not carried: Wazuh 5.0.1 does this another way | if you used it, set it up again on Wazuh 5.0.1 (mail forwarding and reporting) |",
+            "| ossec.conf: ruleset > list | not carried: Wazuh 5.0.1 does this another way | if you used it, set it up again on Wazuh 5.0.1 (the rules part of this import) |",
+            "| ossec.conf: localfile > log_format, location | not carried: Wazuh 5.0.1 does this another way | if you used it, set it up again on Wazuh 5.0.1 (the agents' own configuration) |",
+            "| ossec.conf: email_alerts > email_to | not carried: Wazuh 5.0.1 does this another way | if you used it, set it up again on Wazuh 5.0.1 (mail forwarding and reporting) |",
+            "| ossec.conf: integration > name, hook_url | not carried: Wazuh 5.0.1 does this another way | if you used it, set it up again on Wazuh 5.0.1 (the dashboard's notifications) |",
+            "| ossec.conf: active-response > command | not carried: Wazuh 5.0.1 does this another way | if you used it, set it up again on Wazuh 5.0.1 (Wazuh 5.0.1 active response) |",
             "| ossec.conf: logging > log_format | carried as it was | nothing |"]) + "\n")
         names = R.settings_redo(d, os.path.join(d, "b"))
         self.assertEqual(names, ["email alerts", "the integration (slack)", "active response"])
         self.assertEqual(R.redo_line(names), "Email alerts, the integration (slack) and active response were not migrated: set them up "
-                                             "again in Wazuh 5.0.0 if you need them.")
-        self.assertEqual(R.redo_line(["syslog output"]), "Syslog output was not migrated: set it up again in Wazuh 5.0.0 if you need it.")
+                                             "again in Wazuh 5.0.1 if you need them.")
+        self.assertEqual(R.redo_line(["syslog output"]), "Syslog output was not migrated: set it up again in Wazuh 5.0.1 if you need it.")
 
 
 class DecisionsCarryTheirQuestion(unittest.TestCase):
@@ -286,7 +286,7 @@ class DecisionsCarryTheirQuestion(unittest.TestCase):
         self.assertEqual(rc, 3, out)
         q = json.load(open(self.dec))["settings"][DAY_WAIT]["question"]
         self.assertIn("would stop", q["asks"])
-        self.assertEqual(q["allowed"], "an integer from 1 to 600 (the Wazuh 5.0.0 build's range table)")
+        self.assertEqual(q["allowed"], "an integer from 1 to 600 (the Wazuh 5.0.1 build's range table)")
         self.assertEqual(sorted(q["answers"]), ["keep", "omit", "replace"])
         self.assertIn("open: settings / %s: Read by" % DAY_WAIT, out)
 
@@ -321,7 +321,7 @@ class DecisionsCarryTheirQuestion(unittest.TestCase):
 
 class DefaultGroupPassWithNeverConnected(unittest.TestCase):
     AGENTS = [{"id": "000", "group": []}, {"id": "001", "status": "never_connected", "group": ["default"]},
-              {"id": "002", "version": "Wazuh v5.0.0", "status": "active", "group": ["default", "acme-linux"]}]
+              {"id": "002", "version": "Wazuh v5.0.1", "status": "active", "group": ["default", "acme-linux"]}]
 
     def groups(self, mod_ss, mod_h):
         t = tempfile.mkdtemp(prefix="of1-groups-")
@@ -601,7 +601,7 @@ class NoQuestionWithOneAnswer(Tmp):
         dec = os.path.join(self.t, "d.json")
         p = self.plan(dec)
         self.assertEqual(p.returncode, 3, p.stdout)                       # day_wait is still a real question
-        self.assertIn("decided by the tool: syslog output in ossec.conf: Wazuh 5.0.0 has none; it is left out. Set it up again on Wazuh 5.0.0 if you need it.", p.stdout)
+        self.assertIn("decided by the tool: syslog output in ossec.conf: Wazuh 5.0.1 has none; it is left out. Set it up again on Wazuh 5.0.1 if you need it.", p.stdout)
         e = json.load(open(dec))["settings"]["ossec.conf:/ossec_config[3]/syslog_output[1]"]
         self.assertEqual((e["action"], e["decided_by"]), ("omit", "tool"))
         opened = [q for q in NF_6.open_questions(json.load(open(dec)))]
@@ -707,8 +707,8 @@ class OneQuestionPerDuplicateInCustomerWords(unittest.TestCase):
         # Both have one possible answer: applied by the tool, the question kept in the entry, one line in the output
         qs = {k: d["settings"][k]["question"]["asks"] for k in (DUP, SYSLOG)}
         self.assertEqual({d["settings"][k].get("decided_by") for k in (DUP, SYSLOG)}, {"tool"})
-        self.assertIn("sets remote/queue_size 2 times where Wazuh 5.0.0 accepts it once", qs[DUP])
-        self.assertIn("Wazuh 5.0.0 has no syslog_output section", qs[SYSLOG])
+        self.assertIn("sets remote/queue_size 2 times where Wazuh 5.0.1 accepts it once", qs[DUP])
+        self.assertIn("Wazuh 5.0.1 has no syslog_output section", qs[SYSLOG])
         self.assertIn("decided by the tool: remote/queue_size in ossec.conf is set more than once", out)
         for text in (qs[DUP], qs[SYSLOG], out):
             self.assertEqual(INTERNAL.findall(text), [], text)
@@ -759,7 +759,7 @@ class ARepeatedSectionIsNeverAQuestionNoAnswerCloses(unittest.TestCase):
         e = d[LISTENER_ENTRY]
         self.assertEqual((e["action"], e["decided_by"], len(e["covers"])), ("omit", "tool", 4))
         self.assertIn("decided by the tool: the syslog listener of the 4.x ossec.conf (a <remote> receiving syslog on port 514/udp): "
-                      "it is left out. Wazuh 5.0.0 has no syslog listener.", out)
+                      "it is left out. Wazuh 5.0.1 has no syslog listener.", out)
         # an option in two <global> sections is carried as 4.x reads it (the last value): no decision about it
         self.assertNotIn("agents_disconnection_time", out)
         self.answer_day_wait()
@@ -816,7 +816,7 @@ class ARepeatedSectionIsNeverAQuestionNoAnswerCloses(unittest.TestCase):
         rep = helpers.load(os.path.join(SRC, "report.py"), "b20_report_listener", extra_path=SRC)
         lines = rep.listeners_left(d)
         self.assertEqual(lines, ["The syslog listener of the 4.x ossec.conf (a <remote> receiving syslog on port 514/udp) was not "
-                                 "migrated. Wazuh 5.0.0 has no syslog listener. To keep receiving those logs, send them to a syslog "
+                                 "migrated. Wazuh 5.0.1 has no syslog listener. To keep receiving those logs, send them to a syslog "
                                  "server (rsyslog, for example) that writes them to a file, and read that file with a Wazuh agent; point the devices that "
                                  "sent syslog to Wazuh 4.x (port 514/udp) at that syslog server."])
         self.assertEqual(rep.settings_left(d, []), [])       # said once, not again as "the remote settings"
@@ -843,9 +843,9 @@ def report_applied(t, report_md, decisions):
 
 class ASettingInTwoBlocksIsCarriedAsWazuh4xUsesIt(unittest.TestCase):
     """QA (E32): agents_disconnection_time 15m in the first <ossec_config> block and 20m in a second one; Wazuh 4.x used
-    20m. The import decided "omit" ("set more than once"), Wazuh 5.0.0 ran with its own 15m, nothing was in the To do list,
-    and the settings report said "Wazuh 5.0.0 has no such setting". Now the last value is carried, under the usual Wazuh
-    5.0.0 rules, and every word about it is true."""
+    20m. The import decided "omit" ("set more than once"), Wazuh 5.0.1 ran with its own 15m, nothing was in the To do list,
+    and the settings report said "Wazuh 5.0.1 has no such setting". Now the last value is carried, under the usual Wazuh
+    5.0.1 rules, and every word about it is true."""
 
     def setUp(self):
         self.t = tempfile.mkdtemp(prefix="b21-twoblocks-")
@@ -921,11 +921,11 @@ class ASettingInTwoBlocksIsCarriedAsWazuh4xUsesIt(unittest.TestCase):
         rows = [l for l in text.splitlines() if "queue_size" in l]
         self.assertEqual(len(rows), 1, rows)
         self.assertNotIn("has no such setting", rows[0])
-        self.assertIn("set more than once in one section, which Wazuh 5.0.0 does not accept, so Wazuh 5.0.0 keeps its own value", rows[0])
+        self.assertIn("set more than once in one section, which Wazuh 5.0.1 does not accept, so Wazuh 5.0.1 keeps its own value", rows[0])
         rep = helpers.load(os.path.join(SRC, "report.py"), "b21_report_dup", extra_path=SRC)
         self.assertEqual(rep.settings_left(d, []), [
-            "The setting remote/queue_size is set more than once in one section of ossec.conf, which Wazuh 5.0.0 does not "
-            "accept: it was not migrated, and Wazuh 5.0.0 uses its own value. Set it again in Wazuh 5.0.0 if you need it."])
+            "The setting remote/queue_size is set more than once in one section of ossec.conf, which Wazuh 5.0.1 does not "
+            "accept: it was not migrated, and Wazuh 5.0.1 uses its own value. Set it again in Wazuh 5.0.1 if you need it."])
 
     def test_the_guide_says_the_last_value_is_carried(self):
         page = open(os.path.join(DOCS, "guide", "migration", "import.md")).read()
@@ -1007,8 +1007,8 @@ class OneBrokenGroupFileNeverHoldsTheAgentsBack(unittest.TestCase):
         rep = helpers.load(os.path.join(SRC, "report.py"), "b20_report_groups", extra_path=SRC)
         self.assertEqual(rep.group_files_left(d, "/root/wazuh-migrate/import"), [
             "The agent group bad-xml was carried without its agent.conf, which is not well-formed XML (line 4): its agents get the "
-            "Wazuh 5.0.0 default group settings. Correct the file (a copy: /root/wazuh-migrate/import/groups4/bad-xml/agent.conf) "
-            "and set it on the group in Wazuh 5.0.0 if you need what it set."])
+            "Wazuh 5.0.1 default group settings. Correct the file (a copy: /root/wazuh-migrate/import/groups4/bad-xml/agent.conf) "
+            "and set it on the group in Wazuh 5.0.1 if you need what it set."])
 
 
 def textwrap_fake():
@@ -1166,8 +1166,8 @@ class GroupPasses(_Tmp):
 
     def test_post_upgrade_only_for_groups_whose_agents_all_run_5x(self):
         _, _, _, shared = self.run_groups("pre-upgrade")
-        versions = {"acme-web": {"002": "Wazuh v4.14.10"}, "c4-audit": {"001": "Wazuh v5.0.0", "002": "Wazuh v5.0.0"},
-                    "default": {"001": "Wazuh v5.0.0"}}
+        versions = {"acme-web": {"002": "Wazuh v4.14.10"}, "c4-audit": {"001": "Wazuh v5.0.1", "002": "Wazuh v5.0.1"},
+                    "default": {"001": "Wazuh v5.0.1"}}
         rc, out, uploads, shared = self.run_groups("post-upgrade", versions)
         self.assertEqual(rc, 0, out)
         up = dict(uploads)
@@ -1177,7 +1177,7 @@ class GroupPasses(_Tmp):
         self.assertFalse(os.path.exists(os.path.join(shared, "default", "rootkit_files.txt")))   # listed for deletion
 
     def test_major_version(self):
-        self.assertEqual([SS_7.major(v) for v in ("Wazuh v5.0.0", "v4.14.10", None, "")], [5, 4, None, None])
+        self.assertEqual([SS_7.major(v) for v in ("Wazuh v5.0.1", "v4.14.10", None, "")], [5, 4, None, None])
 
 
 class StockReferencePacks(unittest.TestCase):
@@ -1194,7 +1194,7 @@ class StockReferencePacks(unittest.TestCase):
             files = self.RP.read(os.path.join(self.CONV, "refs", "stock-%s-ubuntu24.txt" % v))
             self.assertEqual(sorted(files), ["api.yaml", "cluster.json", "default-agent.conf", "default-group-files.txt",
                                              "internal_options.conf", "local_internal_options.conf", "ossec.conf"], v)
-        self.assertEqual(len(self.RP.read(os.path.join(self.CONV, "refs", "base-5.0.0-aio.txt"))), 6)
+        self.assertEqual(len(self.RP.read(os.path.join(self.CONV, "refs", "base-5.0.1-aio.txt"))), 6)
         t = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, t, True)
         p = os.path.join(t, "cut.txt")
@@ -1209,9 +1209,9 @@ if __name__ == "__main__":
 
 
 class TheDisconnectionTimeFitsWazuh500Agents(_Lab):
-    """The wazuh-ansible 4.x role writes <agents_disconnection_time>20s; carried "as it was", the upgraded Wazuh 5.0.0
+    """The wazuh-ansible 4.x role writes <agents_disconnection_time>20s; carried "as it was", the upgraded Wazuh 5.0.1
     agents (one keep-alive written about once a minute) showed as disconnected most of the time. A window under 3
-    minutes is set to the Wazuh 5.0.0 default (15m), and the settings report and the report say so; a longer one is
+    minutes is set to the Wazuh 5.0.1 default (15m), and the settings report and the report say so; a longer one is
     carried as it was."""
 
     def run_with(self, value):
@@ -1230,9 +1230,9 @@ class TheDisconnectionTimeFitsWazuh500Agents(_Lab):
         value, rows, report = self.run_with("20s")
         self.assertEqual(value, "15m")
         self.assertEqual(len(rows), 1, rows)
-        self.assertIn("set to the Wazuh 5.0.0 default: the Wazuh 4.x value is too short for Wazuh 5.0.0 agents, which keep alive "
+        self.assertIn("set to the Wazuh 5.0.1 default: the Wazuh 4.x value is too short for Wazuh 5.0.1 agents, which keep alive "
                       "about once a minute, and would show them disconnected (15m instead of 20s) | nothing |", rows[0])
-        self.assertIn("agents_disconnection_time 20s is set to 15m, the Wazuh 5.0.0 default: Wazuh 5.0.0 agents keep alive about "
+        self.assertIn("agents_disconnection_time 20s is set to 15m, the Wazuh 5.0.1 default: Wazuh 5.0.1 agents keep alive about "
                       "once a minute, so a time under 3 minutes shows connected agents as disconnected", re.sub(r"\s+", " ", report))
 
     def test_a_long_enough_time_is_carried_as_it_was(self):
@@ -1245,8 +1245,8 @@ class TheDisconnectionTimeFitsWazuh500Agents(_Lab):
 
 class EnrollmentKeepsTheWazuh500Rule(_Lab):
     """A 4.x install enrolls without a password by default (<use_password>no</use_password>). The settings step put it
-    over Wazuh 5.0.0's "yes" before the agents were written, so any agent could enroll without a password and take an ID
-    the import needs (the image's own agent did). Wazuh 5.0.0 keeps its rule: the settings report says so, and the To do
+    over Wazuh 5.0.1's "yes" before the agents were written, so any agent could enroll without a password and take an ID
+    the import needs (the image's own agent did). Wazuh 5.0.1 keeps its rule: the settings report says so, and the To do
     list says what it means and how a new agent enrolls. A 4.x install with a password keeps it, as before."""
 
     def run_with(self, use_password):
@@ -1265,8 +1265,8 @@ class EnrollmentKeepsTheWazuh500Rule(_Lab):
         value, rows, report, out = self.run_with("no")
         self.assertEqual(value, "yes")
         self.assertEqual(len(rows), 1, rows)
-        self.assertIn("kept the Wazuh 5.0.0 rule: an agent needs a password or a token to enroll", rows[0])
-        line = ("Wazuh 4.x let new agents enroll without a password; Wazuh 5.0.0 keeps asking for one. Your agents already "
+        self.assertIn("kept the Wazuh 5.0.1 rule: an agent needs a password or a token to enroll", rows[0])
+        line = ("Wazuh 4.x let new agents enroll without a password; Wazuh 5.0.1 keeps asking for one. Your agents already "
                 "registered are not affected. A new agent enrolls with the password in /etc/wazuh-manager/authd.pass, or with "
                 "a one-time token: sudo /var/wazuh-manager/bin/wazuh-manager-authd --create-enrollment-token --address <the "
                 "manager's address your agents use> --max-uses 1")
@@ -1286,12 +1286,12 @@ class EnrollmentKeepsTheWazuh500Rule(_Lab):
         rc, out = self.import_(f)
         report = re.sub(r"\s+", " ", open(os.path.join(self.lab.home(self.lab.v5root), "import", "report.md")).read())
         for text in (re.sub(r"\s+", " ", out), report):
-            self.assertIn("Wazuh 4.x let new agents enroll without a password; Wazuh 5.0.0 keeps asking for one.", text)
+            self.assertIn("Wazuh 4.x let new agents enroll without a password; Wazuh 5.0.1 keeps asking for one.", text)
 
     def test_with_a_password_on_4x_nothing_changes(self):
         value, rows, report, out = self.run_with("yes")
         self.assertEqual(value, "yes")
-        self.assertNotIn("kept the Wazuh 5.0.0 rule", "\n".join(rows))
+        self.assertNotIn("kept the Wazuh 5.0.1 rule", "\n".join(rows))
         self.assertNotIn("let new agents enroll without a password", report)
 
 
@@ -1305,7 +1305,7 @@ REGISTRY_CONF = ('<agent_config os="Windows">\n  <syscheck>\n'
 class RegistryMonitoringNeverLoopsTheQuestions(unittest.TestCase):
     """Experience Quality: a group agent.conf with <windows_registry arch="both"> asked two questions after the agent
     upgrade; the recommended answer for the attribute (leave it out) was refused by the cleaner, the question came back
-    with the same recommended answer, 30 times, and --upgrade-agents stopped (exit 3). Wazuh 5.0.0 agents read
+    with the same recommended answer, 30 times, and --upgrade-agents stopped (exit 3). Wazuh 5.0.1 agents read
     windows_registry with arch, and registry_ignore with arch and type: carried, nothing asked. An attribute the tool does
     not know can only be kept, so that is its one answer, taken by the tool; and an answer the cleaner refused is never
     recommended again."""
@@ -1349,7 +1349,7 @@ class RegistryMonitoringNeverLoopsTheQuestions(unittest.TestCase):
         self.assertEqual((e["action"], e["decided_by"]), ("keep", "tool"))
         self.assertEqual(list(e["question"]["answers"]), ["keep"])
         self.assertIn("decided by the tool: group windows, syscheck/windows_registry/@future_attr in agent.conf: an attribute the "
-                      "tool does not know for Wazuh 5.0.0 agents; it is kept as it is", out)
+                      "tool does not know for Wazuh 5.0.1 agents; it is kept as it is", out)
         self.assertNotIn("REFUSED", out)
 
     def test_a_group_question_never_offers_a_value_the_cleaner_refuses(self):
@@ -1431,7 +1431,7 @@ class CommonFimAttributesNeverLoopAndAreCarried(unittest.TestCase):
         self.assertEqual((rc, n), (0, 0), out)
         for g, body in QA_FIM_GROUPS.items():
             self.assertEqual(open(glob_one(os.path.join(self.t, "gw", "post-upgrade-%s-*" % g, "agent.conf"))).read(), body)
-        # B24: the attributes are ones the Wazuh 5.0.0 agent reads: carried, no entry and no "does not know" line
+        # B24: the attributes are ones the Wazuh 5.0.1 agent reads: carried, no entry and no "does not know" line
         d = json.load(open(self.dec)).get("groups-post-upgrade") or {} if os.path.exists(self.dec) else {}
         self.assertEqual(d.get("fim-attrs") or {}, {})
         self.assertNotIn("does not know", out)
@@ -1447,7 +1447,7 @@ class CommonFimAttributesNeverLoopAndAreCarried(unittest.TestCase):
                 self.assertNotIn("refused", e)
 
 
-# B24: a group agent.conf with every syscheck option and attribute the Wazuh 5.0.0 agent reads (wazuh/wazuh 5.0.0,
+# B24: a group agent.conf with every syscheck option and attribute the Wazuh 5.0.1 agent reads (wazuh/wazuh 5.0.1,
 # src/config/src/syscheck-config.c), Linux and Windows, and one with an option it does not read
 FIM_GROUPS = {
     "fim-linux": '<agent_config os="Linux">\n  <syscheck>\n    <disabled>no</disabled>\n    <frequency>43200</frequency>\n'
@@ -1480,12 +1480,12 @@ FIM_GROUPS = {
 }
 FIM_UNREAD = ("fim-unread", '<agent_config>\n  <syscheck>\n    <frequency>3600</frequency>\n'
                             '    <future_fim_option>yes</future_fim_option>\n  </syscheck>\n</agent_config>\n')
-FIM_UNREAD_TODO = ("Agent group fim-unread: syscheck/future_fim_option was left out of its agent.conf for Wazuh 5.0.0 agents. "
-                   "Check it, and set it on the group in Wazuh 5.0.0 if your agents need it.")
+FIM_UNREAD_TODO = ("Agent group fim-unread: syscheck/future_fim_option was left out of its agent.conf for Wazuh 5.0.1 agents. "
+                   "Check it, and set it on the group in Wazuh 5.0.1 if your agents need it.")
 
 
 class EveryFimOptionTheAgentReadsIsCarried(unittest.TestCase):
-    """B24: in a group agent.conf, the syscheck options the Wazuh 5.0.0 agent reads but the tool did not know (nodiff,
+    """B24: in a group agent.conf, the syscheck options the Wazuh 5.0.1 agent reads but the tool did not know (nodiff,
     skip_nfs, scan_time, file_limit, diff, synchronization, whodata, restart_audit...) were questions whose default left
     them out, and the attributes it reads printed "does not know ... Check it". Every one is carried as it is, in one pass,
     nothing asked or said; an option it does not read is still left out, and the To do later names it."""
@@ -1542,7 +1542,7 @@ class EveryFimOptionTheAgentReadsIsCarried(unittest.TestCase):
         rep = helpers.load(os.path.join(SRC, "report.py"), "b24_report_groups", extra_path=SRC)
         self.assertIn(FIM_UNREAD_TODO, rep.settings_left(d, []))
         self.assertIn(FIM_UNREAD_TODO, rep.settings_left(d))
-        self.assertIn("A group setting the tool does not know for Wazuh 5.0.0 agents.** The settings they read are carried as "
+        self.assertIn("A group setting the tool does not know for Wazuh 5.0.1 agents.** The settings they read are carried as "
                       "they are, file integrity monitoring (`<syscheck>`) included", guide("import"))
 
 
@@ -1582,8 +1582,8 @@ class PackageLogFilesAreStock(unittest.TestCase):
 
 class EachManagerModuleHasItsLine(unittest.TestCase):
     """aws-s3, docker-listener, osquery and command ran on the 4.x manager: the To-do said "the wodle settings were not
-    migrated", not which source nor where it goes. Now one line per module switched on, saying that a Wazuh 5.0.0 agent
-    runs it (a 5.0.0 manager runs none); the modules with another place (syscollector, SCA) and the ones off are not named."""
+    migrated", not which source nor where it goes. Now one line per module switched on, saying that a Wazuh 5.0.1 agent
+    runs it (a 5.0.1 manager runs none); the modules with another place (syscollector, SCA) and the ones off are not named."""
 
     CONF = ('<ossec_config><wodle name="aws-s3"><disabled>no</disabled><bucket type="cloudtrail"><name>b</name></bucket></wodle>'
             '<wodle name="osquery"><disabled>yes</disabled></wodle><wodle name="syscollector"><disabled>no</disabled></wodle>'
@@ -1603,12 +1603,12 @@ class EachManagerModuleHasItsLine(unittest.TestCase):
               '<ossec_config><wodle name="gcp-pubsub"><enabled>yes</enabled></wodle><wodle name="aws-s3"></wodle></ossec_config>')
         lines = R.modules_todo(d)
         self.assertEqual([re.match(r"The (\S+) module", l).group(1) for l in lines], ["aws-s3", "command", "gcp-pubsub"])
-        self.assertEqual(lines[0], "The aws-s3 module ran on your Wazuh 4.x manager and was not migrated: a Wazuh 5.0.0 manager "
-                                   "runs no such module, so its events are not collected until a Wazuh 5.0.0 agent runs it (the "
+        self.assertEqual(lines[0], "The aws-s3 module ran on your Wazuh 4.x manager and was not migrated: a Wazuh 5.0.1 manager "
+                                   "runs no such module, so its events are not collected until a Wazuh 5.0.1 agent runs it (the "
                                    "same <wodle name=\"aws-s3\"> block in that agent's ossec.conf).")
         named = []
         R.settings_left({"settings": {"ossec.conf:/ossec_config[1]/wodle[1]": {"action": "omit", "question": {
-            "option": "/ossec_config/wodle", "allowed": "omit only: Wazuh 5.0.0 has no such section"}}}}, named)
+            "option": "/ossec_config/wodle", "allowed": "omit only: Wazuh 5.0.1 has no such section"}}}}, named)
         self.assertNotIn("the wodle settings", named)
 
 
@@ -1661,7 +1661,7 @@ def clean_b29(data, phase="post-upgrade", decisions=None):
 class TheAgentUpgradeKeepsWhatTheAgentsRead(unittest.TestCase):
     """--upgrade-agents rewrote the group files with the tool's recommended answers: SCA switched off came back on, an
     event query went (every event of the channel), a command log source lost its <command> (the API refused the group
-    file on every run). The log collection, SCA and active-response options the Wazuh 5.0.0 agent reads are carried as
+    file on every run). The log collection, SCA and active-response options the Wazuh 5.0.1 agent reads are carried as
     they are, never asked."""
 
     def test_a_windows_group_is_carried_byte_for_byte(self):
@@ -1713,7 +1713,7 @@ class ValidXmlIsReadAs4xReadsIt(unittest.TestCase):
 
 
 class AnAddressNotOnThisMachineIsLeftOut(unittest.TestCase):
-    """<remote><local_ip> was copied to new machines, where the Wazuh 5.0.0 manager cannot open its agent port on it, and
+    """<remote><local_ip> was copied to new machines, where the Wazuh 5.0.1 manager cannot open its agent port on it, and
     every run failed. An address that is not one of this machine's is left out (the tool answers the one possible
     "omit"), and "To do later" says where to set one."""
 
@@ -1763,8 +1763,8 @@ class AnAddressNotOnThisMachineIsLeftOut(unittest.TestCase):
 
 
 class TheApiPortStaysAsInstalled(unittest.TestCase):
-    """A 4.x api.yaml `port` other than 55000 was carried to Wazuh 5.0.0 (its schema accepts it), while the import, the
-    agents step and --upgrade-agents call the Server API on the port the 5.0.0 install set: every import stopped at the
+    """A 4.x api.yaml `port` other than 55000 was carried to Wazuh 5.0.1 (its schema accepts it), while the import, the
+    agents step and --upgrade-agents call the Server API on the port the 5.0.1 install set: every import stopped at the
     settings, and the run again failed the same way. The port is left as the install set it, as `host` is, and the
     settings report row says so."""
 
@@ -1807,7 +1807,7 @@ class TheApiPortStaysAsInstalled(unittest.TestCase):
         cand, d = self.run_stage(55001)
         text = report_applied(self.t, os.path.join(cand, "report.md"), d)
         rows = [l for l in text.splitlines() if l.startswith("| api.yaml: port ")]
-        self.assertEqual(rows, ["| api.yaml: port | not carried: Wazuh 5.0.0 keeps the value its install wrote | nothing |"])
+        self.assertEqual(rows, ["| api.yaml: port | not carried: Wazuh 5.0.1 keeps the value its install wrote | nothing |"])
 
     def test_an_api_yaml_without_a_port_has_no_port_row(self):
         """guard"""
@@ -1816,7 +1816,7 @@ class TheApiPortStaysAsInstalled(unittest.TestCase):
 
 
 class TheLocalIpRowSaysWhatTheToDoSays(unittest.TestCase):
-    """The settings report said "remote > local_ip | not carried: Wazuh 5.0.0 has no such setting" while the To do list
+    """The settings report said "remote > local_ip | not carried: Wazuh 5.0.1 has no such setting" while the To do list
     (rightly) said to set remote > legacy > local_ip. The row says what the To do list says."""
 
     setUp = AnAddressNotOnThisMachineIsLeftOut.setUp
@@ -1826,7 +1826,7 @@ class TheLocalIpRowSaysWhatTheToDoSays(unittest.TestCase):
         conf, d, out = self.run_stage("10.0.0.5 fe80::1")
         text = report_applied(self.t, os.path.join(self.t, "cand", "report.md"), d)
         rows = [l for l in text.splitlines() if "local_ip" in l]
-        self.assertEqual(rows, ["| ossec.conf: remote > local_ip | not carried: Wazuh 5.0.0 listens for agents on every address of "
+        self.assertEqual(rows, ["| ossec.conf: remote > local_ip | not carried: Wazuh 5.0.1 listens for agents on every address of "
                                 "this machine | to bind it to one, set remote > legacy > local_ip in /etc/wazuh-manager/wazuh-manager.conf, "
                                 "then restart the manager |"])
         todo = " ".join(RP_B29.listeners_left(d))
@@ -1959,7 +1959,7 @@ class AnotherApiPortIsSaidForTheScripts(unittest.TestCase):
     setUp = TheApiPortStaysAsInstalled.setUp
     run_stage = TheApiPortStaysAsInstalled.run_stage
 
-    ROW = ("| api.yaml: port | not carried: Wazuh 5.0.0 keeps the value its install wrote | scripts or integrations that called the "
+    ROW = ("| api.yaml: port | not carried: Wazuh 5.0.1 keeps the value its install wrote | scripts or integrations that called the "
            "Wazuh 4.x Server API on port 55001 now use port 55000: change them |")
 
     def test_the_row_says_what_changes_for_the_scripts(self):
@@ -1989,11 +1989,11 @@ class AnotherApiPortIsSaidForTheScripts(unittest.TestCase):
 class NeverConnectedAgentsInACleanedGroupAreSaid(unittest.TestCase):
     """QA: agents that never connected do not hold back a group's post-upgrade pass, so the pass removed the Wazuh 4.x-only
     files of default (the rootcheck files) although 6,000 such agents are in it. That stays, and is said: the agent
-    upgrade's "To do later" names each such group with the count, and says to install such an agent as Wazuh 5.0.0."""
+    upgrade's "To do later" names each such group with the count, and says to install such an agent as Wazuh 5.0.1."""
 
     AGENTS = [{"id": "000", "group": []}, {"id": "001", "status": "never_connected", "group": ["default"]},
               {"id": "003", "status": "never_connected", "group": ["default"]},
-              {"id": "002", "version": "Wazuh v5.0.0", "status": "active", "group": ["default", "acme-web"]}]
+              {"id": "002", "version": "Wazuh v5.0.1", "status": "active", "group": ["default", "acme-web"]}]
 
     def run_pass(self, mod_ss, agents=None):
         t = tempfile.mkdtemp(prefix="b34-groups-")
@@ -2022,13 +2022,13 @@ class NeverConnectedAgentsInACleanedGroupAreSaid(unittest.TestCase):
         os.rename(os.path.join(t, "w"), os.path.join(home, "groups-post"))
         lines = RP.never_connected_todo(home)
         self.assertEqual(len(lines), 1, lines)
-        self.assertIn("The Wazuh 4.x-only files of the group default were removed for the Wazuh 5.0.0 agents, although agents "
+        self.assertIn("The Wazuh 4.x-only files of the group default were removed for the Wazuh 5.0.1 agents, although agents "
                       "that never connected are in it (default: 2 agents that never connected, %d files removed)" % len(rec["default"]["removed"]), lines[0])
-        self.assertIn("connects later as a Wazuh 4.x agent gets its group without those files: install it as a Wazuh 5.0.0 agent", lines[0])
+        self.assertIn("connects later as a Wazuh 4.x agent gets its group without those files: install it as a Wazuh 5.0.1 agent", lines[0])
 
     def test_a_group_without_never_connected_agents_is_not_said(self):
         """guard"""
-        t, _ = self.run_pass(SS, [{"id": "002", "version": "Wazuh v5.0.0", "status": "active", "group": ["default"]}])
+        t, _ = self.run_pass(SS, [{"id": "002", "version": "Wazuh v5.0.1", "status": "active", "group": ["default"]}])
         self.assertEqual(json.load(open(os.path.join(t, "w", "never-connected.json"))), {})
 
 

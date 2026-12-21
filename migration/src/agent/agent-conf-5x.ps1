@@ -14,7 +14,7 @@ $ErrorActionPreference = 'Stop'
 $conf = Join-Path $AgentDir 'ossec.conf'
 $ver = $null
 try { $ver = (Get-Content (Join-Path $AgentDir 'VERSION.json') -Raw | ConvertFrom-Json).version } catch { }
-if (-not $ver -or [version]($ver -replace '[^0-9.]', '') -lt [version]'5.0.0') {
+if (-not $ver -or [version]($ver -replace '[^0-9.]', '') -lt [version]'5.0.1') {
   Write-Output "refused: the installed agent is '$ver'; a 4.x agent does not start with an <agent> block. Convert after the upgrade."
   exit 2
 }

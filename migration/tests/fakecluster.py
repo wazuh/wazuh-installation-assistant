@@ -193,9 +193,9 @@ class ClusterLab(fakehost.Lab):
     # -------------------------------------------------------------------------------------------- the 5.x cluster
     def build_cluster5(self):
         r = self.v5root
-        json.dump({"wazuh-manager": "5.0.0-1"}, open(os.path.join(r, "fake", "packages.json"), "w"))
+        json.dump({"wazuh-manager": "5.0.1-1"}, open(os.path.join(r, "fake", "packages.json"), "w"))
         shutil.rmtree(os.path.join(r, "etc", "wazuh-indexer"))
-        base = helpers.ref_dir("base-5.0.0-aio")
+        base = helpers.ref_dir("base-5.0.1-aio")
 
         def conf5(name, role):
             t = cluster_block(open(os.path.join(base, "wazuh-manager.conf")).read(), "wazuh", name, role, "198.51.100.10", CLUSTER_KEY5,
@@ -209,7 +209,7 @@ class ClusterLab(fakehost.Lab):
             os.makedirs(os.path.join(nr, "fake"), exist_ok=True)
             open(os.path.join(nr, "fake", "calls.log"), "w").close()
             pkg = {"worker": "wazuh-manager", "indexer": "wazuh-indexer", "dashboard": "wazuh-dashboard"}[role]
-            json.dump({pkg: "5.0.0-1"}, open(os.path.join(nr, "fake", "packages.json"), "w"))
+            json.dump({pkg: "5.0.1-1"}, open(os.path.join(nr, "fake", "packages.json"), "w"))
             write(os.path.join(nr, "etc", "os-release"), 'ID=ubuntu\nVERSION_ID="24.04"\n')
             if role == "worker":
                 e = os.path.join(nr, "etc", "wazuh-manager")
@@ -231,7 +231,7 @@ class ClusterLab(fakehost.Lab):
                     write(os.path.join(d, "certs", f), "-----BEGIN CERTIFICATE-----\nfake-5x-%s\n-----END CERTIFICATE-----\n" % f)
                 write(os.path.join(d, "certs", "admin-key.pem"), "-----BEGIN PRIVATE KEY-----\nZmFrZTV4YWRtaW5rZXk=\n-----END PRIVATE KEY-----\n", 0o600)
                 write(os.path.join(d, "export", "credentials.env"), "WAZUH_INDEXER_ADMIN_PASSWORD='fake-v5-indexer-password'\n", 0o600)
-        self.world_set("v5", "cluster_nodes", [{"name": n, "role": r, "address": a, "version": "5.0.0"}
+        self.world_set("v5", "cluster_nodes", [{"name": n, "role": r, "address": a, "version": "5.0.1"}
                                                for n, (r, a) in sorted(self.n5.items(), key=lambda x: (x[1][0] != "master", x[0])) if r in ("master", "worker")])
         self.world_set("v5", "dashboard_addr", self.n5["dash-5"][1])
 
@@ -248,7 +248,7 @@ class ClusterLab(fakehost.Lab):
                 if side == "5" and role == "dashboard":
                     continue             # the reused dashboard machine answers as the 4.x one over SSH (never used at import)
                 nodes[addr] = {"root": self.roots[(side, name)], "name": name, "down": name in down}
-        env = {"PATH": self.bin + ":" + os.environ["PATH"], "WM_SCHEMA": os.path.join(helpers.ref_dir("base-5.0.0-aio"), "api.schema.json"),
+        env = {"PATH": self.bin + ":" + os.environ["PATH"], "WM_SCHEMA": os.path.join(helpers.ref_dir("base-5.0.1-aio"), "api.schema.json"),
                "LC_ALL": "C.UTF-8", "PYTHONDONTWRITEBYTECODE": "1", "WM_WORLD": self.world, "API5_WAIT_STEP": "0"}
         ksha = hashlib.sha256(KEY.encode()).hexdigest()
         json.dump({"nodes": nodes, "key_sha": ksha, "log": os.path.join(self.tmp, "ssh.log"), "env": env},
