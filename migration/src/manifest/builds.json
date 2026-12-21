@@ -8,8 +8,8 @@
   "source_tested_note": "Tested on 4.14.0 to 4.14.11 (V1-matrix, 2026-11-27: export on every release, all-in-one, Ubuntu 24.04, exit 0 at the first run; import checked from 4.14.0, 4.14.5 and 4.14.11). One stock reference ships per tested release; a later 4.14.x uses the newest one, and the settings report says so.",
   "export_format": "1 (all-in-one) and 2 (cluster)",
   "stock_references": "converter/refs/stock-4.14.N-ubuntu24.txt, one file per release (converter/refpack.py): the manager files of a real all-in-one right after the 4.14.N assistant's install, picked by the installed version",
-  "target_5x": ["5.0.1"],
-  "target_5x_note": "The import runs on Wazuh 5.0.1 only (the package version without its release suffix, 5.0.1-1 included); any other version is refused before anything is loaded. Checked on the 5.0.0 release candidate and nightlies of 2026-11-22 to 2026-11-24; the nightly manifest hash changes daily and is recorded, not pinned",
+  "target_5x": ["5.0.4"],
+  "target_5x_note": "The import runs on Wazuh 5.0.4 only (the package version without its release suffix, 5.0.4-1 included); any other version is refused before anything is loaded. Checked on the 5.0.0 release candidate and nightlies of 2026-11-22 to 2026-11-24; the nightly manifest hash changes daily and is recorded, not pinned",
   "setup_status": {
     "required_one_of": ["ready"],
     "accepted": ["ready", "up_to_date"],

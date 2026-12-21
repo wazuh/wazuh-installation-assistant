@@ -47,7 +47,7 @@ class TestDashboardInstall:
         ext = "rpm" if sys_type == "yum" else "deb"
         pkg_dir = tmp_path / "packages"
         pkg_dir.mkdir()
-        (pkg_dir / f"wazuh-dashboard-5.0.1.x86_64.{ext}").touch()
+        (pkg_dir / f"wazuh-dashboard-5.0.4.x86_64.{ext}").touch()
 
         install_result = "0" if pkg_install_success else "1"
         dashboard_installed = "1" if pkg_install_success else ""
@@ -66,7 +66,7 @@ class TestDashboardInstall:
             {
                 "sys_type": sys_type,
                 "sep": sep,
-                "dashboard_version": "5.0.1",
+                "dashboard_version": "5.0.4",
                 "dashboard_revision": "1",
                 "base_path": str(tmp_path),
                 "download_packages_directory": "packages",
@@ -82,7 +82,7 @@ class TestDashboardInstall:
             {
                 "sys_type": "yum",
                 "sep": "-",
-                "dashboard_version": "5.0.1",
+                "dashboard_version": "5.0.4",
                 "dashboard_revision": "1",
                 "base_path": str(tmp_path),
                 "download_packages_directory": "packages",
@@ -99,7 +99,7 @@ class TestDashboardInstall:
             {
                 "sys_type": "apt-get",
                 "sep": "=",
-                "dashboard_version": "5.0.1",
+                "dashboard_version": "5.0.4",
                 "dashboard_revision": "1",
                 "base_path": str(tmp_path),
                 "download_packages_directory": "packages",
@@ -236,7 +236,7 @@ class TestDashboardInitialize:
         logger = f'if [ "$1" = -nl ]; then shift; echo "$*"; else echo "$*" | tee -a "{install_log}"; fi'
         mocks = {"common_logger": logger, "curl": curl, "sleep": "true", "installCommon_rollBack": "echo ROLLBACK",
                  "dashboard_stdoutIsTerminal": "false", **(extra_mocks or {})}
-        result = run_bash_function(BASE_SOURCES, "dashboard_initialize", mocks, {"http_port": "443", "wazuh_version": "5.0.1", **env})
+        result = run_bash_function(BASE_SOURCES, "dashboard_initialize", mocks, {"http_port": "443", "wazuh_version": "5.0.4", **env})
         return result, log.read_text().splitlines()
 
     DISTRIBUTED = {

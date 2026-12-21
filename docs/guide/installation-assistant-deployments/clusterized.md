@@ -25,15 +25,15 @@ Follow these steps to configure your Wazuh deployment, create SSL certificates t
   1. Download the Wazuh installation assistant and the configuration file.
 
       ```bash
-      curl -fsSO https://packages.wazuh.com/production/5.x/installation-assistant/wazuh-install-5.0.1.sh
-      curl -fsS -o config.yml https://packages.wazuh.com/production/5.x/installation-assistant/config-5.0.1.yml
+      curl -fsSO https://packages.wazuh.com/production/5.x/installation-assistant/wazuh-install-5.0.4.sh
+      curl -fsS -o config.yml https://packages.wazuh.com/production/5.x/installation-assistant/config-5.0.4.yml
       ```
 
       To use `pre-release` packages instead, use the following commands:
 
       ```bash
-      curl -fsSO https://packages-staging.xdrsiem.wazuh.info/pre-release/5.x/installation-assistant/wazuh-install-5.0.1-<STAGE>.sh
-      curl -fsS -o config.yml https://packages-staging.xdrsiem.wazuh.info/pre-release/5.x/installation-assistant/config-5.0.1-<STAGE>.yml
+      curl -fsSO https://packages-staging.xdrsiem.wazuh.info/pre-release/5.x/installation-assistant/wazuh-install-5.0.4-<STAGE>.sh
+      curl -fsS -o config.yml https://packages-staging.xdrsiem.wazuh.info/pre-release/5.x/installation-assistant/config-5.0.4-<STAGE>.yml
       ```
 
   2. Edit `./config.yml` and replace the node names and IP values with the corresponding names and IP addresses. You need to do this for all Wazuh manager, Wazuh indexer, and Wazuh dashboard nodes. Add as many node fields as needed. Use the IP addresses the nodes use to reach each other. For the Wazuh manager nodes, the first `ip` of each node is the address the other Wazuh manager nodes use to reach it, so for the master node use its address on the network between the Wazuh manager nodes. The assistant also makes the master node listen for the cluster on that address.
@@ -71,21 +71,21 @@ nodes:
       ip: "<dashboard-node-ip>"
 ```
 
-  3. On the first Wazuh indexer node, run the Wazuh installation assistant with the option `--generate-config-files` to generate the Wazuh cluster key, certificates, and passwords necessary for installation. You can find these files in `./wazuh-install-files.tar`. The root CA, its private key and the passwords stay in the `wazuh-ca` directory next to `wazuh-install-5.0.1.sh` (or in the directory set in `WAZUH_CA_DIR`). The private key is not added to the file. Back up `wazuh-ca` in a safe place: it is needed to add nodes or renew certificates later. Run the command from a directory other users cannot write to, not from `/tmp`: see [Root CA](../../ref/getting-started/usage.md#root-ca).
+  3. On the first Wazuh indexer node, run the Wazuh installation assistant with the option `--generate-config-files` to generate the Wazuh cluster key, certificates, and passwords necessary for installation. You can find these files in `./wazuh-install-files.tar`. The root CA, its private key and the passwords stay in the `wazuh-ca` directory next to `wazuh-install-5.0.4.sh` (or in the directory set in `WAZUH_CA_DIR`). The private key is not added to the file. Back up `wazuh-ca` in a safe place: it is needed to add nodes or renew certificates later. Run the command from a directory other users cannot write to, not from `/tmp`: see [Root CA](../../ref/getting-started/usage.md#root-ca).
 
       ```bash
-      bash wazuh-install-5.0.1.sh --generate-config-files
+      bash wazuh-install-5.0.4.sh --generate-config-files
       ```
 
       If agents will connect to a Wazuh manager through a different address, such as a public IP, a NAT address, or a load balancer, add it with `-as|--agent-san <address>`. Agent enrollment tokens can only be created for an address that is in the listener certificate of the Wazuh manager. See [Name the address agents dial](../../ref/getting-started/usage.md#name-the-address-agents-dial).
 
       ```bash
-      bash wazuh-install-5.0.1.sh --generate-config-files -as <address>
+      bash wazuh-install-5.0.4.sh --generate-config-files -as <address>
       ```
 
       In the same way, add the address API clients use to reach the Server API with `-ap|--api-san <address>`, when it is not in the node fields. See [Name the address API clients dial](../../ref/getting-started/usage.md#name-the-address-api-clients-dial).
 
-  4. Copy the `wazuh-install-files.tar` file and the `wazuh-install-5.0.1.sh` script to all the servers of the distributed deployment, including the Wazuh manager, the Wazuh indexer, and the Wazuh dashboard nodes. This can be done by using the `scp` utility.
+  4. Copy the `wazuh-install-files.tar` file and the `wazuh-install-5.0.4.sh` script to all the servers of the distributed deployment, including the Wazuh manager, the Wazuh indexer, and the Wazuh dashboard nodes. This can be done by using the `scp` utility.
 
       > [!NOTE]
       > The file holds the passwords generated with it. If a password is changed later, update the file before using it to add or reinstall a node. See [Security](../security.md).
@@ -100,16 +100,16 @@ Follow these steps to install and configure a multi-node Wazuh indexer.
   1. Run the Wazuh installation assistant with the option `--wazuh-indexer` and the node name to install and configure the Wazuh indexer. The node name must be the same one used in `config.yml` for the initial configuration, for example, `indexer`.
 
       > [!NOTE]
-      > Make sure that a copy of `wazuh-install-files.tar` and `wazuh-install-5.0.1.sh`, created during the initial configuration step, is placed in your working directory.
+      > Make sure that a copy of `wazuh-install-files.tar` and `wazuh-install-5.0.4.sh`, created during the initial configuration step, is placed in your working directory.
 
       ```bash
-      bash wazuh-install-5.0.1.sh --wazuh-indexer indexer
+      bash wazuh-install-5.0.4.sh --wazuh-indexer indexer
       ```
 
       To install `pre-release` packages instead, use:
 
       ```bash
-      bash wazuh-install-5.0.1-<STAGE>.sh --wazuh-indexer indexer -d pre-release
+      bash wazuh-install-5.0.4-<STAGE>.sh --wazuh-indexer indexer -d pre-release
       ```
 
 Repeat this stage of the installation process for every Wazuh indexer node in your cluster. Then proceed with initializing your multi-node cluster in the next stage.
@@ -127,7 +127,7 @@ This stage is optional. The Wazuh indexer package installs the `/etc/wazuh-index
 - `<policy-id>.json`: an editable copy of each default retention policy. The Wazuh indexer uses it instead of the default policy when its switch in `setup.yml` is `true`.
 - `README.md`: a summary of the files.
 
-The default values suit a single node. With three or more Wazuh indexer nodes you can, for example, spread each index over more shards and keep more replicas. As installed, every key of `setup.yml` is commented out, and the Wazuh indexer uses the default values. The keys, their default values and more examples are in [Customization](https://github.com/wazuh/wazuh-indexer-plugins/blob/5.0.1/docs/ref/modules/setup/customization.md), in the Wazuh indexer documentation.
+The default values suit a single node. With three or more Wazuh indexer nodes you can, for example, spread each index over more shards and keep more replicas. As installed, every key of `setup.yml` is commented out, and the Wazuh indexer uses the default values. The keys, their default values and more examples are in [Customization](https://github.com/wazuh/wazuh-indexer-plugins/blob/5.0.4/docs/ref/modules/setup/customization.md), in the Wazuh indexer documentation.
 
 Follow these rules:
 
@@ -140,7 +140,7 @@ To create the first indices with your values, place the files on every node befo
   1. On each Wazuh indexer node, one after another, run `--wazuh-indexer` with the name of that node, and then stop the Wazuh indexer before you install the next node:
 
       ```bash
-      bash wazuh-install-5.0.1.sh --wazuh-indexer indexer
+      bash wazuh-install-5.0.4.sh --wazuh-indexer indexer
       systemctl stop wazuh-indexer
       ```
 
@@ -205,7 +205,7 @@ To change the files of a running cluster:
       systemctl restart wazuh-indexer
       ```
 
-The change only applies to the indices created afterwards. To apply it to the indices that already exist, see [Applying a change to the indices that exist](https://github.com/wazuh/wazuh-indexer-plugins/blob/5.0.1/docs/ref/modules/setup/customization.md#applying-a-change-to-the-indices-that-exist).
+The change only applies to the indices created afterwards. To apply it to the indices that already exist, see [Applying a change to the indices that exist](https://github.com/wazuh/wazuh-indexer-plugins/blob/5.0.4/docs/ref/modules/setup/customization.md#applying-a-change-to-the-indices-that-exist).
 
 ## Cluster initialization
 
@@ -214,7 +214,7 @@ The final stage of installing the Wazuh indexer multi-node cluster consists of r
 Run the Wazuh installation assistant with option `--start-cluster` on any Wazuh indexer node to load the new certificates information and start the cluster.
 
 ```bash
-bash wazuh-install-5.0.1.sh --start-cluster
+bash wazuh-install-5.0.4.sh --start-cluster
 ```
 
 > [!NOTE]
@@ -265,16 +265,16 @@ Install the Wazuh manager as a multi-node cluster on a 64-bit (x86_64/AMD64 or A
   1. Run the Wazuh installation assistant with the option `--wazuh-manager` followed by the node name to install the Wazuh manager. The node name must be the same one used in `config.yml` for the initial configuration, for example, `manager`:
 
       > [!NOTE]
-      > Make sure that a copy of `wazuh-install-files.tar` and `wazuh-install-5.0.1.sh`, created during the initial configuration step, is placed in your working directory.
+      > Make sure that a copy of `wazuh-install-files.tar` and `wazuh-install-5.0.4.sh`, created during the initial configuration step, is placed in your working directory.
 
         ```bash
-        bash wazuh-install-5.0.1.sh --wazuh-manager manager
+        bash wazuh-install-5.0.4.sh --wazuh-manager manager
         ```
 
         To install `pre-release` packages instead, use:
 
         ```bash
-        bash wazuh-install-5.0.1-<STAGE>.sh --wazuh-manager manager -d pre-release
+        bash wazuh-install-5.0.4-<STAGE>.sh --wazuh-manager manager -d pre-release
         ```
 
 Your Wazuh manager is now successfully installed, repeat this process on every Wazuh manager node.
@@ -315,16 +315,16 @@ Install and configure the Wazuh dashboard on a 64-bit (x86_64/AMD64 or AARCH64/A
   1. Run the Wazuh installation assistant with the option `--wazuh-dashboard` and the node name to install and configure the Wazuh dashboard. The node name must be the same one used in `config.yml` for the initial configuration, for example, `dashboard`:
 
       > [!NOTE]
-      > Make sure that a copy of `wazuh-install-files.tar` and `wazuh-install-5.0.1.sh`, created during the initial configuration step, is placed in your working directory.
+      > Make sure that a copy of `wazuh-install-files.tar` and `wazuh-install-5.0.4.sh`, created during the initial configuration step, is placed in your working directory.
 
         ```bash
-        bash wazuh-install-5.0.1.sh --wazuh-dashboard dashboard
+        bash wazuh-install-5.0.4.sh --wazuh-dashboard dashboard
         ```
 
       To install `pre-release` packages instead, use:
 
       ```bash
-      bash wazuh-install-5.0.1-<STAGE>.sh --wazuh-dashboard dashboard -d pre-release
+      bash wazuh-install-5.0.4-<STAGE>.sh --wazuh-dashboard dashboard -d pre-release
       ```
 
       Once the Wazuh installation is completed, the output shows the access credentials and a message that confirms that the installation was successful. There is one `You can access` line per address of the Wazuh dashboard certificate, and the line after `Password:` is the command that prints the `admin` password. Run it in the directory that holds `wazuh-install-files.tar`.
@@ -383,6 +383,6 @@ sudo systemctl enable --now wazuh-agent
 
 To check the enrollment, look for `Token bootstrap: enrollment succeeded` in `/var/ossec/logs/ossec.log` on the endpoint. The agent then shows as `active` in the Wazuh server API (`GET /agents`) and in the Wazuh dashboard.
 
-See the [Wazuh agent installation](https://github.com/wazuh/wazuh/blob/5.0.1/docs/ref/getting-started/installation.md#agent) for the other platforms and options.
+See the [Wazuh agent installation](https://github.com/wazuh/wazuh/blob/5.0.4/docs/ref/getting-started/installation.md#agent) for the other platforms and options.
 
 The agents connect to the Wazuh manager nodes on port 1517. Every Wazuh manager node also listens on ports 1514 and 1515 for Wazuh 4.x agents. To close them when no Wazuh agent runs 4.x, see [Close the legacy ports 1514 and 1515](../security.md#close-the-legacy-ports-1514-and-1515).

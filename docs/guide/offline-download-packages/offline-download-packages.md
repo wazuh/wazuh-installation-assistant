@@ -42,15 +42,15 @@ The system with Internet access, where you download the packages and run `--gene
 ### 1. Download the Wazuh Installation Assistant
 
 ```bash
-curl -fsSO https://packages.wazuh.com/production/5.x/installation-assistant/wazuh-install-5.0.1.sh
-chmod 744 wazuh-install-5.0.1.sh
+curl -fsSO https://packages.wazuh.com/production/5.x/installation-assistant/wazuh-install-5.0.4.sh
+chmod 744 wazuh-install-5.0.4.sh
 ```
 
 To use `pre-release` packages instead, use the following commands:
 
 ```bash
-curl -fsSO https://packages-staging.xdrsiem.wazuh.info/pre-release/5.x/installation-assistant/wazuh-install-5.0.1-<STAGE>.sh
-chmod 744 wazuh-install-5.0.1-<STAGE>.sh
+curl -fsSO https://packages-staging.xdrsiem.wazuh.info/pre-release/5.x/installation-assistant/wazuh-install-5.0.4-<STAGE>.sh
+chmod 744 wazuh-install-5.0.4-<STAGE>.sh
 ```
 
 ### 2. Download packages by architecture using the installation assistant
@@ -62,25 +62,25 @@ The download needs root privileges, like every other option of the installation 
 ##### x86_64
 
 ```bash
-sudo bash wazuh-install-5.0.1.sh -dw rpm -da x86_64
+sudo bash wazuh-install-5.0.4.sh -dw rpm -da x86_64
 ```
 
 To install `pre-release` packages instead, use:
 
 ```bash
-sudo bash wazuh-install-5.0.1-<STAGE>.sh -dw rpm -da x86_64 -d pre-release
+sudo bash wazuh-install-5.0.4-<STAGE>.sh -dw rpm -da x86_64 -d pre-release
 ```
 
 ##### aarch64
 
 ```bash
-sudo bash wazuh-install-5.0.1.sh -dw rpm -da aarch64
+sudo bash wazuh-install-5.0.4.sh -dw rpm -da aarch64
 ```
 
 To install `pre-release` packages instead, use:
 
 ```bash
-sudo bash wazuh-install-5.0.1-<STAGE>.sh -dw rpm -da aarch64 -d pre-release
+sudo bash wazuh-install-5.0.4-<STAGE>.sh -dw rpm -da aarch64 -d pre-release
 ```
 
 #### For DEB
@@ -88,25 +88,25 @@ sudo bash wazuh-install-5.0.1-<STAGE>.sh -dw rpm -da aarch64 -d pre-release
 ##### amd64
 
 ```bash
-sudo bash wazuh-install-5.0.1.sh -dw deb -da amd64
+sudo bash wazuh-install-5.0.4.sh -dw deb -da amd64
 ```
 
 To install `pre-release` packages instead, use:
 
 ```bash
-sudo bash wazuh-install-5.0.1-<STAGE>.sh -dw deb -da amd64 -d pre-release
+sudo bash wazuh-install-5.0.4-<STAGE>.sh -dw deb -da amd64 -d pre-release
 ```
 
 ##### arm64
 
 ```bash
-sudo bash wazuh-install-5.0.1.sh -dw deb -da arm64
+sudo bash wazuh-install-5.0.4.sh -dw deb -da arm64
 ```
 
 To install `pre-release` packages instead, use:
 
 ```bash
-sudo bash wazuh-install-5.0.1-<STAGE>.sh -dw deb -da arm64 -d pre-release
+sudo bash wazuh-install-5.0.4-<STAGE>.sh -dw deb -da arm64 -d pre-release
 ```
 
 ### 3. Download the certificates configuration file
@@ -114,13 +114,13 @@ sudo bash wazuh-install-5.0.1-<STAGE>.sh -dw deb -da arm64 -d pre-release
 > **Note:** Steps 3 to 5 are only needed for a distributed deployment. In an all-in-one deployment, the Wazuh packages create the root CA, the certificates and the passwords during the installation, so `config.yml` and `wazuh-install-files.tar` are not used. Go to [step 6](#6-copy-the-necessary-files-to-the-final-host).
 
 ```bash
-curl -fsS -o config.yml https://packages.wazuh.com/production/5.x/installation-assistant/config-5.0.1.yml
+curl -fsS -o config.yml https://packages.wazuh.com/production/5.x/installation-assistant/config-5.0.4.yml
 ```
 
 To download `pre-release` configuration file instead, use:
 
 ```bash
-curl -fsS -o config.yml https://packages-staging.xdrsiem.wazuh.info/pre-release/5.x/installation-assistant/config-5.0.1-<STAGE>.yml
+curl -fsS -o config.yml https://packages-staging.xdrsiem.wazuh.info/pre-release/5.x/installation-assistant/config-5.0.4-<STAGE>.yml
 ```
 
 ### 4. Edit `config.yml` to prepare the certificates creation
@@ -136,7 +136,7 @@ For DNS-based or mixed address configurations, see [Other `config.yml` examples]
 Run the following command in order to create the certificates using the installation assistant script.
 
 ```bash
-sudo bash wazuh-install-5.0.1.sh -g
+sudo bash wazuh-install-5.0.4.sh -g
 ```
 
 The root CA, its private key and the passwords stay on this host, in the `wazuh-ca` directory next to the script. Back it up: you need it to add nodes or renew certificates later. Run the command from a directory other users cannot write to, not from `/tmp`: see [Root CA](../../ref/getting-started/usage.md#root-ca).
@@ -144,7 +144,7 @@ The root CA, its private key and the passwords stay on this host, in the `wazuh-
 If agents will connect to a Wazuh manager through a different address, such as a public IP, a NAT address, or a load balancer, add it with `-as|--agent-san <address>`. See [Name the address agents dial](../../ref/getting-started/usage.md#name-the-address-agents-dial).
 
 ```bash
-sudo bash wazuh-install-5.0.1.sh -g -as <address>
+sudo bash wazuh-install-5.0.4.sh -g -as <address>
 ```
 
 ### 6. Copy the necessary files to the final host
@@ -152,7 +152,7 @@ sudo bash wazuh-install-5.0.1.sh -g -as <address>
 Copy the packages, the installation assistant and, in a distributed deployment, the certificates to the final host where the offline installation will be carried out.
 You can use `scp` to complete this task.
 
-- `wazuh-install-5.0.1.sh`
+- `wazuh-install-5.0.4.sh`
 - `wazuh-offline.tar.gz`
 - `wazuh-install-files.tar` (only for a distributed deployment)
 
