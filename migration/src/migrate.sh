@@ -3751,8 +3751,10 @@ ag_trust() { local i rc
   [ ! -s "$IMPORT_HOME/fleet/report.json" ] || python3 "$HERE/report.py" fleet-refresh "$IMPORT_HOME/fleet/report.json" "$IMPORT_HOME/fleet/trust-audit.txt" || true
   cat "$IMPORT_HOME/fleet/trust-audit.txt"; }
 ag_gate() { # a verdict for every agent: upgraded, left on 4.x (and why), or failed
-  python3 -I - "$IMPORT_HOME/fleet/upgrade-state.json" "$IMPORT_HOME/fleet/trust-audit.txt" "$IMPORT_HOME/preflight/fleet-facts.json" "$ME" "$RESULTS/agents.preflight.log" "$RESULTS/agents.never-connected.log" <<'EOF'
+  python3 -I - "$IMPORT_HOME/fleet/upgrade-state.json" "$IMPORT_HOME/fleet/trust-audit.txt" "$IMPORT_HOME/preflight/fleet-facts.json" "$ME" "$RESULTS/agents.preflight.log" "$RESULTS/agents.never-connected.log" "$HERE" <<'EOF'
 import json, re, sys
+sys.path.insert(0, sys.argv[7])
+from oneline import vis
 st = json.load(open(sys.argv[1])); ags = st.get("agents", {})
 # the trust audit's verdict, read where the audit writes it (after the state column): the fields before it are printed by
 # the audit with no "=" or "<" in them, and the mode is one the agent documents, else "unknown"
@@ -3861,7 +3863,8 @@ for i, a in sorted(ags.items()):
 # line here says how many; every other agent keeps its own line
 nv = []
 for i in sorted(ags):
-    line = "agent %s %-12s %s" % (i, ags[i].get("name", ""), upgraded.get(i) or left.get(i) or bad.get(i) or never.get(i))
+    # one visible line: a state from an older tool may hold an agent's name or reason with line breaks in it
+    line = vis("agent %s %-12s %s" % (i, ags[i].get("name", ""), upgraded.get(i) or left.get(i) or bad.get(i) or never.get(i)))
     if i in never:
         nv.append(line)
     else:
