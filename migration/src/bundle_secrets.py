@@ -74,6 +74,12 @@ def _tar_member(tar_path, suffix):
     return ""
 
 
+# the blocks whose <command> is a command line (a password can be in it; an active response's <command> is only a name),
+# and that <command>: the same quotes, spaces and attributes the Wazuh XML reader takes (mig_helper.conf_mask uses these too)
+COMMAND_LINE_BLOCK = re.compile(r"<localfile\b[^>]*>.*?</localfile\s*>|<wodle\s[^>]*\bname\s*=\s*[\"']command[\"'][^>]*>.*?</wodle\s*>", re.S)
+COMMAND_LINE = re.compile(r"<command(?:\s[^<>]*)?>([^<]+)</command\s*>")
+
+
 def carried_values(b):
     """{label: value} of every secret the bundle carried (values shorter than 8 characters are not searched)."""
     vals = {}
@@ -93,8 +99,8 @@ def carried_values(b):
             vals["4.x integration api_key %d" % i] = u
         # the command line of a <localfile> or a command wodle can hold a password (an active response's <command> is a
         # name, not searched)
-        for blk in re.findall(r"<localfile>.*?</localfile>|<wodle\s+name=\"command\">.*?</wodle>", c, re.S):
-            for u in re.findall(r"<command>([^<]+)</command>", blk):
+        for blk in COMMAND_LINE_BLOCK.findall(c):
+            for u in COMMAND_LINE.findall(blk):
                 if u.strip() and u.strip() not in cmds:
                     cmds.append(u.strip())
     for i, u in enumerate(cmds):
