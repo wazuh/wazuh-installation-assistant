@@ -1595,7 +1595,7 @@ class TheGuideSaysWhatTheImportDoesNow(unittest.TestCase):
         t = guide("before-you-start")
         self.assertIn("The released file says `the pinned version`. A file that says `NOT the pinned version` was built with "
                       "another ruleset tool, for testing: do not use it for your migration", t)
-        self.assertIn("tools/ruleset-migration 1.3.0 at commit 63a9d52cd3b273e14f891c431269193d593277d2 (tag rmig-v1.3.0, the "
+        self.assertIn("tools/ruleset-migration 1.3.1 at commit eec36f428ab4bffee0e4fb683c6770e5ffacd6ad (tag rmig-v1.3.1, the "
                       "pinned version): embedded", t)
         self.assertNotIn("fetched at main", t)
         self.assertNotIn("so each file carries the current one", t)
@@ -2979,7 +2979,7 @@ class TheBuildDoesNotClaimToRunTheTests(unittest.TestCase):
         self.assertIn("the build workflow runs no tests", r["checked"])
         self.assertIn("5_check_migration_tool.yaml", r["checked"])
         self.assertIn(r["checked"].rsplit("(", 1)[1].rstrip(")"), r)        # the tests line it names is there
-        self.assertIn("691 run, OK", r["tests_1_3_0"])
+        self.assertIn("746 run, OK", r["tests_1_3_1"])
         texts = [json.dumps(r)] + [open(os.path.join(_DOCS, "dev", "migration", p)).read() for p in ("build.md", "run-tests.md")]
         for t in texts:
             self.assertNotRegex(" ".join(t.split()), r"(?i)build workflow runs (the|this|its|the same) [^.]*tests|tests before (each|every) build|"
