@@ -420,6 +420,37 @@ class ClusterImport(_C):
         self.assertNotIn("something went wrong", out)
         self.assertNotIn("RUN STOPPED", out)
 
+    def test_a_rerun_applies_a_worker_left_stopped_that_the_cluster_api_no_longer_lists(self):
+        """IDR#8197: the worker's manager did not come back on either restart; the rerun of the same file got the node
+        list from /cluster/nodes, which lists running managers only, and ended "Import finished." without the worker."""
+        f, _ = self.export()
+        w5 = self.lab.node_root("5", "worker-5")
+        conf = os.path.join(w5, "etc/wazuh-manager/wazuh-manager-internal-options.conf")
+        fakehost.write(os.path.join(w5, "fake", "restart-fail"), "2\n")     # both restarts fail: the worker stays down
+        for _ in range(6):
+            rc, out = self.lab.import_(f, "--passphrase-file", self.pf)
+            if rc != 3:
+                break
+            answer_all(self.lab)
+        self.assertEqual(rc, 4, out)
+        self.assertIn("but its manager does not come up on them either", out)
+        self.assertNotIn("Carried from 4.x by the migration tool", open(conf).read())
+        self.lab.world_set("v5", "cluster_nodes", [n for n in self.lab.world_()["v5"]["cluster_nodes"] if n["role"] == "master"])
+        out = self.import_ok(f)
+        self.assertIn("worker-5 (198.51.100.11): not in the cluster's node list now", out)
+        self.assertIn("Carried from 4.x by the migration tool", open(conf).read())     # the pending worker step ran
+        self.assertIn("worker-5 from worker-4)", out)
+        self.assertEqual(open(os.path.join(w5, "fake", "calls.log")).read().count("systemctl restart wazuh-manager"), 3)
+
+    def test_a_rerun_after_a_finished_import_takes_the_cluster_as_it_is_then(self):
+        """IDR#8197: only a worker whose step is pending is kept from an earlier run: after a finished import, a worker
+        taken out of the cluster since is not brought back."""
+        f, _ = self.export()
+        self.import_ok(f)
+        self.lab.world_set("v5", "cluster_nodes", [n for n in self.lab.world_()["v5"]["cluster_nodes"] if n["name"] != "worker-5"])
+        out = self.import_ok(f)
+        self.assertNotIn("not in the cluster's node list now", out)
+
     def test_the_upgrade_runs_from_the_master_for_the_agents_of_every_manager(self):
         f, _ = self.export()
         self.import_ok(f)

@@ -4,6 +4,14 @@ name: (5.x) PR Check - Unit Tests
 on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
+    paths:
+      - 'cert_tool/**'
+      - 'common_functions/**'
+      - 'install_functions/**'
+      - 'passwords_tool/**'
+      - 'tests/unit/**'
+      - 'pyproject.toml'
+      - '.github/workflows/5_check_unit_tests.yaml'
 
 permissions:
   contents: read
