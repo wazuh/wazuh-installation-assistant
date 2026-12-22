@@ -94,6 +94,7 @@ function installCommon_createCertificates() {
 
     common_logger -d "Creating Wazuh certificates."
     cert_readConfig
+    cert_validateUniqueNodeNames
 
     cert_checkListenerReachability
 
@@ -105,11 +106,26 @@ function installCommon_createCertificates() {
     cert_generateIndexercertificates
     cert_generateManagercertificates
     cert_generateDashboardcertificates
+    # Only when config.yml has the optional load_balancer section.
+    cert_generateLoadbalancercertificates
     cert_cleanFiles
     eval "chmod 400 ${cert_tmp_path}/* ${debug}"
     eval "mv ${cert_tmp_path}/* /tmp/wazuh-install-files ${debug}"
     eval "rm -rf ${cert_tmp_path} ${debug}"
     cert_verifyRemotedcertificates "/tmp/wazuh-install-files"
+    cert_verifyLoadbalancercertificates "/tmp/wazuh-install-files"
+
+}
+
+# No option of the installer installs the load balancer certificate: it goes on the
+# proxy, so the customer is told where it is.
+function installCommon_logLoadbalancerCertificates() {
+
+    local lb_name
+
+    for lb_name in "${lb_node_names[@]}"; do
+        common_logger "${tar_file_name} also has the certificate of the load balancer ${lb_name}: wazuh-install-files/${lb_name}.pem, which ends with root-ca.pem, and its key wazuh-install-files/${lb_name}-key.pem. Install them on that proxy, which serves them to the agents."
+    done
 
 }
 
@@ -252,9 +268,16 @@ function installCommon_createInstallFiles() {
         # root-ca.key stays on this host and is never added to the tar.
         eval "cp '${config_file}' '/tmp/wazuh-install-files/config.yml' ${debug}"
         eval "chown root:root /tmp/wazuh-install-files/* ${debug}"
-        eval "tar -zcf '${tar_file}' -C '/tmp/' wazuh-install-files/ ${debug}"
+        # Not compressed: the files are small, and the name says it is a tar file.
+        eval "tar -cf '${tar_file}' -C '/tmp/' wazuh-install-files/ ${debug}"
         eval "rm -rf '/tmp/wazuh-install-files' ${debug}"
-        common_logger "Created ${tar_file_name}. It contains the Wazuh cluster key, the passwords and the certificates necessary for installation. Remove it from every node once the installation finishes."
+        # Only a Wazuh manager cluster has a cluster key.
+        if [ -n "${manager_node_types[*]}" ]; then
+            common_logger "Created ${tar_file_name}. It contains the certificates, the passwords and the Wazuh cluster key (the clusterkey file, which the Wazuh manager nodes share to work as one cluster) that the installation needs. Remove it from every node once the installation finishes."
+        else
+            common_logger "Created ${tar_file_name}. It contains the certificates and the passwords that the installation needs. Remove it from every node once the installation finishes."
+        fi
+        installCommon_logLoadbalancerCertificates
         common_logger "Keeping ${config_file}: the installation uses the copy inside ${tar_file_name}, so later changes to ${config_file} are not used. To change it before any node is installed, remove ${tar_file_name} and run -g|--generate-config-files again on this host."
         common_logger "The root CA, its private key and the passwords are in $(common_caGetDir). Back them up: they are needed to add nodes or renew certificates."
     else
@@ -467,11 +490,104 @@ function installCommon_installList(){
 function installCommon_logRunHeader() {
 
     local header
-    header="$(date +'%d/%m/%Y %H:%M:%S') INFO: --- Wazuh installation assistant ${wazuh_install_vesion} (Wazuh ${wazuh_version}). Options: ${*:-none} ---"
+    header="$(common_logDate) INFO: --- Wazuh installation assistant ${wazuh_install_vesion} (Wazuh ${wazuh_version}). Options: ${*:-none} ---"
     if [ -s "${logfile}" ]; then
         header=$'\n'"${header}"
     fi
     { printf "%s\n" "${header}" >> "${logfile}"; } 2>/dev/null || true
+
+}
+
+# Prints the names given as arguments, separated by commas.
+function installCommon_joinNames() {
+
+    local IFS=","
+    echo "$*" | sed 's/,/, /g'
+
+}
+
+# Prints the next step of a distributed installation, in the order of the documentation:
+# every Wazuh indexer node, -s once, the Wazuh manager nodes (master first) and the Wazuh
+# dashboard. The node names come from the config.yml of the tar. The all-in-one and -wd
+# runs end with their own summary.
+function installCommon_logNextSteps() {
+
+    local command options="" name master="" i
+    local -a steps=() other_indexers=() other_managers=() workers=()
+
+    if [ -n "${AIO}" ] || [ -n "${dashboard}" ]; then
+        return 0
+    fi
+
+    command="bash $(basename "$0")"
+    [ -n "${development}" ] && options+=" -d ${devrepo}"
+    [ -n "${skip_signature_check}" ] && options+=" --skip-signature-check"
+    [ -n "${offline_install}" ] && options+=" -of"
+
+    for name in "${indexer_node_names[@]}"; do
+        [ "${name}" != "${indxname}" ] && other_indexers+=("${name}")
+    done
+    for i in "${!manager_node_names[@]}"; do
+        name="${manager_node_names[i]}"
+        if [[ "${manager_node_types[i]}" =~ ^[Mm][Aa][Ss][Tt][Ee][Rr]$ ]]; then
+            master="${name}"
+        else
+            workers+=("${name}")
+        fi
+        [ "${name}" != "${winame}" ] && other_managers+=("${name}")
+    done
+
+    if [ -n "${indexer}" ]; then
+        if [ "${#other_indexers[@]}" -gt 0 ]; then
+            steps+=("If they are not installed yet, install the other Wazuh indexer nodes ($(installCommon_joinNames "${other_indexers[@]}")). On each of them, run:")
+            steps+=("    ${command} -wi <node-name>${options}")
+            steps+=("When every Wazuh indexer node is installed, start the Wazuh indexer cluster. Run this once, on one Wazuh indexer node:")
+        else
+            steps+=("Start the Wazuh indexer cluster. Run this on this node:")
+        fi
+        steps+=("    ${command} -s${options}")
+    fi
+
+    if [ -n "${start_indexer_cluster}" ] && [ "${#manager_node_names[@]}" -gt 0 ]; then
+        if [ -n "${master}" ]; then
+            steps+=("Install the Wazuh manager master node, ${master}. Run this on that node:")
+            steps+=("    ${command} -wm ${master}${options}")
+            steps+=("Then install the Wazuh manager worker nodes ($(installCommon_joinNames "${workers[@]}")). On each of them, run:")
+            steps+=("    ${command} -wm <node-name>${options}")
+        else
+            steps+=("Install the Wazuh manager, ${manager_node_names[0]}. Run this on that node:")
+            steps+=("    ${command} -wm ${manager_node_names[0]}${options}")
+        fi
+    fi
+
+    if [ -n "${wazuh}" ] && [ "${#other_managers[@]}" -gt 0 ]; then
+        if [ "${winame}" == "${master}" ]; then
+            steps+=("Install the Wazuh manager worker nodes ($(installCommon_joinNames "${other_managers[@]}")). On each of them, run:")
+        else
+            steps+=("If they are not installed yet, install the other Wazuh manager nodes ($(installCommon_joinNames "${other_managers[@]}")), the master node first. On each of them, run:")
+        fi
+        steps+=("    ${command} -wm <node-name>${options}")
+    fi
+
+    if [ "${#dashboard_node_names[@]}" -gt 0 ] && { [ -n "${start_indexer_cluster}" ] || [ -n "${wazuh}" ]; }; then
+        local verb="Install"
+        [ "${#steps[@]}" -gt 0 ] && verb="Then install"
+        if [ "${#dashboard_node_names[@]}" -eq 1 ]; then
+            steps+=("${verb} the Wazuh dashboard, ${dashboard_node_names[0]}. Run this on that node:")
+            steps+=("    ${command} -wd ${dashboard_node_names[0]}${options}")
+        else
+            steps+=("${verb} the Wazuh dashboard nodes ($(installCommon_joinNames "${dashboard_node_names[@]}")). On each of them, run:")
+            steps+=("    ${command} -wd <node-name>${options}")
+        fi
+    fi
+
+    if [ "${#steps[@]}" -eq 0 ]; then
+        return 0
+    fi
+    common_logger "--- Next steps ---"
+    for name in "${steps[@]}"; do
+        common_logger "${name}"
+    done
 
 }
 

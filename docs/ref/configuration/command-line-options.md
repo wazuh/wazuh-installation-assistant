@@ -9,13 +9,13 @@ The Wazuh Installation Assistant is used by running the previously downloaded `w
 | Option | Description |
 | -------- | ------------- |
 | `-a`, `--all-in-one` | Install and configure Wazuh server, Wazuh indexer, Wazuh dashboard. |
-| `-as`, `--agent-san <ip\|dns>` | Adds an extra address to the subject alternative name of the agent listener certificate of every Wazuh manager node. Repeat it for more than one. Use it for the address agents dial when the host cannot know it: a load balancer shared by a cluster, a published name, a NAT address. Must be used along with `-a` or `-g`. |
+| `-as`, `--agent-san <ip\|dns>` | Adds an address to the certificate that agents check when they connect to a Wazuh manager node, on every Wazuh manager node. This certificate is `remoted.pem` on the Wazuh manager, and `<node>-remoted.pem` in `wazuh-install-files.tar`. Repeat it for more than one. Use it for the address agents connect to when the host cannot know it: a load balancer shared by a cluster, a published name, a NAT address. Must be used along with `-a` or `-g`. |
 | `-ap`, `--api-san <ip\|dns>` | Adds an extra address to the subject alternative name of the Server API certificate of every Wazuh manager node. Repeat it for more than one. Use it for the address API clients dial when the host cannot know it: a load balancer, a published name, a NAT address. With `-a`, the Server API also listens on all network interfaces instead of only on the local host. Must be used along with `-a` or `-g`. |
 | `-d [pre-release\|local]`, `--development` | Use development repositories. By default it uses the pre-release package repository. If local is specified, it will use a local `artifact_urls.yaml` file located in the same path as the wazuh-install-5.0.1.sh. Must be used along with `-a`, `-wm`, `-s`, `-wi`, `-wd` or `-dw`. See [Use development packages](../getting-started/usage.md#use-development-packages). |
 | `--skip-signature-check` | Install packages that are not signed with the Wazuh key. Only for development packages, must be used along with `-d`. See [Use development packages](../getting-started/usage.md#use-development-packages). |
 | `-dw`, `--download-wazuh <deb\|rpm>` | Download all the packages necessary for offline installation. Type of packages to download for offline installation (rpm, deb). Must be used along with `-da`. |
 | `-da`, `--download-arch <amd64\|arm64\|x86_64\|aarch64>` | Define the architecture of the packages to download for offline installation. It must match the package type: `amd64` or `arm64` for `deb`, `x86_64` or `aarch64` for `rpm`. |
-| `-g`, `--generate-config-files` | Generate wazuh-install-files.tar file containing the files that will be needed for installation from config.yml. In distributed deployments you will need to copy this file to all hosts. It reads `config.yml` next to the script, stops if `wazuh-install-files.tar` already exists, and cannot be used with `-a`, `-o`, `-s`, `-u`, `-wd`, `-wi` or `-wm`. |
+| `-g`, `--generate-config-files` | Generate wazuh-install-files.tar file containing the files that will be needed for installation from config.yml. In distributed deployments you will need to copy this file to all hosts. With a `load_balancer` section in `config.yml`, the file also has the certificate of that proxy, `<name>.pem` and `<name>-key.pem`. It reads `config.yml` next to the script, stops if `wazuh-install-files.tar` already exists, and cannot be used with `-a`, `-o`, `-s`, `-u`, `-wd`, `-wi` or `-wm`. |
 | `-h`, `--help` | Display this help and exit. |
 | `-id`, `--install-dependencies` | Installs automatically the necessary dependencies for the installation. |
 | `-o`, `--overwrite` | Overwrites previously installed components. This will erase all the existing configuration and data. |
@@ -91,7 +91,7 @@ Cover that address in one of three ways, depending on who terminates TLS:
 | -------- | -------- | ------------- |
 | Single manager, or one address per manager | The manager | The `ip` and `dns` fields of the node in config.yml |
 | Cluster behind a layer 4 (passthrough) load balancer | The manager | `-as`, `--agent-san` with the load balancer address, so it reaches the listener certificate of every node |
-| Cluster behind a proxy that terminates TLS | The proxy | The `load_balancer` section of config.yml plus `-lb`, so the proxy serves a certificate signed by the same root-ca agents pin |
+| Cluster behind a proxy that terminates TLS | The proxy | The `load_balancer` section of config.yml, so the proxy serves a certificate signed by the same root-ca agents pin. `-g` of the installation assistant issues it in `wazuh-install-files.tar`, and `-lb` of the certificates tool issues it in `wazuh-certificates` |
 
 A passthrough load balancer terminates nothing: the agent's session ends at the manager,
 the manager's own listener certificate is what the agent validates, and a certificate of

@@ -71,8 +71,6 @@ function dashboard_globalAddresses() {
 # distributed dashboard node does not have the admin password.
 function dashboard_initialize() {
 
-    common_logger "Initializing Wazuh dashboard web application."
-
     # The all-in-one config.yml is not read, and its node address would be 127.0.0.1 anyway.
     local dashboard_ip="127.0.0.1"
     local max_retries=20
@@ -87,6 +85,8 @@ function dashboard_initialize() {
             fi
         done
     fi
+
+    common_logger "Initializing Wazuh dashboard web application. It can take up to $(( (max_retries * delay + 59) / 60 )) minutes."
 
     # Without a global address in the certificate, the node address, unless it is loopback.
     local print_ips
@@ -105,6 +105,10 @@ function dashboard_initialize() {
         common_logger -d "Retrying Wazuh dashboard connection..."
         sleep "${delay}"
         j=$((j+1))
+        # A line about once a minute, so a long wait does not look stuck.
+        if [ $(( (j * delay) % 60 )) -lt "${delay}" ]; then
+            common_logger "Still waiting for the Wazuh dashboard web application ($(( j * delay / 60 )) min so far)."
+        fi
         code=$(curl -k -s -o /dev/null -w "%{http_code}" --max-time 10 "https://${dashboard_ip}:${http_port}/status")
     done
 
@@ -187,7 +191,7 @@ function dashboard_stdoutIsTerminal() {
 
 function dashboard_install() {
 
-    common_logger "Starting Wazuh dashboard installation."
+    common_logger "Starting Wazuh dashboard installation. It can take a few minutes."
 
     if [ -n "${offline_install}" ]; then
         download_dir="${offline_packages_path}"

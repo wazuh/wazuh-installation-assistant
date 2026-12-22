@@ -9,7 +9,7 @@ The Wazuh Installation Assistant is used by running the previously downloaded `w
 | Option | Description |
 | -------- | ------------- |
 | `-a`, `--all-in-one` | Install and configure Wazuh server, Wazuh indexer, Wazuh dashboard. |
-| `-as`, `--agent-san <ip\|dns>` | Adds an extra address to the subject alternative name of the agent listener certificate of every Wazuh manager node. Repeat it for more than one. Must be used along with `-a` or `-g`. See [Name the address agents dial](#name-the-address-agents-dial). |
+| `-as`, `--agent-san <ip\|dns>` | Adds an address to the certificate that agents check when they connect to a Wazuh manager node, on every Wazuh manager node. This certificate is `remoted.pem` on the Wazuh manager, and `<node>-remoted.pem` in `wazuh-install-files.tar`. Repeat it for more than one. Must be used along with `-a` or `-g`. See [Name the address agents dial](#name-the-address-agents-dial). |
 | `-ap`, `--api-san <ip\|dns>` | Adds an extra address to the subject alternative name of the Server API certificate of every Wazuh manager node. Repeat it for more than one. With `-a`, the Server API also listens on all network interfaces instead of only on the local host. Must be used along with `-a` or `-g`. See [Name the address API clients dial](#name-the-address-api-clients-dial). |
 | `-d [pre-release\|local]`, `--development` | Use development repositories. By default it uses the pre-release package repository. If local is specified, it will use a local `artifact_urls.yaml` file located in the same path as the wazuh-install-5.0.1.sh. Must be used along with `-a`, `-wm`, `-s`, `-wi`, `-wd` or `-dw`. See [Use development packages](#use-development-packages). |
 | `--skip-signature-check` | Install packages that are not signed with the Wazuh key. Only for development packages, must be used along with `-d`. See [Use development packages](#use-development-packages). |
@@ -435,7 +435,9 @@ sudo bash wazuh-certs-tool-5.0.1.sh -lb
 ```
 
 This produces `<name>.pem` and `<name>-key.pem`, the leaf followed by the CA, so the proxy
-serves the full chain. A passthrough balancer needs `--agent-san` instead: it terminates
+serves the full chain. The installation assistant also issues them with
+`-g|--generate-config-files` when `config.yml` has the section: they are in
+`wazuh-install-files.tar`. A passthrough balancer needs `--agent-san` instead: it terminates
 nothing, and a certificate of its own would never be presented.
 
 All these certificates will be generated in the `wazuh-certificates` directory within the current directory where the script is executed.

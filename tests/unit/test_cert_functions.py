@@ -368,17 +368,24 @@ class TestCertGenerateRootCA:
     """cert_generateRootCAcertificate creates the root CA through common_caEnsure,
     in the directory common_caGetDir resolves."""
 
-    def _run(self, tmp_path, ensure="return 0"):
+    def _run(self, tmp_path, ensure="return 0", components=()):
         mocks = {
             "common_logger": 'echo "LOG:$*"',
             "common_caGetDir": f'echo "{tmp_path}/ca"',
             "common_caEnsure": f'echo "ENSURE_CALLED" >> "{tmp_path}/calls"; {ensure}',
         }
+        for component in components:
+            (tmp_path / component).mkdir()
         return run_bash_function(
             BASE_SOURCES,
             f'cert_generateRootCAcertificate; echo "ca_dir:${{cert_ca_dir}}"; cat "{tmp_path}/calls" 2>/dev/null',
             mocks,
-            {"cert_tmp_path": str(tmp_path)},
+            {
+                "cert_tmp_path": str(tmp_path),
+                "indexer_config_path": str(tmp_path / "wazuh-indexer"),
+                "manager_config_path": str(tmp_path / "wazuh-manager"),
+                "dashboard_config_path": str(tmp_path / "wazuh-dashboard"),
+            },
         )
 
     def test_success_creates_the_root_ca(self, tmp_path):
@@ -386,18 +393,27 @@ class TestCertGenerateRootCA:
         assert_success(result)
         assert "ENSURE_CALLED" in result.stdout
         assert f"ca_dir:{tmp_path}/ca" in result.stdout
-        assert f"Generating the root certificate in {tmp_path}/ca." in result.stdout
 
-    def test_informs_that_a_new_root_ca_does_not_match_an_existing_deployment(self, tmp_path):
-        # Expected on a new deployment, so it is not a warning. A node added to an
-        # existing deployment from a host without its root CA gets a new, incompatible one.
+    def test_one_short_line_on_a_new_deployment(self, tmp_path):
+        # Expected on a new deployment, so it is not a warning. It still names the case
+        # of a node added from a host without the root CA of its deployment.
         result = self._run(tmp_path)
         assert_success(result)
-        assert f"LOG:There is no root CA in {tmp_path}/ca, so a new one is created." in result.stdout
-        assert "This is expected for a new deployment." in result.stdout
-        assert "If you are adding nodes to an existing deployment, stop here" in result.stdout
-        assert "WAZUH_CA_DIR" in result.stdout
-        assert "LOG:-w" not in result.stdout
+        logs = [line for line in result.stdout.splitlines() if line.startswith("LOG:")]
+        assert logs == [f"LOG:Creating a new root CA in {tmp_path}/ca for a new deployment. To add nodes "
+                        "to an existing deployment, set WAZUH_CA_DIR to its root CA instead."]
+
+    def test_warns_to_stop_on_a_host_with_wazuh_components(self, tmp_path):
+        # This host is part of a deployment, which has a root CA already: a new one
+        # would not be trusted by its nodes.
+        for component in ("wazuh-indexer", "wazuh-manager", "wazuh-dashboard"):
+            case = tmp_path / component.split("-")[1]
+            case.mkdir()
+            result = self._run(case, components=(component,))
+            assert_success(result)
+            assert f"LOG:-w There is no root CA in {case}/ca, so a new one is created, but this host already has Wazuh components." in result.stdout
+            assert "If you are adding nodes to an existing deployment, stop here" in result.stdout
+            assert "WAZUH_CA_DIR" in result.stdout
 
     def test_success_reuses_an_existing_root_ca(self, tmp_path):
         (tmp_path / "ca").mkdir()
@@ -1019,6 +1035,108 @@ class TestCertReadConfig:
             },
         )
         assert_failure(result)
+
+
+class TestCertValidateUniqueNodeNames:
+    """A node name is used once in the whole config.yml: -g refuses one name in two sections."""
+
+    def _run(self, **names):
+        env = {f"{section}_node_names": f"({' '.join(values)})" for section, values in names.items()}
+        env["config_file"] = "/root/wazuh/config.yml"
+        return run_bash_function(
+            BASE_SOURCES, "cert_validateUniqueNodeNames", {"common_logger": 'echo "LOG:$*"'}, env,
+        )
+
+    def test_success_with_one_name_per_node(self):
+        result = self._run(indexer=["indexer-1", "indexer-2"], manager=["manager-1"],
+                           dashboard=["dashboard"], lb=["lb"])
+        assert_success(result)
+        assert "LOG:" not in result.stdout
+
+    def test_fail_indexer_and_manager_with_one_name(self):
+        result = self._run(indexer=["indexer-1"], manager=["indexer-1"], dashboard=["dashboard"])
+        assert_failure(result)
+        assert ("LOG:-e The node name indexer-1 is used by a Wazuh indexer node and a Wazuh manager node "
+                "in /root/wazuh/config.yml. Give each node its own name.") in result.stdout
+
+    def test_fail_dashboard_and_load_balancer_with_one_name(self):
+        """Both certificates are <name>.pem, so one would replace the other."""
+        result = self._run(indexer=["indexer-1"], manager=["manager-1"], dashboard=["front"], lb=["front"])
+        assert_failure(result)
+        assert "used by a Wazuh dashboard node and a load balancer node" in result.stdout
+
+    def test_fail_two_load_balancers_with_one_name(self):
+        result = self._run(indexer=["indexer-1"], lb=["lb", "lb"])
+        assert_failure(result)
+        assert "The node name lb is used by two load balancer nodes" in result.stdout
+
+    def test_fail_from_a_real_config_file(self, tmp_path):
+        config = tmp_path / "config.yml"
+        config.write_text(
+            "nodes:\n"
+            "  indexer:\n"
+            "    - name: indexer-1\n"
+            "      ip: \"10.0.0.11\"\n"
+            "  manager:\n"
+            "    - name: indexer-1\n"
+            "      ip: \"10.0.0.21\"\n"
+            "  dashboard:\n"
+            "    - name: dashboard\n"
+            "      ip: \"10.0.0.31\"\n"
+        )
+        result = run_bash_function(
+            BASE_SOURCES, "cert_readConfig && cert_validateUniqueNodeNames",
+            {"common_logger": 'echo "LOG:$*"'},
+            {"base_path": str(tmp_path), "config_file": str(config)},
+        )
+        assert_failure(result)
+        assert "The node name indexer-1 is used by a Wazuh indexer node and a Wazuh manager node" in result.stdout
+
+
+class TestCertReadConfigLoadBalancer:
+    """The load_balancer section is read at column 0, as the documentation shows it, and under nodes:."""
+
+    NODES = (
+        "nodes:\n"
+        "  indexer:\n"
+        "    - name: indexer-1\n"
+        "      ip: \"10.0.0.11\"\n"
+        "  manager:\n"
+        "    - name: manager-1\n"
+        "      ip: \"10.0.0.21\"\n"
+        "  dashboard:\n"
+        "    - name: dashboard\n"
+        "      ip: \"10.0.0.31\"\n"
+    )
+
+    def _read(self, tmp_path, text):
+        config = tmp_path / "config.yml"
+        config.write_text(text)
+        return run_bash_function(
+            BASE_SOURCES, 'cert_readConfig && echo "LB=${lb_node_names[*]}|IP=${lb_node_ip_1[*]}|DNS=${lb_node_dns_1[*]}"',
+            IGNORE_LOGGER,
+            {"base_path": str(tmp_path), "config_file": str(config)},
+        )
+
+    LB = (
+        "load_balancer:\n"
+        "  - name: lb\n"
+        "    dns:\n"
+        "      - \"wazuh.example.com\"\n"
+        "    ip:\n"
+        "      - \"10.0.0.40\"\n"
+    )
+
+    def test_section_under_nodes(self, tmp_path):
+        indented = "".join(f"  {line}\n" for line in self.LB.splitlines())
+        result = self._read(tmp_path, self.NODES + indented)
+        assert_success(result)
+        assert "LB=lb|IP=10.0.0.40|DNS=wazuh.example.com" in result.stdout
+
+    def test_section_at_column_0(self, tmp_path):
+        result = self._read(tmp_path, self.NODES + self.LB)
+        assert_success(result)
+        assert "LB=lb|IP=10.0.0.40|DNS=wazuh.example.com" in result.stdout
 
 
 class TestCertNormalizeYamlFormatLists:

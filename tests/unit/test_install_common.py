@@ -390,6 +390,63 @@ class TestInstallCommonCreateInstallFiles:
         assert "CERTS_CREATED" not in result.stdout
 
 
+class TestInstallCommonCreateInstallFilesOutput:
+    """The archive -g writes and what its output says about it."""
+
+    def _run(self, manager_types="()", lb_names="()"):
+        mocks = {
+            "common_logger": 'echo "LOG:$*"',
+            "rm": "true",
+            "mkdir": "true",
+            "cp": "true",
+            "chown": "true",
+            "cert_checkOpenSSL": "true",
+            "installCommon_createCertificates": "true",
+            "installCommon_createClusterKey": 'echo "CLUSTERKEY_CREATED"',
+            "installCommon_createPasswords": "true",
+            "common_caGetDir": 'echo "/root/wazuh/wazuh-ca"',
+            "tar": 'echo "TAR:$*"',
+        }
+        env = {
+            "debug": "",
+            "configurations": "1",
+            "config_file": "/root/wazuh/config.yml",
+            "tar_file": "/root/wazuh/wazuh-install-files.tar",
+            "tar_file_name": "wazuh-install-files.tar",
+            "manager_node_types": manager_types,
+            "lb_node_names": lb_names,
+        }
+        return run_bash_function(BASE_SOURCES, "installCommon_createInstallFiles", mocks, env)
+
+    def test_the_archive_is_a_plain_tar_file(self):
+        """Its name ends in .tar, so it is not compressed."""
+        result = self._run()
+        assert_success(result)
+        assert "TAR:-cf /root/wazuh/wazuh-install-files.tar -C /tmp/ wazuh-install-files/" in result.stdout
+
+    def test_without_a_manager_cluster_there_is_no_cluster_key(self):
+        result = self._run()
+        assert "CLUSTERKEY_CREATED" not in result.stdout
+        assert ("LOG:Created wazuh-install-files.tar. It contains the certificates and the passwords that the "
+                "installation needs.") in result.stdout
+        assert "cluster key" not in result.stdout
+
+    def test_the_cluster_key_is_explained(self):
+        result = self._run(manager_types="(master worker)")
+        assert "CLUSTERKEY_CREATED" in result.stdout
+        assert ("the Wazuh cluster key (the clusterkey file, which the Wazuh manager nodes share to work as "
+                "one cluster)") in result.stdout
+
+    def test_the_load_balancer_certificate_is_named(self):
+        result = self._run(lb_names="(lb)")
+        assert ("LOG:wazuh-install-files.tar also has the certificate of the load balancer lb: "
+                "wazuh-install-files/lb.pem, which ends with root-ca.pem, and its key "
+                "wazuh-install-files/lb-key.pem. Install them on that proxy, which serves them to the agents.") in result.stdout
+
+    def test_no_load_balancer_line_without_the_section(self):
+        assert "load balancer" not in self._run().stdout
+
+
 class TestInstallCommonDownloadArtifactURLs:
     """Tests for installCommon_downloadArtifactURLs.
 
@@ -662,6 +719,32 @@ class TestInstallCommonCreateCertificates:
         assert used.name.startswith("wazuh-certificates.")
         assert used.parent == Path("/tmp")
         assert not used.exists()
+
+    def _calls(self):
+        steps = ["cert_readConfig", "cert_validateUniqueNodeNames", "cert_checkListenerReachability",
+                 "cert_checkRootCA", "cert_generateAdmincertificate", "cert_generateIndexercertificates",
+                 "cert_generateManagercertificates", "cert_generateDashboardcertificates",
+                 "cert_generateLoadbalancercertificates", "cert_cleanFiles",
+                 "cert_verifyRemotedcertificates", "cert_verifyLoadbalancercertificates"]
+        mocks = {**IGNORE_LOGGER, **{step: f'echo "CALL:{step}:$*"' for step in steps},
+                 "chmod": "true", "mv": "true"}
+        result = run_bash_function(
+            [*BASE_SOURCES, CERT], "installCommon_createCertificates", mocks, {"debug": ""}
+        )
+        assert_success(result)
+        return [line[len("CALL:"):] for line in result.stdout.splitlines() if line.startswith("CALL:")]
+
+    def test_node_names_are_checked_right_after_the_config_is_read(self):
+        calls = self._calls()
+        assert calls[0] == "cert_readConfig:"
+        assert calls[1] == "cert_validateUniqueNodeNames:"
+
+    def test_the_load_balancer_certificate_is_issued_and_verified(self):
+        """-g issues what -A of the certs tool issues: the load_balancer entries too."""
+        calls = self._calls()
+        assert "cert_generateLoadbalancercertificates:" in calls
+        assert calls.index("cert_generateDashboardcertificates:") < calls.index("cert_generateLoadbalancercertificates:")
+        assert calls[-1] == "cert_verifyLoadbalancercertificates:/tmp/wazuh-install-files"
 
 
 class TestInstallCommonCreatePasswords:
@@ -1192,3 +1275,93 @@ class TestInstallCommonLogRunHeader:
         result = self._run(tmp_path / "missing" / "wazuh-install.log", "-a")
         assert_success(result)
         assert result.stderr == ""
+
+
+class TestInstallCommonLogNextSteps:
+    """The end of -wi, -s and -wm names the next command, in the order of the documentation."""
+
+    def _run(self, env=None, script="wazuh-install-5.0.1.sh"):
+        base = {
+            "indexer_node_names": "(indexer-1 indexer-2 indexer-3)",
+            "manager_node_names": "(manager-master manager-worker)",
+            "manager_node_types": "(master worker)",
+            "dashboard_node_names": "(dashboard)",
+        }
+        base.update(env or {})
+        # $0 is the script name the commands use.
+        call = f'BASH_ARGV0="{script}"; installCommon_logNextSteps'
+        result = run_bash_function(BASE_SOURCES, call, {"common_logger": 'echo "LOG:$*"'}, base)
+        assert_success(result)
+        return [line[len("LOG:"):] for line in result.stdout.splitlines() if line.startswith("LOG:")]
+
+    def test_indexer_node_names_the_other_nodes_and_the_cluster_start(self):
+        assert self._run({"indexer": "1", "indxname": "indexer-1"}) == [
+            "--- Next steps ---",
+            "If they are not installed yet, install the other Wazuh indexer nodes (indexer-2, indexer-3). On each of them, run:",
+            "    bash wazuh-install-5.0.1.sh -wi <node-name>",
+            "When every Wazuh indexer node is installed, start the Wazuh indexer cluster. Run this once, on one Wazuh indexer node:",
+            "    bash wazuh-install-5.0.1.sh -s",
+        ]
+
+    def test_single_indexer_node_starts_the_cluster_on_this_node(self):
+        lines = self._run({"indexer": "1", "indxname": "indexer-1", "indexer_node_names": "(indexer-1)"})
+        assert lines[1:] == ["Start the Wazuh indexer cluster. Run this on this node:", "    bash wazuh-install-5.0.1.sh -s"]
+
+    def test_cluster_start_names_the_master_node_first(self):
+        assert self._run({"start_indexer_cluster": "1"}) == [
+            "--- Next steps ---",
+            "Install the Wazuh manager master node, manager-master. Run this on that node:",
+            "    bash wazuh-install-5.0.1.sh -wm manager-master",
+            "Then install the Wazuh manager worker nodes (manager-worker). On each of them, run:",
+            "    bash wazuh-install-5.0.1.sh -wm <node-name>",
+            "Then install the Wazuh dashboard, dashboard. Run this on that node:",
+            "    bash wazuh-install-5.0.1.sh -wd dashboard",
+        ]
+
+    def test_cluster_start_with_a_single_manager(self):
+        lines = self._run({"start_indexer_cluster": "1", "manager_node_names": "(manager)", "manager_node_types": "()"})
+        assert lines[1:3] == ["Install the Wazuh manager, manager. Run this on that node:",
+                              "    bash wazuh-install-5.0.1.sh -wm manager"]
+
+    def test_master_node_names_the_workers_then_the_dashboard(self):
+        assert self._run({"wazuh": "1", "winame": "manager-master"}) == [
+            "--- Next steps ---",
+            "Install the Wazuh manager worker nodes (manager-worker). On each of them, run:",
+            "    bash wazuh-install-5.0.1.sh -wm <node-name>",
+            "Then install the Wazuh dashboard, dashboard. Run this on that node:",
+            "    bash wazuh-install-5.0.1.sh -wd dashboard",
+        ]
+
+    def test_worker_node_names_the_other_manager_nodes(self):
+        lines = self._run({"wazuh": "1", "winame": "manager-worker",
+                           "manager_node_names": "(manager-master manager-worker manager-worker-2)",
+                           "manager_node_types": "(master worker worker)"})
+        assert lines[1] == ("If they are not installed yet, install the other Wazuh manager nodes "
+                            "(manager-master, manager-worker-2), the master node first. On each of them, run:")
+
+    def test_single_manager_goes_to_the_dashboard(self):
+        lines = self._run({"wazuh": "1", "winame": "manager", "manager_node_names": "(manager)", "manager_node_types": "()"})
+        assert lines == ["--- Next steps ---", "Install the Wazuh dashboard, dashboard. Run this on that node:",
+                         "    bash wazuh-install-5.0.1.sh -wd dashboard"]
+
+    def test_several_dashboard_nodes(self):
+        lines = self._run({"wazuh": "1", "winame": "manager", "manager_node_names": "(manager)",
+                           "manager_node_types": "()", "dashboard_node_names": "(dashboard-1 dashboard-2)"})
+        assert lines[1:] == ["Install the Wazuh dashboard nodes (dashboard-1, dashboard-2). On each of them, run:",
+                             "    bash wazuh-install-5.0.1.sh -wd <node-name>"]
+
+    def test_the_options_of_the_run_are_kept(self):
+        lines = self._run({"indexer": "1", "indxname": "indexer-1", "offline_install": "1",
+                           "development": "1", "devrepo": "pre-release"})
+        assert "    bash wazuh-install-5.0.1.sh -wi <node-name> -d pre-release -of" in lines
+        assert "    bash wazuh-install-5.0.1.sh -s -d pre-release -of" in lines
+
+    def test_nothing_after_all_in_one_or_dashboard(self):
+        """Those runs end with their own summary."""
+        assert self._run({"AIO": "1"}) == []
+        assert self._run({"dashboard": "1", "dashname": "dashboard", "wazuh": "1", "winame": "manager-master"}) == []
+
+    def test_no_dashboard_in_config(self):
+        lines = self._run({"wazuh": "1", "winame": "manager", "manager_node_names": "(manager)",
+                           "manager_node_types": "()", "dashboard_node_names": "()"})
+        assert lines == []

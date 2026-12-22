@@ -336,12 +336,12 @@ function checks_names() {
     fi
 
     if [ -n "${indxname}" ] && [ -n "${winame}" ] && [ "${indxname}" == "${winame}" ]; then
-        common_logger -e "The node names for Elastisearch and Wazuh must be different."
+        common_logger -e "The node names for Wazuh indexer and Wazuh manager must be different."
         exit 1
     fi
 
     if [ -n "${winame}" ] && [ -n "${dashname}" ] && [ "${winame}" == "${dashname}" ]; then
-        common_logger -e "The node names for Wazuh manager and Wazuh indexer must be different."
+        common_logger -e "The node names for Wazuh manager and Wazuh dashboard must be different."
         exit 1
     fi
 

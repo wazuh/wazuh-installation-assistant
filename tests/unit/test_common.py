@@ -5,6 +5,7 @@ Covers: common_checkSystem, common_checkInstalled, common_isDebInstalled, common
 """
 
 import os
+import re
 
 import pytest
 
@@ -164,3 +165,23 @@ class TestCommonLoggerAsRegularUser:
     def test_certs_tool_writes_the_log(self, tmp_path):
         # The test runs the function from bash, so $0 is bash.
         assert "message" in self._run(tmp_path, "bash").read_text()
+
+
+class TestCommonLogDate:
+    """Log lines start with a year-first date and the UTC offset, so they read the same in every locale."""
+
+    def test_format(self):
+        result = run_bash_function(BASE_SOURCES, "common_logDate", env_vars={"TZ": "UTC"})
+        assert_success(result)
+        assert re.fullmatch(r"\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} \+0000\n", result.stdout)
+
+    def test_offset_follows_the_time_zone(self):
+        result = run_bash_function(BASE_SOURCES, "common_logDate", env_vars={"TZ": "IST-5:30"})
+        assert result.stdout.strip().endswith("+0530")
+
+    def test_logger_lines_start_with_it(self, tmp_path):
+        result = run_bash_function(
+            BASE_SOURCES, 'common_logger -nl "message"', env_vars={"TZ": "UTC"},
+        )
+        assert_success(result)
+        assert re.fullmatch(r"\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} \+0000 INFO: message\n", result.stdout)

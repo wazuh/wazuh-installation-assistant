@@ -780,6 +780,14 @@ function cert_verifyLoadbalancercertificates() {
 
 }
 
+# Tells whether a Wazuh indexer, manager or dashboard is on this host, by its
+# configuration directory.
+function cert_hostHasWazuhComponents() {
+
+    [ -d "${indexer_config_path}" ] || [ -d "${manager_config_path}" ] || [ -d "${dashboard_config_path}" ]
+
+}
+
 # Creates the root CA in its directory. An existing CA is validated and never replaced.
 function cert_generateRootCAcertificate() {
 
@@ -793,10 +801,12 @@ function cert_generateRootCAcertificate() {
 
     if [ -e "${cert_ca_dir}/root-ca.pem" ] || [ -e "${cert_ca_dir}/root-ca.key" ]; then
         common_logger "Using the existing root CA in ${cert_ca_dir}."
+    elif cert_hostHasWazuhComponents; then
+        # A host with Wazuh components is part of a deployment that has a root CA already,
+        # and the nodes of that deployment only trust the CA they were issued from.
+        common_logger -w "There is no root CA in ${cert_ca_dir}, so a new one is created, but this host already has Wazuh components. If you are adding nodes to an existing deployment, stop here: its nodes do not trust the new root CA. Run the tool where the root CA of that deployment is, or set WAZUH_CA_DIR to a directory with a copy of that root CA and its key."
     else
-        common_logger "Generating the root certificate in ${cert_ca_dir}."
-        # Expected on a new deployment. The nodes of an existing deployment only trust the CA they were issued from.
-        common_logger "There is no root CA in ${cert_ca_dir}, so a new one is created. This is expected for a new deployment. If you are adding nodes to an existing deployment, stop here: its nodes do not trust the new root CA. Run the tool where the root CA of that deployment is, or set WAZUH_CA_DIR to a directory with a copy of that root CA and its key."
+        common_logger "Creating a new root CA in ${cert_ca_dir} for a new deployment. To add nodes to an existing deployment, set WAZUH_CA_DIR to its root CA instead."
     fi
 
     if ! ca_error=$(common_caEnsure "${cert_ca_dir}" 2>&1); then
@@ -1375,6 +1385,34 @@ function cert_validateComponentDuplicatedValues() {
         common_logger -e "Duplicated ${component_name,,} node dns."
         exit 1
     fi
+
+}
+
+# Each node name of config.yml must be unique in the whole file. The installer finds a
+# node by its name (-wi, -wm, -wd), and the indexer, dashboard and load balancer
+# certificates are all named <name>.pem, so one name in two sections mixes them up.
+function cert_validateUniqueNodeNames() {
+
+    local -A seen=()
+    local entry section name
+
+    for entry in "Wazuh indexer:indexer_node_names" "Wazuh manager:manager_node_names" \
+        "Wazuh dashboard:dashboard_node_names" "load balancer:lb_node_names"; do
+        section="${entry%%:*}"
+        declare -n section_names="${entry#*:}"
+        for name in "${section_names[@]}"; do
+            if [ -z "${seen[${name}]}" ]; then
+                seen["${name}"]="${section}"
+            elif [ "${seen[${name}]}" == "${section}" ]; then
+                common_logger -e "The node name ${name} is used by two ${section} nodes in ${config_file}. Give each node its own name."
+                exit 1
+            else
+                common_logger -e "The node name ${name} is used by a ${seen[${name}]} node and a ${section} node in ${config_file}. Give each node its own name."
+                exit 1
+            fi
+        done
+        unset -n section_names
+    done
 
 }
 

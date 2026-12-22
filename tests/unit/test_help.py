@@ -77,3 +77,12 @@ class TestInstallMainRootCheck:
         result = self._main("-V")
         assert_success(result)
         assert "Wazuh version" in result.stdout
+
+
+def test_install_help_names_the_agent_certificate_in_plain_words():
+    """-as names the certificate agents check, and its file names, without the internal word listener."""
+    result = run_bash_function([COMMON_VARS, COMMON, "install_functions/installMain.sh"], "getHelp 0")
+    help_text = " ".join(result.stdout.split())
+    assert "Adds an address to the certificate that agents check when they connect to a Wazuh manager node" in help_text
+    assert "This certificate is remoted.pem on the Wazuh manager, and <node>-remoted.pem in wazuh-install-files.tar." in help_text
+    assert "listener" not in help_text

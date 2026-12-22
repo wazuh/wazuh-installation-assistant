@@ -113,18 +113,23 @@ function main() {
             getHelp
         fi
 
+        # Everything that can refuse the run without the password is checked before it is asked.
+        if [ -n "${nuser}" ]; then
+            passwords_checkUser
+        fi
+
+        passwords_checkCredentialsFile
+
         if [ -n "${readpassword}" ]; then
             passwords_readPassword
             passwords_checkPassword "${password}"
         fi
 
-        passwords_checkCredentialsFile
-
-        if [ -n "${nuser}" ]; then
-            if passwords_isInList "${nuser}" "${indexer_accounts[@]}" && [ -n "${indexer_installed}" ]; then
-                passwords_readUsers
-            fi
-            passwords_checkUser
+        # Reading the Wazuh indexer users backs up and replaces internal_users.yml, so it
+        # runs only once the password is accepted.
+        if [ -n "${nuser}" ] && passwords_isInList "${nuser}" "${indexer_accounts[@]}" && [ -n "${indexer_installed}" ]; then
+            passwords_readUsers
+            passwords_checkIndexerUser
         fi
 
         if [ -n "${changeall}" ]; then
@@ -169,6 +174,7 @@ function main() {
         fi
 
         passwords_restartPendingServices
+        passwords_reportDeploymentFile
 
         if [ -n "${save_failed}" ]; then
             exit 1

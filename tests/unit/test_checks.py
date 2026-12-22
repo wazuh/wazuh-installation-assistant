@@ -32,12 +32,16 @@ class TestChecksNames:
         assert_failure(result)
 
     def test_fail_indexer_and_wazuh_same_name(self):
-        result = self._run(env_vars={"indxname": "node1", "winame": "node1"})
+        result = self._run(env_vars={"indxname": "node1", "winame": "node1"},
+                           extra_mocks={"common_logger": 'echo "LOG:$*"'})
         assert_failure(result)
+        assert "LOG:-e The node names for Wazuh indexer and Wazuh manager must be different." in result.stdout
 
     def test_fail_dashboard_and_wazuh_same_name(self):
-        result = self._run(env_vars={"dashname": "node1", "winame": "node1"})
+        result = self._run(env_vars={"dashname": "node1", "winame": "node1"},
+                           extra_mocks={"common_logger": 'echo "LOG:$*"'})
         assert_failure(result)
+        assert "LOG:-e The node names for Wazuh manager and Wazuh dashboard must be different." in result.stdout
 
     def test_fail_wazuh_name_not_in_config(self):
         mocks = {

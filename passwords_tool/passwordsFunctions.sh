@@ -148,6 +148,8 @@ function passwords_changeApiUserPassword() {
 
 }
 
+# Checks that the user is supported and that its component is on this host. It needs
+# no password, so it runs before the password is asked.
 function passwords_checkUser() {
 
     if passwords_isInList "${nuser}" "${api_accounts[@]}"; then
@@ -164,15 +166,21 @@ function passwords_checkUser() {
             common_logger -e "The Wazuh indexer is not installed on this host, so the password of the Wazuh indexer user ${nuser} cannot be changed here."
             exit 1;
         fi
-        if ! passwords_isInList "${nuser}" "${users[@]}"; then
-            common_logger -e "The given user does not exist"
-            exit 1;
-        fi
         return 0
     fi
 
     common_logger -e "The user ${nuser} is not supported. Supported users: ${indexer_accounts[*]} ${api_accounts[*]}."
     exit 1;
+
+}
+
+# Checks that a Wazuh indexer user is in the internal users that passwords_readUsers read.
+function passwords_checkIndexerUser() {
+
+    if ! passwords_isInList "${nuser}" "${users[@]}"; then
+        common_logger -e "The user ${nuser} does not exist in the internal users of the Wazuh indexer."
+        exit 1;
+    fi
 
 }
 
@@ -769,14 +777,15 @@ function passwords_saveCredential() {
     local user="${1}"
     local new_password="${2}"
     local generated="${3}"
-    local key file
+    local key file deployment_file deployment_saved=""
     local -a saved=()
 
     if ! key=$(passwords_getEnvKey "${user}"); then
         return 0
     fi
 
-    for file in $(passwords_getCredentialFiles "${key}") $(passwords_getDeploymentFile); do
+    deployment_file=$(passwords_getDeploymentFile)
+    for file in $(passwords_getCredentialFiles "${key}") ${deployment_file}; do
         common_envGet "${file}" "${key}" > /dev/null 2>&1 || continue
         if ! common_envSet "${file}" "${key}" "${new_password}"; then
             common_logger -e "The new password of user ${user} was applied, but it could not be saved in ${file}. Run the tool again for this user with -p to set a password you know."
@@ -784,7 +793,11 @@ function passwords_saveCredential() {
             return 1
         fi
         saved+=("${file}")
+        [ "${file}" == "${deployment_file}" ] && deployment_saved=1
     done
+    if [ -z "${deployment_saved}" ]; then
+        deployment_skipped_keys+=("${key}")
+    fi
 
     if [ "${#saved[@]}" -eq 0 ]; then
         file=$(passwords_getOwnerFile "${key}")
@@ -801,6 +814,32 @@ function passwords_saveCredential() {
     else
         common_logger "${key} was updated in: ${saved[*]}."
     fi
+
+}
+
+# Says when the copy of the passwords that -g keeps next to the root CA was not updated:
+# it is often on another host, and nodes added later take their passwords from it.
+# Nothing is said when this host made its own root CA (all-in-one or step-by-step
+# installation), because -g was not used.
+function passwords_reportDeploymentFile() {
+
+    local deployment_file reason
+
+    if [ "${#deployment_skipped_keys[@]}" -eq 0 ] || [ -f "${indexer_config_path}/ca/root-ca.key" ]; then
+        return 0
+    fi
+
+    deployment_file=$(passwords_getDeploymentFile)
+    if [ -z "${deployment_file}" ]; then
+        reason="WAZUH_CA_DIR is not an absolute path"
+    elif [ -f "${deployment_file}" ]; then
+        reason="${deployment_file} does not hold them"
+    else
+        reason="there is no ${deployment_file} on this host"
+    fi
+
+    common_logger "Not updated in wazuh-ca/credentials.env, the copy of the passwords that -g|--generate-config-files keeps next to the root CA: ${deployment_skipped_keys[*]}. The reason: ${reason}."
+    common_logger "If this deployment was installed with -g, set the new values in wazuh-ca/credentials.env on the host where -g ran, so nodes added later get them (see Password management in the Wazuh documentation). When wazuh-ca is on this host, run this tool with WAZUH_CA_DIR set to that directory, and it updates that copy too."
 
 }
 

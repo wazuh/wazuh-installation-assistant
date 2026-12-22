@@ -127,6 +127,15 @@ class TestDashboardInstall:
         result = self._run("apt-get", "=", tmp_path, pkg_install_success=True)
         assert_success(result)
 
+    def test_says_it_can_take_minutes(self, tmp_path):
+        """The package install takes some minutes and prints nothing meanwhile."""
+        result = run_bash_function(
+            BASE_SOURCES, "dashboard_install",
+            {"common_logger": 'echo "LOG:$*"', "installCommon_rollBack": "true"},
+            {"sys_type": "apt-get", "base_path": str(tmp_path), "download_packages_directory": "packages"},
+        )
+        assert "LOG:Starting Wazuh dashboard installation. It can take a few minutes." in result.stdout
+
 
 class TestDashboardConfigure:
     """Tests for dashboard_configure.
@@ -376,6 +385,22 @@ class TestDashboardInitialize:
         assert "ROLLBACK" in result.stdout
         assert "--- Summary ---" not in result.stdout
         assert "--- Next steps ---" not in result.stdout
+
+    def test_says_how_long_it_can_take(self, tmp_path):
+        result, _ = self._run(tmp_path, self.DISTRIBUTED)
+        assert "Initializing Wazuh dashboard web application. It can take up to 2 minutes." in result.stdout
+        result, _ = self._run(tmp_path, {"AIO": "1"})
+        assert "Initializing Wazuh dashboard web application. It can take up to 5 minutes." in result.stdout
+
+    def test_a_long_wait_prints_a_line_each_minute(self, tmp_path):
+        result, _ = self._run(tmp_path, self.DISTRIBUTED, dashboard_codes=("503",), indexer_code="401")
+        waits = [line for line in result.stdout.splitlines() if line.startswith("Still waiting")]
+        assert waits == ["Still waiting for the Wazuh dashboard web application (1 min so far).",
+                         "Still waiting for the Wazuh dashboard web application (2 min so far)."]
+
+    def test_a_short_wait_prints_no_progress_line(self, tmp_path):
+        result, _ = self._run(tmp_path, self.DISTRIBUTED, dashboard_codes=("000", "503", "200"))
+        assert "Still waiting" not in result.stdout
 
     def test_aio_timeout_checks_the_local_indexer(self, tmp_path):
         result, urls = self._run(tmp_path, {"AIO": "1"}, dashboard_codes=("000",), indexer_code="000")
