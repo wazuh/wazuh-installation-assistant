@@ -238,7 +238,7 @@ A file the Wazuh indexer and the Wazuh manager packages publish after install (`
 
 ### wazuh-ca
 
-The directory where the `-g` option and the Wazuh Certs Tool keep the deployment root CA (`root-ca.pem` and `root-ca.key`). The `-g` option also keeps the passwords there, in `credentials.env`. It is next to the script, or in the directory set in the `WAZUH_CA_DIR` environment variable. Back it up.
+The directory where the `-g` option and the Wazuh Certs Tool keep the deployment root CA (`root-ca.pem` and `root-ca.key`). The `-g` option also keeps the passwords there, in `credentials.env`. It is next to the script, or in the directory set in the `WAZUH_CA_DIR` environment variable. It must be owned by root and not writable by group or others. Back it up.
 
 ### /etc/wazuh-manager/wazuh-manager.conf
 
