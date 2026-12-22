@@ -71,7 +71,7 @@ nodes:
       ip: "<dashboard-node-ip>"
 ```
 
-  3. On the first Wazuh indexer node, run the Wazuh installation assistant with the option `--generate-config-files` to generate the Wazuh cluster key, certificates, and passwords necessary for installation. You can find these files in `./wazuh-install-files.tar`. The root CA, its private key and the passwords stay in the `wazuh-ca` directory next to `wazuh-install-5.0.1.sh` (or in the directory set in `WAZUH_CA_DIR`). The private key is not added to the file. Back up `wazuh-ca` in a safe place: it is needed to add nodes or renew certificates later.
+  3. On the first Wazuh indexer node, run the Wazuh installation assistant with the option `--generate-config-files` to generate the Wazuh cluster key, certificates, and passwords necessary for installation. You can find these files in `./wazuh-install-files.tar`. The root CA, its private key and the passwords stay in the `wazuh-ca` directory next to `wazuh-install-5.0.1.sh` (or in the directory set in `WAZUH_CA_DIR`). The private key is not added to the file. Back up `wazuh-ca` in a safe place: it is needed to add nodes or renew certificates later. Run the command from a directory other users cannot write to, not from `/tmp`: see [Root CA](../../ref/getting-started/usage.md#root-ca).
 
       ```bash
       bash wazuh-install-5.0.1.sh --generate-config-files
