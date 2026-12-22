@@ -725,8 +725,8 @@ REPORT = helpers.load(os.path.join(SRC, "report.py"), "report_1", extra_path=SRC
 WPK = ('wazuh_wpk_deb_amd64: "https://packages-dev.example/x/wpk/linux/deb/amd64/a.wpk"\n'
        'wazuh_wpk_windows: "https://packages-dev.example/x/wpk/windows/b.wpk"\n')
 # the wpk lines of a published release's artifact_urls.yaml (artifact_urls_5.0.0.yaml)
-PUBLISHED_WPK = ('wazuh_wpk_agent_amd64_deb: "https://packages.wazuh.com/production/5.x/wpk/linux/deb/amd64/wazuh_agent_v5.0.1_linux_amd64.deb.wpk"\n'
-                 'wazuh_wpk_agent_x64_windows: "https://packages.wazuh.com/production/5.x/wpk/windows/wazuh_agent_v5.0.1_windows.wpk"\n')
+PUBLISHED_WPK = ('wazuh_wpk_agent_amd64_deb: "https://packages.wazuh.com/production/5.x/wpk/linux/deb/amd64/wazuh_agent_v5.0.4_linux_amd64.deb.wpk"\n'
+                 'wazuh_wpk_agent_x64_windows: "https://packages.wazuh.com/production/5.x/wpk/windows/wazuh_agent_v5.0.4_windows.wpk"\n')
 
 
 SYNC_LINE = "%s wazuh-manager-analysisd: INFO: [CM::Sync] Successfully synchronized space 'custom'\n"
@@ -1647,7 +1647,7 @@ MH_2 = helpers.load(os.path.join(SRC, "mig_helper.py"), "mig_helper_7", extra_pa
 NIGHTLY = ("wazuh_agent_x86_64_rpm: \"https://packages-dev.example/nightly/5.0.4/yum/wazuh-agent-5.0.4-latest.x86_64.rpm\"\n"
            "wazuh_agent_debug_x86_64_rpm: \"https://packages-dev.example/nightly/5.0.4/debug-symbols/yum/wazuh-agent-debuginfo-5.0.4-latest.x86_64.rpm\"\n"
            "wazuh_agent_windows: \"https://packages-dev.example/nightly/5.0.4/windows/wazuh-agent-5.0.4-latest.msi\"\n"
-           "wazuh_manager_amd64_deb: \"https://packages-dev.example/nightly/5.0.4/apt/pool/main/w/wazuh-manager/wazuh-manager_5.0.1-latest_amd64.deb\"\n"
+           "wazuh_manager_amd64_deb: \"https://packages-dev.example/nightly/5.0.4/apt/pool/main/w/wazuh-manager/wazuh-manager_5.0.4-latest_amd64.deb\"\n"
            "wazuh_installation_assistant: \"https://packages-dev.example/nightly/5.0.4/installation-assistant/wazuh-install-5.0.4-latest.sh\"\n")
 
 
@@ -1685,35 +1685,35 @@ H_6 = "https://packages-dev.example/nightly/5.0.4"
 NOWPK = "".join('%s: "%s/%s"\n' % (k, H_6, v) for k, v in (
     ("wazuh_agent_aarch64_rpm", "yum/wazuh-agent-5.0.4-latest.aarch64.rpm"),
     ("wazuh_agent_x86_64_rpm", "yum/wazuh-agent-5.0.4-latest.x86_64.rpm"),
-    ("wazuh_agent_amd64_deb", "apt/pool/main/w/wazuh-agent/wazuh-agent_5.0.1-latest_amd64.deb"),
-    ("wazuh_agent_arm64_deb", "apt/pool/main/w/wazuh-agent/wazuh-agent_5.0.1-latest_arm64.deb"),
+    ("wazuh_agent_amd64_deb", "apt/pool/main/w/wazuh-agent/wazuh-agent_5.0.4-latest_amd64.deb"),
+    ("wazuh_agent_arm64_deb", "apt/pool/main/w/wazuh-agent/wazuh-agent_5.0.4-latest_arm64.deb"),
     ("wazuh_agent_debug_aarch64_rpm", "debug-symbols/yum/wazuh-agent-debuginfo-5.0.4-latest.aarch64.rpm"),
     ("wazuh_agent_debug_x86_64_rpm", "debug-symbols/yum/wazuh-agent-debuginfo-5.0.4-latest.x86_64.rpm"),
-    ("wazuh_agent_debug_amd64_deb", "debug-symbols/apt/wazuh-agent-dbg_5.0.1-latest_amd64.deb"),
+    ("wazuh_agent_debug_amd64_deb", "debug-symbols/apt/wazuh-agent-dbg_5.0.4-latest_amd64.deb"),
     ("wazuh_agent_macos_arm64", "macos/wazuh-agent-5.0.4-latest.arm64.pkg"),
     ("wazuh_agent_macos_intel64", "macos/wazuh-agent-5.0.4-latest.intel64.pkg"),
     ("wazuh_agent_windows", "windows/wazuh-agent-5.0.4-latest.msi"),
     ("wazuh_manager_aarch64_rpm", "yum/wazuh-manager-5.0.4-latest.aarch64.rpm"),
     ("wazuh_manager_x86_64_rpm", "yum/wazuh-manager-5.0.4-latest.x86_64.rpm"),
-    ("wazuh_manager_amd64_deb", "apt/pool/main/w/wazuh-manager/wazuh-manager_5.0.1-latest_amd64.deb"),
-    ("wazuh_manager_arm64_deb", "apt/pool/main/w/wazuh-manager/wazuh-manager_5.0.1-latest_arm64.deb"),
+    ("wazuh_manager_amd64_deb", "apt/pool/main/w/wazuh-manager/wazuh-manager_5.0.4-latest_amd64.deb"),
+    ("wazuh_manager_arm64_deb", "apt/pool/main/w/wazuh-manager/wazuh-manager_5.0.4-latest_arm64.deb"),
     ("wazuh_manager_debug_aarch64_rpm", "debug-symbols/yum/wazuh-manager-debuginfo-5.0.4-latest.aarch64.rpm"),
     ("wazuh_manager_debug_x86_64_rpm", "debug-symbols/yum/wazuh-manager-debuginfo-5.0.4-latest.x86_64.rpm"),
-    ("wazuh_manager_debug_amd64_deb", "debug-symbols/apt/wazuh-manager-dbg_5.0.1-latest_amd64.deb"),
+    ("wazuh_manager_debug_amd64_deb", "debug-symbols/apt/wazuh-manager-dbg_5.0.4-latest_amd64.deb"),
     ("wazuh_indexer_aarch64_rpm", "yum/wazuh-indexer-5.0.4-latest.aarch64.rpm"),
     ("wazuh_indexer_x86_64_rpm", "yum/wazuh-indexer-5.0.4-latest.x86_64.rpm"),
-    ("wazuh_indexer_amd64_deb", "apt/pool/main/w/wazuh-indexer/wazuh-indexer_5.0.1-latest_amd64.deb"),
-    ("wazuh_indexer_arm64_deb", "apt/pool/main/w/wazuh-indexer/wazuh-indexer_5.0.1-latest_arm64.deb"),
+    ("wazuh_indexer_amd64_deb", "apt/pool/main/w/wazuh-indexer/wazuh-indexer_5.0.4-latest_amd64.deb"),
+    ("wazuh_indexer_arm64_deb", "apt/pool/main/w/wazuh-indexer/wazuh-indexer_5.0.4-latest_arm64.deb"),
     ("wazuh_dashboard_aarch64_rpm", "yum/wazuh-dashboard-5.0.4-latest.aarch64.rpm"),
     ("wazuh_dashboard_x86_64_rpm", "yum/wazuh-dashboard-5.0.4-latest.x86_64.rpm"),
-    ("wazuh_dashboard_amd64_deb", "apt/pool/main/w/wazuh-dashboard/wazuh-dashboard_5.0.1-latest_amd64.deb"),
-    ("wazuh_dashboard_arm64_deb", "apt/pool/main/w/wazuh-dashboard/wazuh-dashboard_5.0.1-latest_arm64.deb"),
+    ("wazuh_dashboard_amd64_deb", "apt/pool/main/w/wazuh-dashboard/wazuh-dashboard_5.0.4-latest_amd64.deb"),
+    ("wazuh_dashboard_arm64_deb", "apt/pool/main/w/wazuh-dashboard/wazuh-dashboard_5.0.4-latest_arm64.deb"),
     ("wazuh_installation_assistant", "installation-assistant/wazuh-install-5.0.4-latest.sh"),
     ("wazuh_certs_tool", "installation-assistant/wazuh-certs-tool-5.0.4-latest.sh"),
     ("wazuh_passwords_tool", "installation-assistant/wazuh-passwords-tool-5.0.4-latest.sh"),
     ("wazuh_config_yml", "installation-assistant/config-5.0.4-latest.yml"),
-    ("wazuh_artifact_urls", "artifact-urls/artifact_urls_5.0.1-latest.yaml"),
-    ("wazuh_agent_i386_deb", "apt/pool/main/w/wazuh-agent/wazuh-agent_5.0.1-latest_i386.deb"),
+    ("wazuh_artifact_urls", "artifact-urls/artifact_urls_5.0.4-latest.yaml"),
+    ("wazuh_agent_i386_deb", "apt/pool/main/w/wazuh-agent/wazuh-agent_5.0.4-latest_i386.deb"),
     ("wazuh_ova", "vm/wazuh-5.0.4-latest.ova"),
     ("wazuh_ova_sha512", "vm/wazuh-5.0.4-latest.ova.sha512"),
 ))
