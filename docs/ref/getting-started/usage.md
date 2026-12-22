@@ -187,9 +187,9 @@ wazuh_dashboard_x86_64_rpm: "https://example.com/wazuh-dashboard-5.0.4-1.x86_64.
 And on an x86_64 DEB host:
 
 ``` yaml
-wazuh_indexer_amd64_deb: "https://example.com/wazuh-indexer_5.0.1-1_amd64.deb"
-wazuh_manager_amd64_deb: "https://example.com/wazuh-manager_5.0.1-1_amd64.deb"
-wazuh_dashboard_amd64_deb: "https://example.com/wazuh-dashboard_5.0.1-1_amd64.deb"
+wazuh_indexer_amd64_deb: "https://example.com/wazuh-indexer_5.0.4-1_amd64.deb"
+wazuh_manager_amd64_deb: "https://example.com/wazuh-manager_5.0.4-1_amd64.deb"
+wazuh_dashboard_amd64_deb: "https://example.com/wazuh-dashboard_5.0.4-1_amd64.deb"
 ```
 
 A file with the keys of every architecture and package type works on any host. A missing key stops the installation with `Missing required artifact key: <key>`.
@@ -209,7 +209,7 @@ The assistant reads `artifact_urls.yaml` from the directory of the script and do
 Before installing a package, the assistant checks that it is signed with the Wazuh key, also in offline installations. It downloads the key from `https://packages.wazuh.com/key/GPG-KEY-WAZUH`, or takes it from `wazuh-offline.tar.gz` in an offline installation, and only trusts it if its fingerprint is `0DCF CA55 47B1 9D2A 6099 5060 96B3 EE5F 2911 1145`. An unsigned package, a package signed with another key, or a modified package stops the installation. Every verified package leaves a line in the output and in `/var/log/wazuh-install.log`:
 
 ```
-INFO: Signature of wazuh-manager_5.0.1-1_amd64.deb verified with the Wazuh GPG key 0DCFCA5547B19D2A6099506096B3EE5F29111145.
+INFO: Signature of wazuh-manager_5.0.4-1_amd64.deb verified with the Wazuh GPG key 0DCFCA5547B19D2A6099506096B3EE5F29111145.
 ```
 
 Packages in the nightly, pre-release and production repositories are signed. Development builds that did not go through the signing process are not, and need the `--skip-signature-check` option, which is only accepted along with `-d`:
