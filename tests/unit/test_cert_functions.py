@@ -411,16 +411,26 @@ class TestCertGenerateRootCA:
         result = self._run(tmp_path, ensure="return 1")
         assert_failure(result)
         assert "could not be created or is not valid" in result.stdout
+        assert "There is no root CA in" not in result.stdout
+
+    def test_an_existing_ca_that_fails_its_checks_is_not_reported_as_used(self, tmp_path):
+        (tmp_path / "ca").mkdir()
+        (tmp_path / "ca" / "root-ca.pem").touch()
+        result = self._run(tmp_path, ensure="return 1")
+        assert_failure(result)
+        assert "could not be created or is not valid" in result.stdout
+        assert "Using the existing root CA" not in result.stdout
 
 
 class TestCertCheckRootCA:
     """cert_checkRootCA reads the root CA from the CA directory. The key stays
     there: only root-ca.pem is copied next to the new certificates."""
 
-    def _run(self, tmp_path, mode="", validate="return 0", with_key=True):
+    def _run(self, tmp_path, mode="", validate="return 0", with_key=True, with_pem=True):
         ca_dir = tmp_path / "ca"
         ca_dir.mkdir()
-        (ca_dir / "root-ca.pem").write_text("anchor")
+        if with_pem:
+            (ca_dir / "root-ca.pem").write_text("anchor")
         if with_key:
             (ca_dir / "root-ca.key").write_text("key")
         work = tmp_path / "work"
@@ -458,11 +468,53 @@ class TestCertCheckRootCA:
         assert_failure(result)
         assert "There is no valid root CA in" in result.stdout
         assert not (work / "root-ca.pem").exists()
+        # -ca never replaces an existing CA, so it is not suggested.
+        assert "Create it with -ca" not in result.stdout
+
+    def test_fail_without_a_root_ca_suggests_creating_one(self, tmp_path):
+        result, _, _ = self._run(tmp_path, validate="return 1", with_pem=False)
+        assert_failure(result)
+        assert "There is no valid root CA in" in result.stdout
+        assert "Create it with -ca|--root-ca-certificates" in result.stdout
 
     def test_fail_without_the_private_key(self, tmp_path):
         result, _, _ = self._run(tmp_path, with_key=False)
         assert_failure(result)
         assert "has no private key (root-ca.key), so it cannot sign certificates" in result.stdout
+
+
+class TestCertRootCAOfAnotherUser:
+    """A wazuh-ca directory that another user created first, with a CA of their own,
+    is refused by every option that reads the root CA, and nothing is signed with it."""
+
+    OWNER_MOCK = ('if [ "$2" == "%u" ] && [ "$3" == "${NOT_ROOT}" ]; then echo 1000; '
+                  'elif [ "$2" == "%u" ]; then echo 0; else command stat "$@"; fi')
+
+    @pytest.mark.parametrize("mode", ["", "create"])
+    def test_fail_and_nothing_copied(self, tmp_path, mode):
+        ca_dir = tmp_path / "wazuh-ca"
+        ca_dir.mkdir(mode=0o700)
+        make_ca(ca_dir)
+        (ca_dir / "root-ca.key").chmod(0o400)
+        work = tmp_path / "work"
+        work.mkdir()
+        result = run_bash_function(
+            [*BASE_SOURCES, "common_functions/credentials.sh"],
+            f"cert_checkRootCA {mode}",
+            {
+                "common_logger": 'echo "LOG:$*"',
+                "cert_cleanFiles": "true",
+                "chown": "true",
+                "stat": self.OWNER_MOCK,
+            },
+            {"cert_tmp_path": str(work), "WAZUH_CA_DIR": str(ca_dir), "NOT_ROOT": str(ca_dir)},
+        )
+        assert_failure(result)
+        assert f"{ca_dir} is not owned by root" in result.stdout
+        assert not (work / "root-ca.pem").exists()
+        # Neither message fits a CA that another user created.
+        assert "Using the existing root CA" not in result.stdout
+        assert "Create it with -ca" not in result.stdout
 
 
 class TestCertRejectCAPaths:

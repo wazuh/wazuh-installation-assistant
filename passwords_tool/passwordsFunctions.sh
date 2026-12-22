@@ -407,7 +407,7 @@ function passwords_isServiceActive() {
         # clusterd and wazuh-manager-authd are optional/configurable, so they
         # are intentionally left out of this check. Unlike 4.x, execd,
         # syscheckd, logcollector and monitord are not separate daemons in
-        # 5.0.1, so they are not in that DAEMONS list.
+        # 5.1.0, so they are not in that DAEMONS list.
         manager_core_daemons=(wazuh-manager-db wazuh-manager-analysisd wazuh-manager-remoted wazuh-manager-modulesd wazuh-manager-apid)
         manager_status=$(/var/wazuh-manager/bin/wazuh-manager-control status 2>/dev/null)
         for manager_daemon in "${manager_core_daemons[@]}"; do
