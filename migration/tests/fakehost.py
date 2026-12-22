@@ -31,7 +31,7 @@ import helpers
 SRC = helpers.SRC
 TOOL = helpers.TOOL
 REFS = os.path.join(os.path.dirname(TOOL), "refs")
-IDENTITY = os.environ.get("MIG_TEST_IDENTITY_TOOL") or os.path.join(REFS, "wazuh-docs-5.0.1", "wazuh-migrate-identity.py")
+IDENTITY = os.environ.get("MIG_TEST_IDENTITY_TOOL") or os.path.join(REFS, "wazuh-docs-5.0.4", "wazuh-migrate-identity.py")
 FX = helpers.fixture_dir("settings")
 
 
@@ -72,10 +72,10 @@ exit 0
     "curl": r'''#!/usr/bin/env bash
 echo "curl $*" >> "$WM_ROOT/fake/calls.log"
 url=""; quiet=""; prev=""; for a in "$@"; do case "$a" in http*) url="$a";; esac; [ "$prev" = -o ] && quiet=1; prev="$a"; done
-# a Wazuh 5.0.1 password changed since the install: its login (the HTTP code only) answers 401
+# a Wazuh 5.0.4 password changed since the install: its login (the HTTP code only) answers 401
 if [ -n "${FAKE_V5_PW_REFUSED:-}" ] && [[ " $* " == *" -w "* ]] && [[ "$url" == *"$FAKE_V5_PW_REFUSED"* ]]; then printf 401; exit 0; fi
 [ -z "$quiet" ] || exit 0
-# a red index ("red_indices" of the world's side; Wazuh 5.0.1's indexer is called with --cacert, 4.x's with -k): the
+# a red index ("red_indices" of the world's side; Wazuh 5.0.4's indexer is called with --cacert, 4.x's with -k): the
 # health of the whole cluster, or of the indices named in the path, is red when one of them is; health=red lists them
 side=v4; [[ " $* " != *" --cacert "* ]] || side=v5
 case "$url" in
@@ -106,7 +106,7 @@ V5BIN = {
     "wazuh-manager-control": r'''#!/usr/bin/env bash
 case "$1" in
   status) echo "wazuh-manager-apid is running..."; echo "wazuh-manager-analysisd is running...";;
-  info) echo 'WAZUH_VERSION="v5.0.1"'; echo 'WAZUH_REVISION="rc3"';;
+  info) echo 'WAZUH_VERSION="v5.0.4"'; echo 'WAZUH_REVISION="rc3"';;
 esac
 exit 0
 ''',
@@ -203,7 +203,7 @@ if cmd == "apply" and os.environ.get("FAKE_HISTORY_FAIL") == "json":     # E17 C
     print('ERROR attaching the retention policy to wazuh-legacy-4x-alerts-2026.08: {"updated_indices": 0, "failures": true, '
           '"failed_indices": [{"index_name": "wazuh-legacy-4x-alerts-2026.08", "reason": "This index already has a policy"}]}'); sys.exit(1)
 if cmd == "apply" and os.environ.get("FAKE_HISTORY_FAIL") == "stop":     # an indexer of another build, as history_load.py says it
-    print("STOP: the Wazuh 5.0.1 indexer is a different build from the one this tool was checked with: it stores @timestamp as "
+    print("STOP: the Wazuh 5.0.4 indexer is a different build from the one this tool was checked with: it stores @timestamp as "
           "keyword, not date_nanos, so the old alerts cannot be loaded as they should. Nothing of the old alerts was loaded."); sys.exit(1)
 if cmd == "plan" and flag("--checks-only") and os.environ.get("FAKE_HISTORY_LIMIT"):   # as the real precheck refuses them
     have, new, per = (int(x) for x in os.environ["FAKE_HISTORY_LIMIT"].split(","))
@@ -407,7 +407,7 @@ if w["v4"].get("client_unread"):
 cmd = sys.argv[1]; w = world(); reg = w["v5"].get("agents", {})
 st_p = arg("--state")
 st = json.load(open(st_p)) if os.path.exists(st_p) else {"agents": {}}
-# FAKE_NEVER_MANY=N: N more agents registered on Wazuh 5.0.1 that never connected (a large fleet, as QA inserted 6,000);
+# FAKE_NEVER_MANY=N: N more agents registered on Wazuh 5.0.4 that never connected (a large fleet, as QA inserted 6,000);
 # as the real one, each gets its own lines (preflight table, skipped event, report detail, trust audit), or, with
 # --never-log FILE, those go to FILE and the screen gets one line for them
 many = ["%06d" % (20000 + k) for k in range(int(os.environ.get("FAKE_NEVER_MANY") or 0))]
@@ -427,8 +427,8 @@ if cmd == "preflight":
         never_lines("preflight: the agents that never connected", ["  %s never-%s ubuntu x86_64 never_connected None SKIP: %s" % (i, i, WHY_NEVER) for i in many])
     if "--node-address" in sys.argv:     # what the tool passed on (wazuh-migrate.sh --node-address)
         print("node addresses: %s" % " ".join(sys.argv[i + 1] for i, x in enumerate(sys.argv) if x == "--node-address"))
-    # E19-cluster-rpm R1: as the real one, the plan names the agents Wazuh 5.0.1 already lists on 5.x (read before any request)
-    print("  skipped: none; already on target: %s" % (", ".join(i for i in sorted(reg) if reg[i][2] == "5.0.1") or "none"))
+    # E19-cluster-rpm R1: as the real one, the plan names the agents Wazuh 5.0.4 already lists on 5.x (read before any request)
+    print("  skipped: none; already on target: %s" % (", ".join(i for i in sorted(reg) if reg[i][2] == "5.0.4") or "none"))
 elif cmd == "run":
     if os.environ.get("FAKE_UPGRADE_SLEEP"):
         import time; time.sleep(float(os.environ["FAKE_UPGRADE_SLEEP"]))
@@ -437,7 +437,7 @@ elif cmd == "run":
     up = [i for i in todo if i in conn and not str(reg[i][2]).startswith("5")
           and i not in [x.split(":", 1)[0] for x in os.environ.get("FAKE_NAME_AGENTS", "").split()]]
     nv = [i for i in reg if i in os.environ.get("FAKE_NEVER", "").split()] + many
-    print("upgrade plan: %d agent(s) to upgrade in this run; %d in all, %d already on Wazuh 5.0.1, %d never connected" % (   # as the real one (E17)
+    print("upgrade plan: %d agent(s) to upgrade in this run; %d in all, %d already on Wazuh 5.0.4, %d never connected" % (   # as the real one (E17)
         len(up), len(reg) + len(many) - len(nv), sum(1 for i in reg if st["agents"].get(i, {}).get("state") == "upgraded"), len(nv)))
     for i in many:
         st["agents"][i] = {"name": "never-" + i, "state": "skipped", "reason": WHY_NEVER}
@@ -446,7 +446,7 @@ elif cmd == "run":
     print("wave 1 (canary): %s" % ", ".join(up or ["none"]))
     if os.environ.get("FAKE_NO_PACKAGES") and not arg("--wpk-repo"):   # a 5.x that is no published release: no package
         for i in todo:
-            st["agents"][i] = {"name": reg[i][0], "state": "skipped", "reason": "could not download the Wazuh v5.0.1 agent package for ubuntu/x86_64"}
+            st["agents"][i] = {"name": reg[i][0], "state": "skipped", "reason": "could not download the Wazuh v5.0.4 agent package for ubuntu/x86_64"}
         up, todo = [], []
     for i in [x for x in os.environ.get("FAKE_BELOW_414", "").split() if x in todo]:   # the real planner's 4.14-step words
         st["agents"][i] = {"name": reg[i][0], "state": "skipped", "reason": "agent is below 4.14: it needs a 4.14 package first, "
@@ -472,15 +472,15 @@ elif cmd == "run":
             st["agents"][i] = {"name": reg[i][0], "state": "skipped", "reason": "agent is disconnected: a task waits at most "
                                "task_ttl (3600s) and then expires; re-run when it is back"}
         elif i in up:
-            reg[i][2] = "5.0.1"; st["agents"][i] = {"name": reg[i][0], "state": "upgraded"}
-            print("[%s] upgraded: 4.14.11 -> 5.0.1" % i)
+            reg[i][2] = "5.0.4"; st["agents"][i] = {"name": reg[i][0], "state": "upgraded"}
+            print("[%s] upgraded: 4.14.11 -> 5.0.4" % i)
         else:
             st["agents"][i] = {"name": reg[i][0], "state": "waiting-for-agent", "reason": "agent is disconnected"}
     if many:      # the report's detail at the end of the run, as the real one: three lines each
         never_lines("report: the agents that never connected", [x for i in many for x in (
             "%s never-%s ubuntu skipped" % (i, i), "     reason:   " + WHY_NEVER, "     action:   ?")])
     json.dump(st, open(st_p, "w")); save(w)
-elif cmd == "trust-audit":       # as the real one: every agent Wazuh 5.0.1 lists on 5.x (E20: one upgraded by hand too)
+elif cmd == "trust-audit":       # as the real one: every agent Wazuh 5.0.4 lists on 5.x (E20: one upgraded by hand too)
     # FAKE_AUDIT_429=N: the first N audits fail as the real one does when the indexer answers HTTP 429 (RC 3)
     cnt = os.path.join(os.environ["WM_ROOT"], "fake", "trust-audit.count")
     k = int(open(cnt).read()) + 1 if os.path.exists(cnt) else 1
@@ -494,10 +494,10 @@ elif cmd == "trust-audit":       # as the real one: every agent Wazuh 5.0.1 list
         if str(reg[i][2]).startswith("5") and i in w["v5"].get("connected", []):
             if i in gap:
                 a = (gap[i].split(":") + [""])[:3]
-                print("%s %s 5.0.1 trust verification_mode=full, CA set, dials %s  <-- dials %s, not in the listener certificate "
+                print("%s %s 5.0.4 trust verification_mode=full, CA set, dials %s  <-- dials %s, not in the listener certificate "
                       "of node(s) %s%s" % (i, reg[i][0], a[0], a[0], a[1], " (carried by node(s) %s)" % a[2] if a[2] else ""))
                 continue
-            print("%s %s 5.0.1 trust verification_mode=full, CA set, dials manager" % (i, reg[i][0]))
+            print("%s %s 5.0.4 trust verification_mode=full, CA set, dials manager" % (i, reg[i][0]))
     if many:
         never_lines("trust audit: the agents that never connected", ["%s never-%s None never_connected 4.x agent: verifies nothing by design" % (i, i) for i in many])
 ''',
@@ -548,8 +548,8 @@ if cmd == "export-saved-objects":
     open(rest[0], "w").write("".join(json.dumps(o) + "\n" for o in objs) + json.dumps({"exportedCount": len(objs)}) + "\n")
     print("export-saved-objects: %d object(s)" % len(objs))
 elif cmd == "import-saved-objects":
-    if os.environ.get("FAKE_DASH_FAIL"):     # the Wazuh 5.0.1 dashboard refuses them (the real helper's last line)
-        print("import-saved-objects: problem: the Wazuh 5.0.1 dashboard refused 1 object(s) (visualization v-1: missing_references)")
+    if os.environ.get("FAKE_DASH_FAIL"):     # the Wazuh 5.0.4 dashboard refuses them (the real helper's last line)
+        print("import-saved-objects: problem: the Wazuh 5.0.4 dashboard refused 1 object(s) (visualization v-1: missing_references)")
         sys.exit(1)
     if not w["v5"].get("alias"):   # as the real helper since E14: imported; they read the old alerts once those are on
         print("import-saved-objects: the old alerts are not on yet (no alias matches wazuh-findings-v5*legacy-4x, HTTP 200): the dashboards are imported and show them once they are loaded")
@@ -566,7 +566,7 @@ elif cmd == "import-saved-objects":
                 res["unchanged"] += 1 if view else 0
             elif view:
                 res["skipped"] += 1
-                kept.append("%s/%s (%s): made on Wazuh 5.0.1, not by this tool" % (o["type"], o["id"], o["attributes"].get("title")))
+                kept.append("%s/%s (%s): made on Wazuh 5.0.4, not by this tool" % (o["type"], o["id"], o["attributes"].get("title")))
         elif "type" in o:
             have.append(o["id"]); mine.append(o["id"]); n += 1
             res["new"] += 1 if view else 0
@@ -576,7 +576,7 @@ elif cmd == "import-saved-objects":
     save(w); print("import-saved-objects: %d imported, %d already there" % (n, len(have) - n))
     print("import-saved-objects: result new=%(new)d updated=%(updated)d unchanged=%(unchanged)d skipped=%(skipped)d" % res)
     for k in kept:
-        print("import-saved-objects: kept as on Wazuh 5.0.1: " + k)
+        print("import-saved-objects: kept as on Wazuh 5.0.4: " + k)
 elif cmd == "index-pattern":          # E15: the dashboard keeps the patterns by title
     pats = w["v5"].setdefault("index_patterns", {})
     if os.environ.get("FAKE_NO_DASHBOARD"):
@@ -688,7 +688,7 @@ if cmd == "migrate":
         if dec:
             open(os.path.join(w, "out", "recipes", "decoder-migtest.md"), "w").write("# decoder migtest\n\nSteps by hand.\n")
             items.append({"kind": "decoder", "ref": "decoder:migtest", "state": "RECIPE"})
-    if os.environ.get("FAKE_RMIG_NOTSTORED"):   # B28: a decoder's own fields with no Wazuh 5.0.1 field (RM-F-NOT-STORED)
+    if os.environ.get("FAKE_RMIG_NOTSTORED"):   # B28: a decoder's own fields with no Wazuh 5.0.4 field (RM-F-NOT-STORED)
         items.append({"kind": "decoder", "ref": "decoder:uxapp", "state": "AUTO",
                       "codes": [{"code": "RM-F-NOT-STORED", "details": ["uxaction", "uxresult"]}]})
         d0 = json.load(open(os.path.join(w, "decisions.json")))
@@ -703,7 +703,7 @@ if cmd == "migrate":
         rep_ = rep_.replace("\n## Details", "log_alert_level 3 (`<alerts>` of ossec.conf): a rule below it raises no finding, as in 4.x.\n\n## Details")
         for k in range(n):
             items.append({"kind": "rule", "ref": "rule:1002%02d" % k, "state": "AUTO", "codes": [{"code": "RM-R-TELEMETRY", "details": ["below log_alert_level 3"]}]})
-    if os.environ.get("FAKE_RMIG_STOCK"):       # RC 3: rules that build on 4.x content Wazuh 5.0.1 does not have, and nothing else
+    if os.environ.get("FAKE_RMIG_STOCK"):       # RC 3: rules that build on 4.x content Wazuh 5.0.4 does not have, and nothing else
         rep_ = rep_.replace("| migrate | 2 |", "| migrate | 0 |").replace("| needs your decision | 0 |", "| needs your decision | 2 |")
         items += [{"kind": "rule", "ref": "rule:100100", "state": "DECISION"}, {"kind": "rule", "ref": "rule:100101", "state": "DECISION"}]
         d0 = json.load(open(os.path.join(w, "decisions.json")))
@@ -728,7 +728,7 @@ if cmd == "migrate":
         ids = [x for x in ids if x != "rule-100101"]
     json.dump(ids, open(os.path.join(w, "out", "local-ids.json"), "w"))
     big, refuse = os.environ.get("FAKE_RMIG_BIG"), os.environ.get("FAKE_RMIG_APPLY_REFUSE")
-    if big or refuse:   # the build's rule files, as the real one writes them; one rule over Wazuh 5.0.1's 128 operators
+    if big or refuse:   # the build's rule files, as the real one writes them; one rule over Wazuh 5.0.4's 128 operators
         rd = os.path.join(w, "out", "integrations", "wazuh4-local", "rules")
         os.makedirs(rd, exist_ok=True)
         for rid in ("100100", "100101"):
@@ -796,11 +796,11 @@ if cmd == "apply":
     v, st, lids = server(), state(), local_ids()
     import glob, re
     rf = os.environ.get("FAKE_RMIG_APPLY_REFUSE")
-    for f in glob.glob(os.path.join(w, "out", "integrations", "*", "rules", "*.json")):   # as Wazuh 5.0.1: over 128 operators
+    for f in glob.glob(os.path.join(w, "out", "integrations", "*", "rules", "*.json")):   # as Wazuh 5.0.4: over 128 operators
         n = len(re.findall(r"\b(and|or|not)\b", json.load(open(f))["resource"]["detection"]["condition"], re.I))
         if n > 128:
             rf = json.load(open(f))["source"]["id"]
-    if rf and "rule-" + rf in lids and "--dry-run" not in a:   # Wazuh 5.0.1 refuses one rule: its integration is set aside
+    if rf and "rule-" + rf in lids and "--dry-run" not in a:   # Wazuh 5.0.4 refuses one rule: its integration is set aside
         msg = "create rule local rule %s: Sigma condition has 168 logical operators, more than the 128 allowed" % rf
         print("apply: the engine refused wazuh4-local; setting it aside: %s" % msg)
         st.setdefault("set_aside", {})["wazuh4-local"] = {"message": msg, "when": "2026-12-08T00:00:00Z"}
@@ -1054,7 +1054,7 @@ class Lab:
         r = self.v5root
         os.makedirs(os.path.join(r, "fake"), exist_ok=True)
         open(os.path.join(r, "fake", "calls.log"), "w").close()
-        json.dump({"wazuh-manager": "5.0.1-1", "wazuh-indexer": "5.0.1-1", "wazuh-dashboard": "5.0.1-1"},
+        json.dump({"wazuh-manager": "5.0.4-1", "wazuh-indexer": "5.0.4-1", "wazuh-dashboard": "5.0.4-1"},
                   open(os.path.join(r, "fake", "packages.json"), "w"))
         base = helpers.ref_dir("base-5.0.0-aio")
         e = os.path.join(r, "etc", "wazuh-manager")
@@ -1069,7 +1069,7 @@ class Lab:
         h = os.path.join(r, "var", "wazuh-manager")
         write(os.path.join(h, "api", "configuration", "api.yaml"), open(os.path.join(base, "api.yaml")).read())
         os.makedirs(os.path.join(h, "api", "configuration", "security"), exist_ok=True)
-        # as Wazuh 5.0.1 installs it: its default users (IDs under 100)
+        # as Wazuh 5.0.4 installs it: its default users (IDs under 100)
         c = sqlite3.connect(os.path.join(h, "api", "configuration", "security", "rbac.db"))
         c.executescript("CREATE TABLE users(id INTEGER PRIMARY KEY, username TEXT, password TEXT);"
                         "INSERT INTO users VALUES (1, 'wazuh', 'x'), (2, 'wazuh-internal-client', 'y');")
