@@ -25,7 +25,7 @@ The steps use `wazuh-migrate-identity.py` with `--with-rbac`, which also carries
     On the 4.x master node, download the tool and export the agents, first with `--dry-run`:
 
     ```bash
-    curl -fsSLo /root/wazuh-migrate-identity.py https://raw.githubusercontent.com/wazuh/wazuh/5.1.0/tools/migration/wazuh-migrate-identity.py
+    curl -fsSLo /root/wazuh-migrate-identity.py https://raw.githubusercontent.com/wazuh/wazuh/main/tools/migration/wazuh-migrate-identity.py
     /var/ossec/framework/python/bin/python3 /root/wazuh-migrate-identity.py export /root/wazuh-4x-bundle --with-rbac --dry-run
     /var/ossec/framework/python/bin/python3 /root/wazuh-migrate-identity.py export /root/wazuh-4x-bundle --with-rbac
     ```
@@ -52,7 +52,7 @@ The steps use `wazuh-migrate-identity.py` with `--with-rbac`, which also carries
 
 5. **Point the agents to the new hosts.** Change the DNS name or the load balancer the agents use, or edit `<client><server><address>` in the `ossec.conf` of each agent and restart it. For a few seconds after the import, a worker node can log that an agent `is not registered`, until it receives the keys from the master node. See [Check the migration](./all-in-one.md#check-the-migration), on the master node.
 
-6. **Migrate the configuration** of every Wazuh manager node, as described in the Wazuh manager guide [Migrating a Wazuh manager from 4.x to 5.0](https://github.com/wazuh/wazuh/blob/5.1.0/docs/guide/migration/manager-4x-to-5x.md#4-migrate-the-configuration). The 4.x files are still in `/var/ossec` on the 4.x nodes. To keep the rootcheck files of the `default` group for the 4.x agents, copy the `*.txt` files of `/var/ossec/etc/shared/default/` on the 4.x master node to `/etc/wazuh-manager/shared/default/` on the 5.0 master node, with owner `wazuh-manager:wazuh-manager` and mode `0660`.
+6. **Migrate the configuration** of every Wazuh manager node, as described in the Wazuh manager guide [Migrating a Wazuh manager from 4.x to 5.0](https://github.com/wazuh/wazuh/blob/main/docs/guide/migration/manager-4x-to-5x.md#4-migrate-the-configuration). The 4.x files are still in `/var/ossec` on the 4.x nodes. To keep the rootcheck files of the `default` group for the 4.x agents, copy the `*.txt` files of `/var/ossec/etc/shared/default/` on the 4.x master node to `/etc/wazuh-manager/shared/default/` on the 5.0 master node, with owner `wazuh-manager:wazuh-manager` and mode `0660`.
 
 To roll back, stop the 5.0 Wazuh manager nodes, start the 4.x ones again with `systemctl enable --now wazuh-manager`, master first, and point the agents back to them. This works only for agents that still run 4.x. When you no longer need the 4.x deployment, remove it with `bash wazuh-install.sh -u` on every 4.x node.
 
@@ -110,6 +110,6 @@ On the same hosts, 4.x is removed from every node before 5.0 is installed. Check
 
     On one Wazuh indexer node, register the directory as read-only and restore the indices as in step 8 of [All in one](./all-in-one.md#same-host), with `/var/backups/wazuh-4x-snapshots` as `location` and the address of that node instead of `127.0.0.1`. The `admin` password is the `WAZUH_INDEXER_ADMIN_PASSWORD` value of `/etc/wazuh-indexer/export/credentials.env`.
 
-9. **Migrate the configuration** of every Wazuh manager node, as described in the Wazuh manager guide [Migrating a Wazuh manager from 4.x to 5.0](https://github.com/wazuh/wazuh/blob/5.1.0/docs/guide/migration/manager-4x-to-5x.md#4-migrate-the-configuration). The 4.x files are in `/root/wazuh-4x-config.tar.gz` of each node. To keep the rootcheck files of the `default` group for the 4.x agents, copy them on the master node as in step 9 of [All in one](./all-in-one.md#same-host).
+9. **Migrate the configuration** of every Wazuh manager node, as described in the Wazuh manager guide [Migrating a Wazuh manager from 4.x to 5.0](https://github.com/wazuh/wazuh/blob/main/docs/guide/migration/manager-4x-to-5x.md#4-migrate-the-configuration). The 4.x files are in `/root/wazuh-4x-config.tar.gz` of each node. To keep the rootcheck files of the `default` group for the 4.x agents, copy them on the master node as in step 9 of [All in one](./all-in-one.md#same-host).
 
 Then continue with [After the migration](./all-in-one.md#after-the-migration).

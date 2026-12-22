@@ -190,7 +190,7 @@ function cert_checkOpenSSL() {
 function cert_checkRootCA() {
 
     local mode="${1:-validate}"
-    local ca_error
+    local ca_error hint=""
 
     common_logger -d "Checking the root CA."
 
@@ -203,7 +203,11 @@ function cert_checkRootCA() {
             exit 1
         fi
         if ! ca_error=$(common_caValidate "${cert_ca_dir}" 2>&1); then
-            common_logger -e "There is no valid root CA in ${cert_ca_dir}: ${ca_error} Create it with -ca|--root-ca-certificates, or set WAZUH_CA_DIR to the directory of an existing one."
+            # -ca never replaces an existing CA, so it only helps when there is none.
+            if [ ! -e "${cert_ca_dir}/root-ca.pem" ] && [ ! -L "${cert_ca_dir}/root-ca.pem" ]; then
+                hint=" Create it with -ca|--root-ca-certificates, or set WAZUH_CA_DIR to the directory of an existing one."
+            fi
+            common_logger -e "There is no valid root CA in ${cert_ca_dir}: ${ca_error}${hint}"
             cert_cleanFiles
             exit 1
         fi
@@ -783,7 +787,7 @@ function cert_verifyLoadbalancercertificates() {
 # Creates the root CA in its directory. An existing CA is validated and never replaced.
 function cert_generateRootCAcertificate() {
 
-    local ca_error
+    local ca_error existing=""
 
     if ! cert_ca_dir=$(common_caGetDir 2>/dev/null); then
         common_logger -e "WAZUH_CA_DIR must be an absolute path."
@@ -792,17 +796,23 @@ function cert_generateRootCAcertificate() {
     fi
 
     if [ -e "${cert_ca_dir}/root-ca.pem" ] || [ -e "${cert_ca_dir}/root-ca.key" ]; then
-        common_logger "Using the existing root CA in ${cert_ca_dir}."
+        existing=1
     else
         common_logger "Generating the root certificate in ${cert_ca_dir}."
-        # Expected on a new deployment. The nodes of an existing deployment only trust the CA they were issued from.
-        common_logger "There is no root CA in ${cert_ca_dir}, so a new one is created. This is expected for a new deployment. If you are adding nodes to an existing deployment, stop here: its nodes do not trust the new root CA. Run the tool where the root CA of that deployment is, or set WAZUH_CA_DIR to a directory with a copy of that root CA and its key."
     fi
 
     if ! ca_error=$(common_caEnsure "${cert_ca_dir}" 2>&1); then
         common_logger -e "The root CA in ${cert_ca_dir} could not be created or is not valid: ${ca_error}"
         cert_cleanFiles
         exit 1
+    fi
+
+    # Logged only once the CA passed its checks.
+    if [ -n "${existing}" ]; then
+        common_logger "Using the existing root CA in ${cert_ca_dir}."
+    else
+        # Expected on a new deployment. The nodes of an existing deployment only trust the CA they were issued from.
+        common_logger "There is no root CA in ${cert_ca_dir}, so a new one is created. This is expected for a new deployment. If you are adding nodes to an existing deployment, stop here: its nodes do not trust the new root CA. Run the tool where the root CA of that deployment is, or set WAZUH_CA_DIR to a directory with a copy of that root CA and its key."
     fi
 
 }

@@ -71,7 +71,7 @@ nodes:
       ip: "<dashboard-node-ip>"
 ```
 
-  3. On the first Wazuh indexer node, run the Wazuh installation assistant with the option `--generate-config-files` to generate the Wazuh cluster key, certificates, and passwords necessary for installation. You can find these files in `./wazuh-install-files.tar`. The root CA, its private key and the passwords stay in the `wazuh-ca` directory next to `wazuh-install-5.1.0.sh` (or in the directory set in `WAZUH_CA_DIR`). The private key is not added to the file. Back up `wazuh-ca` in a safe place: it is needed to add nodes or renew certificates later.
+  3. On the first Wazuh indexer node, run the Wazuh installation assistant with the option `--generate-config-files` to generate the Wazuh cluster key, certificates, and passwords necessary for installation. You can find these files in `./wazuh-install-files.tar`. The root CA, its private key and the passwords stay in the `wazuh-ca` directory next to `wazuh-install-5.1.0.sh` (or in the directory set in `WAZUH_CA_DIR`). The private key is not added to the file. Back up `wazuh-ca` in a safe place: it is needed to add nodes or renew certificates later. Run the command from a directory other users cannot write to, not from `/tmp`: see [Root CA](../../ref/getting-started/usage.md#root-ca).
 
       ```bash
       bash wazuh-install-5.1.0.sh --generate-config-files
@@ -383,6 +383,6 @@ sudo systemctl enable --now wazuh-agent
 
 To check the enrollment, look for `Token bootstrap: enrollment succeeded` in `/var/ossec/logs/ossec.log` on the endpoint. The agent then shows as `active` in the Wazuh server API (`GET /agents`) and in the Wazuh dashboard.
 
-See the [Wazuh agent installation](https://github.com/wazuh/wazuh/blob/5.1.0/docs/ref/getting-started/installation.md#agent) for the other platforms and options.
+See the [Wazuh agent installation](https://github.com/wazuh/wazuh/blob/main/docs/ref/getting-started/installation.md#agent) for the other platforms and options.
 
 The agents connect to the Wazuh manager nodes on port 1517. Every Wazuh manager node also listens on ports 1514 and 1515 for Wazuh 4.x agents. To close them when no Wazuh agent runs 4.x, see [Close the legacy ports 1514 and 1515](../security.md#close-the-legacy-ports-1514-and-1515).

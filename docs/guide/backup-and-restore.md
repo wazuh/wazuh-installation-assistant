@@ -20,6 +20,8 @@ If you ran `wazuh-install-5.1.0.sh -g`, also back up the `wazuh-ca` directory of
 tar -czf wazuh-ca-backup.tar.gz -C <DIRECTORY_OF_WAZUH_INSTALL> wazuh-ca
 ```
 
+Create and restore this backup as root, so the files keep their owner and modes. The tools stop when `wazuh-ca`, `root-ca.pem`, `root-ca.key` or `credentials.env` is not owned by root. See [Root CA](../ref/getting-started/usage.md#root-ca).
+
 ## Wazuh Indexer
 
 In this section you can find instructions on how to create and restore a backup of your Wazuh Indexer key files, preserving file permissions, ownership, and path. Later, you can move this folder contents back to the corresponding location to restore your certificates and configurations. Backing up these files is useful in cases such as moving your Wazuh installation to another system.
@@ -174,7 +176,7 @@ Perform the following steps to restore the Wazuh indexer files on the new server
 
 ## Wazuh Manager
 
-The Wazuh manager package documents its own backup and restore: [Back Up and Restore](https://github.com/wazuh/wazuh/blob/5.1.0/docs/ref/backup-restore.md) in the `wazuh/wazuh` repository. Follow it. It covers what this guide cannot keep up to date: besides `/etc/wazuh-manager` (`local.env`, `ca/`, `certs/`, `export/`, `client.keys`) and `global.db`, it includes the Server API database `rbac.db`, the keystore with the Wazuh indexer credential, `tasks.db`, the cluster differences between master and worker nodes, and the restore order.
+The Wazuh manager package documents its own backup and restore: [Back Up and Restore](https://github.com/wazuh/wazuh/blob/main/docs/ref/backup-restore.md) in the `wazuh/wazuh` repository. Follow it. It covers what this guide cannot keep up to date: besides `/etc/wazuh-manager` (`local.env`, `ca/`, `certs/`, `export/`, `client.keys`) and `global.db`, it includes the Server API database `rbac.db`, the keystore with the Wazuh indexer credential, `tasks.db`, the cluster differences between master and worker nodes, and the restore order.
 
 ### Manager backup procedures
 

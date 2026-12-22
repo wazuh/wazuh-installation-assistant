@@ -26,10 +26,10 @@ The 4.x host keeps running until you remove it. Only its Wazuh manager is stoppe
     systemctl disable wazuh-manager
     ```
 
-    Download [`wazuh-migrate-identity.py`](https://github.com/wazuh/wazuh/blob/5.1.0/tools/migration/wazuh-migrate-identity.py) and run the export first with `--dry-run`. It ends with a **Review before going on** list: the `agent.conf` settings that 5.0 agents ignore, the files the tool leaves behind, and the features of the 4.x `ossec.conf` that stop with the migration, each one with the guide that rebuilds it. Then run the export:
+    Download [`wazuh-migrate-identity.py`](https://github.com/wazuh/wazuh/blob/main/tools/migration/wazuh-migrate-identity.py) and run the export first with `--dry-run`. It ends with a **Review before going on** list: the `agent.conf` settings that 5.0 agents ignore, the files the tool leaves behind, and the features of the 4.x `ossec.conf` that stop with the migration, each one with the guide that rebuilds it. Then run the export:
 
     ```bash
-    curl -fsSLo wazuh-migrate-identity.py https://raw.githubusercontent.com/wazuh/wazuh/5.1.0/tools/migration/wazuh-migrate-identity.py
+    curl -fsSLo wazuh-migrate-identity.py https://raw.githubusercontent.com/wazuh/wazuh/main/tools/migration/wazuh-migrate-identity.py
     /var/ossec/framework/python/bin/python3 wazuh-migrate-identity.py export /root/wazuh-4x-bundle --with-rbac --dry-run
     /var/ossec/framework/python/bin/python3 wazuh-migrate-identity.py export /root/wazuh-4x-bundle --with-rbac
     ```
@@ -63,7 +63,7 @@ The 4.x host keeps running until you remove it. Only its Wazuh manager is stoppe
 
 5. **Point the agents to the new host.** Change the DNS name the agents use, move the address to the new host, or edit `<client><server><address>` in the `ossec.conf` of each agent and restart it. Do not remove `client.keys` on the agents. Each agent connects on port `1514` with its key, without enrolling again. See [Check the migration](#check-the-migration).
 
-6. **Migrate the configuration.** Rewrite the 4.x configuration of the Wazuh manager, your rules, decoders and CDB lists for 5.0, as described in the Wazuh manager guide [Migrating a Wazuh manager from 4.x to 5.0](https://github.com/wazuh/wazuh/blob/5.1.0/docs/guide/migration/manager-4x-to-5x.md#4-migrate-the-configuration). The 4.x files are still in `/var/ossec` on the 4.x host. If the review list of the export asks you to keep the rootcheck files of the `default` group, copy the `*.txt` files of `/var/ossec/etc/shared/default/` on the 4.x host to `/etc/wazuh-manager/shared/default/` on the new host, with owner `wazuh-manager:wazuh-manager` and mode `0660`.
+6. **Migrate the configuration.** Rewrite the 4.x configuration of the Wazuh manager, your rules, decoders and CDB lists for 5.0, as described in the Wazuh manager guide [Migrating a Wazuh manager from 4.x to 5.0](https://github.com/wazuh/wazuh/blob/main/docs/guide/migration/manager-4x-to-5x.md#4-migrate-the-configuration). The 4.x files are still in `/var/ossec` on the 4.x host. If the review list of the export asks you to keep the rootcheck files of the `default` group, copy the `*.txt` files of `/var/ossec/etc/shared/default/` on the 4.x host to `/etc/wazuh-manager/shared/default/` on the new host, with owner `wazuh-manager:wazuh-manager` and mode `0660`.
 
 To roll back, stop the Wazuh manager 5.0, start the 4.x one again with `systemctl enable --now wazuh-manager`, and point the agents back to the 4.x host. This works only for agents that still run 4.x.
 
@@ -114,11 +114,11 @@ The steps below keep the 4.x files in `/root` and the snapshot in `/var/backups/
 
     The snapshot is complete when the output shows `"state":"SUCCESS"`.
 
-3. **Stop the 4.x Wazuh manager and export the agents.** From now on, the agents cannot send events until step 7. Download [`wazuh-migrate-identity.py`](https://github.com/wazuh/wazuh/blob/5.1.0/tools/migration/wazuh-migrate-identity.py) and run the export first with `--dry-run`. It ends with a **Review before going on** list: the `agent.conf` settings that 5.0 agents ignore, the files the tool leaves behind, and the features of the 4.x `ossec.conf` that stop with the migration, each one with the guide that rebuilds it. Then run the export:
+3. **Stop the 4.x Wazuh manager and export the agents.** From now on, the agents cannot send events until step 7. Download [`wazuh-migrate-identity.py`](https://github.com/wazuh/wazuh/blob/main/tools/migration/wazuh-migrate-identity.py) and run the export first with `--dry-run`. It ends with a **Review before going on** list: the `agent.conf` settings that 5.0 agents ignore, the files the tool leaves behind, and the features of the 4.x `ossec.conf` that stop with the migration, each one with the guide that rebuilds it. Then run the export:
 
     ```bash
     systemctl stop wazuh-manager
-    curl -fsSLo /root/wazuh-migrate-identity.py https://raw.githubusercontent.com/wazuh/wazuh/5.1.0/tools/migration/wazuh-migrate-identity.py
+    curl -fsSLo /root/wazuh-migrate-identity.py https://raw.githubusercontent.com/wazuh/wazuh/main/tools/migration/wazuh-migrate-identity.py
     /var/ossec/framework/python/bin/python3 /root/wazuh-migrate-identity.py export /root/wazuh-4x-bundle --with-rbac --dry-run
     /var/ossec/framework/python/bin/python3 /root/wazuh-migrate-identity.py export /root/wazuh-4x-bundle --with-rbac
     ```
@@ -219,7 +219,7 @@ The steps below keep the 4.x files in `/root` and the snapshot in `/var/backups/
 
     The last command lists the restored indices, `green`, with their number of documents. To see them in the Wazuh dashboard, see [Historical data](./migration.md#historical-data).
 
-9. **Migrate the configuration.** Rewrite the 4.x configuration of the Wazuh manager, your rules, decoders and CDB lists for 5.0, as described in the Wazuh manager guide [Migrating a Wazuh manager from 4.x to 5.0](https://github.com/wazuh/wazuh/blob/5.1.0/docs/guide/migration/manager-4x-to-5x.md#4-migrate-the-configuration). The 4.x files are in `/root/wazuh-4x-config.tar.gz`:
+9. **Migrate the configuration.** Rewrite the 4.x configuration of the Wazuh manager, your rules, decoders and CDB lists for 5.0, as described in the Wazuh manager guide [Migrating a Wazuh manager from 4.x to 5.0](https://github.com/wazuh/wazuh/blob/main/docs/guide/migration/manager-4x-to-5x.md#4-migrate-the-configuration). The 4.x files are in `/root/wazuh-4x-config.tar.gz`:
 
     ```bash
     mkdir -p /root/wazuh-4x-config && tar -xzf /root/wazuh-4x-config.tar.gz -C /root/wazuh-4x-config
@@ -250,9 +250,9 @@ If you carried the Server API users with `--with-rbac`, log in with one of your 
 
 ## After the migration
 
-Continue with the Wazuh manager guide [Migrating a Wazuh manager from 4.x to 5.0](https://github.com/wazuh/wazuh/blob/5.1.0/docs/guide/migration/manager-4x-to-5x.md):
+Continue with the Wazuh manager guide [Migrating a Wazuh manager from 4.x to 5.0](https://github.com/wazuh/wazuh/blob/main/docs/guide/migration/manager-4x-to-5x.md):
 
-- [Upgrade the agents to 5.0](https://github.com/wazuh/wazuh/blob/5.1.0/docs/guide/migration/manager-4x-to-5x.md#7-upgrade-the-agents-to-50). Until then, the 4.x agents send events, but get no active response, inventory, file integrity state or vulnerability detection. An agent upgraded with its Linux package needs the CA of the Wazuh manager: give it an enrollment token in `WAZUH_ENROLLMENT_TOKEN`, as that guide describes. The agent keeps its ID and groups, does not enroll again, and connects on port `1517`.
+- [Upgrade the agents to 5.0](https://github.com/wazuh/wazuh/blob/main/docs/guide/migration/manager-4x-to-5x.md#7-upgrade-the-agents-to-50). Until then, the 4.x agents send events, but get no active response, inventory, file integrity state or vulnerability detection. An agent upgraded with its Linux package needs the CA of the Wazuh manager: give it an enrollment token in `WAZUH_ENROLLMENT_TOKEN`, as that guide describes. The agent keeps its ID and groups, does not enroll again, and connects on port `1517`.
 - Once no 4.x agent is left, retire the legacy channel and close ports `1514` and `1515`, as described in [Close the legacy ports 1514 and 1515](../security.md#close-the-legacy-ports-1514-and-1515).
 - Enroll new agents with an enrollment token, as the summary of the installation assistant shows.
 
