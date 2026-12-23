@@ -66,7 +66,7 @@ one, the run stops at once, says which, and nothing is changed.
 7. **A Wazuh 5.0.1 AMI that is not a published release** (nightly or pre-release) has no agent package list, and none
    ships with the AMI: put one in `/root` as `artifact_urls.yaml` **before the import** (step 4). Take it where the build
    was published: a pre-release has its own list, published with its packages; for a nightly, the nightly list,
-   `https://ADDRESS/nightly/5.0.1/artifact-urls/artifact_urls_5.0.0-latest.yaml`, where ADDRESS is the place your nightly
+   `https://ADDRESS/nightly/5.0.1/artifact-urls/artifact_urls_5.0.1-latest.yaml`, where ADDRESS is the place your nightly
    packages come from. A published release needs no list. The import then sets the package location before your agents
    come in. Put there after the import, the first `--upgrade-agents` restarts the manager once to
    set it, and the connected agents lose a few events (see

@@ -453,13 +453,13 @@ packages.wazuh.com. The location must have the same folders as packages.wazuh.co
 `versions` file in each folder, whose lines start with the versions it holds (for example `v5.0.1`):
 
 ```
-LOCATION/windows/wazuh_agent_v5.0.0_windows.wpk
-LOCATION/macos/pkg/intel64/wazuh_agent_v5.0.0_macos_intel64.pkg.wpk
-LOCATION/macos/pkg/arm64/wazuh_agent_v5.0.0_macos_arm64.pkg.wpk
-LOCATION/linux/deb/amd64/wazuh_agent_v5.0.0_linux_amd64.deb.wpk
-LOCATION/linux/deb/arm64/wazuh_agent_v5.0.0_linux_arm64.deb.wpk
-LOCATION/linux/rpm/x86_64/wazuh_agent_v5.0.0_linux_x86_64.rpm.wpk
-LOCATION/linux/rpm/aarch64/wazuh_agent_v5.0.0_linux_aarch64.rpm.wpk
+LOCATION/windows/wazuh_agent_v5.0.1_windows.wpk
+LOCATION/macos/pkg/intel64/wazuh_agent_v5.0.1_macos_intel64.pkg.wpk
+LOCATION/macos/pkg/arm64/wazuh_agent_v5.0.1_macos_arm64.pkg.wpk
+LOCATION/linux/deb/amd64/wazuh_agent_v5.0.1_linux_amd64.deb.wpk
+LOCATION/linux/deb/arm64/wazuh_agent_v5.0.1_linux_arm64.deb.wpk
+LOCATION/linux/rpm/x86_64/wazuh_agent_v5.0.1_linux_x86_64.rpm.wpk
+LOCATION/linux/rpm/aarch64/wazuh_agent_v5.0.1_linux_aarch64.rpm.wpk
 ```
 
 Copy only the folders of the systems your agents run. The managers take every agent package from that location, the

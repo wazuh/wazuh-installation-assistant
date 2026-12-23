@@ -1896,7 +1896,7 @@ class TheGuideSaysWhatTheToolNowCarriesOrNames(unittest.TestCase):
     def test_the_ami_page_says_where_the_package_list_comes_from(self):
         w = guide("deployments")
         self.assertIn("none ships with the AMI", w)
-        self.assertIn("`https://ADDRESS/nightly/5.0.1/artifact-urls/artifact_urls_5.0.0-latest.yaml`", w)
+        self.assertIn("`https://ADDRESS/nightly/5.0.1/artifact-urls/artifact_urls_5.0.1-latest.yaml`", w)
         self.assertIn("A published release needs no list.", w)
         self.assertIn("The Wazuh 4.14 OVA runs in FIPS mode", w)
 
