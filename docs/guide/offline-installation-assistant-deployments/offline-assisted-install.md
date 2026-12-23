@@ -184,7 +184,7 @@ The following dependencies must be installed on the Wazuh indexer nodes, besides
     bash wazuh-install-5.0.1.sh --offline-installation --wazuh-indexer indexer
     ```
 
-    Repeat this step for every Wazuh indexer node in your cluster. Then proceed with initializing your multi-node cluster in the next step.
+    Repeat this step for every Wazuh indexer node in your cluster. Then proceed with initializing your multi-node cluster in the next step. At the end of each run, the assistant names this next step under `--- Next steps ---`: the other Wazuh indexer nodes of `config.yml`, then `--start-cluster` once. Its commands use the short options, such as `-of` for `--offline-installation`.
 
     To change the index settings or the retention policies of the Wazuh indexer, follow [Custom index settings and retention policies](../installation-assistant-deployments/clusterized.md#custom-index-settings-and-retention-policies) while you install the nodes, adding `--offline-installation` to the assistant commands.
 
@@ -196,7 +196,7 @@ The following dependencies must be installed on the Wazuh indexer nodes, besides
 
     > **Note:** You only have to initialize the cluster once. There is no need to run this command on every node.
 
-    The assistant waits up to 300 seconds for the Wazuh indexer cluster to form, and names the Wazuh indexer nodes of `config.yml` that must be running. If the time runs out, start the Wazuh indexer service on those nodes and run `--start-cluster` again. Cancelling `--start-cluster` with Ctrl+C, or a failure, leaves the Wazuh indexer installed.
+    When the cluster starts, the assistant names the next step: the Wazuh manager nodes, the master node first. The assistant waits up to 300 seconds for the Wazuh indexer cluster to form, and names the Wazuh indexer nodes of `config.yml` that must be running. If the time runs out, start the Wazuh indexer service on those nodes and run `--start-cluster` again. Cancelling `--start-cluster` with Ctrl+C, or a failure, leaves the Wazuh indexer installed.
 
 ### Testing the cluster installation
 
@@ -298,7 +298,7 @@ Run the assisted method with `--offline-installation` to perform an offline inst
 bash wazuh-install-5.0.1.sh --offline-installation --wazuh-manager manager
 ```
 
-Your Wazuh manager is now successfully installed. Repeat this step on every Wazuh manager node.
+Your Wazuh manager is now successfully installed. Repeat this step on every Wazuh manager node, the master node first. At the end of each run, the assistant names the next step: the other Wazuh manager nodes, then the Wazuh dashboard.
 
 In the `<cluster>` block of `/etc/wazuh-manager/wazuh-manager.conf`, the assistant sets `<bind_addr>` on each Wazuh manager node of a cluster:
 

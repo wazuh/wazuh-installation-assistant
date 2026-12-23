@@ -250,6 +250,14 @@ class TestPasswordsMainApiAbortStillRestarts:
             "CHANGEPASSWORDAPI_CALLED"
         )
 
+    def test_the_wazuh_ca_copy_is_still_reported(self):
+        """The passwords changed before the failure are live, so the note still applies."""
+        result = self._run_api_fails()
+        assert "REPORTDEPLOYMENTFILE_CALLED" in result.stdout
+        assert result.stdout.index("REPORTDEPLOYMENTFILE_CALLED") > result.stdout.index(
+            "RESTARTSERVICE_CALLED:wazuh-dashboard"
+        )
+
 
 class TestPasswordsMainSaveFailure:
     """A password applied but not saved in the credentials file ends in an error."""
@@ -304,6 +312,8 @@ class TestPasswordsMainKeystoreOrder:
         assert result.returncode == 1
         assert "RESTARTSERVICE_CALLED:wazuh-dashboard" in result.stdout
         assert "CHANGEPASSWORDAPI_CALLED" not in result.stdout
+        # The Wazuh indexer already uses the new passwords.
+        assert "REPORTDEPLOYMENTFILE_CALLED" in result.stdout
 
 
 class TestPasswordsMainSingleUserPath:

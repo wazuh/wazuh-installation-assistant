@@ -1250,9 +1250,9 @@ function cert_checkListenerReachability() {
 
         if cert_listenerSanIsUnreachable "${listener_san[@]}"; then
             if [ "${severity}" == "warning" ]; then
-                common_logger -w "The agent listener certificate of the Wazuh manager node ${manager_node_names[$i]} only names loopback addresses, so no agent on another host can verify it. Set the address agents dial in the ip or dns field of the node in ${config_file}, or pass it with -as|--agent-san."
+                common_logger -w "The certificate that agents check on the Wazuh manager node ${manager_node_names[$i]} (${manager_node_names[$i]}-remoted.pem) only names loopback addresses, so no agent on another host can verify it. Set the address agents connect to in the ip or dns field of the node in ${config_file}, or pass it with -as|--agent-san."
             else
-                common_logger -e "The agent listener certificate of the Wazuh manager node ${manager_node_names[$i]} would only name loopback addresses, and no agent could verify it. Set the address agents dial in the ip or dns field of the node in ${config_file}, or pass it with -as|--agent-san."
+                common_logger -e "The certificate that agents check on the Wazuh manager node ${manager_node_names[$i]} (${manager_node_names[$i]}-remoted.pem) would only name loopback addresses, and no agent could verify it. Set the address agents connect to in the ip or dns field of the node in ${config_file}, or pass it with -as|--agent-san."
                 exit 1
             fi
         fi

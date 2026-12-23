@@ -544,14 +544,14 @@ function installCommon_joinNames() {
 
 # Prints the next step of a distributed installation, in the order of the documentation:
 # every Wazuh indexer node, -s once, the Wazuh manager nodes (master first) and the Wazuh
-# dashboard. The node names come from the config.yml of the tar. The all-in-one and -wd
-# runs end with their own summary.
+# dashboard. The node names come from the config.yml of the tar. Steps that this run already
+# did are left out. The all-in-one and a -wd run alone end with their own summary.
 function installCommon_logNextSteps() {
 
     local command options="" name master="" i
-    local -a steps=() other_indexers=() other_managers=() workers=()
+    local -a steps=() other_indexers=() other_managers=() workers=() other_dashboards=()
 
-    if [ -n "${AIO}" ] || [ -n "${dashboard}" ]; then
+    if [ -n "${AIO}" ]; then
         return 0
     fi
 
@@ -572,8 +572,14 @@ function installCommon_logNextSteps() {
         fi
         [ "${name}" != "${winame}" ] && other_managers+=("${name}")
     done
+    for name in "${dashboard_node_names[@]}"; do
+        if [ -z "${dashboard}" ] || [ "${name}" != "${dashname}" ]; then
+            other_dashboards+=("${name}")
+        fi
+    done
 
-    if [ -n "${indexer}" ]; then
+    # With -s in the same run, every Wazuh indexer node is installed already.
+    if [ -n "${indexer}" ] && [ -z "${start_indexer_cluster}" ]; then
         if [ "${#other_indexers[@]}" -gt 0 ]; then
             steps+=("If they are not installed yet, install the other Wazuh indexer nodes ($(installCommon_joinNames "${other_indexers[@]}")). On each of them, run:")
             steps+=("    ${command} -wi <node-name>${options}")
@@ -584,7 +590,8 @@ function installCommon_logNextSteps() {
         steps+=("    ${command} -s${options}")
     fi
 
-    if [ -n "${start_indexer_cluster}" ] && [ "${#manager_node_names[@]}" -gt 0 ]; then
+    # With -wm in the same run, the next block names the other Wazuh manager nodes.
+    if [ -n "${start_indexer_cluster}" ] && [ -z "${wazuh}" ] && [ "${#manager_node_names[@]}" -gt 0 ]; then
         if [ -n "${master}" ]; then
             steps+=("Install the Wazuh manager master node, ${master}. Run this on that node:")
             steps+=("    ${command} -wm ${master}${options}")
@@ -605,14 +612,14 @@ function installCommon_logNextSteps() {
         steps+=("    ${command} -wm <node-name>${options}")
     fi
 
-    if [ "${#dashboard_node_names[@]}" -gt 0 ] && { [ -n "${start_indexer_cluster}" ] || [ -n "${wazuh}" ]; }; then
+    if [ "${#other_dashboards[@]}" -gt 0 ] && { [ -n "${start_indexer_cluster}" ] || [ -n "${wazuh}" ]; }; then
         local verb="Install"
         [ "${#steps[@]}" -gt 0 ] && verb="Then install"
-        if [ "${#dashboard_node_names[@]}" -eq 1 ]; then
-            steps+=("${verb} the Wazuh dashboard, ${dashboard_node_names[0]}. Run this on that node:")
-            steps+=("    ${command} -wd ${dashboard_node_names[0]}${options}")
+        if [ "${#other_dashboards[@]}" -eq 1 ]; then
+            steps+=("${verb} the Wazuh dashboard, ${other_dashboards[0]}. Run this on that node:")
+            steps+=("    ${command} -wd ${other_dashboards[0]}${options}")
         else
-            steps+=("${verb} the Wazuh dashboard nodes ($(installCommon_joinNames "${dashboard_node_names[@]}")). On each of them, run:")
+            steps+=("${verb} the Wazuh dashboard nodes ($(installCommon_joinNames "${other_dashboards[@]}")). On each of them, run:")
             steps+=("    ${command} -wd <node-name>${options}")
         fi
     fi

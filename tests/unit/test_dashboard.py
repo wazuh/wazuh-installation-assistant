@@ -243,7 +243,8 @@ class TestDashboardInitialize:
         )
         install_log = tmp_path / "install.log"
         logger = f'if [ "$1" = -nl ]; then shift; echo "$*"; else echo "$*" | tee -a "{install_log}"; fi'
-        mocks = {"common_logger": logger, "curl": curl, "sleep": "true", "installCommon_rollBack": "echo ROLLBACK",
+        # The sleep mock moves the bash clock, which the progress lines read.
+        mocks = {"common_logger": logger, "curl": curl, "sleep": 'SECONDS=$((SECONDS + $1))', "installCommon_rollBack": "echo ROLLBACK",
                  "dashboard_stdoutIsTerminal": "false", **(extra_mocks or {})}
         result = run_bash_function(BASE_SOURCES, "dashboard_initialize", mocks, {"http_port": "443", "wazuh_version": "5.0.1", **env})
         return result, log.read_text().splitlines()
@@ -387,16 +388,24 @@ class TestDashboardInitialize:
         assert "--- Next steps ---" not in result.stdout
 
     def test_says_how_long_it_can_take(self, tmp_path):
+        """Every sleep, plus every try that waits 10 seconds with no answer."""
         result, _ = self._run(tmp_path, self.DISTRIBUTED)
-        assert "Initializing Wazuh dashboard web application. It can take up to 2 minutes." in result.stdout
-        result, _ = self._run(tmp_path, {"AIO": "1"})
         assert "Initializing Wazuh dashboard web application. It can take up to 5 minutes." in result.stdout
+        result, _ = self._run(tmp_path, {"AIO": "1"})
+        assert "Initializing Wazuh dashboard web application. It can take up to 9 minutes." in result.stdout
 
     def test_a_long_wait_prints_a_line_each_minute(self, tmp_path):
         result, _ = self._run(tmp_path, self.DISTRIBUTED, dashboard_codes=("503",), indexer_code="401")
         waits = [line for line in result.stdout.splitlines() if line.startswith("Still waiting")]
         assert waits == ["Still waiting for the Wazuh dashboard web application (1 min so far).",
                          "Still waiting for the Wazuh dashboard web application (2 min so far)."]
+
+    def test_slow_tries_count_in_the_minutes(self, tmp_path):
+        """Each try that waits 10 seconds for an answer adds to the time shown."""
+        result, _ = self._run(tmp_path, self.DISTRIBUTED, dashboard_codes=("503",), indexer_code="401",
+                              extra_mocks={"sleep": 'SECONDS=$((SECONDS + $1 + 10))'})
+        waits = [line for line in result.stdout.splitlines() if line.startswith("Still waiting")]
+        assert waits == [f"Still waiting for the Wazuh dashboard web application ({n} min so far)." for n in (1, 2, 3, 4)]
 
     def test_a_short_wait_prints_no_progress_line(self, tmp_path):
         result, _ = self._run(tmp_path, self.DISTRIBUTED, dashboard_codes=("000", "503", "200"))

@@ -40,14 +40,14 @@ For DNS-based or mixed address configurations, see [Other `config.yml` examples]
 | -------- | ------------- |
 | `-a`, `--admin-certificates` | Creates the admin certificates, signed by the root CA of the CA directory. Like every option, it needs `config.yml` next to the tool. |
 | `-A`, `--all` | Creates certificates specified in config.yml and admin certificates. If there is no root CA in the CA directory, a new one is created there. Includes the `load_balancer` entries when the section is present. |
-| `-as`, `--agent-san <ip\|dns>` | Adds an extra address to the subject alternative name of every agent listener certificate, on top of the `ip` and `dns` entries of each manager node in config.yml and loopback. Repeat it for more than one. It names an address agents dial that no single node owns, such as a load balancer shared by every node of a cluster. Must be used along with `-A` or `-wm`. |
+| `-as`, `--agent-san <ip\|dns>` | Adds an address to the certificate that agents check when they connect to a Wazuh manager node (`<name>-remoted.pem`), on every Wazuh manager node, on top of the `ip` and `dns` entries of each manager node in config.yml and loopback. Repeat it for more than one. It names an address agents connect to that no single node owns, such as a load balancer shared by every node of a cluster. Must be used along with `-A` or `-wm`. |
 | `-ap`, `--api-san <ip\|dns>` | Adds an extra address to the subject alternative name of every Server API certificate, on top of the `ip` and `dns` entries of each manager node in config.yml and loopback. Repeat it for more than one. It names the address API clients dial, such as a published name or a load balancer in front of the Server API. Must be used along with `-A` or `-wm`. |
 | `-ca`, `--root-ca-certificates` | Creates the root CA in the CA directory, if it does not exist yet. Like every option, it needs `config.yml` next to the tool. |
 | `-lb`, `--load-balancer-certificates` | Creates the certificates of the `load_balancer` entries of config.yml. Only needed by a proxy that terminates TLS. |
 | `-v`, `--verbose` | Enables verbose mode. |
 | `-wd`, `--wazuh-dashboard-certificates` | Creates the Wazuh dashboard certificates. |
 | `-wi`, `--wazuh-indexer-certificates` | Creates the Wazuh indexer certificates. |
-| `-wm`, `--wazuh-manager-certificates` | Creates the Wazuh manager certificates. Each manager node gets `<name>-remoted.pem` and `<name>-remoted-key.pem`, the certificate of the agent listener, and `<name>-apid.pem` and `<name>-apid-key.pem`, the certificate of the Server API. |
+| `-wm`, `--wazuh-manager-certificates` | Creates the Wazuh manager certificates. Each manager node gets `<name>-remoted.pem` and `<name>-remoted-key.pem`, the certificate that agents check when they connect, and `<name>-apid.pem` and `<name>-apid-key.pem`, the certificate of the Server API. |
 | `-tmp`, `--cert_tmp_path </path/to/tmp_dir>` | Uses this directory to create the certificates, instead of a new one with a random name in `/tmp`. The directory must not exist, or must be an empty directory owned by root. Symbolic links are not allowed. Must be used along with one of these options: -a, -A, -ca, -wi, -wd, -wm, -lb |
 
 The tool must be run as root. The root CA is read from the `wazuh-ca` directory next to the tool, or from the directory set in `WAZUH_CA_DIR` (absolute path). Its private key, `root-ca.key`, stays there and is never copied to the `wazuh-certificates` directory. The tool stops when that directory, `root-ca.pem` or `root-ca.key` is not owned by root or group or others can write to them, or when group or others can read `root-ca.key`. See [Root CA](../getting-started/usage.md#root-ca).
@@ -90,7 +90,7 @@ Cover that address in one of three ways, depending on who terminates TLS:
 | Deployment | What terminates the agent's TLS session | How to name the address |
 | -------- | -------- | ------------- |
 | Single manager, or one address per manager | The manager | The `ip` and `dns` fields of the node in config.yml |
-| Cluster behind a layer 4 (passthrough) load balancer | The manager | `-as`, `--agent-san` with the load balancer address, so it reaches the listener certificate of every node |
+| Cluster behind a layer 4 (passthrough) load balancer | The manager | `-as`, `--agent-san` with the load balancer address, so it reaches the certificate that agents check on every node |
 | Cluster behind a proxy that terminates TLS | The proxy | The `load_balancer` section of config.yml, so the proxy serves a certificate signed by the same root-ca agents pin. `-g` of the installation assistant issues it in `wazuh-install-files.tar`, and `-lb` of the certificates tool issues it in `wazuh-certificates` |
 
 A passthrough load balancer terminates nothing: the agent's session ends at the manager,

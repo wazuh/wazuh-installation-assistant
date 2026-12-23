@@ -228,14 +228,14 @@ The certs-tool is used by running the previously downloaded `wazuh-certs-tool-5.
 | -------- | ------------- |
 | `-a`, `--admin-certificates` | Creates the admin certificates. |
 | `-A`, `--all` | Creates certificates specified in config.yml and admin certificates. If there is no root CA in the CA directory, a new one is created there. Includes the `load_balancer` entries when the section is present. |
-| `-as`, `--agent-san <ip\|dns>` | Adds an extra address to the subject alternative name of every agent listener certificate. Repeat it for more than one. Must be used along with `-A` or `-wm`. |
+| `-as`, `--agent-san <ip\|dns>` | Adds an address to the certificate that agents check when they connect to a Wazuh manager node (`<name>-remoted.pem`), on every Wazuh manager node. Repeat it for more than one. Must be used along with `-A` or `-wm`. |
 | `-ap`, `--api-san <ip\|dns>` | Adds an extra address to the subject alternative name of every Server API certificate. Repeat it for more than one. Must be used along with `-A` or `-wm`. |
 | `-ca`, `--root-ca-certificates` | Creates the root CA in the CA directory, if it does not exist yet. |
 | `-lb`, `--load-balancer-certificates` | Creates the certificates of the `load_balancer` entries of config.yml. Only needed by a proxy that terminates TLS. |
 | `-v`, `--verbose` | Enables verbose mode. |
 | `-wd`, `--wazuh-dashboard-certificates` | Creates the Wazuh dashboard certificates. |
 | `-wi`, `--wazuh-indexer-certificates` | Creates the Wazuh indexer certificates. |
-| `-wm`, `--wazuh-manager-certificates` | Creates the Wazuh manager certificates, including the agent listener (`<name>-remoted.pem`) and Server API (`<name>-apid.pem`) pairs. |
+| `-wm`, `--wazuh-manager-certificates` | Creates the Wazuh manager certificates, including the pair that agents check when they connect (`<name>-remoted.pem`) and the Server API pair (`<name>-apid.pem`). |
 | `-tmp`, `--cert_tmp_path </path/to/tmp_dir>` | Uses this directory to create the certificates, instead of a new one with a random name in `/tmp`. The directory must not exist, or must be an empty directory owned by root. Symbolic links are not allowed. Must be used along with one of these options: -a, -A, -ca, -wi, -wd, -wm, -lb |
 
 ### Root CA

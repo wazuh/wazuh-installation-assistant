@@ -77,7 +77,7 @@ nodes:
       bash wazuh-install-5.0.1.sh --generate-config-files
       ```
 
-      If agents will connect to a Wazuh manager through a different address, such as a public IP, a NAT address, or a load balancer, add it with `-as|--agent-san <address>`. Agent enrollment tokens can only be created for an address that is in the listener certificate of the Wazuh manager. See [Name the address agents dial](../../ref/getting-started/usage.md#name-the-address-agents-dial).
+      If agents will connect to a Wazuh manager through a different address, such as a public IP, a NAT address, or a load balancer, add it with `-as|--agent-san <address>`. Agent enrollment tokens can only be created for an address that is in the certificate that agents check on the Wazuh manager (`remoted.pem`). See [Name the address agents dial](../../ref/getting-started/usage.md#name-the-address-agents-dial).
 
       ```bash
       bash wazuh-install-5.0.1.sh --generate-config-files -as <address>
@@ -362,7 +362,7 @@ When you access the Wazuh dashboard for the first time, the browser shows a warn
 
 ## Next step: enroll the Wazuh agents
 
-Agents enroll with an enrollment token created on the master node. Replace `<MANAGER_ADDRESS>` with the address agents use to reach the Wazuh manager. It must be in the listener certificate of the Wazuh manager.
+Agents enroll with an enrollment token created on the master node. Replace `<MANAGER_ADDRESS>` with the address agents use to reach the Wazuh manager. It must be in the certificate that agents check on the Wazuh manager (`remoted.pem`).
 
 ```bash
 sudo /var/wazuh-manager/bin/wazuh-manager-authd --create-enrollment-token --address <MANAGER_ADDRESS>

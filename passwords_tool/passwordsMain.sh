@@ -162,13 +162,16 @@ function main() {
             passwords_saveIndexerCredentials
             if ! passwords_updateKeystores; then
                 passwords_restartPendingServices
+                passwords_reportDeploymentFile
                 exit 1
             fi
         fi
 
         if [ -n "${api}" ] || [ "${#api_users[@]}" -gt 0 ]; then
             if ! passwords_changePasswordApi; then
+                # The passwords changed before the failure are live, so the note still applies.
                 passwords_restartPendingServices
+                passwords_reportDeploymentFile
                 exit 1
             fi
         fi

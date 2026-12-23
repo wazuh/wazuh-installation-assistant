@@ -1451,10 +1451,51 @@ class TestInstallCommonLogNextSteps:
         assert "    bash wazuh-install-5.0.1.sh -wi <node-name> -d pre-release -of" in lines
         assert "    bash wazuh-install-5.0.1.sh -s -d pre-release -of" in lines
 
-    def test_nothing_after_all_in_one_or_dashboard(self):
+    def test_the_skip_signature_check_option_is_kept(self):
+        lines = self._run({"wazuh": "1", "winame": "manager-master", "skip_signature_check": "1"})
+        assert "    bash wazuh-install-5.0.1.sh -wm <node-name> --skip-signature-check" in lines
+        assert "    bash wazuh-install-5.0.1.sh -wd dashboard --skip-signature-check" in lines
+
+    def test_nothing_after_all_in_one_or_a_dashboard_run_alone(self):
         """Those runs end with their own summary."""
         assert self._run({"AIO": "1"}) == []
-        assert self._run({"dashboard": "1", "dashname": "dashboard", "wazuh": "1", "winame": "manager-master"}) == []
+        assert self._run({"dashboard": "1", "dashname": "dashboard"}) == []
+
+    def test_manager_and_dashboard_in_one_run_name_the_workers_only(self):
+        assert self._run({"dashboard": "1", "dashname": "dashboard", "wazuh": "1", "winame": "manager-master"}) == [
+            "--- Next steps ---",
+            "Install the Wazuh manager worker nodes (manager-worker). On each of them, run:",
+            "    bash wazuh-install-5.0.1.sh -wm <node-name>",
+        ]
+
+    def test_manager_and_dashboard_in_one_run_name_the_other_dashboard_nodes(self):
+        lines = self._run({"dashboard": "1", "dashname": "dashboard-1", "wazuh": "1", "winame": "manager",
+                           "manager_node_names": "(manager)", "manager_node_types": "()",
+                           "dashboard_node_names": "(dashboard-1 dashboard-2)"})
+        assert lines == ["--- Next steps ---", "Install the Wazuh dashboard, dashboard-2. Run this on that node:",
+                         "    bash wazuh-install-5.0.1.sh -wd dashboard-2"]
+
+    def test_indexer_and_cluster_start_in_one_run_go_to_the_managers(self):
+        lines = self._run({"indexer": "1", "indxname": "indexer-1", "indexer_node_names": "(indexer-1)",
+                           "start_indexer_cluster": "1"})
+        assert "    bash wazuh-install-5.0.1.sh -s" not in lines
+        assert lines[1:3] == ["Install the Wazuh manager master node, manager-master. Run this on that node:",
+                              "    bash wazuh-install-5.0.1.sh -wm manager-master"]
+
+    def test_cluster_start_and_master_in_one_run_go_to_the_workers(self):
+        assert self._run({"start_indexer_cluster": "1", "wazuh": "1", "winame": "manager-master"}) == [
+            "--- Next steps ---",
+            "Install the Wazuh manager worker nodes (manager-worker). On each of them, run:",
+            "    bash wazuh-install-5.0.1.sh -wm <node-name>",
+            "Then install the Wazuh dashboard, dashboard. Run this on that node:",
+            "    bash wazuh-install-5.0.1.sh -wd dashboard",
+        ]
+
+    def test_every_role_in_one_run_prints_nothing(self):
+        assert self._run({"indexer": "1", "indxname": "indexer-1", "indexer_node_names": "(indexer-1)",
+                          "start_indexer_cluster": "1", "wazuh": "1", "winame": "manager",
+                          "manager_node_names": "(manager)", "manager_node_types": "()",
+                          "dashboard": "1", "dashname": "dashboard"}) == []
 
     def test_no_dashboard_in_config(self):
         lines = self._run({"wazuh": "1", "winame": "manager", "manager_node_names": "(manager)",

@@ -75,6 +75,8 @@ function dashboard_initialize() {
     local dashboard_ip="127.0.0.1"
     local max_retries=20
     local delay=15
+    # Each try waits up to this many seconds for an answer.
+    local curl_timeout=10
     if [ -z "${AIO}" ]; then
         max_retries=12
         delay=10
@@ -86,7 +88,8 @@ function dashboard_initialize() {
         done
     fi
 
-    common_logger "Initializing Wazuh dashboard web application. It can take up to $(( (max_retries * delay + 59) / 60 )) minutes."
+    # Every sleep, plus every try that gets no answer in time.
+    common_logger "Initializing Wazuh dashboard web application. It can take up to $(( (max_retries * delay + (max_retries + 1) * curl_timeout + 59) / 60 )) minutes."
 
     # Without a global address in the certificate, the node address, unless it is loopback.
     local print_ips
@@ -99,17 +102,18 @@ function dashboard_initialize() {
     fi
 
     # The dashboard answers 503 until it is ready, and 000 is no connection.
-    local code j=0
-    code=$(curl -k -s -o /dev/null -w "%{http_code}" --max-time 10 "https://${dashboard_ip}:${http_port}/status")
+    local code j=0 start="${SECONDS}" minutes=0
+    code=$(curl -k -s -o /dev/null -w "%{http_code}" --max-time "${curl_timeout}" "https://${dashboard_ip}:${http_port}/status")
     until [ "${code}" != "000" ] && [ "${code}" != "503" ] || [ "${j}" -ge "${max_retries}" ]; do
         common_logger -d "Retrying Wazuh dashboard connection..."
         sleep "${delay}"
         j=$((j+1))
-        # A line about once a minute, so a long wait does not look stuck.
-        if [ $(( (j * delay) % 60 )) -lt "${delay}" ]; then
-            common_logger "Still waiting for the Wazuh dashboard web application ($(( j * delay / 60 )) min so far)."
+        # A line once a minute of real time, so a long wait does not look stuck.
+        if [ $(( (SECONDS - start) / 60 )) -gt "${minutes}" ]; then
+            minutes=$(( (SECONDS - start) / 60 ))
+            common_logger "Still waiting for the Wazuh dashboard web application (${minutes} min so far)."
         fi
-        code=$(curl -k -s -o /dev/null -w "%{http_code}" --max-time 10 "https://${dashboard_ip}:${http_port}/status")
+        code=$(curl -k -s -o /dev/null -w "%{http_code}" --max-time "${curl_timeout}" "https://${dashboard_ip}:${http_port}/status")
     done
 
     if [ "${code}" == "000" ] || [ "${code}" == "503" ]; then
