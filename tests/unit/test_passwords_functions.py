@@ -244,6 +244,16 @@ class TestPasswordsCheckCredentialsFile:
         assert_failure(result)
         assert "The credentials file /etc/wazuh-manager/local.env cannot be used" in result.stdout
 
+    def test_fail_when_deployment_file_with_spaces_is_invalid(self):
+        result = run_bash_function(
+            BASE_SOURCES, "passwords_checkCredentialsFile",
+            {"common_logger": 'echo "LOG:$*"',
+             "common_envGet": '[ "$1" = "/srv/wazuh ca/credentials.env" ] && return 2; return 1'},
+            env_vars={"WAZUH_CA_DIR": "/srv/wazuh ca"},
+        )
+        assert_failure(result)
+        assert "The credentials file /srv/wazuh ca/credentials.env cannot be used" in result.stdout
+
 
 class TestPasswordsGetEnvKey:
     """The keys are the ones the Wazuh packages publish and read."""
@@ -381,6 +391,26 @@ class TestPasswordsSaveCredential:
         result = self._run(tmp_path, "1", ["indexer/export/credentials.env"], set_status=1)
         assert "status:1 failed:[1]" in result.stdout
         assert "was applied, but it could not be saved" in result.stdout
+
+    def test_updates_deployment_file_when_ca_dir_has_spaces(self, tmp_path):
+        ca_dir = tmp_path / "wazuh ca"
+        ca_dir.mkdir()
+        deployment_file = ca_dir / "credentials.env"
+        deployment_file.write_text("WAZUH_INDEXER_ADMIN_PASSWORD=OldPassword123\n")
+        (tmp_path / "indexer").mkdir()
+        env = {
+            "indexer_config_path": str(tmp_path / "indexer"),
+            "manager_config_path": str(tmp_path / "manager"),
+            "dashboard_config_path": str(tmp_path / "dashboard"),
+            "base_path": str(tmp_path / "tools"),
+            "WAZUH_CA_DIR": str(ca_dir),
+        }
+        result = run_bash_function(
+            BASE_SOURCES, 'passwords_saveCredential admin "NewPassword123" 1',
+            {**IGNORE_LOGGER, "chown": "true", "stat": "echo 0"}, env,
+        )
+        assert_success(result)
+        assert deployment_file.read_text() == "WAZUH_INDEXER_ADMIN_PASSWORD=NewPassword123\n"
 
 
 class TestPasswordsCheckOwnerDirs:
