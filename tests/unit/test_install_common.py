@@ -579,12 +579,12 @@ class TestInstallCommonDownloadArtifactURLs:
         )
 
     def test_production_mode_constructs_correct_url(self, tmp_path):
-        """Production mode: URL should be https://bucket/production/5.x/artifact-urls/artifact_urls_5.0.0.yaml"""
+        """Production mode: URL should be https://bucket/production/5.x/artifact-urls/artifact_urls_5.0.1.yaml"""
         result = self._run(tmp_path)
         assert_success(result)
 
         # Check that the correct file was created
-        expected_filename = "artifact_urls_5.0.0.yaml"
+        expected_filename = "artifact_urls_5.0.1.yaml"
         expected_file = tmp_path / expected_filename
         assert expected_file.exists(), f"Expected {expected_filename} to be created"
         assert expected_file.read_text() == "mock yaml content\n"
@@ -594,7 +594,7 @@ class TestInstallCommonDownloadArtifactURLs:
         result = self._run(tmp_path, devrepo="")
         assert_success(result)
 
-        expected_filename = "artifact_urls_5.0.0.yaml"
+        expected_filename = "artifact_urls_5.0.1.yaml"
         expected_file = tmp_path / expected_filename
         assert expected_file.exists()
 
@@ -604,7 +604,7 @@ class TestInstallCommonDownloadArtifactURLs:
         assert_success(result)
 
         # Should still use production URL format
-        expected_filename = "artifact_urls_5.0.0.yaml"
+        expected_filename = "artifact_urls_5.0.1.yaml"
         expected_file = tmp_path / expected_filename
         assert expected_file.exists()
 
@@ -626,7 +626,7 @@ class TestInstallCommonDownloadArtifactURLs:
         result = self._run(tmp_path, devrepo="pre-release", staging_url_stage="alpha2")
         assert_success(result)
 
-        expected_filename = "artifact_urls_5.0.0-alpha2.yaml"
+        expected_filename = "artifact_urls_5.0.1-alpha2.yaml"
         expected_file = tmp_path / expected_filename
         assert expected_file.exists()
 
@@ -1063,7 +1063,7 @@ class TestInstallCommonVerifyPackageSignature:
     def test_success_logs_the_package_and_the_key_fingerprint(self):
         result = run_bash_function(
             BASE_SOURCES,
-            "installCommon_verifyPackageSignature /tmp/wazuh-manager_5.0.0-1_amd64.deb",
+            "installCommon_verifyPackageSignature /tmp/wazuh-manager_5.0.1-1_amd64.deb",
             {
                 "common_logger": 'echo "$@"',
                 "installCommon_getWazuhGPGKey": f"key_fingerprint={WAZUH_FINGERPRINT}",
@@ -1073,7 +1073,7 @@ class TestInstallCommonVerifyPackageSignature:
         )
         assert_success(result)
         assert (
-            f"Signature of wazuh-manager_5.0.0-1_amd64.deb verified with the Wazuh GPG key {WAZUH_FINGERPRINT}."
+            f"Signature of wazuh-manager_5.0.1-1_amd64.deb verified with the Wazuh GPG key {WAZUH_FINGERPRINT}."
             in result.stdout.splitlines()
         )
 
