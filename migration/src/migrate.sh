@@ -2554,7 +2554,10 @@ ruleset_build() { # ruleset_build <workdir> <engine helper dialect>: rmig migrat
     python3 "$HELPER" decisions-section put "$MIGRATION_DECISIONS" ruleset "$w/decisions.json"
     python3 "$HELPER" ruleset-hints "$MIGRATION_DECISIONS" "$BUNDLE_DIR/ruleset-src" "$RMIG_DIR" || true
     python3 "$HELPER" ruleset-review show "$w" "$MIGRATION_DECISIONS"; python3 "$HELPER" ruleset-review ask "$MIGRATION_DECISIONS" "$w" > /dev/null || true
-    echo "ruleset questions are open: answer them in $MIGRATION_DECISIONS, section \"ruleset\""; return 3
+    if [ -s "$w/work/errors.txt" ]; then   # exit 1 for the rules the tool failed on (RM-X-INTERNAL), not for a question
+      echo "the ruleset tool failed on some rules: they are left to set up by hand (see $w/work/errors.txt); the questions open are in $MIGRATION_DECISIONS, section \"ruleset\""
+    else echo "ruleset questions are open: answer them in $MIGRATION_DECISIONS, section \"ruleset\""; fi
+    return 3
   fi
   if [ "$answered" = 1 ]; then
     rc=0
