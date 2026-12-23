@@ -22,7 +22,7 @@ import urllib.parse
 
 from cases import (_ScreensLab, _C as _CL, _Lab, _Lab_2, _ts, after_agents, answer_all_2 as answer_all, BY_ID, DEFAULT,
     EQUAL, FIRST_LOAD, H_3 as H, H_13, H_7, INTERRUPTED, IS_2 as IS, IS_3, IS_4, IS_7, IS_8, journal_order, newer_4x,
-    NF_3 as NF, PASS, quiet_2 as quiet, quiet as quiet_2, RESTART, sequence, SHORT, SRC, START, VS, WPK,
+    NF_3 as NF, PASS, PUBLISHED_WPK, quiet_2 as quiet, quiet as quiet_2, RESTART, sequence, SHORT, SRC, START, VS, WPK,
     write_2 as write, write as write_2)
 
 
@@ -568,6 +568,25 @@ class TheAgentsComeLastAllInOne(_ScreensLab):
         self.assertEqual(open(self.seq).read(), "", out)          # the location was set already: no restart
         self.assertNotIn("restarted", out)
         self.assertIn("The agent packages: packages-dev.example/x/wpk/", out)
+
+
+class ThePublishedPackageListSetsNothing(_ScreensLab):
+    """#1300: the artifact_urls.yaml of a published release names packages.wazuh.com/production/5.x/wpk/, the Wazuh 5.0.1
+    manager's default: the import wrote it as <wpk_repository> and restarted the manager for it."""
+
+    def setUp(self):
+        super().setUp()
+        fakehost.write(os.path.join(self.lab.v5root, "root", "artifact_urls.yaml"), PUBLISHED_WPK)
+
+    def test_the_import_sets_no_package_location(self):
+        f, _ = self.export()
+        rc, out = self.lab.import_(f, "--passphrase-file", self.pf, **DEFAULT)
+        self.assertEqual(rc, 0, out)
+        self.assertNotIn("<wpk_repository>", open(os.path.join(self.lab.v5root, "etc/wazuh-manager/wazuh-manager.conf")).read())
+        self.assertFalse(os.path.exists(os.path.join(self.lab.home(self.lab.v5root), "import", "fleet", "packages-location")))
+        logs = os.path.join(self.lab.home(self.lab.v5root), "import", "logs")
+        log = "".join(open(os.path.join(logs, x)).read() for x in sorted(os.listdir(logs)) if x.startswith("run-"))
+        self.assertIn("agent upgrade packages: the manager's default repository (nothing to set)", log)
 
 
 class IdentityRestartThroughTheUnit(unittest.TestCase):

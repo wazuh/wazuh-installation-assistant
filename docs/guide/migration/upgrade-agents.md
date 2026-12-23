@@ -417,8 +417,9 @@ load balancer), add it to the certificate of each of them instead.
 
 ## Agent upgrade packages
 
-The agent upgrade packages of a published Wazuh 5.0.1 release come from packages.wazuh.com. You do not need to say
-anything.
+The agent upgrade packages of a published Wazuh 5.0.1 release come from packages.wazuh.com/production/5.x/wpk/, the
+location the Wazuh 5.0.1 manager uses by default. You do not need to say anything. If you give that location with
+`--packages`, or an `artifact_urls.yaml` that names it, the tool changes nothing and restarts no manager.
 
 For a Wazuh 5.0.1 installed from development packages, give their location with `--packages`: a URL, or the
 `artifact_urls.yaml` that Wazuh 5.0.1 was installed with. An `artifact_urls.yaml` in the current folder or in `/root` is
@@ -448,8 +449,8 @@ such as the OVA under `vm/`.
 ### Your own copy of the packages
 
 `--packages` also takes your own copy (a mirror) of the published packages, for agents that cannot reach
-packages.wazuh.com. The location must have the same folders as packages.wazuh.com/5.x/wpk/, with a `versions` file
-in each folder, whose lines start with the versions it holds (for example `v5.0.1`):
+packages.wazuh.com. The location must have the same folders as packages.wazuh.com/production/5.x/wpk/, with a
+`versions` file in each folder, whose lines start with the versions it holds (for example `v5.0.1`):
 
 ```
 LOCATION/windows/wazuh_agent_v5.0.0_windows.wpk
