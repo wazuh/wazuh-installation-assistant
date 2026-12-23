@@ -724,7 +724,7 @@ REPORT = helpers.load(os.path.join(SRC, "report.py"), "report_1", extra_path=SRC
 
 WPK = ('wazuh_wpk_deb_amd64: "https://packages-dev.example/x/wpk/linux/deb/amd64/a.wpk"\n'
        'wazuh_wpk_windows: "https://packages-dev.example/x/wpk/windows/b.wpk"\n')
-# the wpk lines of a published release's artifact_urls.yaml (artifact_urls_5.0.0.yaml)
+# the wpk lines of a published release's artifact_urls.yaml (artifact_urls_5.0.4.yaml)
 PUBLISHED_WPK = ('wazuh_wpk_agent_amd64_deb: "https://packages.wazuh.com/production/5.x/wpk/linux/deb/amd64/wazuh_agent_v5.0.4_linux_amd64.deb.wpk"\n'
                  'wazuh_wpk_agent_x64_windows: "https://packages.wazuh.com/production/5.x/wpk/windows/wazuh_agent_v5.0.4_windows.wpk"\n')
 
