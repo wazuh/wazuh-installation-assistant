@@ -49,7 +49,7 @@ On Ubuntu and Debian:
 ```
 grep wazuh_agent_amd64_deb artifact_urls.yaml
 curl -fLO <the address it shows, without the quotes>
-apt-get install -y ./wazuh-agent_5.0.0-1_amd64.deb
+apt-get install -y ./wazuh-agent_5.0.1_amd64.deb
 ```
 
 Use the file name of the package you downloaded. It does not start yet. The Wazuh 5.0.1 agent ignores `WAZUH_MANAGER` and
