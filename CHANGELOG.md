@@ -26,6 +26,7 @@
 | [#1300](https://github.com/wazuh/wazuh-installation-assistant/issues/1300) | Use `packages.wazuh.com/production/5.x/wpk/`, the default of the Wazuh 5.0.1 manager, as the default agent upgrade package location of the migration tool |
 | [#1314](https://github.com/wazuh/wazuh-installation-assistant/pull/1314) | Keep a stopped Wazuh 5.0.4 worker whose settings step is pending when a cluster import is run again, and convert the settings again for the pending steps, in the migration tool |
 | [#1309](https://github.com/wazuh/wazuh-installation-assistant/pull/1309) | Refuse rules, decoders, lists, stock ruleset and agent group files with a second name (a hard link) before the migration export stops Wazuh 4.x: a hard-linked rules, decoders, lists or stock ruleset file made an export file that the import refused |
+| [#1313](https://github.com/wazuh/wazuh-installation-assistant/pull/1313) | Wipe the copy of the indexer's admin credentials first and ignore further Ctrl-C in the cluster cleanup of the migration tool's `--upgrade-agents` and `--rules-on` |
 
 ## Prior versions
 
