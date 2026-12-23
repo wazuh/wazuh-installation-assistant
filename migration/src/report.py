@@ -694,12 +694,24 @@ def recipe_todo(rv, own, home):
             n = 0
     if not n:
         return []
+    # the ruleset tool failed on these (RM-X-INTERNAL): an error of the tool, not a Wazuh 5.0.4 limit, with an item of their own
+    internal = [x for x in items if x in set(str(i) for i in rv.get("internal_items") or [])]
+    out = []
+    if internal:
+        items, n = [x for x in items if x not in internal], n - len(internal)
+        one = len(internal) == 1
+        out = ["The ruleset tool failed on %s: that is an error of the tool, not a Wazuh 5.0.4 limit. Set %s up by hand with "
+               "the written steps in %s, and report the problem to Wazuh with the file %s." % (
+                   ", ".join(internal), "it" if one else "them", os.path.join(home, "reports", "recipes"),
+                   rv.get("internal_errors") or os.path.join(home, "work", "ruleset-build", "work", "errors.txt"))]
+    if n <= 0:
+        return out
     main, above = [x for x in items if x not in own], [x for x in items if x in own]
     named = named_items(main)
     if above:
         named = " (%s%s named above)" % (named[2:-1] + ", and " if named else "", named_items(above)[2:-1])
     return ["%d of your rules cannot be written as Wazuh 5.0.4 rules%s: set %s up by hand with the written steps in %s.%s" % (
-        n, named, "it" if n == 1 else "them", os.path.join(home, "reports", "recipes"), decoders_unread(main))]
+        n, named, "it" if n == 1 else "them", os.path.join(home, "reports", "recipes"), decoders_unread(main))] + out
 
 
 def recipe_place(item, home):

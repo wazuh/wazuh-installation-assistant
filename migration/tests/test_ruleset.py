@@ -2051,6 +2051,72 @@ class TheRulesOnAStockRuleTheToolKnowsAreMigrated(unittest.TestCase):
         self.assertEqual(len(d["100110"]), 1)
 
 
+class TheReportSaysWhatTheRulesetTool131NewlySays(unittest.TestCase):
+    """#1322: since the ruleset tool 1.3.1 its report.json has notes on a rule with child rules of the Wazuh 4.x stock
+    ruleset, and a rule it failed on is left as written steps with RM-X-INTERNAL. The plain report named neither: the
+    notes went nowhere, and the rule the tool failed on was said to be one Wazuh 5.0.4 cannot express. A report.json as
+    the ruleset tool 1.3.1 writes it, with its notes and code as it words them."""
+    NOTE_ALERT = ("rule 100500 raises a finding on the events of stock child rules 92600, 92603, where 4.x raised no alert of "
+                  "this rule: the stock rule or a rule below it can alert there, and leaving the events out would lose that alert")
+    NOTE_FREQ = ("stock child rule 60204 counts events, and 5.x does not count them: on the event that reaches its threshold "
+                 "4.x raised rule 60204, and this rule raises a finding there instead")
+
+    def setUp(self):
+        self.MH = helpers.load(os.path.join(SRC, "mig_helper.py"), "mh_1322", extra_path=SRC)
+        self.RP = helpers.load(os.path.join(SRC, "report.py"), "report_1322", extra_path=SRC)
+        self.t = tempfile.mkdtemp(prefix="i1322-")
+        self.addCleanup(shutil.rmtree, self.t, True)
+        self.w = os.path.join(self.t, "w")
+        os.makedirs(self.w)
+        items = [{"kind": "rule", "ref": "rule:100500", "state": "AUTO", "notes": [self.NOTE_ALERT], "codes": []},
+                 {"kind": "rule", "ref": "rule:100502", "state": "AUTO", "notes": [self.NOTE_FREQ], "codes": []},
+                 {"kind": "rule", "ref": "rule:100501", "state": "RECIPE", "notes": [],
+                  "codes": [{"code": "RM-X-INTERNAL", "details": ["translate: KeyError"]}]},
+                 {"kind": "rule", "ref": "rule:100203", "state": "RECIPE", "notes": [], "codes": [{"code": "RM-R-IF-FTS"}]}]
+        json.dump({"items": items}, open(os.path.join(self.w, "report.json"), "w"))
+        open(os.path.join(self.w, "report.md"), "w").write("| Migrate | 2 |\n| Manual recipe | 2 |\n")
+        self.errors = os.path.join(self.w, "work", "errors.txt")
+
+    def test_the_notes_on_stock_child_rules(self):
+        self.assertEqual(self.MH.ruleset_notes(self.w)["stock_children"], {"100500": [self.NOTE_ALERT], "100502": [self.NOTE_FREQ]})
+        t = open(self.MH.person_report(self.w)).read()
+        self.assertIn("## Rules on a Wazuh 4.x rule that Wazuh 5.0.4 matches differently", t)
+        self.assertIn("can give findings on events where Wazuh 4.x gave no alert of them; the ruleset tool says why:", t)
+        self.assertIn("- Rule 100500: " + self.NOTE_ALERT, t)
+        self.assertIn("- Rule 100502: " + self.NOTE_FREQ, t)
+
+    def test_the_rule_the_tool_failed_on(self):
+        t = open(self.MH.person_report(self.w)).read()
+        row = [l for l in t.splitlines() if l.startswith("| To set up by hand |")]
+        self.assertEqual(len(row), 1, t)
+        self.assertIn("Wazuh 5.0.4 cannot express them as rules (rule 100203):", row[0])
+        self.assertIn("The ruleset tool failed on rule 100501: that is an error of the tool, not a Wazuh 5.0.4 limit.", row[0])
+        self.assertIn("report the problem to Wazuh with the file %s." % self.errors, row[0])
+        rv = self.MH.review_summary(self.w)
+        self.assertEqual((rv["internal_items"], rv["internal_errors"]), (["rule 100501"], self.errors))
+        home = os.path.join(self.t, "home")
+        out = self.RP.recipe_todo(rv, set(), home)
+        self.assertEqual(len(out), 2, out)
+        self.assertTrue(out[0].startswith("1 of your rules cannot be written as Wazuh 5.0.4 rules (rule 100203): "), out)
+        self.assertEqual(out[1], "The ruleset tool failed on rule 100501: that is an error of the tool, not a Wazuh 5.0.4 limit. "
+                                 "Set it up by hand with the written steps in %s, and report the problem to Wazuh with the "
+                                 "file %s." % (os.path.join(home, "reports", "recipes"), self.errors))
+
+    def test_only_rules_the_tool_failed_on(self):
+        """no "cannot express" when every rule left as written steps is one the tool failed on"""
+        rep = os.path.join(self.w, "report.json")
+        r = json.load(open(rep))
+        r["items"] = [i for i in r["items"] if i["ref"] != "rule:100203"]
+        json.dump(r, open(rep, "w"))
+        open(os.path.join(self.w, "report.md"), "w").write("| Manual recipe | 1 |\n")
+        t = open(self.MH.person_report(self.w)).read()
+        self.assertNotIn("cannot express", t)
+        self.assertIn("| To set up by hand | 1 | The ruleset tool failed on rule 100501: ", t)
+        out = self.RP.recipe_todo(self.MH.review_summary(self.w), set(), os.path.join(self.t, "home"))
+        self.assertEqual(len(out), 1, out)
+        self.assertTrue(out[0].startswith("The ruleset tool failed on rule 100501: "), out)
+
+
 class TheGuideSaysWhichRulesMatchDifferently(unittest.TestCase):
     """The guide's "Differences in rule behavior" names the rules the ruleset tool now builds from its stock equivalence
     table, and the ruleset report section that says what changes (TheRulesOnAStockRuleTheToolKnowsAreMigrated)."""
@@ -2563,6 +2629,19 @@ class ACustomRuleFileBeforeAStockFileIsBuilt(_Ruleset):
         notes = self.built("0100-acme-gw_rules.xml")
         for _, rid, _, _, stock in self.LINKS:                         # the case is the one meant: each stock rule is named
             self.assertIn(stock, notes["rule:" + rid])
+
+    @unittest.skipUnless(RMIG and STOCK_2, "needs MIG_TEST_RMIG_DIR and MIG_TEST_STOCK_RULESET")
+    def test_the_plain_report_says_what_the_notes_say(self):
+        """#1322: the notes on the stock child rules reach the plain report and ruleset-notes.json (ruleset_notes)"""
+        sh = self.shell(SRC, "0100-acme-gw_rules.xml")
+        rc, out = self.build(sh)
+        self.assertIn(rc, (0, 3), out)
+        w = os.path.join(sh.bundle, "ruleset-migration")
+        sc = MH.ruleset_notes(w)["stock_children"]
+        self.assertTrue(sc.get("100500") and sc.get("100501"), sc)
+        t = open(MH.person_report(w)).read()
+        self.assertIn("- Rule 100500: rule 100500 raises a finding on the events of stock child rule", t)
+        self.assertIn("stock child rule 60204 counts events", t)
 
     @unittest.skipUnless(RMIG and STOCK_2, "needs MIG_TEST_RMIG_DIR and MIG_TEST_STOCK_RULESET")
     def test_the_same_rules_after_the_stock_files_have_no_stock_child_rule(self):
