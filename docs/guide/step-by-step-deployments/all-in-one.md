@@ -93,57 +93,57 @@ yum -y install wazuh-indexer
 #### DEB amd64
 
 ```bash
-curl -fsSO https://packages.wazuh.com/production/5.x/apt/pool/main/w/wazuh-indexer/wazuh-indexer_5.0.1_amd64.deb
-apt -y install ./wazuh-indexer_5.0.1_amd64.deb
+curl -fsSO https://packages.wazuh.com/production/5.x/apt/pool/main/w/wazuh-indexer/wazuh-indexer_5.0.4_amd64.deb
+apt -y install ./wazuh-indexer_5.0.4_amd64.deb
 ```
 
 To use `pre-release` packages instead, run the following commands:
 
 ```bash
-curl -fsSO https://packages-staging.xdrsiem.wazuh.info/pre-release/5.x/apt/pool/main/w/wazuh-indexer/wazuh-indexer_5.0.1-<STAGE>_amd64.deb
-apt -y install ./wazuh-indexer_5.0.1-<STAGE>_amd64.deb
+curl -fsSO https://packages-staging.xdrsiem.wazuh.info/pre-release/5.x/apt/pool/main/w/wazuh-indexer/wazuh-indexer_5.0.4-<STAGE>_amd64.deb
+apt -y install ./wazuh-indexer_5.0.4-<STAGE>_amd64.deb
 ```
 
 #### DEB arm64
 
 ```bash
-curl -fsSO https://packages.wazuh.com/production/5.x/apt/pool/main/w/wazuh-indexer/wazuh-indexer_5.0.1_arm64.deb
-apt -y install ./wazuh-indexer_5.0.1_arm64.deb
+curl -fsSO https://packages.wazuh.com/production/5.x/apt/pool/main/w/wazuh-indexer/wazuh-indexer_5.0.4_arm64.deb
+apt -y install ./wazuh-indexer_5.0.4_arm64.deb
 ```
 
 To use `pre-release` packages instead, run the following commands:
 
 ```bash
-curl -fsSO https://packages-staging.xdrsiem.wazuh.info/pre-release/5.x/apt/pool/main/w/wazuh-indexer/wazuh-indexer_5.0.1-<STAGE>_arm64.deb
-apt -y install ./wazuh-indexer_5.0.1-<STAGE>_arm64.deb
+curl -fsSO https://packages-staging.xdrsiem.wazuh.info/pre-release/5.x/apt/pool/main/w/wazuh-indexer/wazuh-indexer_5.0.4-<STAGE>_arm64.deb
+apt -y install ./wazuh-indexer_5.0.4-<STAGE>_arm64.deb
 ```
 
 #### RPM x86_64
 
 ```bash
-curl -fsSO https://packages.wazuh.com/production/5.x/yum/wazuh-indexer-5.0.1.x86_64.rpm
-yum -y install ./wazuh-indexer-5.0.1.x86_64.rpm
+curl -fsSO https://packages.wazuh.com/production/5.x/yum/wazuh-indexer-5.0.4.x86_64.rpm
+yum -y install ./wazuh-indexer-5.0.4.x86_64.rpm
 ```
 
 To use `pre-release` packages instead, run the following commands:
 
 ```bash
-curl -fsSO https://packages-staging.xdrsiem.wazuh.info/pre-release/5.x/yum/wazuh-indexer-5.0.1-<STAGE>.x86_64.rpm
-yum -y install ./wazuh-indexer-5.0.1-<STAGE>.x86_64.rpm
+curl -fsSO https://packages-staging.xdrsiem.wazuh.info/pre-release/5.x/yum/wazuh-indexer-5.0.4-<STAGE>.x86_64.rpm
+yum -y install ./wazuh-indexer-5.0.4-<STAGE>.x86_64.rpm
 ```
 
 #### RPM aarch64
 
 ```bash
-curl -fsSO https://packages.wazuh.com/production/5.x/yum/wazuh-indexer-5.0.1.aarch64.rpm
-yum -y install ./wazuh-indexer-5.0.1.aarch64.rpm
+curl -fsSO https://packages.wazuh.com/production/5.x/yum/wazuh-indexer-5.0.4.aarch64.rpm
+yum -y install ./wazuh-indexer-5.0.4.aarch64.rpm
 ```
 
 To use `pre-release` packages instead, run the following commands:
 
 ```bash
-curl -fsSO https://packages-staging.xdrsiem.wazuh.info/pre-release/5.x/yum/wazuh-indexer-5.0.1-<STAGE>.aarch64.rpm
-yum -y install ./wazuh-indexer-5.0.1-<STAGE>.aarch64.rpm
+curl -fsSO https://packages-staging.xdrsiem.wazuh.info/pre-release/5.x/yum/wazuh-indexer-5.0.4-<STAGE>.aarch64.rpm
+yum -y install ./wazuh-indexer-5.0.4-<STAGE>.aarch64.rpm
 ```
 
 ### Configuring the Wazuh indexer
@@ -310,57 +310,57 @@ yum -y install wazuh-manager
 #### DEB amd64
 
 ```bash
-curl -fsSO https://packages.wazuh.com/production/5.x/apt/pool/main/w/wazuh-manager/wazuh-manager_5.0.1_amd64.deb
-apt -y install ./wazuh-manager_5.0.1_amd64.deb
+curl -fsSO https://packages.wazuh.com/production/5.x/apt/pool/main/w/wazuh-manager/wazuh-manager_5.0.4_amd64.deb
+apt -y install ./wazuh-manager_5.0.4_amd64.deb
 ```
 
 To use `pre-release` packages instead, run the following commands:
 
 ```bash
-curl -fsSO https://packages-staging.xdrsiem.wazuh.info/pre-release/5.x/apt/pool/main/w/wazuh-manager/wazuh-manager_5.0.1-<STAGE>_amd64.deb
-apt -y install ./wazuh-manager_5.0.1-<STAGE>_amd64.deb
+curl -fsSO https://packages-staging.xdrsiem.wazuh.info/pre-release/5.x/apt/pool/main/w/wazuh-manager/wazuh-manager_5.0.4-<STAGE>_amd64.deb
+apt -y install ./wazuh-manager_5.0.4-<STAGE>_amd64.deb
 ```
 
 #### DEB arm64
 
 ```bash
-curl -fsSO https://packages.wazuh.com/production/5.x/apt/pool/main/w/wazuh-manager/wazuh-manager_5.0.1_arm64.deb
-apt -y install ./wazuh-manager_5.0.1_arm64.deb
+curl -fsSO https://packages.wazuh.com/production/5.x/apt/pool/main/w/wazuh-manager/wazuh-manager_5.0.4_arm64.deb
+apt -y install ./wazuh-manager_5.0.4_arm64.deb
 ```
 
 To use `pre-release` packages instead, run the following commands:
 
 ```bash
-curl -fsSO https://packages-staging.xdrsiem.wazuh.info/pre-release/5.x/apt/pool/main/w/wazuh-manager/wazuh-manager_5.0.1-<STAGE>_arm64.deb
-apt -y install ./wazuh-manager_5.0.1-<STAGE>_arm64.deb
+curl -fsSO https://packages-staging.xdrsiem.wazuh.info/pre-release/5.x/apt/pool/main/w/wazuh-manager/wazuh-manager_5.0.4-<STAGE>_arm64.deb
+apt -y install ./wazuh-manager_5.0.4-<STAGE>_arm64.deb
 ```
 
 #### RPM x86_64
 
 ```bash
-curl -fsSO https://packages.wazuh.com/production/5.x/yum/wazuh-manager-5.0.1.x86_64.rpm
-yum -y install ./wazuh-manager-5.0.1.x86_64.rpm
+curl -fsSO https://packages.wazuh.com/production/5.x/yum/wazuh-manager-5.0.4.x86_64.rpm
+yum -y install ./wazuh-manager-5.0.4.x86_64.rpm
 ```
 
 To use `pre-release` packages instead, run the following commands:
 
 ```bash
-curl -fsSO https://packages-staging.xdrsiem.wazuh.info/pre-release/5.x/yum/wazuh-manager-5.0.1-<STAGE>.x86_64.rpm
-yum -y install ./wazuh-manager-5.0.1-<STAGE>.x86_64.rpm
+curl -fsSO https://packages-staging.xdrsiem.wazuh.info/pre-release/5.x/yum/wazuh-manager-5.0.4-<STAGE>.x86_64.rpm
+yum -y install ./wazuh-manager-5.0.4-<STAGE>.x86_64.rpm
 ```
 
 #### RPM aarch64
 
 ```bash
-curl -fsSO https://packages.wazuh.com/production/5.x/yum/wazuh-manager-5.0.1.aarch64.rpm
-yum -y install ./wazuh-manager-5.0.1.aarch64.rpm
+curl -fsSO https://packages.wazuh.com/production/5.x/yum/wazuh-manager-5.0.4.aarch64.rpm
+yum -y install ./wazuh-manager-5.0.4.aarch64.rpm
 ```
 
 To use `pre-release` packages instead, run the following commands:
 
 ```bash
-curl -fsSO https://packages-staging.xdrsiem.wazuh.info/pre-release/5.x/yum/wazuh-manager-5.0.1-<STAGE>.aarch64.rpm
-yum -y install ./wazuh-manager-5.0.1-<STAGE>.aarch64.rpm
+curl -fsSO https://packages-staging.xdrsiem.wazuh.info/pre-release/5.x/yum/wazuh-manager-5.0.4-<STAGE>.aarch64.rpm
+yum -y install ./wazuh-manager-5.0.4-<STAGE>.aarch64.rpm
 ```
 
 ### Configuring the Wazuh manager
@@ -471,57 +471,57 @@ yum -y install wazuh-dashboard
 #### DEB amd64
 
 ```bash
-curl -fsSO https://packages.wazuh.com/production/5.x/apt/pool/main/w/wazuh-dashboard/wazuh-dashboard_5.0.1_amd64.deb
-apt -y install ./wazuh-dashboard_5.0.1_amd64.deb
+curl -fsSO https://packages.wazuh.com/production/5.x/apt/pool/main/w/wazuh-dashboard/wazuh-dashboard_5.0.4_amd64.deb
+apt -y install ./wazuh-dashboard_5.0.4_amd64.deb
 ```
 
 To use `pre-release` packages instead, run the following commands:
 
 ```bash
-curl -fsSO https://packages-staging.xdrsiem.wazuh.info/pre-release/5.x/apt/pool/main/w/wazuh-dashboard/wazuh-dashboard_5.0.1-<STAGE>_amd64.deb
-apt -y install ./wazuh-dashboard_5.0.1-<STAGE>_amd64.deb
+curl -fsSO https://packages-staging.xdrsiem.wazuh.info/pre-release/5.x/apt/pool/main/w/wazuh-dashboard/wazuh-dashboard_5.0.4-<STAGE>_amd64.deb
+apt -y install ./wazuh-dashboard_5.0.4-<STAGE>_amd64.deb
 ```
 
 #### DEB arm64
 
 ```bash
-curl -fsSO https://packages.wazuh.com/production/5.x/apt/pool/main/w/wazuh-dashboard/wazuh-dashboard_5.0.1_arm64.deb
-apt -y install ./wazuh-dashboard_5.0.1_arm64.deb
+curl -fsSO https://packages.wazuh.com/production/5.x/apt/pool/main/w/wazuh-dashboard/wazuh-dashboard_5.0.4_arm64.deb
+apt -y install ./wazuh-dashboard_5.0.4_arm64.deb
 ```
 
 To use `pre-release` packages instead, run the following commands:
 
 ```bash
-curl -fsSO https://packages-staging.xdrsiem.wazuh.info/pre-release/5.x/apt/pool/main/w/wazuh-dashboard/wazuh-dashboard_5.0.1-<STAGE>_arm64.deb
-apt -y install ./wazuh-dashboard_5.0.1-<STAGE>_arm64.deb
+curl -fsSO https://packages-staging.xdrsiem.wazuh.info/pre-release/5.x/apt/pool/main/w/wazuh-dashboard/wazuh-dashboard_5.0.4-<STAGE>_arm64.deb
+apt -y install ./wazuh-dashboard_5.0.4-<STAGE>_arm64.deb
 ```
 
 #### RPM x86_64
 
 ```bash
-curl -fsSO https://packages.wazuh.com/production/5.x/yum/wazuh-dashboard-5.0.1.x86_64.rpm
-yum -y install ./wazuh-dashboard-5.0.1.x86_64.rpm
+curl -fsSO https://packages.wazuh.com/production/5.x/yum/wazuh-dashboard-5.0.4.x86_64.rpm
+yum -y install ./wazuh-dashboard-5.0.4.x86_64.rpm
 ```
 
 To use `pre-release` packages instead, run the following commands:
 
 ```bash
-curl -fsSO https://packages-staging.xdrsiem.wazuh.info/pre-release/5.x/yum/wazuh-dashboard-5.0.1-<STAGE>.x86_64.rpm
-yum -y install ./wazuh-dashboard-5.0.1-<STAGE>.x86_64.rpm
+curl -fsSO https://packages-staging.xdrsiem.wazuh.info/pre-release/5.x/yum/wazuh-dashboard-5.0.4-<STAGE>.x86_64.rpm
+yum -y install ./wazuh-dashboard-5.0.4-<STAGE>.x86_64.rpm
 ```
 
 #### RPM aarch64
 
 ```bash
-curl -fsSO https://packages.wazuh.com/production/5.x/yum/wazuh-dashboard-5.0.1.aarch64.rpm
-yum -y install ./wazuh-dashboard-5.0.1.aarch64.rpm
+curl -fsSO https://packages.wazuh.com/production/5.x/yum/wazuh-dashboard-5.0.4.aarch64.rpm
+yum -y install ./wazuh-dashboard-5.0.4.aarch64.rpm
 ```
 
 To use `pre-release` packages instead, run the following commands:
 
 ```bash
-curl -fsSO https://packages-staging.xdrsiem.wazuh.info/pre-release/5.x/yum/wazuh-dashboard-5.0.1-<STAGE>.aarch64.rpm
-yum -y install ./wazuh-dashboard-5.0.1-<STAGE>.aarch64.rpm
+curl -fsSO https://packages-staging.xdrsiem.wazuh.info/pre-release/5.x/yum/wazuh-dashboard-5.0.4-<STAGE>.aarch64.rpm
+yum -y install ./wazuh-dashboard-5.0.4-<STAGE>.aarch64.rpm
 ```
 
 ### Configuring the Wazuh dashboard
@@ -603,7 +603,7 @@ sudo systemctl enable --now wazuh-agent
 
 To check the enrollment, look for `Token bootstrap: enrollment succeeded` in `/var/ossec/logs/ossec.log` on the endpoint. The agent then shows as `active` in the Wazuh server API (`GET /agents`) and in the Wazuh dashboard.
 
-See the [Wazuh agent installation](https://github.com/wazuh/wazuh/blob/5.0.1/docs/ref/getting-started/installation.md#agent) for the other platforms and options.
+See the [Wazuh agent installation](https://github.com/wazuh/wazuh/blob/5.0.4/docs/ref/getting-started/installation.md#agent) for the other platforms and options.
 
 The agents connect to the Wazuh manager on port 1517. The Wazuh manager also listens on ports 1514 and 1515 for Wazuh 4.x agents. To close them when no Wazuh agent runs 4.x, see [Network exposure](../security.md#network-exposure).
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The Wazuh 5.0.1 indexer's shard limit, as the old alerts and the archives loaders check it, and the plain words the
+"""The Wazuh 5.0.4 indexer's shard limit, as the old alerts and the archives loaders check it, and the plain words the
 import says when that limit, or the free disk, stops them. Standard library only; each script imports it from its own
 folder.
 
@@ -94,30 +94,30 @@ def words(path, option, part="old alerts", generic=True):
         return []
     more = ("or load fewer months with a shorter %s (the months it leaves out are not loaded, and not counted), " % option
             if option else "")
-    raise_it = "Raise cluster.max_shards_per_node on the Wazuh 5.0.1 indexer (PUT _cluster/settings), %sthen run the same command again." % more
+    raise_it = "Raise cluster.max_shards_per_node on the Wazuh 5.0.4 indexer (PUT _cluster/settings), %sthen run the same command again." % more
     m = re.search(r"^LIMIT-SHARDS (\d+) (\d+) (\d+) (\d+) (\d+)$", text, re.M)
     if m:
         have, new, lim, per, nodes = (int(x) for x in m.groups())
-        return [("The %s do not fit: the Wazuh 5.0.1 indexer can hold %d shards (cluster.max_shards_per_node, %d per data "
+        return [("The %s do not fit: the Wazuh 5.0.4 indexer can hold %d shards (cluster.max_shards_per_node, %d per data "
                  "node, %d data node%s). It holds %d, and the %s add %d." % (
                      part, lim, per, nodes, "" if nodes == 1 else "s", have, part, new), raise_it)]
     m = REFUSAL.search(text)
     if m:
         new, have, lim = (int(x) for x in m.groups())
-        return [("The %s stopped: the Wazuh 5.0.1 indexer refused to add %d shard%s, which would take it over its limit of "
+        return [("The %s stopped: the Wazuh 5.0.4 indexer refused to add %d shard%s, which would take it over its limit of "
                  "%d open shards (cluster.max_shards_per_node times its data nodes). It holds %d." % (
                      part, new, "" if new == 1 else "s", lim, have), raise_it[:-1] + ": what is loaded is not loaded again.")]
     m = re.search(r"^LIMIT-DISK (\d+) (\d+)$", text, re.M)
     if m:
         free, need = (int(x) for x in m.groups())
-        return [("The %s do not fit: the Wazuh 5.0.1 indexer has %d MB free on its data path, and loading them needs about "
+        return [("The %s do not fit: the Wazuh 5.0.4 indexer has %d MB free on its data path, and loading them needs about "
                  "%d MB (three times their uncompressed size)." % (part, free, need),
                  "Add disk to the indexer nodes, %sthen run the same command again." % more)]
     if generic:
         for line in reversed(text.splitlines()):
             r = re.match(r"^ERROR (.+?): HTTP (4\d\d) (\{.*)$", line)
             if r:
-                return [("The %s stopped: the Wazuh 5.0.1 indexer refused \"%s\" (HTTP %s): %s." % (
+                return [("The %s stopped: the Wazuh 5.0.4 indexer refused \"%s\" (HTTP %s): %s." % (
                     part, vis(r.group(1)), r.group(2), vis(reason(r.group(3))).rstrip(".;")),
                     "Its whole answer is in the step's log. Fix what the indexer says, then run the same command again: "
                     "what is loaded is not loaded again.")]

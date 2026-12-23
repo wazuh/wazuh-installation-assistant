@@ -1,13 +1,13 @@
 # Run the migration tool tests
 
 The migration tool's unit tests are in `migration/tests`. They use Python's standard library `unittest`. They run the
-export and the import on fake Wazuh 4.x and Wazuh 5.0.1 machines and clusters: every system command the tool would call is a
+export and the import on fake Wazuh 4.x and Wazuh 5.0.4 machines and clusters: every system command the tool would call is a
 stand-in that records its arguments (ssh included).
 
 The tests are grouped by topic: `test_export.py`, `test_import.py`, `test_settings.py`, `test_ruleset.py`,
 `test_alerts_archives.py`, `test_clusters.py`, `test_agents_upgrade.py`, `test_screens_reports.py` and `test_tool.py`
 (the one-file build, its launcher and the test runner). What they share is in `cases.py`, `fakehost.py` (a fake 4.x and
-a fake Wazuh 5.0.1 machine) and `fakecluster.py` (a fake 4.x and Wazuh 5.0.1 cluster; ssh stands in).
+a fake Wazuh 5.0.4 machine) and `fakecluster.py` (a fake 4.x and Wazuh 5.0.4 cluster; ssh stands in).
 
 ## Requirements
 
@@ -57,7 +57,7 @@ Some cases run the real ruleset migration tool on the Wazuh 4.14.10 stock rulese
 variable to set, when these are not given:
 
 - `MIG_TEST_RMIG_DIR`: a copy of `tools/ruleset-migration` (with `rmig/` inside), at the version the build manifest
-  pins (its tag, for example `rmig-v1.3.0`). It is in a private repository: see
+  pins (its tag, for example `rmig-v1.3.1`). It is in a private repository: see
   [Build the migration tool](build.md#where-the-ruleset-tool-comes-from).
 - `MIG_TEST_STOCK_RULESET`: the 4.14.10 stock ruleset, a folder with `rules/` and `decoders/`. The `ruleset/` folder
   of `wazuh/wazuh` at the tag `v4.14.10` is one.

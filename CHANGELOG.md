@@ -1,4 +1,4 @@
-## [v5.0.1]
+## [v5.0.4]
 
 ### Added
 
@@ -10,6 +10,7 @@
 | Issue | Comment |
 | - | - |
 | [#974](https://github.com/wazuh/wazuh-installation-assistant/pull/974) | Adapt Allocator install and invocation to the new installable Python package |
+| [#1098](https://github.com/wazuh/wazuh-installation-assistant/issues/1098) | Run the 5.x unit tests workflow only when a pull request changes the code it tests |
 
 ### Removed
 
@@ -23,8 +24,10 @@
 | [#1307](https://github.com/wazuh/wazuh-installation-assistant/pull/1307) | Refuse a root CA directory, `root-ca.pem` or `root-ca.key` that is not owned by root or that other users can change, and a `credentials.env` not owned by root, in the certs tool and `-g` |
 | [#1099](https://github.com/wazuh/wazuh-installation-assistant/issues/1099) | Remove the duplicated `types` and `branches` keys from the `pull_request` trigger of the 4.x installation assistant test workflows |
 | [#1300](https://github.com/wazuh/wazuh-installation-assistant/issues/1300) | Use `packages.wazuh.com/production/5.x/wpk/`, the default of the Wazuh 5.0.1 manager, as the default agent upgrade package location of the migration tool |
+| [#1314](https://github.com/wazuh/wazuh-installation-assistant/pull/1314) | Keep a stopped Wazuh 5.0.4 worker whose settings step is pending when a cluster import is run again, and convert the settings again for the pending steps, in the migration tool |
 | [#1309](https://github.com/wazuh/wazuh-installation-assistant/pull/1309) | Refuse rules, decoders, lists, stock ruleset and agent group files with a second name (a hard link) before the migration export stops Wazuh 4.x: a hard-linked rules, decoders, lists or stock ruleset file made an export file that the import refused |
 
 ## Prior versions
 
+- [v5.0.1](https://github.com/wazuh/wazuh-installation-assistant/blob/v5.0.1/CHANGELOG.md)
 - [v5.0.0](https://github.com/wazuh/wazuh-installation-assistant/blob/v5.0.0/CHANGELOG.md)

@@ -51,9 +51,9 @@ The reports hold what left the screen:
     chose" only when you answered. A rule left out that raised the level of the Wazuh 4.x rule or group it builds on
     (`<if_sid>`, `<if_group>`), or asked more of it (a user, an address, a field), has its own row, "Left out: their
     level or condition is lost", which says what changes: its alert is lost, and those events get a finding only from
-    one of Wazuh 5.0.1's own rules, if one matches them, at that rule's level. Set those up again if you need them; the
+    one of Wazuh 5.0.4's own rules, if one matches them, at that rule's level. Set those up again if you need them; the
     To do later list names them too. The questions and their "Details:" point to it.
-  - `ruleset-report-full.md`: the ruleset tool's own report, for someone who knows Wazuh 5.0.1.
+  - `ruleset-report-full.md`: the ruleset tool's own report, for someone who knows Wazuh 5.0.4.
   - `recipes/`: the written steps for the rules to set up by hand. It is the one folder the questions and the report
     name.
 - The report names the log file, `logs/run-NN.log` under `/root/wazuh-migrate`. It holds every detail, the questions
@@ -109,28 +109,28 @@ After an export or an import, whether it finished or failed:
   the last step of `--upgrade-agents`. The group files can hold secrets (for example, a key in a module's settings).
   The tool does not delete this folder. Once your agents are upgraded, delete it:
   `sudo rm -rf /root/wazuh-migrate/import/groups4`.
-- The copies the import keeps of the files Wazuh 5.0.1 installed (`/root/wazuh-migrate/import/settings-installed/`, the
+- The copies the import keeps of the files Wazuh 5.0.4 installed (`/root/wazuh-migrate/import/settings-installed/`, the
   base of later imports) hold no secret: the cluster key in them is masked, and read again from the running manager
   when they are used.
 - The copies it keeps to go back (`*.pre-migration`, readable by root only) are named in the import's report.
 
 ## Common situations
 
-- **Your agents reach Wazuh 5.0.1 before the import, and their log says "Invalid password"**: expected. Wazuh 5.0.1
+- **Your agents reach Wazuh 5.0.4 before the import, and their log says "Invalid password"**: expected. Wazuh 5.0.4
   refuses them until the import registers them with their own IDs and keys. Then they connect by themselves.
 - **"enrolled again: agent ... is kept as ..."**, or the agents' line in the report says that some of them "enrolled
-  again by themselves": an agent enrolled on Wazuh 5.0.1 before the import registered it (for example with the Wazuh 5.0.1
+  again by themselves": an agent enrolled on Wazuh 5.0.4 before the import registered it (for example with the Wazuh 5.0.4
   enrollment password you gave it), and got a new ID and key. Its machine holds that new ID and key, so the import
   keeps it as it is, with its Wazuh 4.x groups. Its old alerts stay under its Wazuh 4.x ID. An agent whose Wazuh 4.x
   ID it took is not registered: when it connects, it enrolls by itself with a new ID, once the manager takes the
   Wazuh 4.x enrollment password. There is nothing to run again: the same command goes on and ends.
-- **"Wazuh 5.0.1 already has an agent with ID ... under another name"** (in the agents log: "agent id(s) on the target
-  carry another name"): an agent that is not in the export file enrolled on Wazuh 5.0.1 before the import, and took an
+- **"Wazuh 5.0.4 already has an agent with ID ... under another name"** (in the agents log: "agent id(s) on the target
+  carry another name"): an agent that is not in the export file enrolled on Wazuh 5.0.4 before the import, and took an
   ID that one of your Wazuh 4.x agents needs. Running the same command again stops at the same place. Remove that
-  agent in Wazuh 5.0.1 (Agents management > Summary), then run the same command again. Enroll that agent again
+  agent in Wazuh 5.0.4 (Agents management > Summary), then run the same command again. Enroll that agent again
   afterwards: it gets a new ID.
 - **"MERGED-DIFF" in the agents log, or a Wazuh 4.x agent logs "Agent is reloading due to shared configuration
-  changes"**: expected. Wazuh 5.0.1 builds each group's files without the Wazuh 4.x active-response list, so each
+  changes"**: expected. Wazuh 5.0.4 builds each group's files without the Wazuh 4.x active-response list, so each
   Wazuh 4.x agent reloads its settings once when it first connects. See
   [The agents come in last](import.md#the-agents-come-in-last).
 - **A later `--only` run says "Import finished, except your agents"**: an earlier run stopped at the agents. Load them
@@ -142,8 +142,8 @@ After an export or an import, whether it finished or failed:
   mode). The run stopped before it changed anything. Report it to Wazuh support with that line.
 - **"The settings of ... could not be converted"**: a setting of yours the converter cannot finish although every
   question has an answer. Running the same command again ends the same way. The line gives the command that loads the
-  other parts meanwhile; the settings stay as Wazuh 5.0.1 installed them. Report it to Wazuh support with that line.
-- **"the Wazuh 5.0.1 indexer is a different build from the one this tool was checked with"**: the old alerts stop
+  other parts meanwhile; the settings stay as Wazuh 5.0.4 installed them. Report it to Wazuh support with that line.
+- **"the Wazuh 5.0.4 indexer is a different build from the one this tool was checked with"**: the old alerts stop
   before anything of them is loaded, because that indexer lacks a field the old alerts need or stores it as another kind
   (a date as text). The other parts are not affected: the line gives the command that loads them meanwhile. A field
   stored as another type of the same kind (text or keyword) does not stop the load: it is one note in the log. A log
@@ -159,9 +159,9 @@ After an export or an import, whether it finished or failed:
   which the import does not open. While Wazuh 4.x is still installed, export again with the same `wazuh-migrate.sh` as
   the import: it names those files before it stops anything.
 - **The export refuses the version**: the tool exports Wazuh 4.14.x only, any release. Upgrade Wazuh 4.13 or older to
-  Wazuh 4.14.x first. On a machine that already runs Wazuh 5.0.1 or later, there is nothing to export: run the export
+  Wazuh 4.14.x first. On a machine that already runs Wazuh 5.0.4 or later, there is nothing to export: run the export
   on your Wazuh 4.14.x.
-- **The import refuses the version**: the tool migrates to Wazuh 5.0.1 only. Install Wazuh 5.0.1 instead, import, then
+- **The import refuses the version**: the tool migrates to Wazuh 5.0.4 only. Install Wazuh 5.0.4 instead, import, then
   upgrade Wazuh as usual.
 - **The export asks for the Wazuh 4.x passwords**: it found no `wazuh-install-files.tar`. Type them, or run it in the
   folder that holds the file, or give its place: `sudo V4_INSTALL_FILES_TAR=/path ./wazuh-migrate.sh export`. See
@@ -170,19 +170,19 @@ After an export or an import, whether it finished or failed:
   Docker or Kubernetes is migrated with their own guides: see [Deployment types](deployments.md).
 - **The import refuses to start and says that the agent upgrade is running**: a `--upgrade-agents` run is still
   waiting for agents. Let it end, or stop it with Ctrl-C.
-- **Agents show as disconnected after the import**: point the address they use to Wazuh 5.0.1 (see
+- **Agents show as disconnected after the import**: point the address they use to Wazuh 5.0.4 (see
   [Pointing the Wazuh agents to Wazuh 5.0](upgrade-agents.md#pointing-the-wazuh-agents-to-wazuh-50)).
 - **The import says it found no export file, or several**: give the file with its folder,
   `sudo ./wazuh-migrate.sh import /home/ubuntu/wazuh-export-wazuh-aio-20261130-102355.tar.gz.gpg`. Without a file name
   it looks in the folder it runs in, in `/root` and in the users' homes; in a terminal it asks which of several files to
   take, newest first.
 - **A migrated dashboard says "Could not locate that index-pattern (id: wazuh-alerts-*)"**, or a migrated saved search
-  opens on `wazuh-events-v5*` with an empty query: the Wazuh 5.0.1 dashboard no longer has the index pattern your
+  opens on `wazuh-events-v5*` with an empty query: the Wazuh 5.0.4 dashboard no longer has the index pattern your
   Wazuh 4.x dashboards read. Run `sudo ./wazuh-migrate.sh import FILE --only dashboards` with the same export file: it
   puts back what is missing and leaves the rest as it is.
 - **An agent that uses a name is not upgraded**: see
   [Agents that reach the manager by a name](upgrade-agents.md#agents-that-reach-the-manager-by-a-name).
-- **An agent's upgrade log says the CA "does not verify the manager's certificate at NAME:1517"**: the Wazuh 5.0.1
+- **An agent's upgrade log says the CA "does not verify the manager's certificate at NAME:1517"**: the Wazuh 5.0.4
   certificate does not carry the name NAME the agent uses. Add NAME to it (see
   [Adding an address to the Wazuh manager certificate](upgrade-agents.md#adding-an-address-to-the-wazuh-manager-certificate)),
   then run again with that agent's ID: `sudo ./wazuh-migrate.sh import --upgrade-agents --agents-moved ID`.

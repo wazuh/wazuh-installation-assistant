@@ -543,15 +543,15 @@ class TheRunUsesTheEmbeddedRulesetTool(unittest.TestCase):
         self.assertIn('WM_RMIG_COMMIT="%s"' % _COMMIT, launcher)
 
     def test_version_from_the_source_tree(self):
-        rc, v = _run(["bash", os.path.join(SRC, "migrate.sh"), "--version"], {"WM_RMIG_COMMIT": _COMMIT, "WM_RMIG_VERSION": "1.3.0",
+        rc, v = _run(["bash", os.path.join(SRC, "migrate.sh"), "--version"], {"WM_RMIG_COMMIT": _COMMIT, "WM_RMIG_VERSION": "1.3.1",
                                                                                "WM_RMIG_PIN": "pinned"})
         self.assertEqual(rc, 0, v)
-        self.assertIn("ruleset tool (rmig) 1.3.0 at commit %s, the pinned version;" % _COMMIT, v)
+        self.assertIn("ruleset tool (rmig) 1.3.1 at commit %s, the pinned version;" % _COMMIT, v)
         rc, v = _run(["bash", os.path.join(SRC, "migrate.sh"), "--version"], {"WM_RMIG_COMMIT": _COMMIT, "WM_RMIG_VERSION": "0.1.0",
                                                                                "WM_RMIG_PIN": "override"})
-        self.assertIn("ruleset tool (rmig) 0.1.0 at commit %s, NOT the pinned version 1.3.0 (tag rmig-v1.3.0, commit " % _COMMIT, v)
+        self.assertIn("ruleset tool (rmig) 0.1.0 at commit %s, NOT the pinned version 1.3.1 (tag rmig-v1.3.1, commit " % _COMMIT, v)
         rc, v = _run(["bash", os.path.join(SRC, "migrate.sh"), "--version"], {"WM_RMIG_COMMIT": None})
-        self.assertIn("ruleset tool (rmig) not carried (run from the source tree; the build pins 1.3.0 (tag rmig-v1.3.0, commit ", v)
+        self.assertIn("ruleset tool (rmig) not carried (run from the source tree; the build pins 1.3.1 (tag rmig-v1.3.1, commit ", v)
 
     def test_the_check_names_the_embedded_commit(self):
         t = _tmpdir(self)
@@ -575,8 +575,8 @@ class TheManifestPinsTheRulesetTool(unittest.TestCase):
         m = json.load(open(os.path.join(SRC, "manifest", "builds.json")))
         r = m["ruleset_tool"]
         self.assertEqual((r["repository"], r["path"]), ("wazuh/intelligence-data", "tools/ruleset-migration"))
-        self.assertEqual((r["version"], r["tag"]), ("1.3.0", "rmig-v1.3.0"))
-        self.assertEqual(r["commit"], "63a9d52cd3b273e14f891c431269193d593277d2")
+        self.assertEqual((r["version"], r["tag"]), ("1.3.1", "rmig-v1.3.1"))
+        self.assertEqual(r["commit"], "eec36f428ab4bffee0e4fb683c6770e5ffacd6ad")
         self.assertRegex(r["fingerprint"], r"^[0-9a-f]{16}$")
         self.assertNotIn("no commit is pinned", json.dumps(r))
         self.assertIn("validated by QA", r["embedded"])
@@ -695,7 +695,7 @@ class TheWorkflowsTakeThePinnedRulesetTool(unittest.TestCase):
 
     def test_the_build_workflow(self):
         w = self.wf("5_builder_migration_tool.yml")
-        self.assertNotIn("default: 'main'", w)
+        self.assertNotIn("default: '5.0.4'", w)
         self.assertEqual(w.count("default: ''"), 2)
         self.assertIn("ref: ${{ steps.rmig.outputs.ref }}", w)
         self.assertIn('["ruleset_tool"]', w)
@@ -816,9 +816,9 @@ def _path_without(folder, *names):
 
 
 class TheLauncherUnpacksWithoutTar(unittest.TestCase):
-    """The Wazuh 5.0.1 manager image (and some minimal systems) has no tar and no gzip: the one file stopped at once,
+    """The Wazuh 5.0.4 manager image (and some minimal systems) has no tar and no gzip: the one file stopped at once,
     "tar: command not found", before anything ran. Without them the launcher unpacks itself with python3's tarfile:
-    the python3 on the PATH, else the one Wazuh 5.0.1 (or 4.x) includes; --self-test passes both ways and says which."""
+    the python3 on the PATH, else the one Wazuh 5.0.4 (or 4.x) includes; --self-test passes both ways and says which."""
 
     STUB = r'''#!/usr/bin/env bash
 top=$(dirname "$(cd "$(dirname "$0")" && pwd)")

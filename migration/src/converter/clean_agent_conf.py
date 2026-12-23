@@ -23,19 +23,19 @@ KNOWN_LEAVES = {
 }
 KNOWN_ATTRS = {('agent_config', 'os'), ('agent_config', 'name'), ('agent_config', 'profile'),
                ('directories', 'check_all'), ('directories', 'realtime'), ('label', 'key'), ('wodle', 'name')}
-# Windows registry monitoring as the Wazuh 5.0.1 agent reads it (syscheck-config.c, read_reg and the registry_ignore
+# Windows registry monitoring as the Wazuh 5.0.4 agent reads it (syscheck-config.c, read_reg and the registry_ignore
 # entries): windows_registry with these attributes, registry_ignore and registry_ignore_value with arch and type. Carried
 # byte for byte, never asked: asking about them looped, since an attribute can only be kept (see the attribute rows).
 REGISTRY_ATTRS = ('arch tags recursion_level report_changes restrict_key restrict_value check_all check_sum check_md5sum '
                   'check_sha1sum check_sha256sum check_size check_owner check_group check_perm check_mtime check_type '
                   'diff_size_limit').split()
 KNOWN_LEAVES |= {('syscheck', 'windows_registry'), ('syscheck', 'registry_ignore'), ('syscheck', 'registry_ignore_value')}
-# A FIM ignore entry (plain, or type="sregex"), which the Wazuh 5.0.1 agent reads as 4.x did (syscheck-config.c, the
+# A FIM ignore entry (plain, or type="sregex"), which the Wazuh 5.0.4 agent reads as 4.x did (syscheck-config.c, the
 # ignore element): carried. As an unknown option the default run took "leave it out" and dropped the group's ignore list.
 KNOWN_LEAVES |= {('syscheck', 'ignore')}
 KNOWN_ATTRS |= {('windows_registry', x) for x in REGISTRY_ATTRS} | \
     {(t, x) for t in ('registry_ignore', 'registry_ignore_value') for x in ('arch', 'type')}
-# Every other syscheck option and attribute the Wazuh 5.0.1 agent reads (syscheck-config.c: Read_Syscheck, read_attr,
+# Every other syscheck option and attribute the Wazuh 5.0.4 agent reads (syscheck-config.c: Read_Syscheck, read_attr,
 # parse_synchronization, parse_diff): carried byte for byte, never asked. As unknown options the default run took "leave
 # it out" and the group lost its FIM settings (an option the agent does not read still makes it refuse the syscheck block,
 # so leaving out an unknown one stays right).
@@ -48,7 +48,7 @@ KNOWN_LEAVES |= {('syscheck', 'file_limit', x) for x in ('enabled', 'entries')} 
     {('syscheck', 'synchronization', x) for x in ('enabled', 'interval', 'integrity_interval')} | \
     {('syscheck', 'diff', x) for x in ('nodiff', 'registry_nodiff')} | \
     {('syscheck', 'diff', t, x) for t in ('disk_quota', 'file_size') for x in ('enabled', 'limit')}
-# Log collection, SCA and active response as the Wazuh 5.0.1 agent reads them (localfile-config.c Read_Localfile,
+# Log collection, SCA and active response as the Wazuh 5.0.4 agent reads them (localfile-config.c Read_Localfile,
 # wmodules-sca.c Read_SCA, os_execd config.c ExecdConfig): carried byte for byte, never asked. As unknown options the
 # default run took "leave it out": an event query went (every event of the channel), a command log source lost its
 # <command> (the API then refused the group file on every run), SCA switched off came back on.
@@ -57,7 +57,7 @@ KNOWN_LEAVES |= {('localfile', x) for x in (
     'ignore restrict multiline_regex filter').split()}
 KNOWN_LEAVES |= {('sca', x) for x in ('enabled', 'scan_on_start', 'max_eps')} | \
     {('sca', 'synchronization', x) for x in ('enabled', 'interval', 'integrity_interval')}
-# <active-response> in a group file: the 5.0.1 agent accepts the block (config.c) and its execd reads these from its own
+# <active-response> in a group file: the 5.0.4 agent accepts the block (config.c) and its execd reads these from its own
 # ossec.conf only, as 4.x did; kept as the person wrote it
 KNOWN_LEAVES |= {('active-response', x) for x in ('disabled', 'repeated_offenders', 'allowlist')}
 # a Windows event query may be written as XML (a <QueryList>): carried whole, as 4.x reads it

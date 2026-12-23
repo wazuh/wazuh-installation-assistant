@@ -4,12 +4,12 @@ You can upgrade an agent yourself, without the migration tool. This worked in a 
 `.rpm` package), for a Windows agent (Windows Server 2022), in about two minutes each, and for Ubuntu agents (`.deb`
 package) from 4.12 and 4.14.
 
-Do the steps in this order. The program of step 5 comes with the Wazuh 5.0.1 package, so a Wazuh 4.x agent does not have
+Do the steps in this order. The program of step 5 comes with the Wazuh 5.0.4 package, so a Wazuh 4.x agent does not have
 it yet. Run the commands as root on Linux, and in PowerShell as Administrator on Windows.
 
 ## Before you start: the agent must run 4.14
 
-The Wazuh 5.0.1 agent package installs only over a Wazuh 4.14.x agent: the `.deb` package refuses a 4.12 agent, for
+The Wazuh 5.0.4 agent package installs only over a Wazuh 4.14.x agent: the `.deb` package refuses a 4.12 agent, for
 example. The agent list of the Wazuh dashboard shows each agent's version.
 
 An agent older than 4.14 goes to 4.14 first, with the 4.14 agent package from packages.wazuh.com (the Wazuh 4.x agent
@@ -24,13 +24,13 @@ Use the file name of your package. Without these two settings, `apt-get` stops a
 without a terminal the agent can be left with no key. With them, the step took about a minute in a lab (Ubuntu, from
 4.12). Then go on with step 1.
 
-## 1. Get the Wazuh 5.0.1 agent package
+## 1. Get the Wazuh 5.0.4 agent package
 
 Get the package for the agent's system:
 
-- For a published release: packages.wazuh.com. The last lines of the Wazuh 5.0.1 installation point to the agent
+- For a published release: packages.wazuh.com. The last lines of the Wazuh 5.0.4 installation point to the agent
   installation guide.
-- For a development build: the `artifact_urls.yaml` that Wazuh 5.0.1 was installed from lists it
+- For a development build: the `artifact_urls.yaml` that Wazuh 5.0.4 was installed from lists it
   (`wazuh_agent_x86_64_rpm`, `wazuh_agent_amd64_deb`, `wazuh_agent_windows`, ...).
 
 Download it on the agent's machine, for example into `/root` or `C:\`, with its address (URL) and file name:
@@ -44,36 +44,36 @@ Download it on the agent's machine, for example into `/root` or `C:\`, with its 
 - Windows:
 
   ```
-  Invoke-WebRequest -Uri URL -OutFile C:\wazuh-agent-5.0.1.msi
+  Invoke-WebRequest -Uri URL -OutFile C:\wazuh-agent-5.0.4.msi
   ```
 
 In the commands below, use the file name of your package.
 
 ## 2. Install it over the Wazuh 4.x agent
 
-Run this in the folder where the file is. The agent keeps its ID and key, and restarts on Wazuh 5.0.1 by itself, still
+Run this in the folder where the file is. The agent keeps its ID and key, and restarts on Wazuh 5.0.4 by itself, still
 on its old manager address. Until step 5 it does not check that it talks to your manager: its log says "TLS
 verification is DISABLED".
 
 - Linux, `.rpm` package:
 
   ```
-  dnf install -y ./wazuh-agent-5.0.1.x86_64.rpm
+  dnf install -y ./wazuh-agent-5.0.4.x86_64.rpm
   ```
 
   `.deb` package:
 
   ```
-  apt-get install -y ./wazuh-agent_5.0.1_amd64.deb
+  apt-get install -y ./wazuh-agent_5.0.4_amd64.deb
   ```
 
 - Windows:
 
   ```
-  Start-Process msiexec.exe -ArgumentList '/i C:\wazuh-agent-5.0.1.msi /qn' -Wait
+  Start-Process msiexec.exe -ArgumentList '/i C:\wazuh-agent-5.0.4.msi /qn' -Wait
   ```
 
-  It prints nothing when it works. Check it with this command; the file names 5.0.1:
+  It prints nothing when it works. Check it with this command; the file names 5.0.4:
 
   ```
   Get-Content "C:\Program Files (x86)\ossec-agent\VERSION.json"
@@ -81,11 +81,11 @@ verification is DISABLED".
 
 ## 3. Set its manager address
 
-Set the agent's manager address to an address in the Wazuh 5.0.1 certificate. Most often it is the manager's IP
+Set the agent's manager address to an address in the Wazuh 5.0.4 certificate. Most often it is the manager's IP
 address, the one the tool's line names. It is the `<address>` inside `<client><server>` in the agent's `ossec.conf`:
 
 - Linux: `/var/ossec/etc/ossec.conf`
-- Windows: `C:\Program Files (x86)\ossec-agent\ossec.conf` (the Wazuh 5.0.1 package keeps that folder).
+- Windows: `C:\Program Files (x86)\ossec-agent\ossec.conf` (the Wazuh 5.0.4 package keeps that folder).
 
 Change it with a text editor, or with these commands. Replace `OLD` with the address it has now and `IP` with the new
 one:
@@ -108,9 +108,9 @@ one:
   Select-String -Path $f -Pattern "<address>"
   ```
 
-## 4. Make an enrollment token on the Wazuh 5.0.1 manager
+## 4. Make an enrollment token on the Wazuh 5.0.4 manager
 
-On the Wazuh 5.0.1 manager, with `IP` the address of step 3. On a cluster, make it on the master, with `IP` the
+On the Wazuh 5.0.4 manager, with `IP` the address of step 3. On a cluster, make it on the master, with `IP` the
 master's own address, also for an agent that reports to a worker: the worker's address is not in the master's
 certificate, so a token made with it does not work, and every node's certificate comes from the same CA.
 
@@ -157,18 +157,18 @@ on the manager (`/root/agent.token`).
 
 ## After the upgrade
 
-Step 5 is needed: Wazuh 5.0.1 does not send its CA to an agent upgraded by hand.
+Step 5 is needed: Wazuh 5.0.4 does not send its CA to an agent upgraded by hand.
 
 The agent's settings end as after the tool's upgrade: its `ossec.conf` stays the Wazuh 4.x one, with the new address.
-From its `<client>` block, Wazuh 5.0.1 reads only `<server>` and `<enrollment>`. Move `<config-profile>`,
+From its `<client>` block, Wazuh 5.0.4 reads only `<server>` and `<enrollment>`. Move `<config-profile>`,
 `<notify_time>`, `<auto_restart>` and `<disable-active-response>` from `<client>` into an `<agent>` block, then restart
 the agent. Until you move `<config-profile>`, the `<agent_config profile="...">` blocks in its groups' `agent.conf` do
 not apply to it. Until you move `<disable-active-response>`, it is ignored, so active response runs again on an agent
 where you had turned it off.
-`<time-reconnect>` and `<crypto_method>` have no effect on Wazuh 5.0.1. The example, the files on Linux, Windows and
+`<time-reconnect>` and `<crypto_method>` have no effect on Wazuh 5.0.4. The example, the files on Linux, Windows and
 macOS, and how to restart: [After the upgrade](upgrade-agents.md#after-the-upgrade).
-A later `--upgrade-agents` shows the agent as "already on Wazuh 5.0.1 and connected securely to your manager" and never
+A later `--upgrade-agents` shows the agent as "already on Wazuh 5.0.4 and connected securely to your manager" and never
 asks it again.
 
-Not tried yet: macOS (its Wazuh 5.0.1 installer stops when the CA is missing, so these steps do not apply as they are),
+Not tried yet: macOS (its Wazuh 5.0.4 installer stops when the CA is missing, so these steps do not apply as they are),
 and the `WAZUH_ENROLLMENT_TOKEN` setting the package mentions while it installs.

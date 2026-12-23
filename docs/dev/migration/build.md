@@ -25,7 +25,7 @@ It writes `wazuh-migrate.sh` at the repository root. Its last line names the too
 size, the identity tool, and the ruleset tool's version, commit and content fingerprint, for example:
 
 ```
-built /path/to/wazuh-migrate.sh: tool fingerprint b8c216b32bfbba37, payload sha256 80f8ac7f4795c958, 1,2M; identity tool embedded: ...; ruleset tool wazuh/intelligence-data tools/ruleset-migration 1.3.0 at commit 63a9d52cd3b273e14f891c431269193d593277d2 (tag rmig-v1.3.0, the pinned version), content fingerprint bc3b7c984be92f35, embedded
+built /path/to/wazuh-migrate.sh: tool fingerprint b8c216b32bfbba37, payload sha256 80f8ac7f4795c958, 1,2M; identity tool embedded: ...; ruleset tool wazuh/intelligence-data tools/ruleset-migration 1.3.1 at commit eec36f428ab4bffee0e4fb683c6770e5ffacd6ad (tag rmig-v1.3.1, the pinned version), content fingerprint f52f1f408cb5d068, embedded
 ```
 
 The build needs bash, Python 3, coreutils, git and curl, and network access to GitHub. The identity tool is
@@ -83,7 +83,7 @@ The version (`rmig --version`) and the commit embedded are printed by the build'
 The ruleset tool has versions: each one has the tag `rmig-v<version>` in `wazuh/intelligence-data`, `tools/ruleset-migration`,
 whose `CHANGELOG.md` says what changed. To take a new version:
 
-1. Read its `CHANGELOG.md` entry. An entry marked **Field map** changes where a Wazuh 4.x field goes on Wazuh 5.0.1:
+1. Read its `CHANGELOG.md` entry. An entry marked **Field map** changes where a Wazuh 4.x field goes on Wazuh 5.0.4:
    the history field map (`migration/src/history-loader-map.json`) must follow it, so the old alerts and the new
    findings put the same field in the same place.
 2. Build once with the new tag, `RMIG_REF=rmig-v<version> bash builder.sh -m`. Its last line prints the commit and the

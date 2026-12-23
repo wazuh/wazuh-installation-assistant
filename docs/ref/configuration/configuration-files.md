@@ -15,9 +15,9 @@ The steps to perform the installation are as follows:
 2. Create the necessary files for installation that will be stored in `wazuh-install-files.tar` with the following command:
 
     ```bash
-    sudo bash wazuh-install-5.0.1.sh --generate-config-files
+    sudo bash wazuh-install-5.0.4.sh --generate-config-files
     # or use the short form
-    sudo bash wazuh-install-5.0.1.sh -g
+    sudo bash wazuh-install-5.0.4.sh -g
     ```
 
     Run the command from a directory other users cannot write to, not from `/tmp`: see [Root CA](../getting-started/usage.md#root-ca).
@@ -28,32 +28,32 @@ The steps to perform the installation are as follows:
     4.1 To install the Wazuh Manager:
 
     ``` bash
-    sudo bash wazuh-install-5.0.1.sh --wazuh-manager <manager-node-name>
+    sudo bash wazuh-install-5.0.4.sh --wazuh-manager <manager-node-name>
     # or use the short form
-    sudo bash wazuh-install-5.0.1.sh -wm <manager-node-name>
+    sudo bash wazuh-install-5.0.4.sh -wm <manager-node-name>
     ```
 
     4.2 To install the Wazuh Indexer:
 
     ``` bash
-    sudo bash wazuh-install-5.0.1.sh --wazuh-indexer <indexer-node-name>
+    sudo bash wazuh-install-5.0.4.sh --wazuh-indexer <indexer-node-name>
     # or use the short form
-    sudo bash wazuh-install-5.0.1.sh -wi <indexer-node-name>
+    sudo bash wazuh-install-5.0.4.sh -wi <indexer-node-name>
     ```
 
     4.3 To install the Wazuh Dashboard:
 
     ``` bash
-    sudo bash wazuh-install-5.0.1.sh --wazuh-dashboard <dashboard-node-name>
+    sudo bash wazuh-install-5.0.4.sh --wazuh-dashboard <dashboard-node-name>
     # or use the short form
-    sudo bash wazuh-install-5.0.1.sh -wd <dashboard-node-name>
+    sudo bash wazuh-install-5.0.4.sh -wd <dashboard-node-name>
     ```
 
     The node name is the `name` of the node in `config.yml`.
 
 > **note**: The passwords of the Wazuh internal users are not defaults. `--generate-config-files` generates random passwords for each deployment and saves them in `credentials.env`, inside `wazuh-install-files.tar` and next to the root CA. In an all-in-one installation the packages generate them. To change them, use the [Wazuh passwords tool](../getting-started/usage.md#wazuh-password-tool).
 
-`--generate-config-files` reads `config.yml` from the directory of `wazuh-install-5.0.1.sh`, and stops if `wazuh-install-files.tar` already exists there.
+`--generate-config-files` reads `config.yml` from the directory of `wazuh-install-5.0.4.sh`, and stops if `wazuh-install-files.tar` already exists there.
 
 > **note**: The installation assistant configures each component with one address per node: the indexer `network.host`, the indexer hosts of the manager and the dashboard, and the Server API URL of the dashboard. It uses the first `ip` of the node or, when the node has no `ip`, its first `dns`. A `dns` name must resolve on every host of the deployment.
 
@@ -247,7 +247,7 @@ nodes:
 Issue it with `-lb`, or with `-A`, which includes the section when it is present:
 
 ```bash
-sudo bash wazuh-certs-tool-5.0.1.sh -lb
+sudo bash wazuh-certs-tool-5.0.4.sh -lb
 ```
 
 Use this **only when the proxy terminates TLS**. With a layer 4 passthrough load balancer
@@ -256,12 +256,12 @@ the agent validates, and the address of the balancer belongs in the listener cer
 of every manager node instead:
 
 ```bash
-sudo bash wazuh-certs-tool-5.0.1.sh -A -as wazuh.example.com
+sudo bash wazuh-certs-tool-5.0.4.sh -A -as wazuh.example.com
 ```
 
 By default, documentation examples use only `ip` values for simplicity.
 
-For the wazuh certs tool to detect the file, it must be located in the same path as the `wazuh-certs-tool-5.0.1.sh` script. Every option of the tool reads it, including `-a` and `-ca`.
+For the wazuh certs tool to detect the file, it must be located in the same path as the `wazuh-certs-tool-5.0.4.sh` script. Every option of the tool reads it, including `-a` and `-ca`.
 
 ## Wazuh passwords tool
 
