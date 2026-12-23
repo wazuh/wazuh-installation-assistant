@@ -851,7 +851,6 @@ function cert_normalizeYamlFormat() {
 
         if (match(line, /^[ \t]*$/)) {
             print ""
-            list_key = ""
             next
         }
 
