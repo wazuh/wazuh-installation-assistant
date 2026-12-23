@@ -153,7 +153,7 @@ All the options for the Wazuh installation assistant are listed in the following
 | Option | Description |
 | --------------------------------------- | ---------------------------------------- |
 | `-a`, `--all-in-one`                  | Install and configure Wazuh manager, Wazuh indexer, Wazuh dashboard.  |
-| `-as`, `--agent-san <ip\|dns>`        | Add an extra address to the subject alternative name of the agent listener certificate of every Wazuh manager node. Repeat it for more than one. This option must be used with `-a` or `-g`.  |
+| `-as`, `--agent-san <ip\|dns>`        | Add an address to the certificate that agents check when they connect to a Wazuh manager node, on every Wazuh manager node. This certificate is `remoted.pem` on the Wazuh manager, and `<node>-remoted.pem` in `wazuh-install-files.tar`. Repeat it for more than one. This option must be used with `-a` or `-g`.  |
 | `-ap`, `--api-san <ip\|dns>`          | Add an extra address to the subject alternative name of the Server API certificate of every Wazuh manager node. Repeat it for more than one. With `-a`, the Server API also listens on all network interfaces instead of only on the local host. This option must be used with `-a` or `-g`.  |
 | `-d [pre-release\|local]`, `--development` | Use development repositories. By default it uses the pre-release package repository. If `local` is specified, it uses a local `artifact_urls.yaml` file located in the same directory as the script.  |
 | `--skip-signature-check`              | Install packages that are not signed with the Wazuh key. Only for development packages, must be used with `-d`.  |

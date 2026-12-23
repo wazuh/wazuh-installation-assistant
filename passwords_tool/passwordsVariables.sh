@@ -14,6 +14,8 @@ restart_dashboard=""
 manager_keystore_updated=""
 dashboard_keystore_updated=""
 save_failed=""
+# Keys whose new value did not go to the copy of the passwords next to the root CA.
+deployment_skipped_keys=()
 # The Wazuh indexer can reject a securityadmin.sh request for a moment while it is busy
 # (circuit breaker), so the backup and the load are tried again before giving up.
 securityadmin_attempts=5

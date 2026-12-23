@@ -36,6 +36,8 @@ BASE_MOCKS = {
     "passwords_checkCredentialsFile": 'echo "CHECKCREDENTIALSFILE_CALLED"',
     "passwords_readUsers": 'echo "READUSERS_CALLED"; users=(admin kibanaserver wazuh-manager)',
     "passwords_checkUser": 'echo "CHECKUSER_CALLED"',
+    "passwords_checkIndexerUser": 'echo "CHECKINDEXERUSER_CALLED"',
+    "passwords_reportDeploymentFile": 'echo "REPORTDEPLOYMENTFILE_CALLED"',
     "passwords_readPassword": 'echo "READPASSWORD_CALLED"; password="ValidPass1234"',
     "passwords_generatePassword": 'echo "GENERATEPASSWORD_CALLED"; password="AutoGenPass1234"',
     "passwords_generatePasswords": 'echo "GENERATEPASSWORDS_CALLED"',
@@ -248,6 +250,14 @@ class TestPasswordsMainApiAbortStillRestarts:
             "CHANGEPASSWORDAPI_CALLED"
         )
 
+    def test_the_wazuh_ca_copy_is_still_reported(self):
+        """The passwords changed before the failure are live, so the note still applies."""
+        result = self._run_api_fails()
+        assert "REPORTDEPLOYMENTFILE_CALLED" in result.stdout
+        assert result.stdout.index("REPORTDEPLOYMENTFILE_CALLED") > result.stdout.index(
+            "RESTARTSERVICE_CALLED:wazuh-dashboard"
+        )
+
 
 class TestPasswordsMainSaveFailure:
     """A password applied but not saved in the credentials file ends in an error."""
@@ -302,6 +312,8 @@ class TestPasswordsMainKeystoreOrder:
         assert result.returncode == 1
         assert "RESTARTSERVICE_CALLED:wazuh-dashboard" in result.stdout
         assert "CHANGEPASSWORDAPI_CALLED" not in result.stdout
+        # The Wazuh indexer already uses the new passwords.
+        assert "REPORTDEPLOYMENTFILE_CALLED" in result.stdout
 
 
 class TestPasswordsMainSingleUserPath:
@@ -323,6 +335,29 @@ class TestPasswordsMainSingleUserPath:
     def test_password_is_read_and_checked_before_any_change(self):
         result = self._run_single_user()
         assert result.stdout.index("CHECKPASSWORD_CALLED") < result.stdout.index("READUSERS_CALLED")
+
+    def test_user_and_credential_files_are_checked_before_the_password_is_asked(self):
+        """An unknown user is refused before the password is typed twice."""
+        out = self._run_single_user().stdout
+        assert out.index("CHECKUSER_CALLED") < out.index("CHECKCREDENTIALSFILE_CALLED") < out.index("READPASSWORD_CALLED")
+
+    def test_an_unsupported_user_is_refused_without_asking_the_password(self):
+        result = _run(
+            "-u bob -p",
+            extra_mocks={"passwords_checkUser": 'echo "CHECKUSER_CALLED"; exit 1'},
+            checkinstalled="indexer_installed=1",
+        )
+        assert_failure(result)
+        assert "READPASSWORD_CALLED" not in result.stdout
+        assert "READUSERS_CALLED" not in result.stdout
+
+    def test_the_internal_users_are_read_and_checked_after_the_password(self):
+        out = self._run_single_user().stdout
+        assert out.index("CHECKPASSWORD_CALLED") < out.index("READUSERS_CALLED") < out.index("CHECKINDEXERUSER_CALLED")
+
+    def test_the_wazuh_ca_copy_is_reported_at_the_end(self):
+        out = self._run_single_user().stdout
+        assert out.index("SAVEINDEXERCREDENTIALS_CALLED") < out.index("REPORTDEPLOYMENTFILE_CALLED")
 
     def test_does_not_take_batch_or_api_path(self):
         result = self._run_single_user()
@@ -353,4 +388,5 @@ class TestPasswordsMainSingleApiUser:
         assert_success(result)
         assert "CHANGEPASSWORDAPI_CALLED" in result.stdout
         assert "READUSERS_CALLED" not in result.stdout
+        assert "CHECKINDEXERUSER_CALLED" not in result.stdout
         assert "RUNSECURITYADMIN_CALLED" not in result.stdout

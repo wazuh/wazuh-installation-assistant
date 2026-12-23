@@ -190,9 +190,10 @@ class TestPasswordsCheckUser:
         assert_success(result)
         assert "api:[]" in result.stdout
 
-    def test_fail_indexer_user_missing_from_internal_users(self):
-        result = self._run("wazuh-manager", {"indexer_installed": "1", "users": "(admin kibanaserver)"})
-        assert_failure(result)
+    def test_success_indexer_user_without_reading_the_internal_users(self):
+        """It runs before the password is asked, so it does not need the users of the cluster."""
+        result = self._run("wazuh-manager", {"indexer_installed": "1"})
+        assert_success(result)
 
     def test_fail_indexer_user_without_indexer(self):
         result = self._run("admin")
@@ -215,6 +216,76 @@ class TestPasswordsCheckUser:
                                       "users": f"(admin {user})"})
             assert_failure(result)
             assert f"The user {user} is not supported." in result.stdout
+
+
+class TestPasswordsCheckIndexerUser:
+    """Tests for passwords_checkIndexerUser: the user must be in the internal users read from the cluster."""
+
+    def _run(self, nuser, users):
+        return run_bash_function(
+            BASE_SOURCES,
+            "passwords_checkIndexerUser",
+            {"common_logger": 'echo "LOG:$*"'},
+            {"nuser": nuser, "users": users},
+        )
+
+    def test_success_user_in_internal_users(self):
+        assert_success(self._run("admin", "(admin kibanaserver wazuh-manager)"))
+
+    def test_fail_user_missing_from_internal_users(self):
+        result = self._run("wazuh-manager", "(admin kibanaserver)")
+        assert_failure(result)
+        assert "The user wazuh-manager does not exist in the internal users of the Wazuh indexer." in result.stdout
+
+
+class TestPasswordsReportDeploymentFile:
+    """passwords_reportDeploymentFile says when wazuh-ca/credentials.env kept an old password."""
+
+    def _run(self, tmp_path, skipped="(WAZUH_INDEXER_ADMIN_PASSWORD)", deployment_file=False,
+             own_ca=False, ca_dir=None):
+        tools = tmp_path / "tools"
+        if deployment_file:
+            (tools / "wazuh-ca").mkdir(parents=True)
+            (tools / "wazuh-ca" / "credentials.env").write_text("OTHER_KEY=x\n")
+        if own_ca:
+            (tmp_path / "indexer" / "ca").mkdir(parents=True)
+            (tmp_path / "indexer" / "ca" / "root-ca.key").touch()
+        env = {
+            "indexer_config_path": str(tmp_path / "indexer"),
+            "base_path": str(tools),
+            "WAZUH_CA_DIR": ca_dir if ca_dir is not None else "",
+            "deployment_skipped_keys": skipped,
+        }
+        return run_bash_function(BASE_SOURCES, "passwords_reportDeploymentFile",
+                                 {"common_logger": 'echo "LOG:$*"'}, env)
+
+    def test_says_nothing_when_every_copy_was_updated(self, tmp_path):
+        result = self._run(tmp_path, skipped="()")
+        assert_success(result)
+        assert "LOG:" not in result.stdout
+
+    def test_names_the_missing_copy_and_how_to_update_it(self, tmp_path):
+        result = self._run(tmp_path)
+        assert_success(result)
+        assert "Not updated in wazuh-ca/credentials.env" in result.stdout
+        assert "WAZUH_INDEXER_ADMIN_PASSWORD" in result.stdout
+        assert f"there is no {tmp_path}/tools/wazuh-ca/credentials.env on this host" in result.stdout
+        assert "on the host where -g ran" in result.stdout
+        assert "WAZUH_CA_DIR" in result.stdout
+
+    def test_names_a_copy_without_the_keys(self, tmp_path):
+        result = self._run(tmp_path, deployment_file=True)
+        assert f"{tmp_path}/tools/wazuh-ca/credentials.env does not hold them" in result.stdout
+
+    def test_names_a_relative_ca_dir(self, tmp_path):
+        result = self._run(tmp_path, ca_dir="relative/wazuh-ca")
+        assert "WAZUH_CA_DIR is not an absolute path" in result.stdout
+
+    def test_says_nothing_when_this_host_made_its_own_root_ca(self, tmp_path):
+        """All-in-one and step-by-step installations do not use -g, so there is no copy to update."""
+        result = self._run(tmp_path, own_ca=True)
+        assert_success(result)
+        assert "LOG:" not in result.stdout
 
 
 class TestPasswordsCheckCredentialsFile:
@@ -299,6 +370,7 @@ class TestPasswordsSaveCredential:
         script = f"""
             passwords_saveCredential {user} "NewPassword123" "{generated}"
             echo "status:$? failed:[${{save_failed}}]"
+            echo "skipped:[${{deployment_skipped_keys[*]}}]"
         """
         return run_bash_function(BASE_SOURCES, script, mocks, env)
 
@@ -334,6 +406,19 @@ class TestPasswordsSaveCredential:
     def test_the_generate_config_files_copy_is_skipped_without_the_ca(self, tmp_path):
         result = self._run(tmp_path, "", ["indexer/export/credentials.env"])
         assert "wazuh-ca" not in result.stdout
+
+    def test_an_updated_generate_config_files_copy_is_not_reported(self, tmp_path):
+        result = self._run(tmp_path, "", ["indexer/export/credentials.env", "tools/wazuh-ca/credentials.env"])
+        assert "skipped:[]" in result.stdout
+
+    def test_a_skipped_generate_config_files_copy_is_recorded(self, tmp_path):
+        """The key is kept so the end of the run can say that wazuh-ca/credentials.env still has the old value."""
+        result = self._run(tmp_path, "", ["indexer/export/credentials.env"])
+        assert "skipped:[WAZUH_INDEXER_ADMIN_PASSWORD]" in result.stdout
+
+    def test_a_generate_config_files_copy_without_the_key_is_recorded(self, tmp_path):
+        result = self._run(tmp_path, "", ["indexer/export/credentials.env"], without_key=["tools/wazuh-ca/credentials.env"])
+        assert "skipped:[WAZUH_INDEXER_ADMIN_PASSWORD]" in result.stdout
 
     def test_without_any_file_the_owner_local_env_is_created(self, tmp_path):
         for generated in ("1", ""):

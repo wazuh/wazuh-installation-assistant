@@ -21,9 +21,17 @@ function common_checkAptLock() {
 
 }
 
+# Prints the date and time of a log line: year first and with the UTC offset, so it reads
+# the same in every locale and can be matched with other logs.
+function common_logDate() {
+
+    date +'%Y-%m-%d %H:%M:%S %z'
+
+}
+
 function common_logger() {
 
-    now=$(date +'%d/%m/%Y %H:%M:%S')
+    now=$(common_logDate)
     mtype="INFO:"
     debugLogger=
     nolog=

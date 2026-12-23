@@ -244,7 +244,11 @@ nodes:
         - "203.0.113.10"
 ```
 
-Issue it with `-lb`, or with `-A`, which includes the section when it is present:
+The installation assistant issues it with `-g|--generate-config-files` when the section is
+present. The certificate and its key are in `wazuh-install-files.tar`, as
+`wazuh-install-files/<name>.pem` and `wazuh-install-files/<name>-key.pem`. Install them on the
+proxy: no installation option does it. With the certificates tool, issue it with `-lb`, or
+with `-A`, which includes the section when it is present:
 
 ```bash
 sudo bash wazuh-certs-tool-5.0.1.sh -lb

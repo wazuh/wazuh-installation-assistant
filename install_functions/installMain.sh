@@ -20,11 +20,13 @@ function getHelp() {
     echo -e "                Install and configure Wazuh manager, Wazuh indexer, Wazuh dashboard."
     echo -e ""
     echo -e "        -as, --agent-san <ip|dns>"
-    echo -e "                Adds an extra address to the subject alternative name of the agent"
-    echo -e "                listener certificate of every Wazuh manager node. Repeat it for more"
-    echo -e "                than one. Use it for the address agents dial when the host cannot know"
-    echo -e "                it: a load balancer shared by a cluster, a published name, a NAT"
-    echo -e "                address. Must be used along with one of these options: -a, -g"
+    echo -e "                Adds an address to the certificate that agents check when they connect"
+    echo -e "                to a Wazuh manager node, on every Wazuh manager node. Repeat it for more"
+    echo -e "                than one. Use it for the address agents connect to when the host cannot"
+    echo -e "                know it: a load balancer shared by a cluster, a published name, a NAT"
+    echo -e "                address. This certificate is remoted.pem on the Wazuh manager, and"
+    echo -e "                <node>-remoted.pem in wazuh-install-files.tar."
+    echo -e "                Must be used along with one of these options: -a, -g"
     echo -e ""
     echo -e "        -ap, --api-san <ip|dns>"
     echo -e "                Adds an extra address to the subject alternative name of the Server"
@@ -465,8 +467,10 @@ function main() {
     if [ -n "${AIO}" ] || [ -n "${indexer}" ] || [ -n "${dashboard}" ] || [ -n "${wazuh}" ]; then
         installCommon_removeDownloadPackagesDirectory
         common_logger "Installation finished."
+        installCommon_logNextSteps
     elif [ -n "${start_indexer_cluster}" ]; then
         common_logger "Wazuh indexer cluster started."
+        installCommon_logNextSteps
     fi
 
 }
