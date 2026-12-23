@@ -173,8 +173,10 @@ class EncryptedFile(unittest.TestCase):
         try:
             buf = io.BytesIO()
             with tarfile.open(fileobj=buf, mode="w:gz") as t:
-                for name, data in members:
+                for name, data, *link in members:     # (name, b"", first name): a hard link to an earlier member
                     ti = tarfile.TarInfo(name)
+                    if link:
+                        ti.type, ti.linkname = tarfile.LNKTYPE, link[0]
                     ti.size = len(data)
                     t.addfile(ti, io.BytesIO(data))
             p = g.popen(EF.ENCRYPT + ["--output", out], PASS, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
@@ -1988,6 +1990,88 @@ class CarriedNamesKeepTheListOneForOne(unittest.TestCase):
         # with the other checks, before any step runs (the stop is the first step that changes Wazuh 4.x)
         self.assertIn('( ex_out_check ) >> "$RUNLOG" 2>&1 || { local rc=$?; say_refusal "$RUNLOG"; exit "$rc"; }\n'
                       '  ( ex_names ) >> "$RUNLOG" 2>&1 || { local rc=$?; say_refusal "$RUNLOG"; exit "$rc"; }', body)
+
+
+class HardLinkedNamesAreRefusedBeforeTheStop(unittest.TestCase):
+    """The export copies the rules, decoders and lists with cp -a, which keeps hard links, and the seal wrote a second
+    name of a file as a hard-link entry, which the import refuses: the export ended with exit 0, Wazuh 4.x stopped, and
+    the file could not be imported. Now the export refuses a file with a second name before the stop, naming it; the
+    seal refuses one too; the import's refusal names a hard link as the cause."""
+    setUp, fmt, run_ef, seal, raw_seal, open_ = (EncryptedFile.setUp, EncryptedFile.fmt, EncryptedFile.run_ef, EncryptedFile.seal,
+                                                 EncryptedFile.raw_seal, EncryptedFile.open_)
+
+    def rules(self):
+        d = os.path.join(self.b, "ruleset-src", "etc", "rules")
+        os.makedirs(d)
+        open(os.path.join(d, "local_rules.xml"), "w").write('<group name="local,"></group>\n')
+        return d
+
+    def test_the_seal_refuses_a_file_with_a_second_name(self):
+        d = self.rules()
+        os.link(os.path.join(d, "local_rules.xml"), os.path.join(d, "local_rules.keep.xml"))
+        out = os.path.join(self.t, "o.gpg")
+        rc, o = self.run_ef("seal", "--bundle", self.b, "--out", out, "--passphrase-file", self.pf)
+        self.assertEqual(rc, 2, o)
+        self.assertIn("1 file(s) have a second name (a hard link)", o)
+        self.assertIn("ruleset-src/etc/rules/local_rules.xml (a second name of ruleset-src/etc/rules/local_rules.keep.xml)", o)
+        self.assertFalse(os.path.exists(out))
+        self.assertFalse(os.path.exists(out + ".part"))
+
+    def test_a_copy_instead_of_the_second_name_seals_and_opens(self):
+        d = self.rules()
+        shutil.copy2(os.path.join(d, "local_rules.xml"), os.path.join(d, "local_rules.keep.xml"))
+        rc, o, into = self.open_(self.seal())
+        self.assertEqual(rc, 0, o)
+        for n in ("local_rules.xml", "local_rules.keep.xml"):
+            self.assertEqual(open(os.path.join(into, "ruleset-src", "etc", "rules", n)).read(), '<group name="local,"></group>\n')
+
+    def test_the_import_names_a_hard_link_as_the_cause(self):
+        x = b"x\n"
+        line = "%s  ./ruleset-src/etc/rules/m1" % __import__("hashlib").sha256(x).hexdigest()
+        m = [("FORMAT.json", open(os.path.join(self.b, "FORMAT.json"), "rb").read()), ("MANIFEST.sha256", (line + "\n").encode()),
+             ("ruleset-src/etc/rules/m1", x), ("ruleset-src/etc/rules/m2", b"", "ruleset-src/etc/rules/m1")]
+        rc, o, into = self.open_(self.raw_seal(m, os.path.join(self.t, "l.gpg")))
+        self.assertEqual(rc, 2, o)
+        self.assertIn("the file holds a hard link (ruleset-src/etc/rules/m2, a second name of ruleset-src/etc/rules/m1)", o)
+        self.assertNotIn("unsafe entry", o)
+        self.assertEqual(os.listdir(into), [])
+
+    def test_the_export_refuses_before_wazuh_4x_is_stopped(self):
+        sh = helpers.Shell(os.path.join(SRC, "migrate.sh"), stop_marker="###### main\n")
+        self.addCleanup(sh.close)
+        lib = open(sh.lib).read()
+        open(sh.lib, "w").write("set -- __step\n" + lib)
+        v4 = os.path.join(sh.root, "var", "ossec")
+        for d in ("etc/rules", "etc/decoders", "etc/lists", "ruleset/rules", "etc/shared/default", "etc/shared/web"):
+            os.makedirs(os.path.join(v4, d))
+        w = lambda p, t="<group/>\n": open(os.path.join(v4, p), "w").write(t)
+        for p in ("etc/rules/local_rules.xml", "etc/decoders/local_decoder.xml", "ruleset/rules/0010-rules_config.xml",
+                  "etc/shared/default/agent.conf", "etc/shared/web/agent.conf"):
+            w(p)
+        logs = os.path.join(sh.tmp, "logs")
+        check = 'LOGS=%s; mkdir -p "$LOGS"; PARTS_SEL="%s"; ( ex_names ); echo "rc=$?"'
+        # one name per file: both parts pass
+        rc, out = sh.run(check % (logs, "ruleset agents"))
+        self.assertIn("rc=0", out)
+        # two names of one rules file, or a file of the stock ruleset with its second name outside the carried folders
+        os.link(os.path.join(v4, "etc/rules/local_rules.xml"), os.path.join(v4, "etc/rules/local_rules.keep.xml"))
+        os.link(os.path.join(v4, "ruleset/rules/0010-rules_config.xml"), os.path.join(sh.root, "elsewhere.xml"))
+        rc, out = sh.run(check % (logs, "ruleset"))
+        self.assertIn("rc=2", out)
+        self.assertIn("3 file(s) have a second name (a hard link), which the export file cannot hold: %s/etc/rules/local_rules.keep.xml, "
+                      "%s/etc/rules/local_rules.xml, %s/ruleset/rules/0010-rules_config.xml." % (v4, v4, v4), out)
+        self.assertIn("cp -p FILE FILE.new && mv FILE.new FILE", out)
+        # the agent groups, with the agents part only
+        os.link(os.path.join(v4, "etc/shared/default/agent.conf"), os.path.join(v4, "etc/shared/web/agent.conf.ln"))
+        rc, out = sh.run(check % (logs, "agents"))
+        self.assertIn("rc=2", out)
+        self.assertIn("2 file(s) have a second name (a hard link)", out)
+        self.assertIn("%s/etc/shared/web/agent.conf.ln" % v4, out)
+        # the advice makes each one a file of its own: the export goes on
+        for p in ("etc/rules/local_rules.keep.xml", "ruleset/rules/0010-rules_config.xml", "etc/shared/web/agent.conf.ln"):
+            subprocess.run(["bash", "-c", 'cp -p "$1" "$1.new" && mv "$1.new" "$1"', "-", os.path.join(v4, p)], check=True)
+        rc, out = sh.run(check % (logs, "ruleset agents"))
+        self.assertIn("rc=0", out)
 
 
 class FolderNamesAreNeverRun(unittest.TestCase):

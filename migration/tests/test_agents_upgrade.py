@@ -1893,8 +1893,8 @@ class TheListYouGave(_Upgrade):
         self.assertIn("most likely in %s/wpk/" % H, out)
 
     def test_one_package_file(self):
-        """RC 3 test (slot 11): --packages wazuh-agent_5.0.1-rc3_amd64.deb was called "the list you gave"."""
-        p = os.path.join(self.lab.v5root, "root", "wazuh-agent_5.0.1-rc3_amd64.deb")
+        """RC 3 test (slot 11): --packages wazuh-agent_5.0.4-rc3_amd64.deb was called "the list you gave"."""
+        p = os.path.join(self.lab.v5root, "root", "wazuh-agent_5.0.4-rc3_amd64.deb")
         open(p, "w").write("not a list\n")
         self.connect("001")
         rc, out = self.upgrade("--packages", p)
@@ -1907,7 +1907,7 @@ class TheListYouGave(_Upgrade):
 
     def test_a_package_file_of_an_earlier_run(self):
         """RC 3 test (slot 11): the next run without --packages used that file again with no word"""
-        p = os.path.join(self.lab.v5root, "root", "wazuh-agent_5.0.1-rc3_amd64.deb")
+        p = os.path.join(self.lab.v5root, "root", "wazuh-agent_5.0.4-rc3_amd64.deb")
         open(p, "w").write("not a list\n")
         fl = os.path.join(self.lab.home(self.lab.v5root), "import", "fleet")
         os.makedirs(fl, exist_ok=True)

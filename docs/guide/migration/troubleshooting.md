@@ -148,6 +148,16 @@ After an export or an import, whether it finished or failed:
   (a date as text). The other parts are not affected: the line gives the command that loads them meanwhile. A field
   stored as another type of the same kind (text or keyword) does not stop the load: it is one note in the log. A log
   line stored as keyword stays searchable up to 8191 characters; a longer one is kept in the alert but not searchable.
+- **The export says that some files "have a second name (a hard link)"**: a file of your rules, decoders, lists, the
+  stock ruleset or the agent groups has two names on disk. Make each file it names a file of its own, then export again:
+  `sudo cp -p FILE FILE.new && sudo mv FILE.new FILE`. Nothing was stopped. The message names the first five. To list
+  them all:
+  ```
+  sudo find /var/ossec/etc/rules /var/ossec/etc/decoders /var/ossec/etc/lists /var/ossec/ruleset /var/ossec/etc/shared -type f -links +1
+  ```
+- **The import says "the file holds a hard link"**: the file comes from an export that carried a file with two names,
+  which the import does not open. While Wazuh 4.x is still installed, export again with the same `wazuh-migrate.sh` as
+  the import: it names those files before it stops anything.
 - **The export refuses the version**: the tool exports Wazuh 4.14.x only, any release. Upgrade Wazuh 4.13 or older to
   Wazuh 4.14.x first. On a machine that already runs Wazuh 5.0.4 or later, there is nothing to export: run the export
   on your Wazuh 4.14.x.

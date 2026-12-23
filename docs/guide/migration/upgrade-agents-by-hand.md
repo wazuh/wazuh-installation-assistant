@@ -64,7 +64,7 @@ verification is DISABLED".
   `.deb` package:
 
   ```
-  apt-get install -y ./wazuh-agent_5.0.1_amd64.deb
+  apt-get install -y ./wazuh-agent_5.0.4_amd64.deb
   ```
 
 - Windows:

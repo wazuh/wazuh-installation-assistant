@@ -36,9 +36,11 @@ the copy or in the file's folder, or when no passphrase is given. It also refuse
 copies is red: it names those indices, and they must be fixed first, because a red index does not turn green by waiting.
 A red index the export does not copy does not stop it. And it refuses when your dashboards are exported and the
 dashboard does not answer: start it (`sudo systemctl start wazuh-dashboard`), or leave the dashboards out with `--only`
-and the other parts. If the file still cannot be written after the stop
-(for example, the folder is full), one line says why in plain words and the next line gives the command to start
-Wazuh 4.x again.
+and the other parts. It also refuses when a file of your rules, decoders, lists, the stock ruleset or the agent groups
+has a second name (a hard link), which the export file cannot hold: it names those files, and
+`sudo cp -p FILE FILE.new && sudo mv FILE.new FILE` makes each one a file of its own. If the file still cannot be
+written after the stop (for example, the folder is full), one line says why in plain words and the next line gives the
+command to start Wazuh 4.x again.
 
 **Free disk space.** The export copies the old alerts and archives into `/root/wazuh-migrate`, then writes the file in
 your home (`/root` when run as root without `sudo`). It needs about the size they take in the indexer, without their replicas, plus 200 MB. When that disk has
