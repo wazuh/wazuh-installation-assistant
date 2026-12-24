@@ -609,9 +609,9 @@ class TestInstallCommonDownloadArtifactURLs:
         assert expected_file.exists()
 
     def test_prerelease_mode_constructs_correct_url(self, tmp_path):
-        """Pre-release mode: URL should be https://bucket/pre-release/5.x/artifact-urls/artifact_urls_5.0.1-alpha0.yaml"""
+        """Pre-release mode: URL should be https://bucket/pre-release/5.x/artifact-urls/artifact_urls_5.0.1-rc1.yaml"""
         # The repository bumper keeps this version-stage string in sync
-        release = "5.0.1-alpha0"
+        release = "5.0.1-rc1"
         result = self._run(tmp_path, devrepo="pre-release", staging_url_stage=release.split("-")[1])
         assert_success(result)
 

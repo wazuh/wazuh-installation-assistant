@@ -2556,7 +2556,7 @@ class TheToolIsDownloadedAndCheckedAsPublished(unittest.TestCase):
         open(tool, "wb").write(b"#!/usr/bin/env bash\necho the tool\n")
         digest = hashlib.sha512(open(tool, "rb").read()).hexdigest()
         # as the build writes it: the checksum, then the place it wrote the file, under its pre-release name
-        open(tool + ".sha512", "w").write("%s  /build/out/wazuh-migrate-5.0.1-alpha0.sh\n" % digest)
+        open(tool + ".sha512", "w").write("%s  /build/out/wazuh-migrate-5.0.1-rc1.sh\n" % digest)
 
         def run():
             script = "%s\n%s\n" % (f_line.replace("/root", d), check.replace("sudo ", ""))

@@ -158,7 +158,7 @@ A new Wazuh 5.0.1 AMI answers SSH only about six minutes after it starts. Until 
 ## Check the tool
 
 First, before you run the file in any way (`--version` included), check it against its published checksum. The
-checksum file holds the checksum first, then the name the build gave the file (for example `wazuh-migrate-5.0.1-alpha0.sh`,
+checksum file holds the checksum first, then the name the build gave the file (for example `wazuh-migrate-5.0.1-rc1.sh`,
 not the name you downloaded); this command compares the checksum only, with the file's name on this machine. As your user, with `sudo` (only root can open `/root`):
 
 ```
