@@ -2532,7 +2532,8 @@ ruleset_source() { # ruleset_source <ruleset-src> <workdir>: the folder the rule
   [ -z "$low" ] || python3 "$HELPER" alert-level-set "$c/ossec.conf" "$low" || return 1
   echo "$c"; }
 ruleset_build() { # ruleset_build <workdir> <engine helper dialect>: rmig migrate, the person's answers, plan, build.
-  # Exit codes as rmig: 0 done, 1 done with questions open, 2 stopped. The step stays open (exit 3) while a question is.
+  # Exit codes as rmig: 0 done, 1 done with questions open or with items it failed on (RM-X-INTERNAL, work/errors.txt;
+  # since 1.3.1), 2 stopped. The step stays open (exit 3) while a question is.
   local w="$1" s="$BUNDLE_DIR/ruleset-src" rc=0 dl="$2" answered=0 fd src
   fd="--findings ${RMIG_FINDINGS:-all} $(rmig_limits)"
   rm -rf "$w"; mkdir -p "$(dirname "$w")"
@@ -2541,7 +2542,7 @@ ruleset_build() { # ruleset_build <workdir> <engine helper dialect>: rmig migrat
   python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); sys.exit(0 if d["used"] < d["master"] else 1)' "$(dirname "$w")/alert-levels.json" 2>/dev/null \
     && echo "the Wazuh 4.x managers alerted from different levels: your rules take the lowest, $(sed -n 's/.*"used": *\([0-9]*\).*/\1/p' "$(dirname "$w")/alert-levels.json" | head -n1) (ossec.conf of $src)"
   rmig migrate --source "$src" --stock-dir "$s/ruleset" --workdir "$w" --engine-helpers "$dl" $fd > "$LOGS/rmig-1-migrate.log" 2>&1 || rc=$?
-  tail -n 4 "$LOGS/rmig-1-migrate.log"; echo "rmig migrate exit $rc (0 done, 1 questions open in decisions.json, 2 stopped: nothing written)"
+  tail -n 4 "$LOGS/rmig-1-migrate.log"; echo "rmig migrate exit $rc (0 done, 1 questions open in decisions.json or rules the tool failed on (see $w/work/errors.txt when it is there), 2 stopped: nothing written)"
   [ "$rc" -le 1 ] || return 1
   [ ! -f "$(dirname "$w")/alert-levels.json" ] || mv -f "$(dirname "$w")/alert-levels.json" "$w/alert-levels.json"
   if [ -n "$RMIG_DECISIONS" ] && [ -f "$RMIG_DECISIONS" ]; then cp -f "$RMIG_DECISIONS" "$w/decisions.json"; answered=1
@@ -2553,7 +2554,10 @@ ruleset_build() { # ruleset_build <workdir> <engine helper dialect>: rmig migrat
     python3 "$HELPER" decisions-section put "$MIGRATION_DECISIONS" ruleset "$w/decisions.json"
     python3 "$HELPER" ruleset-hints "$MIGRATION_DECISIONS" "$BUNDLE_DIR/ruleset-src" "$RMIG_DIR" || true
     python3 "$HELPER" ruleset-review show "$w" "$MIGRATION_DECISIONS"; python3 "$HELPER" ruleset-review ask "$MIGRATION_DECISIONS" "$w" > /dev/null || true
-    echo "ruleset questions are open: answer them in $MIGRATION_DECISIONS, section \"ruleset\""; return 3
+    if [ -s "$w/work/errors.txt" ]; then   # exit 1 for the rules the tool failed on (RM-X-INTERNAL), not for a question
+      echo "the ruleset tool failed on some rules: they are left to set up by hand (see $w/work/errors.txt); the questions open are in $MIGRATION_DECISIONS, section \"ruleset\""
+    else echo "ruleset questions are open: answer them in $MIGRATION_DECISIONS, section \"ruleset\""; fi
+    return 3
   fi
   if [ "$answered" = 1 ]; then
     rc=0
