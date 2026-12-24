@@ -2116,6 +2116,24 @@ class TheReportSaysWhatTheRulesetTool131NewlySays(unittest.TestCase):
         self.assertEqual(len(out), 1, out)
         self.assertTrue(out[0].startswith("The ruleset tool failed on rule 100501: "), out)
 
+    def test_the_review_question_and_the_short_to_do(self):
+        """the screen: the review question asked before accepting it, and the short "To do later" line"""
+        at = helpers.load(os.path.join(SRC, "ask_terminal.py"), "ask_terminal_1322", extra_path=SRC)
+        rv = self.MH.review_summary(self.w)
+        later = dict(at.review_q({"stock": {}}, {"review": rv}, "").facts)["For after it"]
+        self.assertTrue(later.startswith("1 rule(s) Wazuh 5.0.4 cannot express (a written recipe each, in "), later)
+        self.assertIn("the ruleset tool failed on rule 100501, an error of the tool and not a Wazuh 5.0.4 limit: set it up "
+                      "by hand with the written steps in %s, and report the problem to Wazuh with the file %s" % (
+                          rv["recipes"], self.errors), later)
+        rv["recipe"], rv["internal_items"] = 1, ["rule 100501"]          # only the rule the tool failed on
+        later = dict(at.review_q({"stock": {}}, {"review": rv}, "").facts)["For after it"]
+        self.assertNotIn("cannot express", later)
+        self.assertTrue(later.startswith("the ruleset tool failed on rule 100501, "), later)
+        out = self.RP.recipe_todo({"recipe_items": ["rule 100501"], "internal_items": ["rule 100501"],
+                                   "internal_errors": self.errors}, set(), os.path.join(self.t, "home"))
+        self.assertEqual(self.RP.short_todo([("ruleset", l) for l in out], "./wazuh-migrate.sh"),
+                         ["Set rule 100501 up by hand and report the ruleset tool's error to Wazuh (report.md, item 1)"])
+
 
 class TheGuideSaysWhichRulesMatchDifferently(unittest.TestCase):
     """The guide's "Differences in rule behavior" names the rules the ruleset tool now builds from its stock equivalence

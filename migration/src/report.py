@@ -1444,6 +1444,9 @@ def short_todo(pairs, cmd):
             dec = re.search(r"\(.*\b(decoders?) ", l.split(":")[0])
             t = "Set up %s by hand%s (%s)" % (recipe_kinds(l), "; the %s events are lost until then" % (
                 "decoders'" if "decoders" in recipe_kinds(l) else "decoder's") if dec else ". The report has the steps", at)
+        elif g == "ruleset" and l.startswith("The ruleset tool failed on "):     # #1322 (recipe_todo, RM-X-INTERNAL)
+            m = re.match(r"^The ruleset tool failed on (.+?): ", l)
+            t = "Set %s up by hand and report the ruleset tool's error to Wazuh (%s)" % (m.group(1) if m else "the rules", at)
         elif l.startswith("Switch raw events on to keep every event"):
             t = "Switch raw events on to keep every event, as Wazuh 4.14 archives did (%s)" % at
         elif g == "ruleset" and l.startswith("Set up by hand on Wazuh 5.0.4 your rule "):
