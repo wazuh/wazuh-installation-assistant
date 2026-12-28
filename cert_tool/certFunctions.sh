@@ -39,8 +39,8 @@ function cert_validatePath() {
             canonical_path=$(realpath -m "${path}" 2>/dev/null) || return 1
 
             # Ensure the canonical path doesn't escape expected boundaries
-            if [[ ! "${canonical_path}" =~ ^/[a-zA-Z0-9/_.\-]+$ ]]; then
-                common_logger -e "Invalid canonical path: ${canonical_path}"
+            if [[ ! "${canonical_path}" =~ ^/[a-zA-Z0-9/_.@+,=:%~\-]+$ ]]; then
+                common_logger -e "Invalid canonical path: ${canonical_path}. Only alphanumeric characters and / _ . - @ + , = : % ~ are allowed."
                 return 1
             fi
         fi
