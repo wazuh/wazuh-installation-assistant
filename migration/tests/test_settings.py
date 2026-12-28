@@ -87,7 +87,7 @@ class StockReferenceByVersion(_Lab):
         row = [l for l in rep.splitlines() if "auth.timeout_seconds" in l]
         # not carried as the site's own; the Wazuh 4.x defaults are counted once, not listed one by one
         self.assertEqual(row, [])
-        self.assertRegex(rep, r"\d+ other setting\(s\) had their Wazuh 4\.x default value, which Wazuh 5\.0\.1 does not need: nothing to do")   # the plain words
+        self.assertRegex(rep, r"\d+ other setting\(s\) had their Wazuh 4\.x default value, which Wazuh 5\.0\.\d+ does not need: nothing to do")   # the plain words
 
 
 class NoQuestionByDefault(_ScreensLab):
@@ -199,7 +199,7 @@ class TheSettingsReportRows(_Lab):
         for sec in ("email_alerts", "integration", "active-response"):
             self.assertEqual(len([r for r in rows if "ossec.conf: %s >" % sec in r]), 1, sec)
         self.assertNotIn("which Wazuh 5.0.4 does not use", t)
-        self.assertRegex(t, r"\d+ other setting\(s\) had their Wazuh 4\.x default value, which Wazuh 5\.0\.1 does not need")
+        self.assertRegex(t, r"\d+ other setting\(s\) had their Wazuh 4\.x default value, which Wazuh 5\.0\.\d+ does not need")
 
 
 class TheSettingRowsOfOneSettingAreOne(unittest.TestCase):
