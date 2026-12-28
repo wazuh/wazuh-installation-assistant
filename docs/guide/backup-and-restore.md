@@ -14,7 +14,7 @@ Each Wazuh component keeps its credentials and certificates in its own configura
 
 ## Deployment root CA
 
-If you ran `wazuh-install-5.0.1.sh -g`, also back up the `wazuh-ca` directory of that host. It is next to `wazuh-install-5.0.1.sh`, or in the directory set in the `WAZUH_CA_DIR` environment variable. It holds the root CA of the deployment, its private key and the passwords. You need it to add nodes or renew certificates. Keep the backup in a safe place.
+If you ran `wazuh-install-5.0.4.sh -g`, also back up the `wazuh-ca` directory of that host. It is next to `wazuh-install-5.0.4.sh`, or in the directory set in the `WAZUH_CA_DIR` environment variable. It holds the root CA of the deployment, its private key and the passwords. You need it to add nodes or renew certificates. Keep the backup in a safe place.
 
 ```bash
 tar -czf wazuh-ca-backup.tar.gz -C <DIRECTORY_OF_WAZUH_INSTALL> wazuh-ca
@@ -176,7 +176,7 @@ Perform the following steps to restore the Wazuh indexer files on the new server
 
 ## Wazuh Manager
 
-The Wazuh manager package documents its own backup and restore: [Back Up and Restore](https://github.com/wazuh/wazuh/blob/5.0.1/docs/ref/backup-restore.md) in the `wazuh/wazuh` repository. Follow it. It covers what this guide cannot keep up to date: besides `/etc/wazuh-manager` (`local.env`, `ca/`, `certs/`, `export/`, `client.keys`) and `global.db`, it includes the Server API database `rbac.db`, the keystore with the Wazuh indexer credential, `tasks.db`, the cluster differences between master and worker nodes, and the restore order.
+The Wazuh manager package documents its own backup and restore: [Back Up and Restore](https://github.com/wazuh/wazuh/blob/5.0.4/docs/ref/backup-restore.md) in the `wazuh/wazuh` repository. Follow it. It covers what this guide cannot keep up to date: besides `/etc/wazuh-manager` (`local.env`, `ca/`, `certs/`, `export/`, `client.keys`) and `global.db`, it includes the Server API database `rbac.db`, the keystore with the Wazuh indexer credential, `tasks.db`, the cluster differences between master and worker nodes, and the restore order.
 
 ### Manager backup procedures
 

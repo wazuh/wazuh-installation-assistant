@@ -213,7 +213,7 @@ def load_file(conn, bundle, entry, target_index, args, state, tid_stats):
 DAILY = re.compile(r"\d{4}\.\d{2}\.\d{2}$")
 MONTHLY = re.compile(r"(\d{4})\.(\d{2})$")
 WIDENED = {"type": "keyword", "meta": {"widened_by_migration": "true"}}
-UNINDEXED = {"type": "object", "enabled": False}     # kept in _source, shown, not indexed (Wazuh 5.0.1 takes any value)
+UNINDEXED = {"type": "object", "enabled": False}     # kept in _source, shown, not indexed (Wazuh 5.0.4 takes any value)
 
 
 def is_leaf(m):
@@ -428,7 +428,7 @@ def retention(c, a, targets):
         if pid != a.retention_policy:
             other.append(t)
             print("FOREIGN %s %s" % (t, pid), flush=True)
-            log("retention: %s follows a retention rule set on Wazuh 5.0.1 by someone else (%s): left as it is" % (t, pid))
+            log("retention: %s follows a retention rule set on Wazuh 5.0.4 by someone else (%s): left as it is" % (t, pid))
             continue
         have = e.get("policy_seq_no")
         if have is None and settled:
@@ -589,7 +589,7 @@ def main():
             elif isinstance(v, dict) and isinstance(dst[k], dict) and k != "properties" and (
                     dst[k] == UNINDEXED or v == UNINDEXED or is_leaf(dst[k]) and has_fields(v) or has_fields(dst[k]) and is_leaf(v)):
                 # 4.x maps data.* per day, so one field can be a value one day and an object another: no mapping takes
-                # both, and Wazuh 5.0.1 refuses a field with a type and sub-fields at once (the archives stopped). The
+                # both, and Wazuh 5.0.4 refuses a field with a type and sub-fields at once (the archives stopped). The
                 # field is kept in each document as it is, visible, but not searchable
                 if dst[k] != UNINDEXED:
                     field = ".".join(x for x in (path + "." + k)[len(t) + 1:].split(".") if x != "properties")

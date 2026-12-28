@@ -75,7 +75,7 @@ flowchart TD
 | Input | Required | Default | Description |
 |---|---|---|---|
 | `pr_head_ref` | Yes | — | Branch of `wazuh-installation-assistant` to test |
-| `automation_reference` | No | `5.0.1` | Branch of `wazuh-automation` to use |
+| `automation_reference` | No | `5.0.4` | Branch of `wazuh-automation` to use |
 | `tool_type` | Yes | — | `installer`, `cert-tool`, `passwords-tool`, or `all` |
 | `install_mode` | No | `aio` | `aio`, `distributed`, or `offline` — applies to `installer` and `all` only |
 | `package_type` | No | `staging` | `staging` (dev packages) or `production` (official packages) |
@@ -90,7 +90,7 @@ flowchart TD
 | `install_mode` | Mapped from the label name |
 | `package_type` | Fixed: `staging` |
 | `systems` | Fixed: all 8 supported OSes |
-| `automation_reference` | The base branch of the PR (`github.base_ref`), for example `5.0.1` |
+| `automation_reference` | The base branch of the PR (`github.base_ref`), for example `5.0.4` |
 
 A label run uses the workflow file of the PR, with its changes. The manual dispatch uses the workflow file of `--ref` and the `automation_reference` input.
 

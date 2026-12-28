@@ -32,7 +32,7 @@ What it does differently from the identity tool's import (G1's findings):
 State and journal live in --state (one JSON file, one NDJSON journal, the saved api.yaml).
 
 B1 (export and import, 2026-11-27): --keep-others (run, verify, preflight), for the import of a newer export of the same
-4.x: agents already on Wazuh 5.0.1 that the bundle does not carry (enrolled on Wazuh 5.0.1 since the first import, or removed on 4.x
+4.x: agents already on Wazuh 5.0.4 that the bundle does not carry (enrolled on Wazuh 5.0.4 since the first import, or removed on 4.x
 since) are left as they are and named; they are no refusal and no difference. An id whose name or key differs from
 the bundle's is still refused: it is another agent.
 """
@@ -399,7 +399,7 @@ ACCEPTED = "conf-accepted.json"
 
 
 def expected_for(args, m):
-    """E17 (S4, C2): the agent.conf Wazuh 5.0.1 must hold for each group, kept across imports by content. When the flow's
+    """E17 (S4, C2): the agent.conf Wazuh 5.0.4 must hold for each group, kept across imports by content. When the flow's
     pre-upgrade pass record is given (load_expected), it is remembered in the stage's state with the digest of the 4.x
     file it was made from; a later run without the record (the first identity run of a newer export) takes it back for
     each group whose 4.x file is the same. Before, that run found the cleaned file "different" from the 4.x one, sent the
@@ -415,7 +415,7 @@ def expected_for(args, m):
     except (OSError, ValueError):
         rec = {}
     src = {g["name"]: hashlib.sha256(strip_conf(g.get("agent_conf") or "").encode()).hexdigest() for g in m["groups"]}
-    # E18-cluster-deb D1: the agent upgrade's post-upgrade pass set a group for Wazuh 5.0.1 agents (pci-scope without its
+    # E18-cluster-deb D1: the agent upgrade's post-upgrade pass set a group for Wazuh 5.0.4 agents (pci-scope without its
     # labels); an unchanged later import found that file "different" from the 4.x one, sent the 4.x one back and
     # restarted the master. Its record (with the digest of the 4.x file it was made from) counts over the older ones.
     post = {}
@@ -431,7 +431,7 @@ def expected_for(args, m):
             durable_write(p, json.dumps(rec, indent=1, sort_keys=True).encode())
         except OSError:
             pass
-        return dict(post, **exp)       # this import's own pass record first: it saw what Wazuh 5.0.1 holds now
+        return dict(post, **exp)       # this import's own pass record first: it saw what Wazuh 5.0.4 holds now
     old = {g: r["text"] for g, r in rec.items() if isinstance(r, dict) and src.get(g) == r.get("src") and r.get("text")}
     return dict(old, **post)
 
@@ -563,7 +563,7 @@ def preflight(bundle, args, api=None, quiet=False, views=None):
         renamed = sorted(a for a in set(have) & set(want) if have[a] != by_id[a]["name"])
         if extra and getattr(args, "keep_others", False):
             rep["kept_others"] = extra
-            log("preflight: %d agent(s) on Wazuh 5.0.1 that this bundle does not carry are left as they are (first %s)" % (len(extra), extra[:5]))
+            log("preflight: %d agent(s) on Wazuh 5.0.4 that this bundle does not carry are left as they are (first %s)" % (len(extra), extra[:5]))
         elif extra:
             rep["blockers"].append("the target holds %d agent(s) the bundle does not carry (first %s): a person decides"
                                    % (len(extra), extra[:5]))
@@ -776,11 +776,11 @@ def install_policy(bundle, group, name):
 
 
 def put_shared_bytes(st, groups4, m, groups_present, refused, expected, res):
-    """Each group's shared files, written byte for byte as the 4.x group folder had them (merged.mg aside; the Wazuh 5.0.1
-    manager builds its own from them). The Wazuh 5.0.1 API re-indents an agent.conf it is given: same settings, another checksum,
+    """Each group's shared files, written byte for byte as the 4.x group folder had them (merged.mg aside; the Wazuh 5.0.4
+    manager builds its own from them). The Wazuh 5.0.4 API re-indents an agent.conf it is given: same settings, another checksum,
     and a returning 4.x agent that sees another checksum reloads at once and drops the events it kept while no manager
     took them. A file already equal is not written; the agent.conf of a group the pre-upgrade pass cleaned goes through
-    the API (its content changes anyway). The default group keeps the identity tool's way (Wazuh 5.0.1's file plus the carried
+    the API (its content changes anyway). The default group keeps the identity tool's way (Wazuh 5.0.4's file plus the carried
     part). Returns the groups written."""
     written = []
     for g in m["groups"]:
@@ -813,14 +813,14 @@ def put_shared_bytes(st, groups4, m, groups_present, refused, expected, res):
     return written
 
 
-MERGED_WHY = ("Wazuh 4.x adds its active-response list (shared/ar.conf) to every group's merged.mg and Wazuh 5.0.1 does not, so "
+MERGED_WHY = ("Wazuh 4.x adds its active-response list (shared/ar.conf) to every group's merged.mg and Wazuh 5.0.4 does not, so "
               "the sums cannot be equal: its 4.x agents get the group files once when they connect and reload their "
               "settings; the events they kept while no manager took them can be lost then")
 
 
 def say_merged(api, merged4):
-    """Say, once and without waiting, which groups Wazuh 5.0.1 reports with the merged sum their 4.x agents hold. A 4.x
-    manager builds merged.mg as '#group', then shared/ar.conf, then the group's files; Wazuh 5.0.1 builds it from the
+    """Say, once and without waiting, which groups Wazuh 5.0.4 reports with the merged sum their 4.x agents hold. A 4.x
+    manager builds merged.mg as '#group', then shared/ar.conf, then the group's files; Wazuh 5.0.4 builds it from the
     group's files only, in name order, so writing an ar.conf into the group would still put it after agent.conf. The
     sums differ for every group that 4.x gave an ar.conf, whatever the import writes: waiting for them only delayed the
     agents. Returns the number of groups that differ (None when not checked)."""
@@ -983,11 +983,11 @@ def cut_import_check(by_id, on_disk):
 
 
 def enrolled_again(by_id, have, on_disk):
-    """Agents of this file that enrolled by themselves on Wazuh 5.0.1 before the import wrote them (an earlier run put the
+    """Agents of this file that enrolled by themselves on Wazuh 5.0.4 before the import wrote them (an earlier run put the
     4.x enrollment password in place while they could connect): the target holds the file's agent NAME under another ID
     or with another key. Its machine now holds that new ID and key (a 4.x agent writes the key it is given over its old
     one), so it is kept as it is, with its 4.x groups: writing the 4.x ID and key back would lock it out (its key no
-    longer matches), and it would enroll yet again. Returns (adopted {4.x id: Wazuh 5.0.1 id}, displaced [4.x ids]): displaced
+    longer matches), and it would enroll yet again. Returns (adopted {4.x id: Wazuh 5.0.4 id}, displaced [4.x ids]): displaced
     are agents of the file whose 4.x ID an agent that enrolled again now holds; they cannot get that ID, and when they
     connect they enroll by themselves with a new one (the 4.x enrollment password is carried)."""
     by_name = {a["name"]: i for i, a in by_id.items()}
@@ -1007,7 +1007,7 @@ def enrolled_again(by_id, have, on_disk):
 
 
 def views_after_enrolling_again(m, want, by_id, adopted, displaced, on_disk):
-    """The file as the target must hold it once the agents that enrolled again are kept: each under its Wazuh 5.0.1 ID and key
+    """The file as the target must hold it once the agents that enrolled again are kept: each under its Wazuh 5.0.4 ID and key
     with its 4.x groups; displaced agents left out."""
     by2 = {i: a for i, a in by_id.items() if i not in adopted and i not in displaced}
     want2 = {i: w for i, w in want.items() if i not in adopted and i not in displaced}
@@ -1034,11 +1034,11 @@ def load_views(bundle, api, st=None, quiet=False):
         return m, want, by_id
     if not quiet:
         for b, t in sorted(adopted.items()):
-            log("enrolled again: agent %s (%s) enrolled by itself on Wazuh 5.0.1 as %s before the import wrote it; it is kept "
+            log("enrolled again: agent %s (%s) enrolled by itself on Wazuh 5.0.4 as %s before the import wrote it; it is kept "
                 "as %s with its 4.x groups (its machine holds that ID and key now); its 4.x alerts stay under %s"
                 % (b, by_id[b]["name"], t, t, b))
         for d in displaced:
-            log("enrolled again: agent %s (%s) cannot keep its 4.x ID: Wazuh 5.0.1 gave %s to another agent that enrolled "
+            log("enrolled again: agent %s (%s) cannot keep its 4.x ID: Wazuh 5.0.4 gave %s to another agent that enrolled "
                 "again; it is not written, and when it connects it enrolls by itself with a new ID (once the manager takes the 4.x "
                 "enrollment password)"
                 % (d, by_id[d]["name"], d))
@@ -1186,9 +1186,9 @@ def install_secret(st, bundle, name):
 def install_password_after_agents(st, bundle, d):
     """The 4.x enrollment password, put in place once the agents are written (never before: a 4.x agent refused while
     its key is missing enrolls again with it and takes a new ID). No restart for it, so the connected agents are not
-    dropped. What reads it, in Wazuh 5.0.1 (wazuh/wazuh 5.0.1, src/os_auth/src/main-server.c): authd on a master or an
+    dropped. What reads it, in Wazuh 5.0.4 (wazuh/wazuh 5.0.4, src/os_auth/src/main-server.c): authd on a master or an
     all-in-one reads authd.pass once, when it starts ("To rotate the password, delete the file and restart"); a worker's
-    authd re-reads it when the file changes; remoted's POST /enroll (Wazuh 5.0.1 agents) re-reads it on its own. So on a
+    authd re-reads it when the file changes; remoted's POST /enroll (Wazuh 5.0.4 agents) re-reads it on its own. So on a
     master or an all-in-one, a 4.x agent that enrolls on port 1515 is checked against it from the manager's next restart.
     Not put in place while agents of the file are still missing (the next run puts it)."""
     if d.get("agents_missing"):
@@ -1198,9 +1198,9 @@ def install_password_after_agents(st, bundle, d):
     how = install_secret(st, bundle, "authd.pass")
     st.journal(action="password_after_agents", result=how)
     if how == "installed":
-        log("enrollment password: the 4.x one is in place, after the agents (no restart for it): Wazuh 5.0.1 agents can "
+        log("enrollment password: the 4.x one is in place, after the agents (no restart for it): Wazuh 5.0.4 agents can "
             "enroll with it now; Wazuh 4.x agents that enroll on port 1515 of the master (or of an all-in-one) are checked "
-            "against it from the manager's next restart (until then, against the Wazuh 5.0.1 one); on a worker, within seconds")
+            "against it from the manager's next restart (until then, against the Wazuh 5.0.4 one); on a worker, within seconds")
     return how
 
 
@@ -1341,7 +1341,7 @@ def cmd_run(args):
     # F7 (rule 5): before writing anything, a registry that already holds agents must be a cut import of THIS bundle
     eq, _miss, wrong, foreign = cut_import_check(by_id, registry_keys())
     if foreign and getattr(args, "keep_others", False) and not wrong:
-        log("agents on Wazuh 5.0.1 that this bundle does not carry, left as they are: %s" % foreign[:20])
+        log("agents on Wazuh 5.0.4 that this bundle does not carry, left as they are: %s" % foreign[:20])
         run["kept_others"] = foreign
         foreign = []
     if wrong or foreign:
@@ -1395,7 +1395,7 @@ def cmd_run(args):
         secrets["authd.pass"] = install_password_after_agents(st, args.bundle, d)
 
     # the API limit back in api.yaml, with no restart for it: the agents hold their keys now, and a restart drops the
-    # events the connected ones sent in its last seconds. Wazuh 5.0.1 reads api.yaml only when its API starts and cannot
+    # events the connected ones sent in its last seconds. Wazuh 5.0.4 reads api.yaml only when its API starts and cannot
     # restart the API alone (wazuh-manager-control acts on every daemon; a reload restarts every one but remoted), so the
     # raised limit stays in effect until the manager's next restart (the To do list says so)
     t = time.time()
@@ -1498,7 +1498,7 @@ def main():
         p.add_argument("--expected-conf", help="settings/groups-pre/uploaded.json: agent.conf files the flow's pre-upgrade pass uploaded")
         p.add_argument("--expected-conf-post", help="E18: groups-post/uploaded.json: agent.conf files the agent upgrade's "
                        "post-upgrade pass uploaded, each with the digest of the 4.x file it was made from")
-        p.add_argument("--keep-others", action="store_true", help="B1: agents on Wazuh 5.0.1 that the bundle does not carry are left as they are")
+        p.add_argument("--keep-others", action="store_true", help="B1: agents on Wazuh 5.0.4 that the bundle does not carry are left as they are")
         p.add_argument("--groups4", help="the 4.x group folders: every group's shared files are written byte for byte as 4.x had them")
         p.add_argument("--merged4", help="the 4.x merged.mg sums (groups4-merged.json): waited for before any agent is written")
         if name == "run":

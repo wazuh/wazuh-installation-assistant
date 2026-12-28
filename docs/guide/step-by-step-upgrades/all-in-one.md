@@ -193,7 +193,7 @@ The commands check the Wazuh indexer certificate against `/etc/wazuh-indexer/cer
 
 A 4.x Wazuh manager cannot be upgraded to 5.x: see [Migration from 4.x](../migration/all-in-one.md). The 4.x agents connect to the Wazuh manager 5.x, and can be upgraded to 5.x later.
 
-Follow the upgrade procedure of the Wazuh manager package: [Upgrade](https://github.com/wazuh/wazuh/blob/5.0.1/docs/ref/upgrade.md) in the `wazuh/wazuh` repository. It covers the backup to take first (including the Server API database `rbac.db` and the keystore), the upgrade itself, the files the package preserves, and the checks afterwards. The package restarts the Wazuh manager after the upgrade only if it was running before.
+Follow the upgrade procedure of the Wazuh manager package: [Upgrade](https://github.com/wazuh/wazuh/blob/5.0.4/docs/ref/upgrade.md) in the `wazuh/wazuh` repository. It covers the backup to take first (including the Server API database `rbac.db` and the keystore), the upgrade itself, the files the package preserves, and the checks afterwards. The package restarts the Wazuh manager after the upgrade only if it was running before.
 
 ## Wazuh Dashboard
 

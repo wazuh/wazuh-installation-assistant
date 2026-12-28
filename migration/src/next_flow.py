@@ -4,7 +4,7 @@
 Every question the tool asks a person lives in a decisions file (JSON). This module finds the open ones and prints them,
 asks the flow's own questions (the inputs it cannot find, the role loss of the old alerts, whether to activate rules
 that did not verify cleanly) and reads their answers, and for a cluster (B2) the node lists, the SSH access question and
-the matching of the export's managers to this Wazuh 5.0.1's.
+the matching of the export's managers to this Wazuh 5.0.4's.
 
   next_flow.py question FILE...                   print the first open question (exit 0), or nothing (exit 1)
   next_flow.py open FILE...                       exit 0 when any question is open, else 1 (prints nothing)
@@ -16,17 +16,17 @@ the matching of the export's managers to this Wazuh 5.0.1's.
   next_flow.py finish-notes FILE                  the last lines of an import (rules left out, items not needed, where
                                                   the migrated rules' alerts are)
   next_flow.py last-failure RESULTS-DIR           "<description>\\t<log>" of the newest failed step result
-  next_flow.py cluster-role OSSEC-CONF            single, master, or "worker <master address>" (4.x ossec.conf or Wazuh 5.0.1
+  next_flow.py cluster-role OSSEC-CONF            single, master, or "worker <master address>" (4.x ossec.conf or Wazuh 5.0.4
                                                   wazuh-manager.conf)
   next_flow.py nodes4 OUT TAR MANAGERS FILEBEAT   the 4.x cluster's node list (B2), kept with its answered SSH access
-  next_flow.py nodes5 OUT MANAGERS CONF [DASH]    the Wazuh 5.0.1 cluster's node list (B2)
+  next_flow.py nodes5 OUT MANAGERS CONF [DASH]    the Wazuh 5.0.4 cluster's node list (B2)
   next_flow.py nodes LIST [ROLE...]               "name role address" lines of a node list
   next_flow.py ssh LIST FILE                      fill the node list's SSH user and key from the answer (exit 0; a
                                                   corrected answer replaces the earlier one), or ask (exit 3)
   next_flow.py ssh-args LIST                      "user key port" of the SSH access in a node list
   next_flow.py ssh-refused FILE WHY               the answered SSH access did not work: asked again at once, saying why
   next_flow.py ssh-worked FILE                    it worked on every node: the earlier "did not work" note goes
-  next_flow.py match OUT FILE M4 W4 M5 W5 SAME    the 4.x manager whose settings each Wazuh 5.0.1 manager gets; exit 3 when asked
+  next_flow.py match OUT FILE M4 W4 M5 W5 SAME    the 4.x manager whose settings each Wazuh 5.0.4 manager gets; exit 3 when asked
   next_flow.py node-dec get|put FILE NODE F [1]   a node's own questions as a file of their own, and back
   next_flow.py prompt [--auto] COMMAND FILE...    ask every open question at the terminal, in plain words; write the
                                                   answers (0), nothing open (1), stopped by the person (130), stop
@@ -242,20 +242,20 @@ def cmd_finish_notes(path):
     d = load(path)
     for (key, used), _ in zip(left_out(d), range(50)):
         rules = ", ".join(u.replace(":", " ") for u in used) or "a custom rule"
-        print("Not migrated: %s, because it builds on the 4.x %s, which Wazuh 5.0.1 does not have. Set it up again on "
-              "Wazuh 5.0.1 if you need it." % (rules, key.replace(":", " ")))
+        print("Not migrated: %s, because it builds on the 4.x %s, which Wazuh 5.0.4 does not have. Set it up again on "
+              "Wazuh 5.0.4 if you need it." % (rules, key.replace(":", " ")))
     h = d.get("ruleset-hints") if isinstance(d.get("ruleset-hints"), dict) else {}
     r = h.get("review") if isinstance(h.get("review"), dict) else {}
     # E16-aio-same A6: a review an earlier tool wrote may still name a list the 4.x package ships, and say "5.0"
-    items = [re.sub(r"(?<![\d.])(?:Wazuh )?5\.0(?!\.?\d)", "Wazuh 5.0.1", x) for x in r.get("not_applicable_items") or []
+    items = [re.sub(r"(?<![\d.])(?:Wazuh )?5\.0(?!\.?\d)", "Wazuh 5.0.4", x) for x in r.get("not_applicable_items") or []
              if not re.search(r"etc/lists/(audit-keys|security-eventchannel|amazon/aws-(eventnames|sources)|"
                               r"malicious-ioc/(malicious-ip|malicious-domains|malware-hashes))\b", str(x))]
     if items:
-        print("Not needed on Wazuh 5.0.1: %s." % "; ".join(items))
+        print("Not needed on Wazuh 5.0.4: %s." % "; ".join(items))
     if r.get("migrate"):
         # each migrated rule's findings go to the findings index of its integration's category, not one index for all,
         # and carry the tag wazuh4.rule.<its 4.x ID>
-        print("The findings of your migrated rules are in the Wazuh 5.0.1 dashboard, Threat Hunting > Findings: search "
+        print("The findings of your migrated rules are in the Wazuh 5.0.4 dashboard, Threat Hunting > Findings: search "
               "wazuh.rule.tags: wazuh4.rule.* for all of them, or wazuh4.rule.ID for one (ID: its Wazuh 4.x rule ID).")
     return 0
 
@@ -813,7 +813,7 @@ def cluster_conf(text):
 
 
 def cmd_cluster_role(path, version="4"):
-    """cluster-role CONF [4|5]: single, master or "worker <master address>". 4.x: the <cluster> section's <disabled>; Wazuh 5.0.1
+    """cluster-role CONF [4|5]: single, master or "worker <master address>". 4.x: the <cluster> section's <disabled>; Wazuh 5.0.4
     has no <disabled> (the cluster is always on): a master whose <nodes> are loopback only is a single manager."""
     try:
         text = open(path, errors="replace").read()
@@ -1012,7 +1012,7 @@ def cmd_nodes4(out, tar, managers_json, filebeat="/etc/filebeat/filebeat.yml"):
 
 
 def indexer_hosts5(conf):
-    """The indexer addresses of a Wazuh 5.0.1 manager's <indexer><hosts> (https://ADDRESS:PORT), without scheme and port."""
+    """The indexer addresses of a Wazuh 5.0.4 manager's <indexer><hosts> (https://ADDRESS:PORT), without scheme and port."""
     try:
         text = re.sub(r"<!--.*?-->", "", open(conf, errors="replace").read(), flags=re.S)
     except OSError:
@@ -1028,7 +1028,7 @@ def indexer_hosts5(conf):
 
 
 def names5(install_tar):
-    """B12 (E23-cluster-deb D8): address -> node name, from the Wazuh 5.0.1 install files' config.yml on this master ({} without)."""
+    """B12 (E23-cluster-deb D8): address -> node name, from the Wazuh 5.0.4 install files' config.yml on this master ({} without)."""
     names = {}
     try:
         conf, _ = install_files(install_tar) if install_tar and os.path.isfile(install_tar) else (None, None)
@@ -1044,7 +1044,7 @@ def names5(install_tar):
 
 
 def cmd_nodes5(out, managers_json, conf, dashboard="", install_tar=""):
-    """nodes5 OUT MANAGERS CONF [DASHBOARD-ADDRESS [INSTALL-FILES-TAR]]: the Wazuh 5.0.1 cluster's nodes: the managers from its
+    """nodes5 OUT MANAGERS CONF [DASHBOARD-ADDRESS [INSTALL-FILES-TAR]]: the Wazuh 5.0.4 cluster's nodes: the managers from its
     cluster API, the indexers this master's <indexer><hosts> names, the dashboard when its address is known; an indexer or
     dashboard the install files' config.yml names gets that name (else its address)."""
     managers = json.loads(open(managers_json).read())
@@ -1096,21 +1096,21 @@ def cmd_ssh_worked(path):
     return 0
 
 
-# ---- managers of the export matched to the managers of this Wazuh 5.0.1 (B2)
+# ---- managers of the export matched to the managers of this Wazuh 5.0.4 (B2)
 def match_plan(m4, w4, m5, w5, same, answers):
-    """(pairs {Wazuh 5.0.1 manager: 4.x manager or "" (keep its installed settings)}, decided lines, questions). m4/m5: the
+    """(pairs {Wazuh 5.0.4 manager: 4.x manager or "" (keep its installed settings)}, decided lines, questions). m4/m5: the
     masters; w4/w5: the workers in order; same: True when every 4.x worker's settings are the same; answers: the
-    person's answers {Wazuh 5.0.1 worker: 4.x manager or ""}. Master to master; workers in order; asked only when the counts
+    person's answers {Wazuh 5.0.4 worker: 4.x manager or ""}. Master to master; workers in order; asked only when the counts
     differ and the 4.x workers' settings differ."""
     pairs, said, asks = {m5: m4}, [], []
     if not w5:
         if w4:
-            said.append("decided by the tool: the settings of the Wazuh 4.x worker%s %s are not loaded: this Wazuh 5.0.1 has no worker" % ("" if len(w4) == 1 else "s", ", ".join(w4)))
+            said.append("decided by the tool: the settings of the Wazuh 4.x worker%s %s are not loaded: this Wazuh 5.0.4 has no worker" % ("" if len(w4) == 1 else "s", ", ".join(w4)))
         return pairs, said, asks
     if not w4:
         for w in w5:
             pairs[w] = m4
-        said.append("decided by the tool: the Wazuh 5.0.1 worker%s %s get%s the settings of the Wazuh 4.x manager %s, the only one in the file"
+        said.append("decided by the tool: the Wazuh 5.0.4 worker%s %s get%s the settings of the Wazuh 4.x manager %s, the only one in the file"
                     % ("" if len(w5) == 1 else "s", ", ".join(w5), "s" if len(w5) == 1 else "", m4))
         return pairs, said, asks
     if len(w4) == len(w5):
@@ -1121,7 +1121,7 @@ def match_plan(m4, w4, m5, w5, same, answers):
     if same:
         for w in w5:
             pairs[w] = w4[0]
-        said.append("decided by the tool: every Wazuh 4.x worker had the same settings: the Wazuh 5.0.1 worker%s %s get%s them"
+        said.append("decided by the tool: every Wazuh 4.x worker had the same settings: the Wazuh 5.0.4 worker%s %s get%s them"
                     % ("" if len(w5) == 1 else "s", ", ".join(w5), "s" if len(w5) == 1 else ""))
         return pairs, said, asks
     for k, w in enumerate(w5):
@@ -1130,8 +1130,8 @@ def match_plan(m4, w4, m5, w5, same, answers):
             continue
         rec = w4[k] if k < len(w4) else m4
         asks.append({"id": w, "action": None, "choices": w4 + [m4, "keep"], "recommended": rec, "workers4": w4, "master4": m4,
-                     "question": "Wazuh 4.x had %d worker(s) (%s) and this Wazuh 5.0.1 has %d (%s): which settings go to the Wazuh 5.0.1 "
-                                 "worker %s? Answer with a 4.x manager's name in \"action\", or \"keep\" to keep the settings Wazuh 5.0.1 "
+                     "question": "Wazuh 4.x had %d worker(s) (%s) and this Wazuh 5.0.4 has %d (%s): which settings go to the Wazuh 5.0.4 "
+                                 "worker %s? Answer with a 4.x manager's name in \"action\", or \"keep\" to keep the settings Wazuh 5.0.4 "
                                  "installed on it" % (len(w4), ", ".join(w4), len(w5), ", ".join(w5), w),
                      "answer": "set \"action\" to one of %s, or \"keep\" to keep its installed settings" % ", ".join(w4 + [m4])})
     if not asks:
@@ -1142,7 +1142,7 @@ def match_plan(m4, w4, m5, w5, same, answers):
 
 
 def cmd_match(out, dec, m4, w4, m5, w5, same):
-    """match OUT FILE M4 W4 M5 W5 SAME: the 4.x managers whose settings go to each Wazuh 5.0.1 manager (W4, W5: comma lists in
+    """match OUT FILE M4 W4 M5 W5 SAME: the 4.x managers whose settings go to each Wazuh 5.0.4 manager (W4, W5: comma lists in
     order; SAME: 1 when every 4.x worker's settings are the same) into OUT; exit 3 when the person must choose (the
     questions are in FILE, section "node-match")."""
     w4 = [x for x in w4.split(",") if x]
@@ -1166,7 +1166,7 @@ def cmd_match(out, dec, m4, w4, m5, w5, same):
     for l in said:
         print(l)
     for a, b in pairs.items():
-        print("settings for the Wazuh 5.0.1 manager %s: %s" % (a, ("from the Wazuh 4.x manager %s" % b) if b else "its installed settings are kept (as you chose)"))
+        print("settings for the Wazuh 5.0.4 manager %s: %s" % (a, ("from the Wazuh 4.x manager %s" % b) if b else "its installed settings are kept (as you chose)"))
     return 0
 
 
@@ -1276,7 +1276,7 @@ def cmd_ssh_open(inventory, path):
     return 1 if ssh.get("user") and ssh.get("key") else 0
 
 
-DASHBOARD5_QUESTION = ("Where is the Wazuh 5.0.1 dashboard? The tool did not find it: DASHBOARD5_URL is not set, no installation "
+DASHBOARD5_QUESTION = ("Where is the Wazuh 5.0.4 dashboard? The tool did not find it: DASHBOARD5_URL is not set, no installation "
                       "files on this machine name it, and no node of this cluster answers as a dashboard. Your dashboards are "
                       "loaded through it.")
 
@@ -1288,7 +1288,7 @@ def dashboard5_url(text):
 
 
 def cmd_dashboard5(path, *args):
-    """dashboard5 FILE [--again-if-later] [WHY]: the Wazuh 5.0.1 dashboard's address, when the tool cannot find it, asked
+    """dashboard5 FILE [--again-if-later] [WHY]: the Wazuh 5.0.4 dashboard's address, when the tool cannot find it, asked
     once: the answer is printed (https://HOST:PORT, or "later": load the dashboards on a later run) and exit 0; open,
     exit 3. WHY: the address answered does not answer as a dashboard: asked again, saying so. --again-if-later (a run
     that names the dashboards part with --only): a "later" answer is asked again."""
@@ -1347,15 +1347,15 @@ def drop_answered(path, section, ident):
     save(path, d)
 
 
-PACKAGES_QUESTION = ("The Wazuh 5.0.1 agent upgrade packages for this Wazuh 5.0.1 could not be downloaded from the published "
-                     "place (packages.wazuh.com): this Wazuh 5.0.1 is not a published release. Where are they?")
+PACKAGES_QUESTION = ("The Wazuh 5.0.4 agent upgrade packages for this Wazuh 5.0.4 could not be downloaded from the published "
+                     "place (packages.wazuh.com): this Wazuh 5.0.4 is not a published release. Where are they?")
 
 
 def cmd_packages_ask(path):
     """packages-ask FILE: the question of where the agent upgrade packages are (E14-new I), asked once."""
     ask(path, "agent-packages", {"id": "packages", "fill": ["location"], "location": None, "question": PACKAGES_QUESTION,
                                  "answer": "write in \"location\" the packages' web address (https://...), or the path of the "
-                                           "artifact_urls.yaml Wazuh 5.0.1 was installed with"})
+                                           "artifact_urls.yaml Wazuh 5.0.4 was installed with"})
     return 3
 
 

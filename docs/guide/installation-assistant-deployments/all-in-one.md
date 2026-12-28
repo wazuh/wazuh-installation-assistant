@@ -3,14 +3,14 @@
 ## Download and run the Wazuh installation assistant
 
    ```bash
-   curl -fsSO https://packages.wazuh.com/production/5.x/installation-assistant/wazuh-install-5.0.1.sh && sudo bash ./wazuh-install-5.0.1.sh -a
+   curl -fsSO https://packages.wazuh.com/production/5.x/installation-assistant/wazuh-install-5.0.4.sh && sudo bash ./wazuh-install-5.0.4.sh -a
    ```
 
    > [!NOTE]
    > To install `pre-release` packages, download the `pre-release` Wazuh installation assistant and run it with the `-d pre-release` option:
    >
    > ```bash
-   > curl -fsSO https://packages-staging.xdrsiem.wazuh.info/pre-release/5.x/installation-assistant/wazuh-install-5.0.1-<STAGE>.sh && sudo bash ./wazuh-install-5.0.1-<STAGE>.sh -a -d pre-release
+   > curl -fsSO https://packages-staging.xdrsiem.wazuh.info/pre-release/5.x/installation-assistant/wazuh-install-5.0.4-<STAGE>.sh && sudo bash ./wazuh-install-5.0.4-<STAGE>.sh -a -d pre-release
    > ```
 
    > [!NOTE]

@@ -3,13 +3,13 @@
 The passwords tool is embedded in the Wazuh indexer package as `/usr/share/wazuh-indexer/tools/wazuh-passwords-tool.sh`. You can use the embedded version or download it with the following command:
 
 ```bash
-curl -fsSo wazuh-passwords-tool-5.0.1.sh https://packages.wazuh.com/production/5.x/installation-assistant/wazuh-passwords-tool-5.0.1.sh
+curl -fsSo wazuh-passwords-tool-5.0.4.sh https://packages.wazuh.com/production/5.x/installation-assistant/wazuh-passwords-tool-5.0.4.sh
 ```
 
 To use `pre-release` packages instead, use the following command:
 
 ```bash
-curl -fsSo wazuh-passwords-tool-5.0.1.sh https://packages-staging.xdrsiem.wazuh.info/pre-release/5.x/installation-assistant/wazuh-passwords-tool-5.0.1-<STAGE>.sh
+curl -fsSo wazuh-passwords-tool-5.0.4.sh https://packages-staging.xdrsiem.wazuh.info/pre-release/5.x/installation-assistant/wazuh-passwords-tool-5.0.4-<STAGE>.sh
 ```
 
 To see how to use this tool, see the [Passwords Tool Usage](../../getting-started/usage.md#wazuh-password-tool) section.
