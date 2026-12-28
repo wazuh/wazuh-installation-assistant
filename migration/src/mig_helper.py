@@ -1265,6 +1265,9 @@ PLAIN_ROWS = (   # (count key of review_summary, row name, what it means) in the
 # the note the ruleset tool writes on a rule it built from its stock equivalence table: what the Wazuh 5.0.4 version of the
 # stock rule, group or decoder matches differently from the Wazuh 4.x one
 STOCK_DIFFERENCE = re.compile(r"^Stock (rule|group|decoder) (\S+): (.+)$", re.S)
+# the notes the ruleset tool 1.3.1 writes on a rule with child rules of the Wazuh 4.x stock ruleset: the rule gives a
+# finding on events where Wazuh 4.x gave no alert of it
+STOCK_CHILD = re.compile(r"^(rule \S+ raises a finding on the events of stock child rules? |stock child rule \S+ counts events)")
 
 
 def ruleset_notes(rwork):
@@ -1277,8 +1280,9 @@ def ruleset_notes(rwork):
     {field: the Wazuh 5.0.4 field the decisions file proposes for it}; "alert_levels" (alert-levels.json beside the
     build) when the Wazuh 4.x managers of a cluster alerted from different levels; "differs": {4.x rule: [what the
     Wazuh 5.0.4 version of the stock rule it builds on matches differently]} (report.json, the notes the ruleset tool
-    writes for a rule it built from its stock equivalence table)."""
-    out = {"shadowed": {}, "possible": [], "not_stored": {}, "proposed": {}, "checked": False, "differs": {},
+    writes for a rule it built from its stock equivalence table); "stock_children": {4.x rule: [the ruleset tool's notes on
+    its child rules of the Wazuh 4.x stock ruleset]} (report.json)."""
+    out = {"shadowed": {}, "possible": [], "not_stored": {}, "proposed": {}, "checked": False, "differs": {}, "stock_children": {},
            "raised": raised_or_narrowed(rwork)}
     try:
         lv = json.load(open(os.path.join(rwork, "alert-levels.json")))
@@ -1310,6 +1314,8 @@ def ruleset_notes(rwork):
                     w = "on the Wazuh 4.x %s %s: %s" % (m.group(1), m.group(2), m.group(3))
                     if w not in out["differs"].setdefault(ref, []):
                         out["differs"][ref].append(w)
+                elif isinstance(n, str) and ref and STOCK_CHILD.match(n) and n not in out["stock_children"].setdefault(ref, []):
+                    out["stock_children"][ref].append(n)
         for c in it.get("codes") or []:
             # only a rule the build wrote (AUTO) can give a finding: one left out, answered out or set up by hand cannot
             if c.get("code") == "RM-R-SHADOWING" and it.get("kind") == "rule" and it.get("state") == "AUTO" \
@@ -1343,17 +1349,29 @@ def notes_words(notes, flow):
         out += ["What to do: count and search these events by the rule ID (rule.id) of the rule Wazuh 4.x alerted with; if "
                 "you do not want the other rule's findings for them, someone who knows Wazuh 5.0.4 rules can add to that rule "
                 "the conditions that leave these events out.", ""]
-    dif = notes.get("differs") or {}
+    dif, sc = notes.get("differs") or {}, notes.get("stock_children") or {}
+    if dif or sc:
+        out += ["## Rules on a Wazuh 4.x rule that Wazuh 5.0.4 matches differently", ""]
     if dif:
         rules = sorted(dif, key=lambda r: (len(r), r))
-        out += ["## Rules on a Wazuh 4.x rule that Wazuh 5.0.4 matches differently", "",
-                "These rules of yours build on a Wazuh 4.x rule that Wazuh 5.0.4 also has, so they were migrated. The Wazuh "
+        out += ["These rules of yours build on a Wazuh 4.x rule that Wazuh 5.0.4 also has, so they were migrated. The Wazuh "
                 "5.0.4 rule does not match exactly the same lines, so some of their findings can differ from the alerts "
                 "Wazuh 4.x gave:", ""]
         out += ["- Rule %s, %s" % (r, "; ".join(dif[r])) for r in rules[:20]]
         if len(rules) > 20:
             out += ["- And %d more: see the full report named below." % (len(rules) - 20)]
-        out += ["", "What to do: nothing, unless those lines matter to you; then compare the rule's findings with your old alerts.", ""]
+        out += [""]
+    if sc:
+        rules = sorted(sc, key=lambda r: (len(r), r))
+        out += ["These rules of yours have child rules of the Wazuh 4.x stock ruleset (a rule file of yours whose name sorts "
+                "before a Wazuh 4.x rule file gives them such children). They were migrated, and they can give findings on "
+                "events where Wazuh 4.x gave no alert of them; the ruleset tool says why:", ""]
+        out += ["- Rule %s: %s" % (r, "; ".join(sc[r])) for r in rules[:20]]
+        if len(rules) > 20:
+            out += ["- And %d more: see the full report named below." % (len(rules) - 20)]
+        out += [""]
+    if dif or sc:
+        out += ["What to do: nothing, unless those lines matter to you; then compare the rule's findings with your old alerts.", ""]
     lv = notes.get("alert_levels") or {}
     if lv:
         out += ["## Your managers alerted from different levels", "",
@@ -1503,6 +1521,22 @@ def _named_items(rwork, state):
         if it.get("state") == state:
             out.append("%s %s" % (it.get("kind") or "item", str(it.get("ref", "")).split(":", 1)[-1] or "?"))
     return out
+
+
+def internal_items(rwork):
+    """The items the ruleset tool (1.3.1 and later) failed on, left as written steps with RM-X-INTERNAL: an error of the
+    tool, not a Wazuh 5.0.4 limit; its details are in work/errors.txt of the build. As _named_items ("rule 100501")."""
+    return ["%s %s" % (it.get("kind") or "item", str(it.get("ref", "")).split(":", 1)[-1] or "?") for it in _report_items(rwork)
+            if any(isinstance(c, dict) and c.get("code") == "RM-X-INTERNAL" for c in it.get("codes") or [])]
+
+
+def internal_words(items, recipes, errors):
+    """The sentence for the items the ruleset tool failed on (internal_items)."""
+    one = len(items) == 1
+    return ("The ruleset tool failed on %s: that is an error of the tool, not a Wazuh 5.0.4 limit. Set %s up by hand with "
+            "the written steps in %s, and report the problem to Wazuh with the file %s." % (
+                ", ".join(items[:20]) + (" and %d more" % (len(items) - 20) if len(items) > 20 else ""),
+                "it" if one else "them", recipes, errors))
 
 
 def migrated_rules(rwork, refused=()):
@@ -1681,9 +1715,13 @@ def person_report(rwork, flow=None, activation=None):
                 what = what.replace("Converted for Wazuh 5.0.4", "Converted for Wazuh 5.0.4 (%s%s)" % (
                     ", ".join(mig[:20]), " and %d more" % (len(mig) - 20) if len(mig) > 20 else ""), 1)
         if k == "recipe":       # E19-aio-same A5: which rules
-            named = _named_items(rwork, "RECIPE")
+            internal = internal_items(rwork)    # the ruleset tool failed on them: not a Wazuh 5.0.4 limit
+            named = [x for x in _named_items(rwork, "RECIPE") if x not in internal]
             if named:
                 what = what.replace("Wazuh 5.0.4 cannot express them as rules:", "Wazuh 5.0.4 cannot express them as rules (%s):" % ", ".join(named[:20]))
+            if internal:
+                words = internal_words(internal, os.path.join(rwork, "out", "recipes"), os.path.join(rwork, "work", "errors.txt"))
+                what = what + " " + words if named else words
         rows.append((name, counts[k], what))
     if any(r[0] == LOST_ROW for r in rows):
         lines[2] = lines[2].replace("the import migrates only those of yours it does not cover.",
@@ -1816,6 +1854,9 @@ def review_summary(rwork):
     out["report"] = person_report(rwork)      # E17 C8: the question points to the plain one
     out["covered_rules"] = dict(sorted(ruleset_kinds(rwork)["covered"].items()))
     out["recipe_items"] = _named_items(rwork, "RECIPE")      # "rule 100203": the To do list names them
+    out["internal_items"] = internal_items(rwork)            # those the ruleset tool failed on (RM-X-INTERNAL)
+    if out["internal_items"]:
+        out["internal_errors"] = os.path.join(rwork, "work", "errors.txt")
     out["not_applicable_items"] = not_applicable_items(rwork)
     if out.get("not_applicable"):
         out["not_applicable"] = max(0, out["not_applicable"] - len(not_applicable_items(rwork, stock_too=True)))
