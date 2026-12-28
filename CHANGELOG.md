@@ -28,6 +28,7 @@
 | [#1314](https://github.com/wazuh/wazuh-installation-assistant/pull/1314) | Keep a stopped Wazuh 5.0.4 worker whose settings step is pending when a cluster import is run again, and convert the settings again for the pending steps, in the migration tool |
 | [#1309](https://github.com/wazuh/wazuh-installation-assistant/pull/1309) | Refuse rules, decoders, lists, stock ruleset and agent group files with a second name (a hard link) before the migration export stops Wazuh 4.x: a hard-linked rules, decoders, lists or stock ruleset file made an export file that the import refused |
 | [#1344](https://github.com/wazuh/wazuh-installation-assistant/issues/1344) | `tools/repository_bumper.sh` updates `CHANGELOG.md` in the archived format: it renames the first section to the new version, keeps the entries not published yet, adds the old version to `Prior versions`, and fails when it cannot do it |
+| [#1349](https://github.com/wazuh/wazuh-installation-assistant/issues/1349) | Accept `@`, `+`, `,`, `=`, `:`, `%` and `~` in the paths of the certs tool, such as the `/home/<user>@<domain>` home directories of Active Directory accounts, and stop before the root CA is created when the path of `config.yml` is not supported |
 
 ## Prior versions
 

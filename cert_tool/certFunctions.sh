@@ -38,8 +38,8 @@ function cert_validatePath() {
             canonical_path=$(realpath -m "${path}" 2>/dev/null) || return 1
 
             # Ensure the canonical path doesn't escape expected boundaries
-            if [[ ! "${canonical_path}" =~ ^/[a-zA-Z0-9/_.\-]+$ ]]; then
-                common_logger -e "Invalid canonical path: ${canonical_path}"
+            if [[ ! "${canonical_path}" =~ ^/[a-zA-Z0-9/_.@+,=:%~\-]+$ ]]; then
+                common_logger -e "Invalid canonical path: ${canonical_path}. Only alphanumeric characters and / _ . - @ + , = : % ~ are allowed."
                 return 1
             fi
         fi
@@ -1461,7 +1461,10 @@ function cert_readConfig() {
             exit 1
         fi
         # Convert CRLF to LF without eval
-        cert_convertCRLFtoLF "${config_file}"
+        if ! cert_convertCRLFtoLF "${config_file}"; then
+            common_logger -e "Failed to convert configuration file from CRLF to LF: ${config_file}"
+            exit 1
+        fi
 
         # Use mapfile for safe array assignment (prevents command injection)
         mapfile -t indexer_node_names < <(cert_parseYaml "${config_file}" | grep -E "nodes[_]+indexer[_]+[0-9]+=" | cut -d = -f 2 | sed 's/^"//;s/"$//')
