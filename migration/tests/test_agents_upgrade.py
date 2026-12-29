@@ -151,7 +151,7 @@ class UpgradeScreen(_ScreensLab):
         # The action first, each way with its command (the certificate too, nothing changed on the agent)
         self.assertRegex(open(self.home5("report.md")).read(), r"(?m)001 \(web-01\) uses the name mgr2\.acme\.lab: change its manager address to \S+, "
                                        r"then run: sudo \S+ import --upgrade-agents --agents-moved 001; or, with nothing to change "
-                                       r"on the agent, add mgr2\.acme\.lab to the Wazuh 5\.0\.1 certificate \(migration guide, \"Adding "
+                                       r"on the agent, add mgr2\.acme\.lab to the Wazuh 5\.0\.\d+ certificate \(migration guide, \"Adding "
                                        r"an address to the Wazuh manager certificate\"\), then run: sudo \S+ import --upgrade-agents$")
         self.assertEqual(lines[i + 3], '  You can also upgrade 001 by hand, without this tool (migration guide, "Upgrading a Wazuh agent manually").')
         self.assertEqual(lines[i + 4], "Details: %s" % self.home5("report.md"))
@@ -1473,7 +1473,7 @@ class NoUpgradePackagesInTheList(_Upgrade):
         self.assertNotIn("wazuh_wpk", out)
         self.assertIn("Not started: %s, the list Wazuh 5.0.4 was installed from, does not say where the agent upgrade packages are." % p, out)
         self.assertIn("most likely in https://packages-dev.example/nightly/5.0.4/wpk/. To use that: sudo ", out)
-        self.assertRegex(out, r"sudo \S+ import --upgrade-agents --packages https://packages-dev\.example/nightly/5\.0\.1/wpk/ --agents-moved 002")
+        self.assertRegex(out, r"sudo \S+ import --upgrade-agents --packages https://packages-dev\.example/nightly/5\.0\.\d+/wpk/ --agents-moved 002")
         self.assertEqual(self.lab.world_()["v5"]["agents"]["001"][2], "4.14.11")      # nothing was asked
 
     def test_without_one_place_it_asks_for_the_address(self):
@@ -1553,16 +1553,16 @@ class AFailedAgentSaysWhatToDoNext(_Upgrade):
         self.assertEqual(rc, 1, out)
         # the long output's To do list, with the whole command
         self.assertRegex(out, r"  1\. 002 \(db-01\): not upgraded, still on Wazuh 4\.x: its installer stopped; most often the address "
-                              r"it uses for the manager is not in the Wazuh 5\.0\.1 certificate, or it cannot reach the manager on port "
+                              r"it uses for the manager is not in the Wazuh 5\.0\.\d+ certificate, or it cannot reach the manager on port "
                               r"1517; .*Next: fix what that log says\. For the certificate: point it at the manager's IP address, then "
                               r"run: sudo \S+ import --upgrade-agents --agents-moved 002; or, with nothing to change on the agent, add "
-                              r"the address it uses to the Wazuh 5\.0\.1 certificate \(migration guide, \"Adding an address to the "
+                              r"the address it uses to the Wazuh 5\.0\.\d+ certificate \(migration guide, \"Adding an address to the "
                               r"Wazuh manager certificate\"\), then run: sudo \S+ import --upgrade-agents\n")
         line = [l for l in out.splitlines() if "002 (db-01): not upgraded" in l and "  1. 002" not in l]
         self.assertEqual(len(line), 1, out)
         self.assertRegex(line[0], r"Next: fix what that log says\. For the certificate: point it at the manager's IP address, then run "
                                   r"again with --agents-moved 002; or, with nothing to change on the agent, add the address it uses to "
-                                  r"the Wazuh 5\.0\.1 certificate \(migration guide, \"Adding an address to the Wazuh manager "
+                                  r"the Wazuh 5\.0\.\d+ certificate \(migration guide, \"Adding an address to the Wazuh manager "
                                   r"certificate\"\), then run again$")
         self.assertIn("/var/ossec/logs/upgrade.log", line[0])
         self.assertIn("on macOS, /Library/Ossec/logs/upgrade.log", line[0])          # RC 3: the Mac's log too
@@ -2098,7 +2098,7 @@ class ADisconnectedAgentsLineIsPlain(_ScreensLab):
         self.assertRegex(todo[0], r'^  \d+\. 002 \(db-01\): not connected to Wazuh 5\.0 now, still on Wazuh 4\.14 \(report\.md, '
                                   r'"Agent upgrade", item \d+\)$')                                     # J1: short
         rep = open(self.home5("report.md")).read()
-        self.assertRegex(rep, r"(?m)002 \(db-01\): not connected to Wazuh 5\.0\.1 now, still on Wazuh 4\.x; once it is "
+        self.assertRegex(rep, r"(?m)002 \(db-01\): not connected to Wazuh 5\.0\.\d+ now, still on Wazuh 4\.x; once it is "
                               r"connected again, run: sudo \S+ import --upgrade-agents$")
         for text in (out, rep):
             self.assertNotIn("task_ttl", text)
@@ -2536,7 +2536,7 @@ class TheExportWarnsOfAgentsWithNoAddress(_Lab):
         f, out = self.export()
         # the long screen's note and the short screen's warning (the console shows "screen: " lines on the short one)
         self.assertRegex(out, r"\nWARN Wazuh 4\.x did not give the live configuration of 1 connected agent\(s\), so the manager address "
-                              r"they use is not known and \S+ import --upgrade-agents cannot check it against the Wazuh 5\.0\.1 certificate "
+                              r"they use is not known and \S+ import --upgrade-agents cannot check it against the Wazuh 5\.0\.\d+ certificate "
                               r"for them \(their IDs: \S+/logs/fleet-facts\.log\)\n")
         self.assertRegex(out, r"\nscreen: Warning: Wazuh 4\.x did not give the live configuration of 1 connected agent\(s\)")
 

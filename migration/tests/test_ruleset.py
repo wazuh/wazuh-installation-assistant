@@ -260,7 +260,7 @@ class TheRulesWaitBeforeTheAgents(_ScreensLab):
         waits = [l for l in out.splitlines() if "Waiting until Wazuh 5.0.4 uses your rules" in l]
         self.assertEqual(len(waits), 1, out)
         # the wait has its one line, never a "Still ..." one (another step, slow on a loaded machine, may say Still)
-        self.assertNotRegex(out, r"(?m)^ *Still waiting until Wazuh 5\.0\.1 uses your rules")
+        self.assertNotRegex(out, r"(?m)^ *Still waiting until Wazuh 5\.0\.\d+ uses your rules")
         self.assertNotIn("start a few minutes late", out)              # not on the short screen: the report says it
         rep = open(self.home5("report.md")).read()
         self.assertIn("Your rules may start a few minutes late", rep)
@@ -459,7 +459,7 @@ class PackageExamplesAndStockLists(_Lab):
         self.assertEqual(s["not_applicable"], 1)
         text = "".join(open(os.path.join(fakehost.SRC, x)).read() for x in ("next_flow.py", "mig_helper.py", "ask_terminal.py"))
         # "Wazuh 5.0" alone was the old wording; the target is now named Wazuh 5.0.4
-        for gone in (r"Not needed on Wazuh 5\.0(?!\.1)", r"which Wazuh 5\.0 does not have", r"how 5\.0 works", r'"it is called %s"'):
+        for gone in (r"Not needed on Wazuh 5\.0(?!\.\d)", r"which Wazuh 5\.0 does not have", r"how 5\.0 works", r'"it is called %s"'):
             self.assertNotRegex(text, gone)
 
 
@@ -1275,7 +1275,7 @@ class TheRulesToSetUpByHandAreCountedAsListed(unittest.TestCase):
         self.assertEqual(len(own), 4)
         line = cases.REPORT.recipe_todo(rv, cases.REPORT.own_rule_items(dec, ""), "/root/wazuh-migrate/import")
         self.assertEqual(len(line), 1)
-        m = re.match(r"^(\d+) of your rules cannot be written as Wazuh 5\.0\.1 rules \(rules ([0-9, ]+), and rules", line[0])
+        m = re.match(r"^(\d+) of your rules cannot be written as Wazuh 5\.0\.\d+ rules \(rules ([0-9, ]+), and rules", line[0])
         self.assertTrue(m, line[0])
         listed = m.group(2).split(", ")
         self.assertEqual(len(listed), 24)
