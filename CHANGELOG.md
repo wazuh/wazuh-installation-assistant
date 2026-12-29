@@ -30,6 +30,7 @@
 | [#1322](https://github.com/wazuh/wazuh-installation-assistant/issues/1322) | Name in the migration tool's ruleset report the migrated rules with stock child rules that can give findings where Wazuh 4.x gave no alert of them, and report a rule the ruleset tool failed on (`RM-X-INTERNAL`) as an error of the tool with the path of `errors.txt` |
 | [#1344](https://github.com/wazuh/wazuh-installation-assistant/issues/1344) | `tools/repository_bumper.sh` updates `CHANGELOG.md` in the archived format: it renames the first section to the new version, keeps the entries not published yet, adds the old version to `Prior versions`, and fails when it cannot do it |
 | [#1343](https://github.com/wazuh/wazuh-installation-assistant/issues/1343) | Match any `5.0.x` version in the migration tool's texts: after the version bumps, a rule that Wazuh refuses left the import without its "To do later" list and `report.md`, and other lines of the screen and the reports were not recognized |
+| [#1323](https://github.com/wazuh/wazuh-installation-assistant/pull/1323) | Take any quote style, spacing and attributes in the command blocks looked up by the migration tool |
 
 ## Prior versions
 
