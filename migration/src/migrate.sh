@@ -711,6 +711,13 @@ cl_clean_nodes() { # the tool's work folder on every Wazuh 5.0.4 worker it was c
     [ -n "$n" ] && [ -e "$IMPORT_HOME/pushed.$n" ] || continue
     if remote "$a" clean < /dev/null >> "$RUNLOG" 2>&1; then rm -f "$IMPORT_HOME/pushed.$n"; fi
   done < <(nodes_of worker); }
+cl_cleanup() { # on any exit of --upgrade-agents and --rules-on on a cluster: the indexer credentials copy, then the workers'
+  # copies of the tool. As import_cleanup: INT, TERM, HUP and PIPE ignored from here on and the local copy wiped first, so
+  # a second Ctrl-C while the workers are cleaned leaves no copy of the indexer's admin credentials in import/work/idx5
+  local rc=$?; trap '' INT TERM HUP PIPE; trap - ERR; set +e
+  cl_wipe_creds 2>/dev/null
+  cl_clean_nodes 2>/dev/null
+  exit "$rc"; }
 cl_push() { # cl_push <worker> <address>: the tool on that worker, for its settings
   tar -C "$HERE" -czf - --exclude=__pycache__ . | remote "$2" push && : > "$IMPORT_HOME/pushed.$1"; }
 m4_name() { python3 -I -c 'import json,sys; f=json.load(open(sys.argv[1])); s=f.get("source") or {}; print(next((n["name"] for n in s.get("nodes") or [] if n.get("role") == "master"), s.get("host") or "4.x"))' "$BUNDLE_DIR/FORMAT.json"; }
@@ -2352,7 +2359,7 @@ def _todo(a, c, i):
     if c.startswith("carried"):
         r = re.search(r"Renamed to (\S+)", a)
         return happened, "nothing" + (" (its Wazuh 5.0.4 name: %s)" % r.group(1).rstrip(".;") if r else "")
-    if re.search(r"install owns|install wrote|installed key|kept as installed|the Wazuh 5\.0\.1 default|5\.0\.1 install issued", a):
+    if re.search(r"install owns|install wrote|installed key|kept as installed|the Wazuh 5\.0\.\d+ default|5\.0\.\d+ install issued", a):
         return happened, "nothing: Wazuh 5.0.4 keeps the value its install wrote"
     if a.startswith("Stock 4.x default"):
         return happened, "nothing: it was the Wazuh 4.x default"
@@ -2532,7 +2539,8 @@ ruleset_source() { # ruleset_source <ruleset-src> <workdir>: the folder the rule
   [ -z "$low" ] || python3 "$HELPER" alert-level-set "$c/ossec.conf" "$low" || return 1
   echo "$c"; }
 ruleset_build() { # ruleset_build <workdir> <engine helper dialect>: rmig migrate, the person's answers, plan, build.
-  # Exit codes as rmig: 0 done, 1 done with questions open, 2 stopped. The step stays open (exit 3) while a question is.
+  # Exit codes as rmig: 0 done, 1 done with questions open or with items it failed on (RM-X-INTERNAL, work/errors.txt;
+  # since 1.3.1), 2 stopped. The step stays open (exit 3) while a question is.
   local w="$1" s="$BUNDLE_DIR/ruleset-src" rc=0 dl="$2" answered=0 fd src
   fd="--findings ${RMIG_FINDINGS:-all} $(rmig_limits)"
   rm -rf "$w"; mkdir -p "$(dirname "$w")"
@@ -2541,7 +2549,7 @@ ruleset_build() { # ruleset_build <workdir> <engine helper dialect>: rmig migrat
   python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); sys.exit(0 if d["used"] < d["master"] else 1)' "$(dirname "$w")/alert-levels.json" 2>/dev/null \
     && echo "the Wazuh 4.x managers alerted from different levels: your rules take the lowest, $(sed -n 's/.*"used": *\([0-9]*\).*/\1/p' "$(dirname "$w")/alert-levels.json" | head -n1) (ossec.conf of $src)"
   rmig migrate --source "$src" --stock-dir "$s/ruleset" --workdir "$w" --engine-helpers "$dl" $fd > "$LOGS/rmig-1-migrate.log" 2>&1 || rc=$?
-  tail -n 4 "$LOGS/rmig-1-migrate.log"; echo "rmig migrate exit $rc (0 done, 1 questions open in decisions.json, 2 stopped: nothing written)"
+  tail -n 4 "$LOGS/rmig-1-migrate.log"; echo "rmig migrate exit $rc (0 done, 1 questions open in decisions.json or rules the tool failed on (see $w/work/errors.txt when it is there), 2 stopped: nothing written)"
   [ "$rc" -le 1 ] || return 1
   [ ! -f "$(dirname "$w")/alert-levels.json" ] || mv -f "$(dirname "$w")/alert-levels.json" "$w/alert-levels.json"
   if [ -n "$RMIG_DECISIONS" ] && [ -f "$RMIG_DECISIONS" ]; then cp -f "$RMIG_DECISIONS" "$w/decisions.json"; answered=1
@@ -2553,7 +2561,10 @@ ruleset_build() { # ruleset_build <workdir> <engine helper dialect>: rmig migrat
     python3 "$HELPER" decisions-section put "$MIGRATION_DECISIONS" ruleset "$w/decisions.json"
     python3 "$HELPER" ruleset-hints "$MIGRATION_DECISIONS" "$BUNDLE_DIR/ruleset-src" "$RMIG_DIR" || true
     python3 "$HELPER" ruleset-review show "$w" "$MIGRATION_DECISIONS"; python3 "$HELPER" ruleset-review ask "$MIGRATION_DECISIONS" "$w" > /dev/null || true
-    echo "ruleset questions are open: answer them in $MIGRATION_DECISIONS, section \"ruleset\""; return 3
+    if [ -s "$w/work/errors.txt" ]; then   # exit 1 for the rules the tool failed on (RM-X-INTERNAL), not for a question
+      echo "the ruleset tool failed on some rules: they are left to set up by hand (see $w/work/errors.txt); the questions open are in $MIGRATION_DECISIONS, section \"ruleset\""
+    else echo "ruleset questions are open: answer them in $MIGRATION_DECISIONS, section \"ruleset\""; fi
+    return 3
   fi
   if [ "$answered" = 1 ]; then
     rc=0
@@ -2826,7 +2837,7 @@ cmd_rules_on() { # import --rules-on: the rules an earlier import loaded but lef
   ( im_check ) >> "$RUNLOG" 2>&1 || { local rc=$?; say_refusal "$RUNLOG"; exit "$rc"; }
   [ "$(cat "$IMPORT_HOME/deployment" 2>/dev/null)" != cluster ] || CLUSTER=1
   export CLUSTER NOTHING
-  if [ "$CLUSTER" = 1 ]; then trap 'rc_=$?; trap - ERR; cl_clean_nodes 2>/dev/null || true; cl_wipe_creds; exit $rc_' EXIT; cl_setup5 upgrade; fi
+  if [ "$CLUSTER" = 1 ]; then trap cl_cleanup EXIT; cl_setup5 upgrade; fi
   local rc=0; ( rules_on_now ) >> "$RUNLOG" 2>&1 || rc=$?
   rm -f "$IMPORT_HOME/state/run.pid"
   if [ "$rc" = 0 ]; then
@@ -3752,8 +3763,10 @@ ag_trust() { local i rc
   [ ! -s "$IMPORT_HOME/fleet/report.json" ] || python3 "$HERE/report.py" fleet-refresh "$IMPORT_HOME/fleet/report.json" "$IMPORT_HOME/fleet/trust-audit.txt" || true
   cat "$IMPORT_HOME/fleet/trust-audit.txt"; }
 ag_gate() { # a verdict for every agent: upgraded, left on 4.x (and why), or failed
-  python3 -I - "$IMPORT_HOME/fleet/upgrade-state.json" "$IMPORT_HOME/fleet/trust-audit.txt" "$IMPORT_HOME/preflight/fleet-facts.json" "$ME" "$RESULTS/agents.preflight.log" "$RESULTS/agents.never-connected.log" <<'EOF'
+  python3 -I - "$IMPORT_HOME/fleet/upgrade-state.json" "$IMPORT_HOME/fleet/trust-audit.txt" "$IMPORT_HOME/preflight/fleet-facts.json" "$ME" "$RESULTS/agents.preflight.log" "$RESULTS/agents.never-connected.log" "$HERE" <<'EOF'
 import json, re, sys
+sys.path.insert(0, sys.argv[7])
+from oneline import vis
 st = json.load(open(sys.argv[1])); ags = st.get("agents", {})
 # the trust audit's verdict, read where the audit writes it (after the state column): the fields before it are printed by
 # the audit with no "=" or "<" in them, and the mode is one the agent documents, else "unknown"
@@ -3862,7 +3875,8 @@ for i, a in sorted(ags.items()):
 # line here says how many; every other agent keeps its own line
 nv = []
 for i in sorted(ags):
-    line = "agent %s %-12s %s" % (i, ags[i].get("name", ""), upgraded.get(i) or left.get(i) or bad.get(i) or never.get(i))
+    # one visible line: a state from an older tool may hold an agent's name or reason with line breaks in it
+    line = vis("agent %s %-12s %s" % (i, ags[i].get("name", ""), upgraded.get(i) or left.get(i) or bad.get(i) or never.get(i)))
     if i in never:
         nv.append(line)
     else:
@@ -3930,7 +3944,7 @@ cmd_upgrade_agents() {
   ( im_check ) >> "$RUNLOG" 2>&1 || { local rc=$?; say_refusal "$RUNLOG"; exit "$rc"; }
   [ "$(cat "$IMPORT_HOME/deployment" 2>/dev/null)" != cluster ] || CLUSTER=1
   NOTHING="No agent was upgraded."; export CLUSTER NOTHING
-  if [ "$CLUSTER" = 1 ]; then trap 'rc_=$?; trap - ERR; cl_clean_nodes 2>/dev/null || true; cl_wipe_creds; exit $rc_' EXIT; cl_setup5 upgrade; fi   # the indexer's credentials, from an indexer node
+  if [ "$CLUSTER" = 1 ]; then trap cl_cleanup EXIT; cl_setup5 upgrade; fi   # the indexer's credentials, from an indexer node
   ag_packages
   # E15-cluster-deb: Ctrl-C during the upgrade ended with no line: what state the agents are in, and what to run next
   # E17-cluster-rpm P4: an agent already asked may still install Wazuh 5.0.4 (the Windows one did, then refused the manager): said

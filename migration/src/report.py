@@ -694,12 +694,24 @@ def recipe_todo(rv, own, home):
             n = 0
     if not n:
         return []
+    # the ruleset tool failed on these (RM-X-INTERNAL): an error of the tool, not a Wazuh 5.0.4 limit, with an item of their own
+    internal = [x for x in items if x in set(str(i) for i in rv.get("internal_items") or [])]
+    out = []
+    if internal:
+        items, n = [x for x in items if x not in internal], n - len(internal)
+        one = len(internal) == 1
+        out = ["The ruleset tool failed on %s: that is an error of the tool, not a Wazuh 5.0.4 limit. Set %s up by hand with "
+               "the written steps in %s, and report the problem to Wazuh with the file %s." % (
+                   ", ".join(internal), "it" if one else "them", os.path.join(home, "reports", "recipes"),
+                   rv.get("internal_errors") or os.path.join(home, "work", "ruleset-build", "work", "errors.txt"))]
+    if n <= 0:
+        return out
     main, above = [x for x in items if x not in own], [x for x in items if x in own]
     named = named_items(main)
     if above:
         named = " (%s%s named above)" % (named[2:-1] + ", and " if named else "", named_items(above)[2:-1])
     return ["%d of your rules cannot be written as Wazuh 5.0.4 rules%s: set %s up by hand with the written steps in %s.%s" % (
-        n, named, "it" if n == 1 else "them", os.path.join(home, "reports", "recipes"), decoders_unread(main))]
+        n, named, "it" if n == 1 else "them", os.path.join(home, "reports", "recipes"), decoders_unread(main))] + out
 
 
 def recipe_place(item, home):
@@ -1428,14 +1440,17 @@ def short_todo(pairs, cmd):
             m = re.match(r"^Wazuh 4\.x on (.*?) \(the machines? ", l)
             t = "Remove Wazuh 4.14 from %s when Wazuh 5.0 works as you expect (%s)" % (
                 m.group(1) if m else "the old machine", at)
-        elif re.match(r"^(\d+) of your rules cannot be written as Wazuh 5\.0\.1 rules", l):
+        elif re.match(r"^(\d+) of your rules cannot be written as Wazuh 5\.0\.\d+ rules", l):
             dec = re.search(r"\(.*\b(decoders?) ", l.split(":")[0])
             t = "Set up %s by hand%s (%s)" % (recipe_kinds(l), "; the %s events are lost until then" % (
                 "decoders'" if "decoders" in recipe_kinds(l) else "decoder's") if dec else ". The report has the steps", at)
+        elif g == "ruleset" and l.startswith("The ruleset tool failed on "):     # #1322 (recipe_todo, RM-X-INTERNAL)
+            m = re.match(r"^The ruleset tool failed on (.+?): ", l)
+            t = "Set %s up by hand and report the ruleset tool's error to Wazuh (%s)" % (m.group(1) if m else "the rules", at)
         elif l.startswith("Switch raw events on to keep every event"):
             t = "Switch raw events on to keep every event, as Wazuh 4.14 archives did (%s)" % at
         elif g == "ruleset" and l.startswith("Set up by hand on Wazuh 5.0.4 your rule "):
-            m = re.match(r"^Set up by hand on Wazuh 5\.0\.1 your rule (\S+)", l)
+            m = re.match(r"^Set up by hand on Wazuh 5\.0\.\d+ your rule ([^\s,:]+)", l)
             t = "Set up rule %s by hand: Wazuh 5.0 refuses it (%s)" % (m.group(1), at)
         elif g == "ruleset" and re.match(r"^Your rules? [\d, ]+(?: and \d+ more)?(?: \(of [^)]*\))? (?:is|are) loaded, but no detector runs", l):
             m = re.match(r"^Your (rules?) ([\d, ]+(?: and \d+ more)?)", l)
@@ -1470,7 +1485,7 @@ def docs_words(t):
     t, sudo, cmd = t.partition("sudo ")
     t = re.sub(r"Wazuh 4\.x\b", "Wazuh 4.14", t)
     t = re.sub(r"(?<![\w./-])4\.x\b", "Wazuh 4.14", t)
-    t = re.sub(r"Wazuh 5\.0\.1\b", "Wazuh 5.0", t)
+    t = re.sub(r"Wazuh 5\.0\.\d+\b", "Wazuh 5.0", t)
     # a tag (<agent>) or a file name (agent.conf) is left as it is
     t = re.sub(r"(?<![\w./<-])(?<!Wazuh )agent(s?)\b(?![\w>-]|\.\w)", r"Wazuh agent\1", t)
     t = re.sub(r"(?<![\w./<-])(?<!Wazuh )Agent(s?)\b(?![\w>-]|\.\w)", r"Wazuh agent\1", t)
@@ -1579,7 +1594,7 @@ def rules_left_alone(home):
         out.append("Set up by hand on Wazuh 5.0.4 your rule %s%s, of %s: Wazuh 5.0.4 refuses it, because %s. It is not loaded; "
                    "the other rules that came with it are. Details in %s." % (
                        x.get("id") or "?", " (%s)" % x["title"] if x.get("title") else "", x.get("integration") or "?",
-                       re.sub(r"^Wazuh 5\.0\.1 refused it: ", "Wazuh 5.0.4 said: ", str(x.get("why") or "it is refused")),
+                       re.sub(r"^Wazuh 5\.0\.\d+ refused it: ", "Wazuh 5.0.4 said: ", str(x.get("why") or "it is refused")),
                        os.path.join(home, "reports", "ruleset-report.md")))
     return out
 
@@ -2047,10 +2062,10 @@ def todo_agent(i, name, words, cmd):
     return "%s: %s" % (who, w)
 
 
-AGENT_TODO = re.compile(r"^\d+\. (Point your agents to |Point the \d+ agents? not connected yet to |Upgrade your agents to Wazuh 5\.0\.1: |"
+AGENT_TODO = re.compile(r"^\d+\. (Point your agents to |Point the \d+ agents? not connected yet to |Upgrade your agents to Wazuh 5\.0\.\d+: |"
                         r"Your agents already use the address of |The \d+ agents? not connected yet already uses? the address of |"
                         r"Windows event logs from your Windows agents |"
-                        r"Agents? \S.* on Wazuh 5\.0\.1 but (does|do) not connect)")
+                        r"Agents? \S.* on Wazuh 5\.0\.\d+ but (does|do) not connect)")
 
 
 def import_todo_after_upgrade(home):
@@ -2073,7 +2088,7 @@ def import_todo_after_upgrade(home):
     body.append("The agents: see \"Agent upgrade\" below.")
     t = t[:m.start(1)] + "\n".join(body) + t[m.end(1):]
     # the import's "Point your agents" section goes with its line: the agent upgrade's list says what each agent left needs
-    t = re.sub(r"(?ms)^## Point your agents to Wazuh 5\.0\.1\n.*?(?=^## |\Z)", "", t)
+    t = re.sub(r"(?ms)^## Point your agents to Wazuh 5\.0\.\d+\n.*?(?=^## |\Z)", "", t)
     write(p, t)
 
 
@@ -2114,13 +2129,23 @@ def never_connected_todo(home):
                 named)]
 
 
+def gate_lines(p):
+    """The lines of the agent upgrade's gate output (or of its never-connected log), split at line feeds only and each as
+    one visible line (vis): a carriage return in an agent's verdict never starts an entry of report.md."""
+    try:
+        with open(p, errors="replace", newline="") as f:
+            return [vis(l) for l in f.read().split("\n")]
+    except (OSError, TypeError):
+        return []
+
+
 def cmd_upgrade_end(gate_log, never_log=""):
     home = env("IMPORT_HOME")
     cmd = env("WM_SELF_CMD", "./wazuh-migrate.sh")
-    lines = [l for l in read(gate_log).splitlines()]
+    lines = gate_lines(gate_log)
     agents = []
     # the verdicts of the agents that never connected are set aside (one line for them on the screen): report.md lists them
-    for l in lines + (read(never_log).splitlines() if never_log else []):
+    for l in lines + (gate_lines(never_log) if never_log else []):
         m = re.match(r"^agent (\d+) +(\S*) +(.*)$", l)
         if m:
             agents.append(m.groups())
