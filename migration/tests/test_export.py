@@ -570,7 +570,7 @@ class ExportAndImportInATerminal(_Lab_2):
         self.assertEqual(lines[14], "  2. Set up again, if you need them: 4 settings that the migration doesn't carry (report.md, item 1)")
         rep = open(re.search(r"Details: (\S+)", im).group(1)).read()
         self.assertRegex(rep, r"\n1\. Email alerts, the integration \(custom-acme-webhook\), syslog output and active response "
-                              r"were not migrated: set them up again in Wazuh 5\.0\.1 if you need them\.\n")
+                              r"were not migrated: set them up again in Wazuh 5\.0\.\d+ if you need them\.\n")
         self.assertRegex(lines[-1], r"^Details: \S+/root/wazuh-migrate/import/report\.md$")
         self.assertLessEqual(len(lines), 17)
         ex_lines = [l for l in ex.splitlines() if l.strip()]
@@ -2480,7 +2480,7 @@ class TheFileGoesToTheSudoUsersHome(_ScreensLab):
                       "Wazuh 5.0.4 machine, or of a safe machine if you install Wazuh 5.0.4 on this one):" % self.user, out)
         self.assertIn("\n  scp %s %s@NEW-HOST:\n" % (f, self.user), out)
         # RC 3: "in the folder you copied the file to" ran the tool where it was not: the tool's own folder
-        self.assertRegex(out, r"Then, on Wazuh 5\.0\.1 \(the new machine, or this one once Wazuh 4\.x is removed and Wazuh 5\.0\.1 "
+        self.assertRegex(out, r"Then, on Wazuh 5\.0\.\d+ \(the new machine, or this one once Wazuh 4\.x is removed and Wazuh 5\.0\.\d+ "
                               r"installed\), in the folder where you put wazuh-migrate\.sh \(for example /root; the import "
                               r"finds the file in your home\): sudo \S+ import %s\n" % re.escape(os.path.basename(f)))
         self.assertNotIn("in the folder you copied the file to", out)

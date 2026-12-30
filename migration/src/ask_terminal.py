@@ -428,10 +428,16 @@ def review_q(rs, hints, where):
             facts.append(("Events, no finding", "%s custom rule(s) below the level Wazuh 4.x alerted from (log_alert_level %s): "
                           "Wazuh 4.x stored their events without an alert, and so does Wazuh 5.0.4, with no finding" % (
                               ev, s.get("log_alert_level", "3"))))
-        later = s.get("recipe", 0)
-        if later or left:
+        # #1322: the rules the ruleset tool failed on (RM-X-INTERNAL) are an error of the tool, not a Wazuh 5.0.4 limit
+        internal = [str(x) for x in s.get("internal_items") or []]
+        later = max(int(s.get("recipe") or 0) - len(internal), 0)
+        if later or left or internal:
             facts.append(("For after it", "; ".join(x for x in (
                 ("%s rule(s) Wazuh 5.0.4 cannot express (a written recipe each, in %s)" % (later, s.get("recipes"))) if later else "",
+                ("the ruleset tool failed on %s, an error of the tool and not a Wazuh 5.0.4 limit: set %s up by hand with the "
+                 "written steps in %s, and report the problem to Wazuh with the file %s" % (
+                     ", ".join(internal), "it" if len(internal) == 1 else "them", s.get("recipes"),
+                     s.get("internal_errors"))) if internal else "",
                 ("%d left out by your answers" % left) if left else "") if x)))
         if s.get("not_applicable"):
             items = s.get("not_applicable_items") or []

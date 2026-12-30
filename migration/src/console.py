@@ -230,7 +230,7 @@ SHOW_AS_IS = (
     re.compile(r"\b(FATAL|ERROR|REFUSED)\b"),
     # after a crash, a reboot or a stopped indexer: what the tool waits for or starts, said once (F10)
     re.compile(r"nothing is lost|: waiting for (it|yellow or green)\b|: starting it$|the earlier run ended|still waiting for the earlier run|the indexer answers \(cluster"),
-    re.compile(r"^Your agents are registered: you can point them to Wazuh 5\.0\.1 now"),     # on the short and the long screen
+    re.compile(r"^Your agents are registered: you can point them to Wazuh 5\.0\.\d+ now"),     # on the short and the long screen
 )
 TOTAL = re.compile(r"(?:run \d+: )?(\d+) (?:file\(s\)|files) to (write|load)")
 ITEM = re.compile(r"\b(dump|load|history): (wrote|loaded) ")
@@ -239,7 +239,7 @@ ASKED = re.compile(r"\[(\d{3,})\] requested\b")
 UPGRADED = re.compile(r"\[(\d{3,})\] upgraded: ")
 WAITING = re.compile(r"waiting for \d+ agent\(s\): (.*?); the manager offers an upgrade to a 4\.x agent on its poll(?:, every (\d+)s)?")
 LIMIT = re.compile(r"^wait limit: (?:(\d\d:\d\d)(?: at (\d+))?|until (\d{4}-\d\d-\d\d) (\d\d:\d\d) UTC)")
-PLAN = re.compile(r"^upgrade plan: (\d+) agent\(s\)[^;]*(?:; (\d+) in all, (\d+) already on Wazuh 5\.0\.1, (\d+) never connected)?")
+PLAN = re.compile(r"^upgrade plan: (\d+) agent\(s\)[^;]*(?:; (\d+) in all, (\d+) already on Wazuh 5\.0\.\d+, (\d+) never connected)?")
 INSTALL_S = 120     # an agent's own download, install and reconnection after it gets its upgrade (about 1-2 min in the labs)
 CLOSED = re.compile(r"\[(\d{3,})\] (failed|expired|refused|upgraded-not-connecting): (.*)$")
 
