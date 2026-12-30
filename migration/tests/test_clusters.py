@@ -594,7 +594,7 @@ class ClusterExportAndImportInATerminal(_C):
         self.assertIn("  Settings      done", im)
         # which 5.x manager took which 4.x manager's place (the fake 4.x API gives no agent's node)
         rep = re.search(r"Details: (\S+)", im).group(1)
-        self.assertRegex(open(rep).read(), r"## To do later\n\n(\d\. .*\n)*\d\. Point your agents to the Wazuh 5\.0\.0 manager that took the place of the "
+        self.assertRegex(open(rep).read(), r"## To do later\n\n(\d\. .*\n)*\d\. Point your agents to the Wazuh 5\.0\.\d+ manager that took the place of the "
                              r"Wazuh 4\.x manager each one used \(master-4's agents to master-5 198\.51\.100\.10; worker-4's agents to "
                              r"worker-5 198\.51\.100\.11\), then run: sudo \S+ import --upgrade-agents\n"
                              r"\d\. Wazuh 4\.x on master-4, worker-4, .* \(the machines the file was exported from\) stays as the "

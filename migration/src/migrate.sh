@@ -2336,7 +2336,7 @@ def _todo(a, c, i):
     if c.startswith("carried"):
         r = re.search(r"Renamed to (\S+)", a)
         return happened, "nothing" + (" (its Wazuh 5.0.1 name: %s)" % r.group(1).rstrip(".;") if r else "")
-    if re.search(r"install owns|install wrote|installed key|kept as installed|the Wazuh 5\.0\.0 default|5\.0\.0 install issued", a):
+    if re.search(r"install owns|install wrote|installed key|kept as installed|the Wazuh 5\.0\.\d+ default|5\.0\.\d+ install issued", a):
         return happened, "nothing: Wazuh 5.0.1 keeps the value its install wrote"
     if a.startswith("Stock 4.x default"):
         return happened, "nothing: it was the Wazuh 4.x default"

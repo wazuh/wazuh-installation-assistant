@@ -267,7 +267,7 @@ class TheExportLogNeverContradictsWhatTheImportDoes(_Lab_2):
                        if n == "identity-export.log")
         for what in ("integrations (Slack, PagerDuty, VirusTotal...) stop", "the manager stops receiving syslog from network devices"):
             self.assertRegex(said, r"(?m)^.*4\.x ossec\.conf: %s.*\(\d+ block\(s\)\)\. The import's To do list says what to set up on "
-                                   r"Wazuh 5\.0\.0\.$" % re.escape(what))
+                                   r"Wazuh 5\.0\.\d+\.$" % re.escape(what))
         self.assertNotIn("See the migration guide", said + out)
 
     def test_other_lines_of_the_identity_tool_are_left_as_they_are(self):
@@ -908,7 +908,7 @@ class TheServerApiUsersStep(_Lab):
                                       os.listdir(os.path.join(self.lab.home(self.lab.v5root), "import", "logs"))) if re.search(r"run-\d+\.log$", p))[-1]).read()
         self.assertRegex(log, r"users: the manager restarted in \d+ s")
         self.assertRegex(log, r"users: the Server API answered \d+ s after the restart began")
-        self.assertRegex(log, r"passwords: try 1: the Wazuh 5\.0\.0 security database did not take them yet \(\d+ s\)")
+        self.assertRegex(log, r"passwords: try 1: the Wazuh 5\.0\.\d+ security database did not take them yet \(\d+ s\)")
         self.assertRegex(log, r"login as wazuh works \(try 3, \d+ s\)")
         took = int(re.search(r"done  users: Server API users and roles \((\d+) s\)", log).group(1))
         self.assertLess(took, 15, log)           # two waits of 3 s (20 s before)
