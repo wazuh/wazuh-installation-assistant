@@ -7,7 +7,8 @@
 # directory (mode 700, under /root, never under /tmp: a reboot cleans /tmp while the tool runs), runs migrate.sh from
 # there with the same arguments (export, import), and removes the directory at exit.
 #   wazuh-migrate.sh --version     the tool fingerprint, the ruleset tool version and commit, and the identity tool it carries
-#   wazuh-migrate.sh --self-test   extracts, checks the sha256 and the fingerprints, parses every script; changes nothing.
+#   wazuh-migrate.sh --self-test   extracts, checks the sha256 and the fingerprints, parses every script, looks for the
+#                                  reference files the scripts read; changes nothing.
 #                                  It finds a damaged or cut copy, not a changed one: the values it compares with are
 #                                  launcher lines of the same file (the published .sha512 is the check for that)
 #
@@ -210,6 +211,23 @@ case "${1:-}" in
     for f in $(cd "$d/src" && find . -name '*.sh'); do bash -n "$d/src/$f" || { echo "self-test FAILED: $f does not parse" >&2; exit 1; }; done
     "$py" -I -c 'import ast,sys; [ast.parse(open(f).read(), f) for f in sys.argv[1:]]' $(find "$d/src" -name '*.py') || { echo "self-test FAILED: a Python file does not parse" >&2; exit 1; }
     echo "scripts: every bash and Python file parses ($(find "$d/src" -name '*.sh' -o -name '*.py' | wc -l) files)"
+    "$py" -I - "$d/src" << 'PY' || exit 1
+import ast, os, sys
+src, n = sys.argv[1], 0
+for top, _, names in os.walk(src):
+    for name in sorted(x for x in names if x.endswith(".py")):
+        here = os.path.join(top, name)
+        for c in ast.walk(ast.parse(open(here, encoding="utf-8").read())):
+            # os.path.join(HERE, "file.json"), or CONV, the converter folder: a file of the tool, read by its name
+            if not (isinstance(c, ast.Call) and getattr(c.func, "attr", "") == "join" and len(c.args) > 1 and isinstance(c.args[0], ast.Name)
+                    and c.args[0].id in ("HERE", "CONV") and all(isinstance(a, ast.Constant) for a in c.args[1:])):
+                continue
+            path = os.path.join(top, *(["converter"] if c.args[0].id == "CONV" else []), *(a.value for a in c.args[1:]))
+            n += 1
+            if not os.path.exists(path):
+                sys.exit("self-test FAILED: %s reads %s, which is not in the file" % (os.path.relpath(here, src), os.path.relpath(path, src)))
+print("reference files: every one the scripts name is in the file (%d)" % n)
+PY
     [ -d "$d/ruleset-tool/rmig" ] || { echo "self-test FAILED: the ruleset tool is not in the file" >&2; exit 1; }
     fp=$( cd "$d/ruleset-tool" && find . -type f ! -path "*/__pycache__/*" ! -path ./SOURCE -print0 | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum | cut -c1-16 )
     [ "$fp" = "$WM_RMIG_FP" ] || { echo "self-test FAILED: the ruleset tool's fingerprint is $fp, not $WM_RMIG_FP" >&2; exit 1; }

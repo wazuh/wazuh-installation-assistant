@@ -1194,7 +1194,7 @@ class StockReferencePacks(unittest.TestCase):
             files = self.RP.read(os.path.join(self.CONV, "refs", "stock-%s-ubuntu24.txt" % v))
             self.assertEqual(sorted(files), ["api.yaml", "cluster.json", "default-agent.conf", "default-group-files.txt",
                                              "internal_options.conf", "local_internal_options.conf", "ossec.conf"], v)
-        self.assertEqual(len(self.RP.read(os.path.join(self.CONV, "refs", "base-5.0.1-aio.txt"))), 6)
+        self.assertEqual(len(self.RP.read(os.path.join(self.CONV, "refs", "base-5.0.0-aio.txt"))), 6)
         t = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, t, True)
         p = os.path.join(t, "cut.txt")

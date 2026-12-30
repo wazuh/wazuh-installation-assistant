@@ -350,7 +350,7 @@ class ClusterImport(_C):
 
     def test_a_worker_on_another_5x_release_is_refused_before_anything_is_loaded(self):
         f, _ = self.export()
-        for v in ("5.0.1-1", "5.1.0-1"):
+        for v in ("5.0.0-1", "5.1.0-1"):
             json.dump({"wazuh-manager": v}, open(os.path.join(self.lab.node_root("5", "worker-5"), "fake", "packages.json"), "w"))
             for _ in range(3):
                 rc, out = self.lab.import_(f, "--passphrase-file", self.pf)
@@ -546,7 +546,7 @@ class Matching(unittest.TestCase):
         self.assertIn("a, b are not loaded", said[0])
 
     def test_the_5x_role_needs_no_disabled_tag(self):
-        base = os.path.join(helpers.ref_dir("base-5.0.1-aio"), "wazuh-manager.conf")
+        base = os.path.join(helpers.ref_dir("base-5.0.0-aio"), "wazuh-manager.conf")
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
             NF.cmd_cluster_role(base, "5")

@@ -857,6 +857,18 @@ echo "OPEN=$(find "$top" -perm /077 ! -type l | tr '\n' ' ')"
         self.assertRegex(out, r"payload: sha256 [0-9a-f]{64} matches; unpacked with tar\n")
         self.assertIn("self-test passed", out)
 
+    def test_a_reference_file_that_is_not_in_the_tool_fails_the_self_test(self):
+        """5.0.1 RC 1: the bump changed the name settings_stage.py reads, not the file; only the import found out"""
+        tree = os.path.join(self.t, "no-ranges")
+        shutil.copytree(SRC, tree, ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+        os.remove(os.path.join(tree, "converter", "ranges-5.0.0.json"))
+        out = os.path.join(self.t, "no-ranges.sh")
+        build(tree, out, "022")
+        rc, st = self.run_file(out, "--self-test")
+        self.assertEqual(rc, 1, st)
+        self.assertIn("self-test FAILED: settings_stage.py reads converter/ranges-5.0.0.json, which is not in the file", st)
+        self.assertNotIn("self-test passed", st)
+
     def test_without_tar_the_python3_on_the_path_unpacks_it(self):
         rc, out = self.run_file(self.out, "--self-test", PATH=self.notar)
         self.assertEqual(rc, 0, out)

@@ -1466,7 +1466,7 @@ class TheImportRunsOnWazuh500Only(_Lab_2):
 
     def test_another_5x_is_refused_in_one_plain_line_and_nothing_is_loaded(self):
         f, _ = self.export()
-        for v in ("5.0.1", "5.0.1-1", "5.1.0-1", "6.0.0-1"):
+        for v in ("5.0.0", "5.0.0-1", "5.1.0-1", "6.0.0-1"):
             self.packages5(v)
             rc, out = self.lab.import_(f, "--passphrase-file", self.pf)
             self.assertEqual(rc, 2, out)
