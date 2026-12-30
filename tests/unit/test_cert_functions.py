@@ -8,7 +8,7 @@ Covers: cert_cleanFiles, cert_setpermisions, cert_checkOpenSSL,
         cert_generateDashboardcertificates, cert_generateRemotedcertificateconfiguration,
         cert_generateApidcertificate, cert_validateApiSan, cert_isIPv6,
         cert_verifyRemotedcertificates, cert_readConfig, cert_createTmpDir,
-        cert_convertCRLFtoLF
+        cert_convertCRLFtoLF, cert_validatePath
 """
 
 import os
@@ -219,6 +219,36 @@ class TestCertCreateTmpDir:
         link.symlink_to(real)
         assert_failure(self._run(str(link)))
         assert_failure(self._run(str(link) + "//"))
+
+
+class TestCertValidatePath:
+    """Paths with the characters the tool handles are accepted, and the rest are refused with the reason."""
+
+    def _run(self, path):
+        return run_bash_function(
+            BASE_SOURCES, 'cert_validatePath "${test_path}"', {"common_logger": 'echo "LOG:$*"'}, {"test_path": path}
+        )
+
+    @pytest.mark.parametrize(
+        "path",
+        [
+            "/root/wazuh/config.yml",
+            "/home/jdoe@corp.example.com/config.yml",
+            "/srv/a+b/config.yml",
+            "/srv/a,b=c:d%e~f/config.yml",
+        ],
+    )
+    def test_success_supported_path(self, path):
+        assert_success(self._run(path))
+
+    @pytest.mark.parametrize("char", [" ", "#", "*", "?", "&", ";", "|", "(", "é"])
+    def test_fail_unsupported_character(self, char):
+        result = self._run(f"/srv/a{char}b/config.yml")
+        assert_failure(result)
+        assert "are allowed" in result.stdout
+
+    def test_fail_path_traversal(self):
+        assert_failure(self._run("/srv/../etc/config.yml"))
 
 
 class TestCertConvertCRLFtoLF:
@@ -1050,6 +1080,24 @@ class TestCertReadConfig:
             },
         )
         assert_failure(result)
+
+    def test_fail_config_file_not_converted(self, tmp_path):
+        config = tmp_path / "config.yml"
+        config.write_text("some: content")
+        mocks = {
+            "common_logger": 'echo "LOG:$*"',
+            "cert_convertCRLFtoLF": "return 1",
+            "cert_parseYaml": "echo PARSED >&2",
+        }
+        result = run_bash_function(
+            BASE_SOURCES,
+            "cert_readConfig",
+            mocks,
+            {"base_path": str(tmp_path), "config_file": str(config), "debug_cert": ""},
+        )
+        assert_failure(result)
+        assert "Failed to convert configuration file" in result.stdout
+        assert "PARSED" not in result.stderr
 
     def test_fail_duplicated_indexer_node_names(self, tmp_path):
         config = tmp_path / "config.yml"
