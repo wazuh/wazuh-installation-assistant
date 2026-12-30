@@ -892,7 +892,7 @@ FX = helpers.fixture_dir("settings")
 STOCK = helpers.ref_dir("stock-4.14.10-ubuntu24")
 
 
-BASE = helpers.ref_dir("base-5.0.1-aio")
+BASE = helpers.ref_dir("base-5.0.0-aio")
 
 
 DAY_WAIT = "local_internal_options.conf:/line[21]/monitord.day_wait"

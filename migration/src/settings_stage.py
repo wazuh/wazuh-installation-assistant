@@ -34,7 +34,7 @@ from oneline import vis, print1 as print  # noqa: E402  one visible line per mes
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 CONV = os.path.join(HERE, "converter")
-RANGES = os.path.join(CONV, "ranges-5.0.1.json")
+RANGES = os.path.join(CONV, "ranges-5.0.0.json")
 INPUTS = (("ossec-conf", "ossec.conf"), ("internal-options", "internal_options.conf"),
           ("local-internal-options", "local_internal_options.conf"), ("api-yaml", "api.yaml"), ("cluster-json", "cluster.json"))
 OPEN, ANSWERED = "open", "answered"

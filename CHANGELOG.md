@@ -26,6 +26,7 @@
 | [#1339](https://github.com/wazuh/wazuh-installation-assistant/issues/1339) | `tools/repository_bumper.sh` bumps a version that follows an underscore, such as the one of `wazuh-agent_X.Y.Z_amd64.deb`, and leaves a longer number alone, such as `5.0.10` in a `5.0.1` bump. The DEB package names of the step-by-step guides, the WPK names of the agent upgrade guide, the sample `artifact_urls.yaml` of the usage guide, and the unit and migration tests that the `5.0.1` bump left on `5.0.0` are on `5.0.1` |
 | [#1344](https://github.com/wazuh/wazuh-installation-assistant/issues/1344) | `tools/repository_bumper.sh` updates `CHANGELOG.md` in the archived format: it renames the first section to the new version, keeps the entries not published yet, adds the old version to `Prior versions`, and fails when it cannot do it |
 | [#1343](https://github.com/wazuh/wazuh-installation-assistant/issues/1343) | Match any `5.0.x` version in the migration tool's texts: after the version bumps, a rule that Wazuh refuses left the import without its "To do later" list and `report.md`, and other lines of the screen and the reports were not recognized |
+| [#1358](https://github.com/wazuh/wazuh-installation-assistant/issues/1358) | `wazuh-migrate.sh import` finds the internal options ranges file again: the bump to 5.0.1 had changed the name it reads, so the import stopped at the settings. `--self-test` fails when a reference file is missing |
 
 ## Prior versions
 

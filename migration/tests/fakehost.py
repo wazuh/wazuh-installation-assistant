@@ -1056,7 +1056,7 @@ class Lab:
         open(os.path.join(r, "fake", "calls.log"), "w").close()
         json.dump({"wazuh-manager": "5.0.1-1", "wazuh-indexer": "5.0.1-1", "wazuh-dashboard": "5.0.1-1"},
                   open(os.path.join(r, "fake", "packages.json"), "w"))
-        base = helpers.ref_dir("base-5.0.1-aio")
+        base = helpers.ref_dir("base-5.0.0-aio")
         e = os.path.join(r, "etc", "wazuh-manager")
         shutil.copy(os.path.join(base, "wazuh-manager.conf"), os.path.join(e, "wazuh-manager.conf")) if os.makedirs(e, exist_ok=True) is None else None
         for f in ("wazuh-manager-internal-options.conf", "wazuh-manager.schema.json"):
@@ -1096,7 +1096,7 @@ class Lab:
                   "MIG_OS_RELEASE": os.path.join(self.v4root, "etc", "os-release"), "API5_WAIT_STEP": "0", "PASSWORD_WAIT": "0",
                   "TRUST_TRIES": "1", "AGENTS_SETTLE": "0", "IDX_WAIT_STEP": "0", "MIG_V5_CREDENTIALS": os.path.join(root, "etc", "wazuh-manager", "export", "credentials.env"),
                   "HOME": os.path.join(root, "root"), "LC_ALL": "C.UTF-8",
-                  "WM_SCHEMA": os.path.join(helpers.ref_dir("base-5.0.1-aio"), "api.schema.json")})
+                  "WM_SCHEMA": os.path.join(helpers.ref_dir("base-5.0.0-aio"), "api.schema.json")})
         for k in ("V4_INDEXER_ADMIN_PASSWORD", "V4_API_PASSWORD", "MIGRATION_DECISIONS", "NX_PROMPT", "NX_QUIET", "SUDO_USER"):
             e.pop(k, None)
         # B10 (J-A): the default run takes the recommended answers; the tests written before it answer the decisions

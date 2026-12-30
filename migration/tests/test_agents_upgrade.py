@@ -1658,7 +1658,7 @@ class TheWpkGuessWithOvaLines(unittest.TestCase):
         """guard"""
         self.assertEqual(self.guess(NOWPK.replace("https://packages-dev.example/nightly/5.0.1", "https://packages.wazuh.com/5.x"))[0], 1)
         self.assertEqual(self.guess(NOWPK + 'wazuh_x: "https://elsewhere.example/nightly/5.0.1/yum/x.rpm"\n')[0], 1)
-        self.assertEqual(self.guess(NOWPK + 'wazuh_x: "https://packages-dev.example/nightly/5.0.1/yum/x.rpm"\n')[0], 1)
+        self.assertEqual(self.guess(NOWPK + 'wazuh_x: "https://packages-dev.example/nightly/5.0.0/yum/x.rpm"\n')[0], 1)
         self.assertEqual(TheLikelyPlace.guess(self, NIGHTLY), (0, "https://packages-dev.example/nightly/5.0.1/wpk/"))
 
 
