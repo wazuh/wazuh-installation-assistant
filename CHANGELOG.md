@@ -21,6 +21,7 @@
 
 | Issue | Comment |
 | - | - |
+| [#1356](https://github.com/wazuh/wazuh-installation-assistant/issues/1356) | Tell the user, after a cluster import on new hosts, to point the address the agents use to the new cluster when it is in the Wazuh 5.0.4 certificate but can still lead to Wazuh 4.x, instead of saying that there is nothing to change, in the migration tool |
 | [#1339](https://github.com/wazuh/wazuh-installation-assistant/issues/1339) | `tools/repository_bumper.sh` bumps a version that follows an underscore, such as the one of `wazuh-agent_X.Y.Z_amd64.deb`, and leaves a longer number alone, such as `5.0.10` in a `5.0.4` bump. The migration tests comment that names a published `artifact_urls.yaml` is on `5.0.4` |
 | [#1307](https://github.com/wazuh/wazuh-installation-assistant/pull/1307) | Refuse a root CA directory, `root-ca.pem` or `root-ca.key` that is not owned by root or that other users can change, and a `credentials.env` not owned by root, in the certs tool and `-g` |
 | [#1099](https://github.com/wazuh/wazuh-installation-assistant/issues/1099) | Remove the duplicated `types` and `branches` keys from the `pull_request` trigger of the 4.x installation assistant test workflows |

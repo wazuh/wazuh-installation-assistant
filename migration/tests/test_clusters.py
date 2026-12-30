@@ -1493,12 +1493,8 @@ class SameHostsClusterHasNothingToPoint(_C):
         self.assertRegex(" ".join(out.split()), r"--upgrade-agents --agents-moved 002\b")
 
 
-class ALoadBalancerAgentHasNothingToPoint(_C):
-    """RC 3 testing: a cluster on the same hosts, every agent on an nginx load balancer address that the Wazuh 5.0.4
-    certificate carries; three agents were back through it, three still in their reconnect back-off when the import
-    ended. Those three were told to be pointed to wazuh-1 with --agents-moved, and said to "still report to Wazuh 4.x".
-    An agent not connected yet has nothing to change when every address it dials is a manager's, one the certificate
-    carries, or one another agent already came back through: it is told to wait, then to run --upgrade-agents alone."""
+class _AddressInTheCertificate(_C):
+    """Every agent dials one address (a load balancer's name unless said otherwise)."""
 
     LB = "lb.example.com"
 
@@ -1507,16 +1503,27 @@ class ALoadBalancerAgentHasNothingToPoint(_C):
         os.makedirs(d, exist_ok=True)
         subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2", "-subj", "/CN=wazuh-5",
                         "-keyout", os.path.join(self.lab.tmp, "lb-test.key"), "-out", os.path.join(d, "remoted.pem"),
-                        "-addext", "subjectAltName=" + ",".join("DNS:" + x for x in sans)],
+                        "-addext", "subjectAltName=" + ",".join(("IP:" if re.fullmatch(r"[0-9.]+", x) else "DNS:") + x for x in sans)],
                        check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
-    def run_lb(self, connected=()):
-        self.lab.world_set("v4", "dials", {"001": [self.LB], "002": [self.LB], "003": [self.LB]})
+    def run_lb(self, connected=(), dials=None):
+        self.lab.world_set("v4", "dials", dials or {"001": [self.LB], "002": [self.LB], "003": [self.LB]})
         f, _ = self.export()
+        self.lab.installed_5x()
         self.lab.world_set("v5", "connected", list(connected))
         out = self.import_ok(f)
         rep = " ".join(open(os.path.join(self.lab.home(self.lab.v5root), "import", "report.md")).read().split())
         return " ".join(out.split()), rep
+
+
+class ALoadBalancerAgentHasNothingToPoint(_AddressInTheCertificate):
+    """RC 3 testing: a cluster on the same hosts, every agent on an nginx load balancer address that the Wazuh 5.0.4
+    certificate carries; three agents were back through it, three still in their reconnect back-off when the import
+    ended. Those three were told to be pointed to wazuh-1 with --agents-moved, and said to "still report to Wazuh 4.x".
+    An agent not connected yet has nothing to change when every address it dials is a manager's, one the certificate
+    carries, or one another agent already came back through: it is told to wait, then to run --upgrade-agents alone."""
+
+    LAB = {"same_hosts": True}
 
     def says_wait(self, out, rep, ids):
         for t in (out, rep):
@@ -1543,8 +1550,8 @@ class ALoadBalancerAgentHasNothingToPoint(_C):
     def test_the_guide(self):
         import cases
         g = " ".join(open(os.path.join(cases.DOCS, "guide", "migration", "clusterized.md")).read().split())
-        self.assertIn("So do agents behind a load balancer whose address the Wazuh 5.0.4 certificate carries, or that other "
-                      "agents already came back through", g)
+        self.assertIn("So do agents behind a load balancer that other agents already came back through", g)
+        self.assertIn("On new hosts, the certificate can carry an address that still leads to Wazuh 4.x", g)
 
     def test_unit_the_three_ways_and_the_rest(self):
         R = helpers.load(os.path.join(SRC, "report.py"), "report_b42_wait", extra_path=SRC)
@@ -1556,6 +1563,99 @@ class ALoadBalancerAgentHasNothingToPoint(_C):
                                            ["192.0.2.5"], "remoted.pem"), ["001", "002", "005"])
         facts["007"] = {"dialed": ["192.0.2.77"]}                     # (c): 007 came back through 192.0.2.77
         self.assertEqual(R.agents_wait(["002", "004"], facts, {"on5": ["007"]}, [], [], None), ["004"])
+
+
+class AnAddressInTheCertificateOnNewHosts(_AddressInTheCertificate):
+    """#1356: on new hosts, the import said that the agents "already use the address of this cluster, nothing to change on
+    them" because the Wazuh 5.0.4 certificate carries their address, as the guide asks, while that address still led to
+    the stopped Wazuh 4.x managers. It now says to point the address to this cluster if it still leads to Wazuh 4.x."""
+
+    def says_move(self, out, rep, address, who="Your agents use"):
+        for t in (out, rep):
+            self.assertNotIn("nothing to change on", t)
+        self.assertIn("you can point them to Wazuh 5.0.4 now", out)
+        self.assertIn("not connected yet: point %s to this cluster if it still leads to Wazuh 4.x" % address, out)
+        self.assertRegex(rep, re.escape("%s %s, which the Wazuh 5.0.4 certificate carries. If it still leads to Wazuh 4.x, "
+                                        "point it to this cluster now. Once they show as connected, run: sudo " % (who, address))
+                         + r"\S+ import --upgrade-agents")
+
+    def test_a_dns_name(self):
+        self.cert_with("master-5", self.LB)
+        out, rep = self.run_lb()
+        self.says_move(out, rep, self.LB)
+        for t in (out, rep):
+            self.assertNotIn("--agents-moved", t)
+
+    def test_the_4x_managers_ip_address(self):
+        self.cert_with("master-5", "192.0.2.10")
+        out, rep = self.run_lb(dials={i: ["192.0.2.10"] for i in ("001", "002", "003")})
+        self.says_move(out, rep, "192.0.2.10")
+
+    def test_other_agents_already_came_back_through_it(self):
+        self.cert_with("master-5", self.LB)
+        out, rep = self.run_lb(connected=["001"])
+        self.assertIn("The 2 agents not connected yet already use the address of this cluster (lb.example.com): nothing to "
+                      "change on them", rep)
+        self.assertNotIn("still leads to Wazuh 4.x", rep)
+
+    def test_with_an_agent_on_an_address_the_certificate_does_not_carry(self):
+        self.cert_with("master-5", self.LB)
+        out, rep = self.run_lb(dials={"001": [self.LB], "002": ["192.0.2.77"], "003": [self.LB]})
+        self.says_move(out, rep, self.LB, "The 2 agents not connected yet use")
+        self.assertRegex(rep, r"Point the 1 agent not connected yet to .*?--upgrade-agents --agents-moved 002\b")
+
+
+class SameHostsOrNewHosts(unittest.TestCase):
+    """#1356: what tells a cluster on the same hosts, and what each answer gives (report.py)."""
+
+    def setUp(self):
+        self.R = helpers.load(os.path.join(SRC, "report.py"), "report_1356", extra_path=SRC)
+        self.t = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.t, True)
+
+    def test_same_hosts(self):
+        now5 = ["wazuh-1", "10.0.0.11", "wazuh-2", "10.0.0.12"]
+        for nodes4, same in ((["10.0.0.11", "10.0.0.12"], True), (["10.0.0.11"], True), (["10.0.0.11", "10.0.0.13"], False),
+                             (["10.0.1.11", "10.0.1.12"], False), ([], False), (None, False)):
+            with self.subTest(nodes4=nodes4):
+                self.assertIs(self.R.same_hosts({"nodes4": nodes4}, now5), same)
+        self.assertFalse(self.R.same_hosts({"managers4": ["10.0.0.11"]}, now5))      # a facts file without the nodes
+        self.assertFalse(self.R.same_hosts(None, now5))
+
+    def ids(self, nodes4, kind, now=None):
+        def put(name, doc):
+            p = os.path.join(self.t, name)
+            json.dump(doc, open(p, "w"))
+            return p
+        facts = put("facts.json", {"nodes4": nodes4, "agents": {
+            "001": {"dialed": ["lb.example.com"], "status": "active"}, "002": {"dialed": ["10.0.0.11"], "status": "active"},
+            "003": {"dialed": ["192.0.2.77"], "status": "active"}}})
+        state = put("now.json", now or {"on5": [], "on4": [], "back": [], "off5": [], "disconnected": ["001"], "never": ["002", "003"]})
+        nodes = put("nodes.json", {"nodes": [{"name": "wazuh-1", "role": "master", "address": "10.0.0.11"}]})
+        out = io.StringIO()
+        with mock.patch.object(self.R, "cert_names", lambda p: ["lb.example.com"]), \
+                mock.patch.dict(os.environ, {"WM_HOST_ADDRS": "10.0.0.11"}), contextlib.redirect_stdout(out):
+            self.R.cmd_agents_wait(facts, state, nodes, "remoted.pem", kind)
+        return out.getvalue().split()
+
+    def test_the_agents_of_each_answer(self):
+        self.assertEqual(self.ids(["10.0.0.11"], "wait"), ["001", "002"])
+        self.assertEqual(self.ids(["10.0.0.11"], "move"), [])
+        self.assertEqual(self.ids(["192.0.2.10"], "wait"), ["002"])
+        self.assertEqual(self.ids(["192.0.2.10"], "move"), ["001"])
+
+    def test_a_later_agent_upgrade_replaces_the_line(self):
+        for l in ("1. Your agents use lb.example.com, which the Wazuh 5.0.4 certificate carries. If", "2. The 1 agent not connected "
+                  "yet uses 192.0.2.10, which the Wazuh 5.0.4 certificate carries. If"):
+            self.assertRegex(l, self.R.AGENT_TODO)
+            self.assertRegex(l.split(". ", 1)[1] + " ", self.R.MOVE_LINE)
+
+    def test_the_short_line_of_the_screen(self):
+        for l in ("Your agents use lb.example.com, which the Wazuh 5.0.4 certificate carries. If it still leads to Wazuh 4.x, point "
+                  "it to this cluster now.", "The 2 agents not connected yet use lb.example.com, which the Wazuh 5.0.4 certificate "
+                  "carries. If it still leads to Wazuh 4.x, point it to this cluster now."):
+            self.assertEqual(self.R.short_todo([("agents", l)], "./wazuh-migrate.sh"), [
+                "Point the address your Wazuh agents use to Wazuh 5.0 if you have not, then upgrade them (report.md, item 1)"])
 
 
 

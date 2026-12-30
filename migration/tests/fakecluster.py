@@ -94,19 +94,23 @@ def cluster_block(text, tag, name, ntype, master, key, bind, disabled=None):
 
 class ClusterLab(fakehost.Lab):
     """fakehost.Lab with both sides as clusters. Addresses: 4.x 192.0.2.x, 5.x 198.51.100.x (the 5.x dashboard runs on the
-    4.x dashboard's machine, 192.0.2.31, as when a machine is reused)."""
+    4.x dashboard's machine, 192.0.2.31, as when a machine is reused). same_hosts=True: the 4.x managers have the 5.x
+    managers' addresses, and answer at them until installed_5x()."""
 
     N4 = {"master-4": ("master", "192.0.2.10"), "worker-4": ("worker", "192.0.2.11"), "idx-4a": ("indexer", "192.0.2.21"),
           "idx-4b": ("indexer", "192.0.2.22"), "dash-4": ("dashboard", "192.0.2.31")}
     N5 = {"master-5": ("master", "198.51.100.10"), "worker-5": ("worker", "198.51.100.11"), "idx-5a": ("indexer", "198.51.100.21"),
           "idx-5b": ("indexer", "198.51.100.22"), "dash-5": ("dashboard", "192.0.2.31")}
 
-    def __init__(self, workers4=("worker-4",), workers5=("worker-5",), config_yml=True, aio4=False, aio5=False, **kw):
+    def __init__(self, workers4=("worker-4",), workers5=("worker-5",), config_yml=True, aio4=False, aio5=False, same_hosts=False, **kw):
         self.workers4, self.workers5, self.config_yml = list(workers4), list(workers5), config_yml
         self.n4 = {k: v for k, v in self.N4.items() if v[0] != "worker"}
         self.n5 = {k: v for k, v in self.N5.items() if v[0] != "worker"}
         for i, w in enumerate(self.workers4):
-            self.n4[w] = ("worker", "192.0.2.%d" % (11 + i))
+            self.n4[w] = ("worker", "%s.%d" % ("198.51.100" if same_hosts else "192.0.2", 11 + i))
+        if same_hosts:
+            self.n4["master-4"] = ("master", self.N5["master-5"][1])
+        self.last = "4" if same_hosts else "5"      # the side that answers at an address both have
         for i, w in enumerate(self.workers5):
             self.n5[w] = ("worker", "198.51.100.%d" % (11 + i))
         super().__init__(**kw)
@@ -149,7 +153,7 @@ class ClusterLab(fakehost.Lab):
         json.dump({"wazuh-manager": "4.14.11-1"}, open(os.path.join(r, "fake", "packages.json"), "w"))
         conf = os.path.join(r, "var", "ossec", "etc", "ossec.conf")
         text = open(conf).read()
-        open(conf, "w").write(cluster_block(text, "ossec", "master-4", "master", "192.0.2.10", CLUSTER_KEY4, "0.0.0.0", "no"))
+        open(conf, "w").write(cluster_block(text, "ossec", "master-4", "master", self.n4["master-4"][1], CLUSTER_KEY4, "0.0.0.0", "no"))
         write(os.path.join(r, "etc", "filebeat", "filebeat.yml"), 'output.elasticsearch:\n  hosts: ["192.0.2.21:9200", "192.0.2.22:9200"]\n')
         for name, (role, addr) in self.n4.items():
             if role == "master":
@@ -166,7 +170,7 @@ class ClusterLab(fakehost.Lab):
                 if name != self.workers4[0]:     # a second worker whose settings differ from the first one's
                     text = text.replace("</ossec_config>", "  <remote>\n    <connection>syslog</connection>\n    <port>514</port>\n"
                                         "    <protocol>udp</protocol>\n    <allowed-ips>203.0.113.0/24</allowed-ips>\n  </remote>\n</ossec_config>", 1)
-                write(os.path.join(o, "etc", "ossec.conf"), cluster_block(text, "ossec", name, "worker", "192.0.2.10", CLUSTER_KEY4, "0.0.0.0", "no"))
+                write(os.path.join(o, "etc", "ossec.conf"), cluster_block(text, "ossec", name, "worker", self.n4["master-4"][1], CLUSTER_KEY4, "0.0.0.0", "no"))
                 for f in ("local_internal_options.conf", "internal_options.conf"):
                     shutil.copy(os.path.join(FX, "e1x-aio", f), os.path.join(o, "etc", f))
                 write(os.path.join(o, "api", "configuration", "api.yaml"), open(os.path.join(FX, "e1x-aio", "api.yaml")).read())
@@ -241,9 +245,14 @@ class ClusterLab(fakehost.Lab):
         w[side][k] = v
         json.dump(w, open(self.world, "w"), indent=1)
 
+    def installed_5x(self):
+        """same_hosts: Wazuh 5.x is now on the 4.x managers' hosts and answers at their addresses."""
+        self.last = "5"
+        self.write_map()
+
     def write_map(self, down=()):
         nodes = {}
-        for side, ns in (("4", self.n4), ("5", self.n5)):
+        for side, ns in sorted((("4", self.n4), ("5", self.n5)), key=lambda x: x[0] == self.last):
             for name, (role, addr) in ns.items():
                 if side == "5" and role == "dashboard":
                     continue             # the reused dashboard machine answers as the 4.x one over SSH (never used at import)
