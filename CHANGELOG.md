@@ -13,7 +13,7 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
-- None
+- Accept `@`, `+`, `,`, `=`, `:`, `%` and `~` in the paths of the certificates tool, and stop before creating certificates when the path of `config.yml` is not supported ([#1349](https://github.com/wazuh/wazuh-installation-assistant/issues/1349))
 
 ### Deleted
 
