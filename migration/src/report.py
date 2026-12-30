@@ -226,14 +226,16 @@ def cmd_point_now(facts_path, rest):
     """Right after the agents are registered, when the old alerts or archives load next: the agents can be pointed to
     Wazuh 5.0.4 now; nothing to say when they already use this machine's address (Wazuh 5.0.4 on the same machine) or
     when the file carries no agents."""
-    facts = (jload(facts_path, {}) or {}).get("agents") or {}
+    doc = jload(facts_path, {}) or {}
+    facts = doc.get("agents") or {}
     here = env("WM_HOST_ADDRS").split()
     if env("CLUSTER") == "1":      # a cluster on the same hosts: the agents dial the managers' own names and addresses
         here += managers_here(env("NODES_FILE"))
     if not facts or same_address(sorted(facts), facts, here):     # no agents in the file: none to point
         return 0
-    # a cluster's agents on an address the Wazuh 5.0.4 certificate carries (a load balancer) have nothing to point either
-    if env("CLUSTER") == "1" and len(agents_wait(sorted(facts), facts, None, [], here, env("WM_REMOTED_PEM") or None)) == len(facts):
+    # on the same hosts, a cluster's agents on an address the Wazuh 5.0.4 certificate carries (a load balancer) have
+    # nothing to point either
+    if env("CLUSTER") == "1" and same_hosts(doc, managers_here(env("NODES_FILE"))) and len(agents_wait(sorted(facts), facts, None, [], here, env("WM_REMOTED_PEM") or None)) == len(facts):
         return 0
     parts = rest.split(",")
     what = " and ".join(w for p, w in (("alerts", "old alerts"), ("archives", "archives")) if p in parts)
@@ -910,12 +912,20 @@ def cert_carries(names, sans):
         not is_address(n) and "." in str(n) and "*." + str(n).lower().split(".", 1)[1] in low)}
 
 
+def same_hosts(facts_doc, managers):
+    """True when the address of every Wazuh 4.x manager node (the fleet facts file's "nodes4") is one of the Wazuh 5.0.4
+    managers' (`managers`): a cluster migrated on the same hosts. False when the 4.x addresses are not known."""
+    old = {str(a).lower() for a in (facts_doc or {}).get("nodes4") or [] if a}
+    return bool(old) and old <= {str(h).lower() for h in managers if h}
+
+
 def agents_wait(ids, facts, now, managers, here, cert=None):
     """RC 3 testing: on a cluster, agents behind a load balancer that were still coming back when the import ended were
     told to be pointed to a manager and named with --agents-moved, although nothing had to change on them. The agents
     among `ids` with nothing to change: every address they dial is (a) a Wazuh 5.0.4 manager's or this machine's (a name
     that resolves to one counts), (b) one the Wazuh 5.0.4 certificate carries (`cert`: the agent listener's certificate
-    file), or (c) one that another agent already came back through to Wazuh 5.0.4 (connected now, `now`)."""
+    file; given only when Wazuh 5.0.4 is on the 4.x managers' hosts, same_hosts: on new hosts the address can still lead
+    to Wazuh 4.x, see agents_move), or (c) one that another agent already came back through to Wazuh 5.0.4 (connected now, `now`)."""
     dial = lambda i: [str(d).lower() for d in (facts.get(i) or {}).get("dialed") or []]
     ids = [i for i in ids if dial(i)]
     if not ids:
@@ -930,17 +940,32 @@ def agents_wait(ids, facts, now, managers, here, cert=None):
     return [i for i in ids if all(d in ok for d in dial(i))]
 
 
-def cmd_agents_wait(facts_path, now_path, nodes_file, cert=""):
-    """agents-wait FACTS NOW NODES [CERT]: the IDs of the agents not connected yet with nothing to change on them
-    (agents_wait), space separated; NOW is the agents' state at the end of the import (agents.now)."""
-    facts = (jload(facts_path, {}) or {}).get("agents") or {}
+def agents_move(ids, facts, now, managers, here, cert):
+    """#1356: the agents among `ids`, on a cluster on new hosts, that only the certificate relates to Wazuh 5.0.4: the
+    certificate carries the address they use, but nothing says that it was moved here. Nothing changes on them; the
+    address may have to be moved."""
+    wait = set(agents_wait(ids, facts, now, managers, here))
+    return [i for i in agents_wait(ids, facts, now, managers, here, cert) if i not in wait]
+
+
+def cmd_agents_wait(facts_path, now_path, nodes_file, cert="", kind="wait"):
+    """agents-wait FACTS NOW NODES [CERT] [wait|move]: the IDs of the agents not connected yet with nothing to change on
+    them (agents_wait), or whose address may have to be moved here (agents_move), space separated; NOW is the agents'
+    state at the end of the import (agents.now)."""
+    doc = jload(facts_path, {}) or {}
+    facts = doc.get("agents") or {}
     now = jload(now_path)
     if now is None:
         return 0
     pending = [i for i in now.get("disconnected", []) + now.get("never", [])
                if i in now.get("disconnected", []) or (facts.get(i) or {}).get("status") == "active"]
-    print(" ".join(sorted(agents_wait(sorted(set(pending)), facts, now, managers_here(nodes_file), env("WM_HOST_ADDRS").split(),
-                                      cert or None))))
+    managers, here, pending = managers_here(nodes_file), env("WM_HOST_ADDRS").split(), sorted(set(pending))
+    same = same_hosts(doc, managers)
+    if kind == "move":
+        got = [] if same else agents_move(pending, facts, now, managers, here, cert or None)
+    else:
+        got = agents_wait(pending, facts, now, managers, here, (cert or None) if same else None)
+    print(" ".join(sorted(got)))
     return 0
 
 
@@ -1095,7 +1120,8 @@ def agents_todo(cmd, cluster, nodes_file, ip, state, facts_path, here=(), cert=N
     POINT.clear()
     now = jload(os.path.join(state, "agents.now"))
     alt, repointed = "", []     # the other way to point them, with its own command; a cluster's agents to name
-    facts = (jload(facts_path, {}) or {}).get("agents", {})
+    doc = jload(facts_path, {}) or {}
+    facts = doc.get("agents", {})
     if not cluster:     # the address(es) to offer: one the agents can reach, never a NAT-only one when another is known
         own = [ip] + [h for h in here if is_address(h)]
         ip_words = addresses_words(agent_addresses(ip, here, cert, facts)) or ip
@@ -1105,15 +1131,19 @@ def agents_todo(cmd, cluster, nodes_file, ip, state, facts_path, here=(), cert=N
     on4x = [i for i in (now or {}).get("never", []) if (facts.get(i) or {}).get("status") == "active"]
     # the agents the "Point" line is about: those not connected yet (every agent when Wazuh 5.0.4 could not be read)
     pending = sorted(set((now or {}).get("disconnected", []) + on4x)) if now is not None else sorted(facts)
-    waiting, wait_line = [], ""
+    waiting, wait_line, move_line = [], "", ""
     if cluster:
         m = [n for n in (jload(nodes_file, {}) or {}).get("nodes") or [] if n.get("role") in ("master", "worker")]
         # RC 3 testing: agents still coming back through a load balancer were told to be pointed to a manager and named
         # with --agents-moved. Nothing changes on an agent whose addresses are the managers', ones the Wazuh 5.0.4
-        # certificate carries, or ones other agents already came back through (agents_wait): they are told to wait
-        waiting = agents_wait(pending, facts, now, managers_here(nodes_file), here, cert)
+        # certificate carries (on the same hosts), or ones other agents already came back through (agents_wait): they
+        # are told to wait. On new hosts, the certificate's addresses may still lead to Wazuh 4.x (agents_move)
+        managers = managers_here(nodes_file)
+        same5 = same_hosts(doc, managers)
+        waiting = agents_wait(pending, facts, now, managers, here, cert if same5 else None)
+        moving = [] if same5 else agents_move(pending, facts, now, managers, here, cert)
+        n4w = len((now or {}).get("on4", [])) + len((now or {}).get("back") or [])
         if waiting:
-            n4w = len((now or {}).get("on4", [])) + len((now or {}).get("back") or [])
             nw = len(waiting)
             dials = sorted({str(d) for i in waiting for d in (facts.get(i) or {}).get("dialed") or []})
             wait_line = "%s already use%s the address of this cluster (%s): nothing to change on %s. Once %s connected, run: " \
@@ -1122,7 +1152,19 @@ def agents_todo(cmd, cluster, nodes_file, ip, state, facts_path, here=(), cert=N
                             "s" if (n4w or nw < len(pending)) and nw == 1 else "", ", ".join(dials),
                             "it" if nw == 1 else "them", "it shows as" if nw == 1 else "they show as", cmd,
                             " (it upgrades the connected ones too)" if n4w else "")
-            pending = [i for i in pending if i not in waiting]
+        if moving:
+            nm = len(moving)
+            dials = sorted({str(d) for i in moving for d in (facts.get(i) or {}).get("dialed") or []})
+            whole = not n4w and nm == len(pending)
+            move_line = "%s use%s %s, which the Wazuh 5.0.4 certificate carries. If %s still lead%s to Wazuh 4.x, point %s to " \
+                        "this cluster now. Once %s connected, run: sudo %s import --upgrade-agents%s" % (
+                            "Your agents" if whole else "The %d agent%s not connected yet" % (nm, "" if nm == 1 else "s"),
+                            "s" if not whole and nm == 1 else "", ", ".join(dials),
+                            "it" if len(dials) == 1 else "they", "s" if len(dials) == 1 else "",
+                            "it" if len(dials) == 1 else "them",
+                            "it shows as" if not whole and nm == 1 else "they show as", cmd,
+                            " (it upgrades the connected ones too)" if n4w else "")
+        pending = [i for i in pending if i not in waiting and i not in moving]
         where = "the Wazuh 5.0.4 managers (%s)" % ", ".join("%s %s" % (n["name"], n["address"]) for n in m)
         by_node = node_words(m, {i: f for i, f in facts.items() if i in pending}, jload(os.path.join(state, "match.json"), {}) or {})
         if by_node:
@@ -1157,15 +1199,19 @@ def agents_todo(cmd, cluster, nodes_file, ip, state, facts_path, here=(), cert=N
         if same:
             return ["Your agents already use the address of %s: nothing to change on them. Once they show as connected, "
                     "run: %s" % (where, up)] + windows_line(facts, {}, up)
-        if wait_line and not pending:
-            return [wait_line] + windows_line(facts, {}, up)
-        return ([wait_line] if wait_line else []) + [
+        told = [l for l in (wait_line, move_line) if l]
+        if told and not pending:
+            return told + windows_line(facts, {}, up)
+        return told + [
             "Point your agents to %s; once they show as connected, run: %s%s" % (where, point_up, alt)] + windows_line(facts, {}, up)
     n4 = len(now.get("on4", [])) + len(now.get("back") or [])
     nd = len(pending) if cluster else len(now.get("disconnected", [])) + len(on4x)
     if wait_line:
         out.append(wait_line)
         n4 += len(waiting)        # the point line below is about the others: "the N agents not connected yet"
+    if move_line:
+        out.append(move_line)
+        n4 += len(moving)
     if now.get("off5"):
         out.append("Agent%s %s %s on Wazuh 5.0.4 but %s not connect: the log on the agent (ossec.log) says why; most often the "
                    "address %s for the manager is not one Wazuh 5.0.4 accepts." % (
@@ -1181,7 +1227,7 @@ def agents_todo(cmd, cluster, nodes_file, ip, state, facts_path, here=(), cert=N
     elif nd and n4:
         out.append("Point the %d agent%s not connected yet to %s, then run: %s (it upgrades the connected ones too)%s" % (
             nd, "" if nd == 1 else "s", where, point_up, alt))
-    elif n4 and not wait_line:
+    elif n4 and not (wait_line or move_line):
         out.append("Upgrade your agents to Wazuh 5.0.4: %s" % up)
     w = windows_line(facts, now, up)
     if w:      # the plain upgrade line gives way to it (the same command)
@@ -1408,6 +1454,10 @@ def recipe_kinds(l):
     return " and ".join(plural(n, k) for k, n in counts.items())
 
 
+# agents_todo's line for a cluster's agents on new hosts whose address the certificate carries (agents_move)
+MOVE_LINE = r"^(?:Your agents use |The \d+ agents? not connected yet uses? )\S.*, which the Wazuh 5\.0\.\d+ certificate carries\. "
+
+
 def short_todo(pairs, cmd):
     """J1 (manual test: "to do later is huge"): the screen's "To do later", one short line per item, the most
     urgent first (pointing and upgrading the agents), each ending with where its details are (report.md's item, or a
@@ -1429,6 +1479,9 @@ def short_todo(pairs, cmd):
         elif g == "agents" and re.match(r"^(Your agents already use the address of |The \d+ agents? not connected yet already uses? )", l):
             rank = 1
             t = "Upgrade your Wazuh agents once they show as connected: %s" % l.rsplit("run: ", 1)[-1].split(" (it upgrades")[0]
+        elif g == "agents" and re.match(MOVE_LINE, l):
+            rank = 1
+            t = "Point the address your Wazuh agents use to Wazuh 5.0 if you have not, then upgrade them (%s)" % at
         elif g == "agents" and l.startswith("Upgrade your agents to Wazuh 5.0.4: "):
             rank, t = 1, l
         elif g == "agents" and l.startswith("Windows event logs from your Windows agents"):
@@ -2064,6 +2117,7 @@ def todo_agent(i, name, words, cmd):
 
 AGENT_TODO = re.compile(r"^\d+\. (Point your agents to |Point the \d+ agents? not connected yet to |Upgrade your agents to Wazuh 5\.0\.\d+: |"
                         r"Your agents already use the address of |The \d+ agents? not connected yet already uses? the address of |"
+                        r"Your agents use |The \d+ agents? not connected yet uses? |"
                         r"Windows event logs from your Windows agents |"
                         r"Agents? \S.* on Wazuh 5\.0\.\d+ but (does|do) not connect)")
 

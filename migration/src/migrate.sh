@@ -2055,6 +2055,8 @@ try:
 except (OSError, ValueError, AttributeError):
     src = {}
 m4 = [n.get("address") for n in src.get("nodes") or [] if isinstance(n, dict) and n.get("role") in ("master", "worker")]
+# the nodes' addresses alone, as the node list has them ("nodes4"): what tells a cluster on the same hosts (report.py)
+new["nodes4"] = sorted(F.old_managers({"managers4": m4}))
 m4 += src.get("addresses") if isinstance(src.get("addresses"), list) else []
 new["managers4"] = sorted(F.old_managers({"managers4": m4}))
 try:
@@ -3269,6 +3271,7 @@ import_summary() { # the last lines: what was loaded, what was not and why, wher
   # the names the agents dial that resolve to an address of this machine are this machine's too (RC 3: agents on a DNS
   # name of this host were told to point their address)
   WM_AGENTS_WAIT="$([ "$CLUSTER" != 1 ] || WM_HOST_ADDRS="${WM_HOST_ADDRS:-}" python3 "$HERE/report.py" agents-wait "$IMPORT_HOME/preflight/fleet-facts.json" "$STATE/agents.now" "${NODES_FILE:-}" "$V5ETC/certs/remoted.pem" 2>/dev/null || true)" \
+  WM_AGENTS_MOVE="$([ "$CLUSTER" != 1 ] || WM_HOST_ADDRS="${WM_HOST_ADDRS:-}" python3 "$HERE/report.py" agents-wait "$IMPORT_HOME/preflight/fleet-facts.json" "$STATE/agents.now" "${NODES_FILE:-}" "$V5ETC/certs/remoted.pem" move 2>/dev/null || true)" \
   WM_HOST_ADDRS="${WM_HOST_ADDRS:-} $(python3 "$HERE/report.py" host-names "$IMPORT_HOME/preflight/fleet-facts.json" 2>/dev/null || true)" \
   python3 -I - "$BUNDLE_DIR/FORMAT.json" "$PARTNOTES" "${PARTS_ASKED:-$PARTS_SEL}" "$CLUSTER" "${NODES_FILE:-}" "$IMPORT_HOME/imported.json" "$STATE" \
     "$IMPORT_HOME/preflight/fleet-facts.json" "$(python3 "$HERE/report.py" agent-address "$IMPORT_HOME/preflight/fleet-facts.json" "$V5ETC/certs/remoted.pem" 2>/dev/null || host_ip)" <<'PY'
@@ -3369,9 +3372,12 @@ if any(k == "agents" for k, _ in done + earlier):
         # the same machine: the agents that used only this machine's addresses on Wazuh 4.x have nothing to point
         # a cluster on the same hosts: the managers' own names and addresses
         here = {h.lower() for h in os.environ.get("WM_HOST_ADDRS", "").split()} | mine
-        # RC 3 testing: a cluster's agents on an address the Wazuh 5.0.4 certificate carries or that other agents already
-        # came back through (a load balancer) have nothing to change either (report.py agents-wait)
+        # RC 3 testing: a cluster's agents on an address the Wazuh 5.0.4 certificate carries (on the same hosts) or that
+        # other agents already came back through (a load balancer) have nothing to change either (report.py agents-wait)
         okw = set(os.environ.get("WM_AGENTS_WAIT", "").split()) if cluster else set()
+        # #1356: on new hosts, the ones only the certificate relates to Wazuh 5.0.4: their address may have to be moved
+        mv = set(os.environ.get("WM_AGENTS_MOVE", "").split()) & set(on4x + now["disconnected"]) if cluster else set()
+        on4x, now["disconnected"] = [i for i in on4x if i not in mv], [i for i in now["disconnected"] if i not in mv]
         wait, same = on4x + now["disconnected"], False
         if wait and (here or okw) and all(i in okw or ((facts.get(i) or {}).get("dialed") and all(str(d).lower() in here for d in facts[i]["dialed"])) for i in wait):
             beyond = [i for i in wait if not ((facts.get(i) or {}).get("dialed") and all(str(d).lower() in here for d in facts[i]["dialed"]))]
@@ -3380,11 +3386,15 @@ if any(k == "agents" for k, _ in done + earlier):
                      "they already use the address of this machine%s, nothing to change on them" % (" (%s)" % sys.argv[9] if len(sys.argv) > 9 and sys.argv[9] else ""))
             now["disconnected"], on4x, same = wait, [], True
         try:
-            open(os.path.join(sys.argv[7], "agents.on4x"), "w").write("%d\n" % len(on4x))
+            open(os.path.join(sys.argv[7], "agents.on4x"), "w").write("%d\n" % len(on4x + sorted(mv)))
         except OSError:
             pass
         n5, n4, nd = len(now["on5"]), len(now["on4"]), len(now["disconnected"])
         said = []
+        if mv:
+            to = sorted({str(d) for i in mv for d in (facts.get(i) or {}).get("dialed") or []})
+            said.append("%d not connected yet: point %s to this cluster if %s still lead%s to Wazuh 4.x" % (
+                len(mv), ", ".join(to), "it" if len(to) == 1 else "they", "s" if len(to) == 1 else ""))
         if on4x and not same and okw & set(on4x):     # the agents of the cluster's own addresses, apart from the others
             w8 = [i for i in on4x if i in okw]
             on4x = [i for i in on4x if i not in okw]
@@ -3403,7 +3413,7 @@ if any(k == "agents" for k, _ in done + earlier):
             said.append(("%d not connected yet: %s" if gone4 else "%d still report%s to Wazuh 4.x: %s") % (
                 (len(on4x), where) if gone4 else (len(on4x), "s" if len(on4x) == 1 else "", where)))
         if n5:
-            said.append("%s connected and on Wazuh 5.0.4" % ("all %d are" % n5 if not (n4 or nd or now["never"] or on4x or now.get("off5") or now.get("back")) else "%d %s" % (n5, "is" if n5 == 1 else "are")))
+            said.append("%s connected and on Wazuh 5.0.4" % ("all %d are" % n5 if not (n4 or nd or now["never"] or on4x or mv or now.get("off5") or now.get("back")) else "%d %s" % (n5, "is" if n5 == 1 else "are")))
         if n4:
             said.append("%d connected, still on Wazuh 4.x" % n4)
         back = now.get("back") or []

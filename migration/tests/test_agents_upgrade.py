@@ -2956,11 +2956,21 @@ class TheOld4xAddressIsNeverOfferedForTheCertificate(unittest.TestCase):
         rc, out = sh.run('facts_keep "%s" "%s" "%s"' % (new, kept, fmt))
         self.assertEqual(rc, 0, out)
         self.assertEqual(json.load(open(kept))["managers4"], ["198.51.100.20", "198.51.100.25"])
+        self.assertEqual(json.load(open(kept))["nodes4"], ["198.51.100.20", "198.51.100.25"])
         # an all-in-one file names the 4.x machine's own addresses
         fmt1 = sh.write("FORMAT1.json", {"source": {"deployment": "all-in-one", "addresses": ["192.0.2.5", "10.0.0.5"]}})
         rc, out = sh.run('facts_keep "%s" "%s" "%s"' % (new, kept, fmt1))
         self.assertEqual(rc, 0, out)
         self.assertEqual(json.load(open(kept))["managers4"], ["10.0.0.5", "192.0.2.5"])
+        self.assertEqual(json.load(open(kept))["nodes4"], [])
+        # a cluster's master can have more addresses than the one its node list has (another interface)
+        both = json.load(open(fmt))
+        both["source"]["addresses"] = ["198.51.100.25", "172.17.0.1"]
+        json.dump(both, open(fmt, "w"))
+        rc, out = sh.run('facts_keep "%s" "%s" "%s"' % (new, kept, fmt))
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(json.load(open(kept))["managers4"], ["172.17.0.1", "198.51.100.20", "198.51.100.25"])
+        self.assertEqual(json.load(open(kept))["nodes4"], ["198.51.100.20", "198.51.100.25"])
 
     def test_the_export_writes_the_4x_machines_addresses(self):
         t = open(os.path.join(SRC, "migrate.sh")).read()
