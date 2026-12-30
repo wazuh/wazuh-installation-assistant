@@ -603,7 +603,7 @@ class WordsAndSmall(_Lab):
         self.assertIn("Wazuh 5.0.1 keeps raw events a short time", rep)
         sr = open(os.path.join(self.lab.home(self.lab.v5root), "import", "reports", "settings-report.md")).read()
         self.assertIn("Wazuh 5.0.1 keeps every event as raw events instead (wazuh-events-raw-v5), off by default", sr)
-        self.assertNotRegex(sr, r"logall_json \| not carried: Wazuh 5\.0\.0 has no such setting")
+        self.assertNotRegex(sr, r"logall_json \| not carried: Wazuh 5\.0\.\d+ has no such setting")
         short = "".join(open(x).read() for x in glob.glob(os.path.join(self.lab.home(self.lab.v5root), "import", "state", "*", "todo-short.txt")))
         self.assertRegex(short, r"(?m)^Switch raw events on to keep every event, as Wazuh 4\.14 archives did \(report\.md, item \d+\)$")
 
@@ -2934,7 +2934,7 @@ class EveryGuideTitleIsTheDocsTeams(unittest.TestCase):
         self.assertIn("Set up 1 rule by hand. The report has the steps (report.md, item 4)", short)
         for t in short:
             self.assertLessEqual(len(t), 110, t)
-            self.assertNotRegex(t, r"Wazuh 4\.x|Wazuh 5\.0\.0|(?<![\w-])4\.x|analysed|(?<!Wazuh )(?<![\w-])agents?\b(?!-)", t)
+            self.assertNotRegex(t, r"Wazuh 4\.x|Wazuh 5\.0\.\d+|(?<![\w-])4\.x|analysed|(?<!Wazuh )(?<![\w-])agents?\b(?!-)", t)
 
     def test_the_help(self):
         h = subprocess.run(["bash", os.path.join(SRC, "migrate.sh"), "--help"], capture_output=True, text=True,

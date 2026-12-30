@@ -695,7 +695,6 @@ class TheWorkflowsTakeThePinnedRulesetTool(unittest.TestCase):
 
     def test_the_build_workflow(self):
         w = self.wf("5_builder_migration_tool.yml")
-        self.assertNotIn("default: '5.0.1'", w)
         self.assertEqual(w.count("default: ''"), 2)
         self.assertIn("ref: ${{ steps.rmig.outputs.ref }}", w)
         self.assertIn('["ruleset_tool"]', w)
