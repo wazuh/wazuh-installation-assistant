@@ -2,7 +2,7 @@
 
 ## Wazuh installation assistant
 
-The Wazuh Installation Assistant is used by running the previously downloaded `wazuh-install-5.0.1.sh` script. Depending on the type of installation you want to perform (AIO or a specific component), the steps vary.
+The Wazuh Installation Assistant is used by running the previously downloaded `wazuh-install-5.0.4.sh` script. Depending on the type of installation you want to perform (AIO or a specific component), the steps vary.
 
 ### Option list
 
@@ -11,7 +11,7 @@ The Wazuh Installation Assistant is used by running the previously downloaded `w
 | `-a`, `--all-in-one` | Install and configure Wazuh server, Wazuh indexer, Wazuh dashboard. |
 | `-as`, `--agent-san <ip\|dns>` | Adds an extra address to the subject alternative name of the agent listener certificate of every Wazuh manager node. Repeat it for more than one. Use it for the address agents dial when the host cannot know it: a load balancer shared by a cluster, a published name, a NAT address. Must be used along with `-a` or `-g`. |
 | `-ap`, `--api-san <ip\|dns>` | Adds an extra address to the subject alternative name of the Server API certificate of every Wazuh manager node. Repeat it for more than one. Use it for the address API clients dial when the host cannot know it: a load balancer, a published name, a NAT address. With `-a`, the Server API also listens on all network interfaces instead of only on the local host. Must be used along with `-a` or `-g`. |
-| `-d [pre-release\|local]`, `--development` | Use development repositories. By default it uses the pre-release package repository. If local is specified, it will use a local `artifact_urls.yaml` file located in the same path as the wazuh-install-5.0.1.sh. Must be used along with `-a`, `-wm`, `-s`, `-wi`, `-wd` or `-dw`. See [Use development packages](../getting-started/usage.md#use-development-packages). |
+| `-d [pre-release\|local]`, `--development` | Use development repositories. By default it uses the pre-release package repository. If local is specified, it will use a local `artifact_urls.yaml` file located in the same path as the wazuh-install-5.0.4.sh. Must be used along with `-a`, `-wm`, `-s`, `-wi`, `-wd` or `-dw`. See [Use development packages](../getting-started/usage.md#use-development-packages). |
 | `--skip-signature-check` | Install packages that are not signed with the Wazuh key. Only for development packages, must be used along with `-d`. See [Use development packages](../getting-started/usage.md#use-development-packages). |
 | `-dw`, `--download-wazuh <deb\|rpm>` | Download all the packages necessary for offline installation. Type of packages to download for offline installation (rpm, deb). Must be used along with `-da`. |
 | `-da`, `--download-arch <amd64\|arm64\|x86_64\|aarch64>` | Define the architecture of the packages to download for offline installation. It must match the package type: `amd64` or `arm64` for `deb`, `x86_64` or `aarch64` for `rpm`. |
@@ -30,7 +30,7 @@ The Wazuh Installation Assistant is used by running the previously downloaded `w
 
 ## Wazuh certs tool
 
-The certs-tool is used by running the previously downloaded `wazuh-certs-tool-5.0.1.sh` script along with the `config.yml` configuration file. The certs tool generates the necessary certificates for the nodes specified in the configuration file.
+The certs-tool is used by running the previously downloaded `wazuh-certs-tool-5.0.4.sh` script along with the `config.yml` configuration file. The certs tool generates the necessary certificates for the nodes specified in the configuration file.
 
 For DNS-based or mixed address configurations, see [Other `config.yml` examples](configuration-files.md#other-configyml-examples).
 
@@ -56,13 +56,13 @@ The tool must be run as root. The root CA is read from the `wazuh-ca` directory 
 
 ### Options
 
-The `wazuh-passwords-tool-5.0.1.sh` script must be run as root. It provides the following options for managing Wazuh internal user passwords:
+The `wazuh-passwords-tool-5.0.4.sh` script must be run as root. It provides the following options for managing Wazuh internal user passwords:
 
 | Options | Purpose |
 | --------- | --------- |
 | `-a\|--change-all` | Changes the passwords of all the Wazuh indexer and Wazuh server API users installed on the host. It cannot be combined with `-u` or `-p`. The new passwords are generated and saved in the credential files of the host. See [Where the new passwords are saved](#where-the-new-passwords-are-saved). |
 | `-u\|--user <USER>` | Indicates the name of the user whose password will be changed: a Wazuh indexer user (`admin`, `kibanaserver`, `wazuh-manager`) or a Wazuh server API user (`wazuh`, `wazuh-internal-client`). If `-p\|--password` is not used, a random password is generated. The new password is saved in the credential files of the host. |
-| `-p\|--password` | Reads the new password from the standard input. Takes no value. Must be used with option `-u\|--user <USER>`. For example: `printf '%s\n' "$NEW_PASSWORD" \| sudo bash wazuh-passwords-tool-5.0.1.sh -u admin -p`. |
+| `-p\|--password` | Reads the new password from the standard input. Takes no value. Must be used with option `-u\|--user <USER>`. For example: `printf '%s\n' "$NEW_PASSWORD" \| sudo bash wazuh-passwords-tool-5.0.4.sh -u admin -p`. |
 | `-v\|--verbose` | Shows the complete script execution output. |
 | `-h\|--help` | Shows help. |
 

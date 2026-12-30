@@ -1,18 +1,18 @@
-# Install Wazuh 5.0.1
+# Install Wazuh 5.0.4
 
-Install Wazuh 5.0.1 the way you choose, for example with the Wazuh 5.0.1 installation assistant (see
+Install Wazuh 5.0.4 the way you choose, for example with the Wazuh 5.0.4 installation assistant (see
 [Installation Assistant Deployments](../installation-assistant-deployments/installation-assistant-deployments.md)).
 The migration tool does not install it.
 
 ## On new machines
 
-Install Wazuh 5.0.1 on them. Wazuh 4.x can keep running meanwhile, if you started it again after the export. Before you
+Install Wazuh 5.0.4 on them. Wazuh 4.x can keep running meanwhile, if you started it again after the export. Before you
 switch Wazuh 4.x off, export again and import the new file (see
 [Export again before you switch Wazuh 4.x off](export-again.md)).
 
 ## On the same machine
 
-Here you export, remove Wazuh 4.x, install Wazuh 5.0.1, and import. Once Wazuh 4.x is gone, the export file is your
+Here you export, remove Wazuh 4.x, install Wazuh 5.0.4, and import. Once Wazuh 4.x is gone, the export file is your
 only copy of the 4.x data. So:
 
 - **Make the export the very last step before the removal.** The export stops the Wazuh 4.x manager and Filebeat
@@ -26,18 +26,18 @@ only copy of the 4.x data. So:
 - **Keep a copy of the commands the manager ran to watch its own machine**, if any: the `<localfile>` blocks with a
   `<command>` in `/var/ossec/etc/ossec.conf`. The import's report lists them, but not the command lines, which can hold
   a password (see [Monitoring the Wazuh manager host](agent-000.md)).
-- **Keep a copy of `wazuh-install-files.tar`**, or run the Wazuh 5.0.1 installation in another folder than `/root`. The
-  Wazuh 5.0.1 installation assistant's `-a` option deletes any `wazuh-install-files.tar` in the folder where it runs,
+- **Keep a copy of `wazuh-install-files.tar`**, or run the Wazuh 5.0.4 installation in another folder than `/root`. The
+  Wazuh 5.0.4 installation assistant's `-a` option deletes any `wazuh-install-files.tar` in the folder where it runs,
   the Wazuh 4.x one included. The import does not need it, but it holds the Wazuh 4.x passwords and certificates if
   you have to go back.
-- **Your agents may reach Wazuh 5.0.1 before the import.** There is nothing to close for it. Until the import registers
-  them, Wazuh 5.0.1 refuses them: they try to enroll again, and the Wazuh 5.0.1 enrollment password, which they do not
+- **Your agents may reach Wazuh 5.0.4 before the import.** There is nothing to close for it. Until the import registers
+  them, Wazuh 5.0.4 refuses them: they try to enroll again, and the Wazuh 5.0.4 enrollment password, which they do not
   have, refuses that too. The import puts the Wazuh 4.x password in place only after the agents. Then each agent
-  connects with its own ID and key. An agent that enrolled anyway, for example with the Wazuh 5.0.1 password you gave
+  connects with its own ID and key. An agent that enrolled anyway, for example with the Wazuh 5.0.4 password you gave
   it, gets a new ID. The import keeps it with that ID and its Wazuh 4.x groups, and says which agent lost its ID to it.
 
 The file survives the removal of Wazuh 4.x: the export never writes it where the removal or a reboot deletes files.
 
 ## Next step
 
-[Import into Wazuh 5.0.1](import.md).
+[Import into Wazuh 5.0.4](import.md).

@@ -15,7 +15,7 @@ sudo ./wazuh-migrate.sh export -o /var/backups/wazuh-export.tar.gz.gpg   # write
 
 By default the file goes to the home of the user who ran `sudo`, named after the machine and the time, for example
 `/home/ubuntu/wazuh-export-wazuh-aio-20261130-102355.tar.gz.gpg`. It belongs to that user, and only that user and root
-can read it (mode `600`), so the user can copy it to Wazuh 5.0.1 with `scp`. Run as root without `sudo`, the file goes
+can read it (mode `600`), so the user can copy it to Wazuh 5.0.4 with `scp`. Run as root without `sudo`, the file goes
 to `/root`. `-o` writes it where you say, readable by root only.
 
 ## What happens
@@ -36,9 +36,11 @@ the copy or in the file's folder, or when no passphrase is given. It also refuse
 copies is red: it names those indices, and they must be fixed first, because a red index does not turn green by waiting.
 A red index the export does not copy does not stop it. And it refuses when your dashboards are exported and the
 dashboard does not answer: start it (`sudo systemctl start wazuh-dashboard`), or leave the dashboards out with `--only`
-and the other parts. If the file still cannot be written after the stop
-(for example, the folder is full), one line says why in plain words and the next line gives the command to start
-Wazuh 4.x again.
+and the other parts. It also refuses when a file of your rules, decoders, lists, the stock ruleset or the agent groups
+has a second name (a hard link), which the export file cannot hold: it names those files, and
+`sudo cp -p FILE FILE.new && sudo mv FILE.new FILE` makes each one a file of its own. If the file still cannot be
+written after the stop (for example, the folder is full), one line says why in plain words and the next line gives the
+command to start Wazuh 4.x again.
 
 **Free disk space.** The export copies the old alerts and archives into `/root/wazuh-migrate`, then writes the file in
 your home (`/root` when run as root without `sudo`). It needs about the size they take in the indexer, without their replicas, plus 200 MB. When that disk has
@@ -71,10 +73,10 @@ Keep this passphrase safe: the file cannot be opened without it.
   Old alerts    done (5)
   Archives      done (4)
 Export finished. The file: /home/ubuntu/wazuh-export-wazuh-aio-20261130-102355.tar.gz.gpg (36K).
-Wazuh 4.x is stopped, so nothing arrives after the copy. The events your agents produce while it is stopped are lost: install Wazuh 5.0.1 and import soon.
-Next: copy the file to your Wazuh 5.0.1 machine. On this machine, as ubuntu (NEW-HOST: the address of your Wazuh 5.0.1 machine, or of a safe machine if you install Wazuh 5.0.1 on this one):
+Wazuh 4.x is stopped, so nothing arrives after the copy. The events your agents produce while it is stopped are lost: install Wazuh 5.0.4 and import soon.
+Next: copy the file to your Wazuh 5.0.4 machine. On this machine, as ubuntu (NEW-HOST: the address of your Wazuh 5.0.4 machine, or of a safe machine if you install Wazuh 5.0.4 on this one):
   scp /home/ubuntu/wazuh-export-wazuh-aio-20261130-102355.tar.gz.gpg ubuntu@NEW-HOST:
-Then, on Wazuh 5.0.1 (the new machine, or this one once Wazuh 4.x is removed and Wazuh 5.0.1 installed), in the folder where you put wazuh-migrate.sh (for example /root; the import finds the file in your home): sudo ./wazuh-migrate.sh import wazuh-export-wazuh-aio-20261130-102355.tar.gz.gpg
+Then, on Wazuh 5.0.4 (the new machine, or this one once Wazuh 4.x is removed and Wazuh 5.0.4 installed), in the folder where you put wazuh-migrate.sh (for example /root; the import finds the file in your home): sudo ./wazuh-migrate.sh import wazuh-export-wazuh-aio-20261130-102355.tar.gz.gpg
 Details: /root/wazuh-migrate/export-20261130-102355/report.md
 ```
 
@@ -102,20 +104,20 @@ When something cannot be copied, a "To do" list after the next step says what an
 
 Two things are said while Wazuh 4.x is still there, in one line each and in the report:
 
-- An enrollment password (`/var/ossec/etc/authd.pass`) shorter than 16 characters: Wazuh 5.0.1 needs 16, so the import
-  keeps the Wazuh 5.0.1 password (see [Import](import.md#what-the-import-cannot-carry)). To carry yours, make it longer on
+- An enrollment password (`/var/ossec/etc/authd.pass`) shorter than 16 characters: Wazuh 5.0.4 needs 16, so the import
+  keeps the Wazuh 5.0.4 password (see [Import](import.md#what-the-import-cannot-carry)). To carry yours, make it longer on
   Wazuh 4.x and on the agents that enroll with it, then export again.
 - A group whose `agent.conf` is not well-formed XML: the import carries the group and its agents without that file.
 
 ## Start Wazuh 4.x again, if you need it
 
-If you install Wazuh 5.0.1 on new machines and need Wazuh 4.x running meanwhile, see
+If you install Wazuh 5.0.4 on new machines and need Wazuh 4.x running meanwhile, see
 [Export again before you switch Wazuh 4.x off](export-again.md).
 
 **Keep the stop short.** The events your agents produce while the manager is stopped are lost. A Wazuh 4.x agent keeps
-some of them while it waits, but it reloads its settings when it first connects to Wazuh 5.0.1 and loses them then: all
+some of them while it waits, but it reloads its settings when it first connects to Wazuh 5.0.4 and loses them then: all
 of them on a Linux agent, part of them on a Windows agent (see
-[The agents come in last](import.md#the-agents-come-in-last)). So install Wazuh 5.0.1 and import soon after the export.
+[The agents come in last](import.md#the-agents-come-in-last)). So install Wazuh 5.0.4 and import soon after the export.
 
 ## The installation files
 
@@ -165,5 +167,5 @@ Then run the export and give these passwords when it asks.
 
 ## Next step
 
-Copy the file to the Wazuh 5.0.1 machine and keep it safe: it holds your agents' keys. Then
-[install Wazuh 5.0.1](install-5x.md), if you have not yet, and [import](import.md).
+Copy the file to the Wazuh 5.0.4 machine and keep it safe: it holds your agents' keys. Then
+[install Wazuh 5.0.4](install-5x.md), if you have not yet, and [import](import.md).

@@ -1,7 +1,7 @@
 # Offline install using the installation assistant
 
 > [!NOTE]
-> Each Wazuh indexer package ships a snapshot of the ruleset, IoCs and vulnerabilities content, and loads it on its first start without Internet access, so vulnerability detection works offline. The load continues after the installation assistant finishes and takes from a few minutes to about 20, depending on the hardware; until it ends, an offline update request is answered with `409` (`A content update is already in progress.`). The content is as recent as the package. To update it later, see [Offline content updates](https://github.com/wazuh/wazuh-indexer-plugins/blob/5.0.1/docs/ref/modules/content-manager/offline-update.md).
+> Each Wazuh indexer package ships a snapshot of the ruleset, IoCs and vulnerabilities content, and loads it on its first start without Internet access, so vulnerability detection works offline. The load continues after the installation assistant finishes and takes from a few minutes to about 20, depending on the hardware; until it ends, an offline update request is answered with `409` (`A content update is already in progress.`). The content is as recent as the package. To update it later, see [Offline content updates](https://github.com/wazuh/wazuh-indexer-plugins/blob/5.0.4/docs/ref/modules/content-manager/offline-update.md).
 
 ## Single-node offline installation
 
@@ -61,14 +61,14 @@ The following dependencies must be installed on the Wazuh single node:
 For the single-node offline installation, you need to have the following files in your working directory:
 
 - `wazuh-offline.tar.gz`
-- `wazuh-install-5.0.1.sh`
+- `wazuh-install-5.0.4.sh`
 
 ### Installation
 
 To perform the offline installation with the `--offline-installation` flag of Wazuh manager on a single-node using the assisted method, run:
 
 ```bash
-bash wazuh-install-5.0.1.sh --offline-installation -a
+bash wazuh-install-5.0.4.sh --offline-installation -a
 ```
 
 Once the assistant finishes the installation, the output shows the access credentials and a message that confirms that the installation was successful. There is one `You can access` line per address of the Wazuh dashboard certificate. In an interactive terminal, the `Password:` line shows the `admin` password, followed by the command that prints it again. The password is not written to `/var/log/wazuh-install.log`, and when the output is redirected, as with cloud-init or CI, only the command is shown.
@@ -96,7 +96,7 @@ INFO: Installation finished.
 
 ### Disabling the scheduled content synchronization
 
-Disable the scheduled synchronization of the Wazuh indexer content, which needs Internet access. Offline, it runs every hour, tries to reach Wazuh CTI for about 30 minutes and logs `WARN` and `ERROR` lines in `/var/log/wazuh-indexer/wazuh-cluster.log`. Instead, you update the content on demand, as described in [Offline content updates](https://github.com/wazuh/wazuh-indexer-plugins/blob/5.0.1/docs/ref/modules/content-manager/offline-update.md).
+Disable the scheduled synchronization of the Wazuh indexer content, which needs Internet access. Offline, it runs every hour, tries to reach Wazuh CTI for about 30 minutes and logs `WARN` and `ERROR` lines in `/var/log/wazuh-indexer/wazuh-cluster.log`. Instead, you update the content on demand, as described in [Offline content updates](https://github.com/wazuh/wazuh-indexer-plugins/blob/5.0.4/docs/ref/modules/content-manager/offline-update.md).
 
 The settings are dynamic, so you apply them with one request, with no restart. Enter the `WAZUH_INDEXER_ADMIN_PASSWORD` value of `/etc/wazuh-indexer/export/credentials.env` when `curl` asks for the password. The `plugins.content_manager.telemetry.enabled` line is optional: it stops the daily update check, which also needs Internet access. To keep that check, remove the line.
 
@@ -114,7 +114,7 @@ The output starts with `{"acknowledged":true`.
 
 Do not set `plugins.content_manager.catalog.update_on_start` to `false` in `/etc/wazuh-indexer/opensearch.yml`: the content update at start is what loads the snapshots shipped in the package. Without it, the Wazuh indexer ends with no rules, decoders or CVE documents, and logs no error.
 
-The content update that ran when the Wazuh indexer started is not stopped by these settings. It still tries to reach Wazuh CTI for about 30 minutes after the start and logs `WARN` and `ERROR` lines. They are expected, and they do not affect the content loaded from the snapshots. It ends with `Immediate retry also failed; waiting for the next scheduled run.`, and no scheduled synchronization follows. For more information, see [Offline installations](https://github.com/wazuh/wazuh-indexer-plugins/blob/5.0.1/docs/ref/modules/content-manager/configuration.md#offline-installations) and [Disabling automatic updates](https://github.com/wazuh/wazuh-indexer-plugins/blob/5.0.1/docs/ref/modules/content-manager/configuration.md#disabling-automatic-updates) in the Content Manager documentation.
+The content update that ran when the Wazuh indexer started is not stopped by these settings. It still tries to reach Wazuh CTI for about 30 minutes after the start and logs `WARN` and `ERROR` lines. They are expected, and they do not affect the content loaded from the snapshots. It ends with `Immediate retry also failed; waiting for the next scheduled run.`, and no scheduled synchronization follows. For more information, see [Offline installations](https://github.com/wazuh/wazuh-indexer-plugins/blob/5.0.4/docs/ref/modules/content-manager/configuration.md#offline-installations) and [Disabling automatic updates](https://github.com/wazuh/wazuh-indexer-plugins/blob/5.0.4/docs/ref/modules/content-manager/configuration.md#disabling-automatic-updates) in the Content Manager documentation.
 
 ### Accessing the Wazuh Dashboard
 
@@ -181,7 +181,7 @@ The following dependencies must be installed on the Wazuh indexer nodes, besides
     For DNS-based or mixed address configurations, see [Other `config.yml` examples](../../ref/configuration/configuration-files.md#other-configyml-examples).
 
     ```bash
-    bash wazuh-install-5.0.1.sh --offline-installation --wazuh-indexer indexer
+    bash wazuh-install-5.0.4.sh --offline-installation --wazuh-indexer indexer
     ```
 
     Repeat this step for every Wazuh indexer node in your cluster. Then proceed with initializing your multi-node cluster in the next step.
@@ -191,7 +191,7 @@ The following dependencies must be installed on the Wazuh indexer nodes, besides
 2. Run the Wazuh assisted installation option `--start-cluster` on any Wazuh indexer node to load the new certificates information and start the cluster.
 
     ```bash
-    bash wazuh-install-5.0.1.sh --offline-installation --start-cluster
+    bash wazuh-install-5.0.4.sh --offline-installation --start-cluster
     ```
 
     > **Note:** You only have to initialize the cluster once. There is no need to run this command on every node.
@@ -230,7 +230,7 @@ The following dependencies must be installed on the Wazuh indexer nodes, besides
 
 ### Disabling the scheduled content synchronization
 
-Disable the scheduled synchronization of the Wazuh indexer content, which needs Internet access. Offline, it runs every hour, tries to reach Wazuh CTI for about 30 minutes and logs `WARN` and `ERROR` lines in `/var/log/wazuh-indexer/wazuh-cluster.log`. Instead, you update the content on demand, as described in [Offline content updates](https://github.com/wazuh/wazuh-indexer-plugins/blob/5.0.1/docs/ref/modules/content-manager/offline-update.md).
+Disable the scheduled synchronization of the Wazuh indexer content, which needs Internet access. Offline, it runs every hour, tries to reach Wazuh CTI for about 30 minutes and logs `WARN` and `ERROR` lines in `/var/log/wazuh-indexer/wazuh-cluster.log`. Instead, you update the content on demand, as described in [Offline content updates](https://github.com/wazuh/wazuh-indexer-plugins/blob/5.0.4/docs/ref/modules/content-manager/offline-update.md).
 
 The settings are dynamic, so you apply them with one request on any Wazuh indexer node, with no restart. The cluster stores them and applies them to every Wazuh indexer node at once. Replace `<WAZUH_INDEXER_IP_ADDRESS>` with the IP address or DNS name of that node in `config.yml`. Enter the `WAZUH_INDEXER_ADMIN_PASSWORD` value of `/etc/wazuh-indexer/export/credentials.env` when `curl` asks for the password. The `plugins.content_manager.telemetry.enabled` line is optional: it stops the daily update check, which also needs Internet access. To keep that check, remove the line.
 
@@ -248,7 +248,7 @@ The output starts with `{"acknowledged":true`.
 
 Do not set `plugins.content_manager.catalog.update_on_start` to `false` in `/etc/wazuh-indexer/opensearch.yml`: the content update at start is what loads the snapshots shipped in the package. Without it, the Wazuh indexer ends with no rules, decoders or CVE documents, and logs no error.
 
-The content update that ran when the Wazuh indexer started is not stopped by these settings. It still tries to reach Wazuh CTI for about 30 minutes after the start and logs `WARN` and `ERROR` lines. They are expected, and they do not affect the content loaded from the snapshots. It ends with `Immediate retry also failed; waiting for the next scheduled run.`, and no scheduled synchronization follows. For more information, see [Offline installations](https://github.com/wazuh/wazuh-indexer-plugins/blob/5.0.1/docs/ref/modules/content-manager/configuration.md#offline-installations) and [Disabling automatic updates](https://github.com/wazuh/wazuh-indexer-plugins/blob/5.0.1/docs/ref/modules/content-manager/configuration.md#disabling-automatic-updates) in the Content Manager documentation.
+The content update that ran when the Wazuh indexer started is not stopped by these settings. It still tries to reach Wazuh CTI for about 30 minutes after the start and logs `WARN` and `ERROR` lines. They are expected, and they do not affect the content loaded from the snapshots. It ends with `Immediate retry also failed; waiting for the next scheduled run.`, and no scheduled synchronization follows. For more information, see [Offline installations](https://github.com/wazuh/wazuh-indexer-plugins/blob/5.0.4/docs/ref/modules/content-manager/configuration.md#offline-installations) and [Disabling automatic updates](https://github.com/wazuh/wazuh-indexer-plugins/blob/5.0.4/docs/ref/modules/content-manager/configuration.md#disabling-automatic-updates) in the Content Manager documentation.
 
 ### Installing the Wazuh manager
 
@@ -295,7 +295,7 @@ The following dependencies must be installed on the Wazuh manager nodes, besides
 Run the assisted method with `--offline-installation` to perform an offline installation. Use the option `--wazuh-manager` followed by the node name to install the Wazuh manager. The node name must be the same one used in `config.yml` for the initial configuration, for example, `manager`.
 
 ```bash
-bash wazuh-install-5.0.1.sh --offline-installation --wazuh-manager manager
+bash wazuh-install-5.0.4.sh --offline-installation --wazuh-manager manager
 ```
 
 Your Wazuh manager is now successfully installed. Repeat this step on every Wazuh manager node.
@@ -353,7 +353,7 @@ The following dependencies must be installed on the Wazuh dashboard node, beside
 1. Run the assisted method with `--offline-installation` to perform an offline installation. Use the option `--wazuh-dashboard` and the node name to install and configure the Wazuh dashboard. The node name must be the same one used in `config.yml` for the initial configuration, for example, `dashboard`.
 
     ```bash
-    bash wazuh-install-5.0.1.sh --offline-installation --wazuh-dashboard dashboard
+    bash wazuh-install-5.0.4.sh --offline-installation --wazuh-dashboard dashboard
     ```
 
 The TCP port for the Wazuh web user interface (dashboard) is 443.
