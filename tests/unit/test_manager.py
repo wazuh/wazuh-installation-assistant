@@ -2,6 +2,7 @@
 Unit tests for install_functions/manager.sh
 
 Covers: manager_install, manager_startCluster, manager_isHostAddress, manager_configure,
+        manager_setConf, manager_validateConf,
         manager_copyCertificates, manager_setRemotedSans, manager_setApidSans, manager_setApiLoopback
 """
 
@@ -15,6 +16,69 @@ COMMON_VARS = "common_functions/commonVariables.sh"
 BASE_SOURCES = [COMMON_VARS, COMMON, MANAGER]
 
 IGNORE_LOGGER = {"common_logger": "true"}
+
+# The sections of the package file the assistant edits, plus remote.https, which has
+# bind_addr and key too.
+MANAGER_YML = """# Wazuh - Manager - Default configuration
+remote:
+  https:
+    port: 1517
+    bind_addr: "0.0.0.0"
+    key: "/etc/wazuh-manager/certs/remoted-key.pem"
+
+indexer:
+  hosts:
+    - "https://127.0.0.1:9200"
+  ssl:
+    certificate_authorities:
+      - "/etc/wazuh-manager/certs/indexer-ca.pem"
+
+# Cluster
+cluster:
+  name: "wazuh"
+  node_name: "node01"
+  node_type: "master"
+  key: "a4d7d5519bd7fb8c89f200cfdfd86066"
+  port: 1516
+  bind_addr: "127.0.0.1"
+  nodes:
+    - "127.0.0.1"
+  hidden: false
+"""
+
+# Stands in for wazuh-manager-conf: locate answers like the real one for a
+# /section/option pointer, and validate fails when the file has the word INVALID.
+MANAGER_CONF_TOOL = r"""#!/usr/bin/env python3
+import json, re, sys
+
+args = [a for a in sys.argv[1:] if a != "--skip-file-checks"]
+path, command = args[1], args[2]
+data = open(path, "rb").read()
+if command == "validate":
+    if b"INVALID" in data:
+        sys.exit("(1244): Invalid configuration at '/cluster/key'")
+    print(f"{path}: configuration is valid (referenced files not checked).")
+    sys.exit(0)
+_, section, option = args[3].encode().split(b"/")
+found = []
+block = re.search(rb"^" + section + rb":\n((?:[ ].*\n|\n)*)", data, re.M)
+if block:
+    value = re.search(rb"^  " + option + rb":\s+(\S.*(?:\n    .*)*)", block[1], re.M)
+    if value:
+        begin, end = (block.start(1) + n for n in value.span(1))
+        found.append({"pointer": args[3], "begin": begin, "end": end, "line": 1, "column": 1})
+print(json.dumps(found, separators=(",", ":")))
+"""
+
+
+def make_manager_conf(tmp_path, content=MANAGER_YML):
+    """Write the configuration file and the fake tool, and return the variables that point to them."""
+    conf = tmp_path / "wazuh-manager.yml"
+    conf.write_text(content)
+    tool = tmp_path / "wazuh-manager-conf"
+    tool.write_text(MANAGER_CONF_TOOL)
+    tool.chmod(0o755)
+    return conf, {"manager_conf_file": str(conf), "manager_conf_tool": str(tool)}
 
 
 class TestManagerInstall:
@@ -114,32 +178,14 @@ class TestManagerInstall:
 class TestManagerStartCluster:
     """Tests for manager_startCluster.
 
-    The function reads the cluster key from the tar file and writes the <cluster>
-    block of the manager config. Only the master listens on the cluster port: it
+    The function reads the cluster key from the tar file and writes the cluster
+    section of the manager config. Only the master listens on the cluster port: it
     binds to its address in config.yml when that address is on the host, and to
     0.0.0.0 with a warning when it is not.
     """
 
-    CONF = """<ossec_config>
-  <cluster>
-    <name>wazuh</name>
-    <node_name>node01</node_name>
-    <node_type>master</node_type>
-    <key>packagekey</key>
-    <port>1516</port>
-    <bind_addr>127.0.0.1</bind_addr>
-    <nodes>
-        <node>NODE_IP</node>
-    </nodes>
-    <hidden>no</hidden>
-    <disabled>no</disabled>
-  </cluster>
-</ossec_config>
-"""
-
     def _run(self, tmp_path, winame, master_on_host=True):
-        conf = tmp_path / "wazuh-manager.conf"
-        conf.write_text(self.CONF)
+        conf, conf_vars = make_manager_conf(tmp_path)
         calls = tmp_path / "calls.log"
         is_host = "0" if master_on_host else "1"
         result = run_bash_function(
@@ -156,7 +202,7 @@ class TestManagerStartCluster:
                 "manager_node_types": "(master worker)",
                 "winame": winame,
                 "tar_file": "/tmp/wazuh-install-files.tar",
-                "manager_conf_file": str(conf),
+                **conf_vars,
                 "debug": "",
             },
         )
@@ -167,31 +213,97 @@ class TestManagerStartCluster:
         result, conf, checked = self._run(tmp_path, "wazuh-master")
         assert_success(result)
         assert checked == ["10.0.0.1"]
-        assert "<bind_addr>10.0.0.1</bind_addr>" in conf
-        assert "<node_type>master</node_type>" in conf
-        assert "<node>10.0.0.1</node>" in conf
-        assert "<key>myclusterkey</key>" in conf
+        assert '\n  bind_addr: "10.0.0.1"\n' in conf
+        assert '\n  node_type: "master"\n' in conf
+        assert '\n  nodes:\n    ["10.0.0.1"]\n' in conf
+        assert '\n  key: "myclusterkey"\n' in conf
         assert "-w" not in result.stdout
 
     def test_success_master_address_not_on_host_keeps_all_interfaces(self, tmp_path):
         result, conf, checked = self._run(tmp_path, "wazuh-master", master_on_host=False)
         assert_success(result)
         assert checked == ["10.0.0.1"]
-        assert "<bind_addr>0.0.0.0</bind_addr>" in conf
+        assert '\n  bind_addr: "0.0.0.0"\n' in conf
         warning = [line for line in result.stdout.splitlines() if line.startswith("-w ")]
         assert len(warning) == 1
         assert "10.0.0.1" in warning[0]
-        assert f"<bind_addr> in the <cluster> block of {tmp_path / 'wazuh-manager.conf'}" in warning[0]
+        assert f"cluster.bind_addr in {tmp_path / 'wazuh-manager.yml'}" in warning[0]
 
     def test_success_worker_keeps_all_interfaces(self, tmp_path):
         result, conf, checked = self._run(tmp_path, "wazuh-worker")
         assert_success(result)
         assert checked == []
-        assert "<bind_addr>0.0.0.0</bind_addr>" in conf
-        assert "<node_type>worker</node_type>" in conf
-        assert "<node_name>wazuh-worker</node_name>" in conf
-        assert "<node>10.0.0.1</node>" in conf
+        assert '\n  bind_addr: "0.0.0.0"\n' in conf
+        assert '\n  node_type: "worker"\n' in conf
+        assert '\n  node_name: "wazuh-worker"\n' in conf
+        assert '\n  nodes:\n    ["10.0.0.1"]\n' in conf
         assert "-w" not in result.stdout
+
+    def test_success_only_the_cluster_section_changes(self, tmp_path):
+        result, conf, _ = self._run(tmp_path, "wazuh-master")
+        assert_success(result)
+        before, _ = MANAGER_YML.split("cluster:\n")
+        assert conf == before + (
+            "cluster:\n"
+            '  name: "wazuh_cluster"\n'
+            '  node_name: "wazuh-master"\n'
+            '  node_type: "master"\n'
+            '  key: "myclusterkey"\n'
+            "  port: 1516\n"
+            '  bind_addr: "10.0.0.1"\n'
+            "  nodes:\n"
+            '    ["10.0.0.1"]\n'
+            "  hidden: false\n"
+        )
+
+
+class TestManagerSetConf:
+    """Tests for manager_setConf and manager_validateConf."""
+
+    def _run(self, tmp_path, call, content=MANAGER_YML):
+        conf, conf_vars = make_manager_conf(tmp_path, content)
+        result = run_bash_function(
+            BASE_SOURCES, call, {"common_logger": 'echo "$*"', "installCommon_rollBack": "echo ROLLBACK"}, conf_vars,
+        )
+        return result, conf
+
+    def test_success_keeps_the_mode_of_the_file(self, tmp_path):
+        conf, conf_vars = make_manager_conf(tmp_path)
+        conf.chmod(0o660)
+        assert_success(run_bash_function(BASE_SOURCES, "manager_setConf /cluster/port 1600", IGNORE_LOGGER, conf_vars))
+        assert conf.stat().st_mode & 0o777 == 0o660
+        assert conf.read_text() == MANAGER_YML.replace("1516", "1600")
+
+    @pytest.mark.parametrize("pointer", ["/cluster/missing", "/missing/key"])
+    def test_fail_when_the_key_is_missing(self, tmp_path, pointer):
+        """locate answers [] with exit code 0: the installation must stop and the file stay as it was."""
+        result, conf = self._run(tmp_path, f"manager_setConf {pointer} 1; echo CONTINUED")
+        assert_failure(result)
+        assert f"-e Could not find {pointer} in {conf}" in result.stdout
+        assert "ROLLBACK" in result.stdout
+        assert "CONTINUED" not in result.stdout
+        assert conf.read_text() == MANAGER_YML
+
+    def test_fail_when_the_tool_is_missing(self, tmp_path):
+        conf, conf_vars = make_manager_conf(tmp_path)
+        conf_vars["manager_conf_tool"] = str(tmp_path / "absent")
+        result = run_bash_function(
+            BASE_SOURCES, "manager_setConf /cluster/port 1600", {**IGNORE_LOGGER, "installCommon_rollBack": "true"}, conf_vars,
+        )
+        assert_failure(result)
+        assert conf.read_text() == MANAGER_YML
+
+    def test_success_valid_file(self, tmp_path):
+        result, _ = self._run(tmp_path, "manager_validateConf")
+        assert_success(result)
+        assert "ROLLBACK" not in result.stdout
+
+    def test_fail_invalid_file_shows_the_message(self, tmp_path):
+        result, _ = self._run(tmp_path, "manager_validateConf; echo CONTINUED", MANAGER_YML + "INVALID")
+        assert_failure(result)
+        assert "(1244): Invalid configuration at '/cluster/key'" in result.stdout
+        assert "ROLLBACK" in result.stdout
+        assert "CONTINUED" not in result.stdout
 
 
 class TestManagerIsHostAddress:
@@ -244,14 +356,28 @@ class TestManagerConfigure:
 
     The pairs are placed before the package creates the wazuh-manager group, so
     manager_configure gives them to the group and runs the package resolver again.
+    It also writes every Wazuh indexer in indexer.hosts.
     """
 
-    def _run(self, tmp_path, extra_mocks=None):
+    def _run(self, tmp_path, extra_mocks=None, extra_vars=None, indexers=("1.1.1.1",)):
+        _, conf_vars = make_manager_conf(tmp_path)
         return run_bash_function(
             BASE_SOURCES,
             "manager_configure",
-            {**IGNORE_LOGGER, "sed": "true", **(extra_mocks or {})},
-            {"manager_cert_path": "/certs", "manager_conf_file": "/conf", "indexer_node_ips": "(1.1.1.1)", "debug": ""},
+            {**IGNORE_LOGGER, "chown": "true", "chmod": "true", **(extra_mocks or {})},
+            {
+                "manager_cert_path": "/certs", "indexer_node_ips": f"({' '.join(indexers)})", "debug": "",
+                "manager_resolver": "true", **conf_vars, **(extra_vars or {}),
+            },
+        )
+
+    @pytest.mark.parametrize("indexers", [["10.0.0.11"], ["10.0.0.11", "10.0.0.12", "10.0.0.13"]])
+    def test_success_writes_every_indexer(self, tmp_path, indexers):
+        result = self._run(tmp_path, indexers=indexers)
+        assert_success(result)
+        hosts = ", ".join(f'"https://{ip}:9200"' for ip in indexers)
+        assert (tmp_path / "wazuh-manager.yml").read_text() == MANAGER_YML.replace(
+            '- "https://127.0.0.1:9200"', f"[{hosts}]"
         )
 
     def test_success_gives_every_pair_to_the_service_group(self, tmp_path):
@@ -268,15 +394,7 @@ class TestManagerConfigure:
 
     def test_success_runs_the_resolver_without_issuing(self, tmp_path):
         log = tmp_path / "resolver.log"
-        result = run_bash_function(
-            BASE_SOURCES,
-            "manager_configure",
-            {**IGNORE_LOGGER, "sed": "true", "chown": "true", "chmod": "true"},
-            {
-                "manager_cert_path": "/certs", "manager_conf_file": "/conf", "indexer_node_ips": "(1.1.1.1)",
-                "debug": "", "manager_resolver": f'echo "resolver" >> "{log}"; echo',
-            },
-        )
+        result = self._run(tmp_path, extra_vars={"manager_resolver": f'echo "resolver" >> "{log}"; echo'})
         assert_success(result)
         assert log.read_text().splitlines() == ["resolver"]
         assert "--upgrade -H /var/wazuh-manager" in result.stdout
