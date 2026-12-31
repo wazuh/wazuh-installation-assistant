@@ -9,6 +9,7 @@
 
 | Issue | Comment |
 | - | - |
+| [#1310](https://github.com/wazuh/wazuh-installation-assistant/issues/1310) | Write the cluster settings and the Wazuh indexer hosts in `wazuh-manager.yml`, and stop the installation when the file is not valid |
 
 ### Removed
 

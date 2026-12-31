@@ -414,6 +414,7 @@ function main() {
         if [ -n "${manager_node_types[*]}" ]; then
             manager_startCluster
         fi
+        manager_validateConf
         installCommon_startService "wazuh-manager"
         installCommon_removeWIADependencies
     fi

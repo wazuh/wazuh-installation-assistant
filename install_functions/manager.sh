@@ -29,26 +29,19 @@ function manager_startCluster() {
         if manager_isHostAddress "${master_address}"; then
             bind_address="${master_address}"
         else
-            common_logger -w "The address of the master node in config.yml, ${master_address}, is not an address of this host, so the Wazuh manager cluster listens on all IPv4 interfaces (0.0.0.0). Set <bind_addr> in the <cluster> block of ${manager_conf_file} to the address of this node on the network between the Wazuh manager nodes, and restart the Wazuh manager."
+            common_logger -w "The address of the master node in config.yml, ${master_address}, is not an address of this host, so the Wazuh manager cluster listens on all IPv4 interfaces (0.0.0.0). Set cluster.bind_addr in ${manager_conf_file} to the address of this node on the network between the Wazuh manager nodes, and restart the Wazuh manager."
         fi
     fi
     common_logger -d "Wazuh manager cluster bind address: ${bind_address}."
-    port="1516"
-    hidden="no"
-    disabled="no"
-    lstart=$(grep -n "<cluster>" "${manager_conf_file}" | cut -d : -f 1)
-    lend=$(grep -n "</cluster>" "${manager_conf_file}" | cut -d : -f 1)
 
-    sed -i -e "${lstart},${lend}s/<name>.*<\/name>/<name>wazuh_cluster<\/name>/" \
-        -e "${lstart},${lend}s/<node_name>.*<\/node_name>/<node_name>${winame}<\/node_name>/" \
-        -e "${lstart},${lend}s/<node_type>.*<\/node_type>/<node_type>${manager_node_types[pos],,}<\/node_type>/" \
-        -e "${lstart},${lend}s/<key>.*<\/key>/<key>${key}<\/key>/" \
-        -e "${lstart},${lend}s/<port>.*<\/port>/<port>${port}<\/port>/" \
-        -e "${lstart},${lend}s/<bind_addr>.*<\/bind_addr>/<bind_addr>${bind_address}<\/bind_addr>/" \
-        -e "${lstart},${lend}s/<node>.*<\/node>/<node>${master_address}<\/node>/" \
-        -e "${lstart},${lend}s/<hidden>.*<\/hidden>/<hidden>${hidden}<\/hidden>/" \
-        -e "${lstart},${lend}s/<disabled>.*<\/disabled>/<disabled>${disabled}<\/disabled>/" \
-        "${manager_conf_file}"
+    manager_setConf /cluster/name '"wazuh_cluster"'
+    manager_setConf /cluster/node_name "\"${winame}\""
+    manager_setConf /cluster/node_type "\"${manager_node_types[pos],,}\""
+    manager_setConf /cluster/key "\"${key}\""
+    manager_setConf /cluster/port 1516
+    manager_setConf /cluster/bind_addr "\"${bind_address}\""
+    manager_setConf /cluster/nodes "[\"${master_address}\"]"
+    manager_setConf /cluster/hidden false
 
 }
 
@@ -90,6 +83,8 @@ function manager_isHostAddress() {
 
 function manager_configure(){
 
+    local ip hosts=
+
     common_logger -d "Configuring Wazuh manager."
 
     # The pairs were placed before the package created the wazuh-manager group. On RPM
@@ -101,13 +96,55 @@ function manager_configure(){
     common_logger -d "Running the Wazuh manager credentials resolver again now that ${manager_cert_path} belongs to wazuh-manager."
     eval "${manager_resolver} --upgrade -H /var/wazuh-manager ${debug}"
 
-    for i in "${!indexer_node_ips[@]}"; do
-        if [ $i -eq 0 ]; then
-            eval "sed -i 's/<host>.*<\/host>/<host>https:\/\/${indexer_node_ips[0]}:9200<\/host>/g' ${manager_conf_file} ${debug}"
-        else
-            sed -i "/<hosts>/a\      <host>https://${indexer_node_ips[$i]}:9200</host>" "${manager_conf_file}"
-        fi
+    for ip in "${indexer_node_ips[@]}"; do
+        hosts+="${hosts:+, }\"https://${ip}:9200\""
     done
+    manager_setConf /indexer/hosts "[${hosts}]"
+
+}
+
+# Replaces the value at a JSON pointer of the manager configuration file, using the byte
+# range wazuh-manager-conf reports for it, so the comments and the other sections stay as
+# they are. The value is YAML: strings go quoted and lists in brackets.
+function manager_setConf() {
+
+    local pointer="${1}"
+    local value="${2}"
+    local range tmp_file
+
+    # A pointer that is not in the file gives an empty list with exit code 0.
+    range=$("${manager_conf_tool}" -f "${manager_conf_file}" locate "${pointer}" 2>&1)
+    if [[ ! "${range}" =~ \"begin\":([0-9]+),\"end\":([0-9]+) ]]; then
+        common_logger -e "Could not find ${pointer} in ${manager_conf_file}: ${range}"
+        installCommon_rollBack
+        exit 1
+    fi
+
+    # cat keeps the owner and the mode of the file. The copy holds the cluster key: mktemp makes it private.
+    if ! { tmp_file=$(mktemp) \
+        && { head -c "${BASH_REMATCH[1]}" "${manager_conf_file}" && printf '%s' "${value}" \
+            && tail -c "+$((BASH_REMATCH[2] + 1))" "${manager_conf_file}"; } > "${tmp_file}" \
+        && cat "${tmp_file}" > "${manager_conf_file}"; }; then
+        rm -f "${tmp_file}"
+        common_logger -e "Could not set ${pointer} in ${manager_conf_file}."
+        installCommon_rollBack
+        exit 1
+    fi
+    rm -f "${tmp_file}"
+
+}
+
+# Stops the installation when the manager would refuse the edited configuration file.
+function manager_validateConf() {
+
+    local output
+
+    if ! output=$("${manager_conf_tool}" -f "${manager_conf_file}" --skip-file-checks validate 2>&1); then
+        common_logger -e "The Wazuh manager configuration file ${manager_conf_file} is not valid: ${output}"
+        installCommon_rollBack
+        exit 1
+    fi
+    common_logger -d "${output}"
 
 }
 
